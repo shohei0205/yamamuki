@@ -164,6 +164,49 @@ class TerrainDataTest {
 
     // endregion
 
+    // region SQLite の値の確認
+
+    /** yamamuki-data の Draft(版 20261118T102140Z)の terrain_levels の z9 の設定。 */
+    private val z9Settings =
+        """{"anchor":true,"errorDownMetres":156.25,"errorUpMetres":156.25,"heightStepMetres":0.125,"interpolation":"sibson",""" +
+            """"maxDependencies":16,"maxParentDepth":2,"xyStepMetres":0.0625,"encoding":"natural-controls-v1"}"""
+
+    @Test
+    fun parsesLevelSettings() {
+        assertEquals(TerrainLevel(9, 9, 156.25, 156.25), TerrainData.parseLevel(9, 9, z9Settings))
+        // 推測で読まないもの
+        for (broken in listOf(
+            z9Settings.replace("natural-controls-v1", "heightmap-u16-zstd-v1"),
+            z9Settings.replace("sibson", "bilinear"),
+            z9Settings.replace("\"xyStepMetres\":0.0625", "\"xyStepMetres\":0.125"),
+            z9Settings.replace(",\"errorUpMetres\":156.25", ""),
+            "[]",
+            "{",
+        )) {
+            assertFailsWith<TerrainDataException>(broken) { TerrainData.parseLevel(9, 9, broken) }
+        }
+        assertFailsWith<TerrainDataException> { TerrainData.parseLevel(9, 31, z9Settings) }
+    }
+
+    @Test
+    fun checksContainerDatasetAndLevels() {
+        TerrainData.requireContainer(0x594D4442, 1)
+        assertFailsWith<TerrainDataException> { TerrainData.requireContainer(1, 1) }
+        assertFailsWith<TerrainDataException> { TerrainData.requireContainer(0x594D4442, 2) }
+        assertEquals(3L, TerrainData.requireDataset(3, TerrainData.GSI_DATASET_ID))
+        assertFailsWith<TerrainDataException> { TerrainData.requireDataset(null, TerrainData.GSI_DATASET_ID) }
+        val z9 = TerrainLevel(1, 9, 1.0, 1.0)
+        val z10 = TerrainLevel(2, 10, 1.0, 1.0)
+        assertEquals(listOf(z9, z10), TerrainData.requireLevels(listOf(z10, z9)))
+        assertFailsWith<TerrainDataException> { TerrainData.requireLevels(emptyList()) }
+        assertFailsWith<TerrainDataException> { TerrainData.requireLevels(listOf(z9, z9.copy(levelKey = 5))) }
+        TerrainData.requireTileEncoding(parentKey, "natural-controls-v1")
+        assertFailsWith<TerrainDataException> { TerrainData.requireTileEncoding(parentKey, "heightmap-u8-webp-v1") }
+        assertFailsWith<TerrainDataException> { TerrainData.requireTileEncoding(parentKey, null) }
+    }
+
+    // endregion
+
     @Test
     fun reproducesPlaneExactly() {
         // Sibson 補間は平面をそのまま再現する

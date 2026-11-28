@@ -154,6 +154,48 @@ final class TerrainDataTests: XCTestCase {
         XCTAssertNil(try elevation.elevationM(lat: 43.0, lon: 141.0), "タイルが無い場所は nil")
     }
 
+    // MARK: - SQLite の値の確認
+
+    /// yamamuki-data の Draft(版 20261118T102140Z)の terrain_levels の z9 の設定。
+    private let z9Settings =
+        #"{"anchor":true,"errorDownMetres":156.25,"errorUpMetres":156.25,"heightStepMetres":0.125,"interpolation":"sibson","#
+            + #""maxDependencies":16,"maxParentDepth":2,"xyStepMetres":0.0625,"encoding":"natural-controls-v1"}"#
+
+    func testParsesLevelSettings() throws {
+        XCTAssertEqual(
+            try TerrainData.parseLevel(levelKey: 9, z: 9, settingsJson: z9Settings),
+            TerrainLevel(levelKey: 9, z: 9, errorUpMetres: 156.25, errorDownMetres: 156.25)
+        )
+        // 推測で読まないもの
+        for broken in [
+            z9Settings.replacingOccurrences(of: "natural-controls-v1", with: "heightmap-u16-zstd-v1"),
+            z9Settings.replacingOccurrences(of: "sibson", with: "bilinear"),
+            z9Settings.replacingOccurrences(of: #""xyStepMetres":0.0625"#, with: #""xyStepMetres":0.125"#),
+            z9Settings.replacingOccurrences(of: #","errorUpMetres":156.25"#, with: ""),
+            "[]",
+            "{",
+        ] {
+            XCTAssertThrowsError(try TerrainData.parseLevel(levelKey: 9, z: 9, settingsJson: broken), broken)
+        }
+        XCTAssertThrowsError(try TerrainData.parseLevel(levelKey: 9, z: 31, settingsJson: z9Settings))
+    }
+
+    func testChecksContainerDatasetAndLevels() throws {
+        XCTAssertNoThrow(try TerrainData.requireContainer(applicationId: 0x594D4442, containerVersion: 1))
+        XCTAssertThrowsError(try TerrainData.requireContainer(applicationId: 1, containerVersion: 1))
+        XCTAssertThrowsError(try TerrainData.requireContainer(applicationId: 0x594D4442, containerVersion: 2))
+        XCTAssertEqual(try TerrainData.requireDataset(3, datasetId: TerrainData.gsiDatasetId), 3)
+        XCTAssertThrowsError(try TerrainData.requireDataset(nil, datasetId: TerrainData.gsiDatasetId))
+        let z9 = TerrainLevel(levelKey: 1, z: 9, errorUpMetres: 1, errorDownMetres: 1)
+        let z10 = TerrainLevel(levelKey: 2, z: 10, errorUpMetres: 1, errorDownMetres: 1)
+        XCTAssertEqual(try TerrainData.requireLevels([z10, z9]), [z9, z10])
+        XCTAssertThrowsError(try TerrainData.requireLevels([]))
+        XCTAssertThrowsError(try TerrainData.requireLevels([z9, TerrainLevel(levelKey: 5, z: 9, errorUpMetres: 1, errorDownMetres: 1)]))
+        XCTAssertNoThrow(try TerrainData.requireTileEncoding(parentKey, "natural-controls-v1"))
+        XCTAssertThrowsError(try TerrainData.requireTileEncoding(parentKey, "heightmap-u8-webp-v1"))
+        XCTAssertThrowsError(try TerrainData.requireTileEncoding(parentKey, nil))
+    }
+
     func testReproducesPlaneExactly() throws {
         // Sibson 補間は平面をそのまま再現する。乱数は端末によらず同じ列になるよう自前で作る。
         var seed: UInt64 = 1

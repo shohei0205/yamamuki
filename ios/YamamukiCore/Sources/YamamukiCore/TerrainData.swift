@@ -39,6 +39,80 @@ public enum TerrainData {
     private static let maxControlsBytes = 16_777_216
     private static let maxParentIndex = 1 << 24
 
+    /// 国土地理院の地形データの、SQLite の中のデータセットの ID(datasets の id)。
+    public static let gsiDatasetId = "gsi-terrain-japan"
+
+    /// 地形のデータセットを探す SQL。引数はデータセットの ID。
+    public static let datasetSQL = "SELECT dataset_key FROM datasets WHERE id = ? AND kind = 'terrain' AND format_version = 1"
+
+    /// 地形のレベルを読む SQL。引数は dataset_key。
+    public static let levelsSQL = "SELECT level_key, z, settings_json FROM terrain_levels WHERE dataset_key = ? ORDER BY z"
+
+    /// タイル 1 枚を読む SQL。引数は順に dataset_key・level_key・x・y。
+    public static let tileSQL = "SELECT encoding, payload FROM terrain_tiles WHERE dataset_key = ? AND level_key = ? AND x = ? AND y = ?"
+
+    /// 受け取った SQLite の PRAGMA application_id と user_version で、山むきの SQLite コンテナ(版 1)かを確かめる。
+    /// 地表データと同じ入れ物を使う。違えば `TerrainDataError` を投げる。
+    public static func requireContainer(applicationId: Int, containerVersion: Int) throws {
+        guard applicationId == SurfaceData.containerApplicationId else { throw TerrainDataError("山むきの SQLite ではありません") }
+        guard containerVersion == SurfaceData.containerVersion else {
+            throw TerrainDataError("このアプリが読めない形式の地形データです(データの版 \(containerVersion))")
+        }
+    }
+
+    /// SQLite として開けない・読めないときのエラー。
+    public static func unreadable() -> TerrainDataError { TerrainDataError("地形データを SQLite として読めません") }
+
+    /// `datasetSQL` で見つけた dataset_key。見つからなければ(nil)エラーにする。
+    public static func requireDataset(_ datasetKey: Int?, datasetId: String) throws -> Int {
+        guard let datasetKey else {
+            throw TerrainDataError("地形のデータセット \(datasetId)(形式の版 \(terrainFormatVersion))がありません")
+        }
+        return datasetKey
+    }
+
+    /// terrain_levels の 1 行を読む。符号化方式が `encoding` でない、補間が Sibson でない、
+    /// 座標と標高の刻みが仕様と違うものはエラーにする(推測で読まない)。
+    public static func parseLevel(levelKey: Int, z: Int, settingsJson: String) throws -> TerrainLevel {
+        guard let root = (try? JSONSerialization.jsonObject(with: Data(settingsJson.utf8))) as? [String: Any] else {
+            throw TerrainDataError("地形のレベル z\(z) の設定を読めません")
+        }
+        func number(_ key: String) throws -> Double {
+            guard let value = root[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else {
+                throw TerrainDataError("地形のレベル z\(z) の設定に \(key) がありません")
+            }
+            return value.doubleValue
+        }
+        guard (0...30).contains(z) else { throw TerrainDataError("地形のレベル z\(z) のズームが不正です") }
+        guard root["encoding"] as? String == encoding else {
+            throw TerrainDataError("地形のレベル z\(z) の符号化方式 \(String(describing: root["encoding"] ?? "なし")) は読めません")
+        }
+        guard root["interpolation"] as? String == "sibson" else {
+            throw TerrainDataError("地形のレベル z\(z) の補間 \(String(describing: root["interpolation"] ?? "なし")) は読めません")
+        }
+        guard try number("xyStepMetres") == 0.0625, try number("heightStepMetres") == 0.125 else {
+            throw TerrainDataError("地形のレベル z\(z) の座標や標高の刻みが仕様と違います")
+        }
+        let up = try number("errorUpMetres")
+        let down = try number("errorDownMetres")
+        guard up >= 0, down >= 0 else { throw TerrainDataError("地形のレベル z\(z) の許容誤差が不正です") }
+        return TerrainLevel(levelKey: levelKey, z: z, errorUpMetres: up, errorDownMetres: down)
+    }
+
+    /// 読んだレベルを確かめる。1 つも無い、同じズームが重なるときはエラーにする。
+    public static func requireLevels(_ levels: [TerrainLevel]) throws -> [TerrainLevel] {
+        guard !levels.isEmpty else { throw TerrainDataError("地形のレベルがありません") }
+        guard Set(levels.map(\.z)).count == levels.count else { throw TerrainDataError("地形のレベルに同じズームが重なっています") }
+        return levels.sorted { $0.z < $1.z }
+    }
+
+    /// タイルの行の符号化方式がレベルと同じ `encoding` かを確かめる。
+    public static func requireTileEncoding(_ key: TerrainTileKey, _ tileEncoding: String?) throws {
+        guard tileEncoding == encoding else {
+            throw TerrainDataError("地形タイル \(key) の符号化方式 \(tileEncoding ?? "なし") は読めません")
+        }
+    }
+
     /// 緯度経度を、地形の座標(XYZ タイルの北西が原点、X は東・Y は南へ増える。単位は m)にする。
     public static func worldX(lon: Double) -> Double { lon * .pi / 180 * earthRadius + worldWidthMetres / 2 }
 
@@ -377,6 +451,22 @@ public enum TerrainData {
                 zeros += 1
             }
         }
+    }
+}
+
+/// 地形のレベル(terrain_levels の 1 行)。`levelKey` は SQLite の中のキー、`z` はタイルのズーム。
+/// 許容誤差は元の DEM に対する上下の幅(m)。
+public struct TerrainLevel: Equatable, Sendable {
+    public let levelKey: Int
+    public let z: Int
+    public let errorUpMetres: Double
+    public let errorDownMetres: Double
+
+    public init(levelKey: Int, z: Int, errorUpMetres: Double, errorDownMetres: Double) {
+        self.levelKey = levelKey
+        self.z = z
+        self.errorUpMetres = errorUpMetres
+        self.errorDownMetres = errorDownMetres
     }
 }
 

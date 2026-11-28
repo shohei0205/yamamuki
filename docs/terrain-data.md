@@ -15,7 +15,16 @@ yamamuki-data が作っている全国の地形データ（gsi-terrain）を、�
 2. 制御点（位置と標高の整数）を戻し、見出しの点数と SHA-256 と合うかを確かめます。
 3. 戻した点から、Sibson の自然近傍補間で任意の位置の標高を出します。
 
-core の `TerrainData`（Android は `TerrainData.kt`、iOS は `TerrainData.swift`）が 1 と 2 を、`TerrainSurface` が 3 を、`TerrainElevation` が緯度経度からの標高の取り出しを受け持ちます。SQLite からタイルを読む部分はアプリ側でまだ作っていません。
+core の `TerrainData`（Android は `TerrainData.kt`、iOS は `TerrainData.swift`）が 1 と 2 を、`TerrainSurface` が 3 を、`TerrainElevation` が緯度経度からの標高の取り出しを受け持ちます。
+
+SQLite からタイルを読むのはアプリ側の `TerrainTileSource`（Android は `data/TerrainTileSource.kt`、iOS は `TerrainTileSource.swift`）です。SQLite を読み取り専用で開き、次を確かめてから使います。読めないものは推測で読まずにエラーにします。
+
+- 入れ物が山むきの SQLite（`PRAGMA application_id` が「YMDB」、`user_version` が 1）であること。
+- `datasets` に、ID が `gsi-terrain-japan`、種類が `terrain`、形式の版が 1 のデータセットがあること。
+- `terrain_levels` の各レベルの設定（`settings_json`）が、符号化方式 `natural-controls-v1`、補間 `sibson`、座標の刻み 0.0625 m、標高の刻み 0.125 m であること。同じズームのレベルが重ならないこと。
+- 読んだタイルの行の `encoding` が `natural-controls-v1` であること。
+
+端末への保存（ダウンロード）と、画面での使い道はまだ決めていません。
 
 ## 精度
 
