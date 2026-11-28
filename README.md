@@ -29,7 +29,7 @@
 | 必要なもの | バージョン |
 |---|---|
 | JDK | 17 以上（21 で動作確認） |
-| Android SDK Platform | 36（`compileSdk` / `targetSdk`） |
+| Android SDK Platform | 37.1（`compileSdk`）、36（`targetSdk`） |
 | Android SDK Build-Tools | 36.0.0（`buildToolsVersion` で固定） |
 | Gradle | 8.14.3（`gradlew` が自動でダウンロードする） |
 | 実行する端末 | Android 8.0 (API 26) 以上。現在地の標高表示は Android 14 以上 |
