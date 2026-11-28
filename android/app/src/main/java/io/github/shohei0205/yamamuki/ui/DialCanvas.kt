@@ -1017,7 +1017,8 @@ private fun DrawScope.drawSummit(
     val label = textMeasurer.measure(summit.mountain.name, styles.label)
     if (point) {
         val dot = drawObserverPoint(center, observerRotation, coneAlpha)
-        return placeSummitLabel(summit, center, label, dot, labelLeft = center.x + (POINT_RADIUS_DP + 6f) * u, labelCenterY = center.y, showLabel)
+        // 山名の白い下地とポイントの白い丸がつながって見えないよう、間に地面の色が 4dp ほど見える位置に置く。
+        return placeSummitLabel(summit, center, label, dot, labelLeft = center.x + (POINT_RADIUS_DP + 9f) * u, labelCenterY = center.y, showLabel)
     }
 
     // 白い丸の真ん中に、灰色の三角の山と、頂上に立てた赤い旗を描く。

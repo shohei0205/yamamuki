@@ -672,8 +672,9 @@ struct DialCanvasView: View, Animatable {
         if observerStyle == .point {
             let dot = drawObserverPoint(ctx, center: center)
             let icon = ScreenBox(left: Double(dot.minX), top: Double(dot.minY), right: Double(dot.maxX), bottom: Double(dot.maxY))
+            // 山名の白い下地とポイントの白い丸がつながって見えないよう、間に地面の色が 4dp ほど見える位置に置く。
             return placeSummitLabel(ctx, center: center, summit: summit, styles: styles, icon: icon,
-                labelLeft: center.x + observerPointRadius + 6, labelCenterY: center.y, showLabel: showLabel)
+                labelLeft: center.x + observerPointRadius + 9, labelCenterY: center.y, showLabel: showLabel)
         }
 
         // 白い丸の真ん中に、灰色の三角の山と、頂上に立てた赤い旗を描く。
