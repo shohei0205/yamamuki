@@ -45,6 +45,72 @@ object TerrainData {
     const val MAX_PARENT_DEPTH = 2
     const val MAX_DEPENDENCIES = 16
 
+    /** 国土地理院の地形データの、SQLite の中のデータセットの ID(datasets の id)。 */
+    const val GSI_DATASET_ID = "gsi-terrain-japan"
+
+    /** 地形のデータセットを探す SQL。引数はデータセットの ID。 */
+    const val DATASET_SQL = "SELECT dataset_key FROM datasets WHERE id = ? AND kind = 'terrain' AND format_version = 1"
+
+    /** 地形のレベルを読む SQL。引数は dataset_key。 */
+    const val LEVELS_SQL = "SELECT level_key, z, settings_json FROM terrain_levels WHERE dataset_key = ? ORDER BY z"
+
+    /** タイル 1 枚を読む SQL。引数は順に dataset_key・level_key・x・y。 */
+    const val TILE_SQL = "SELECT encoding, payload FROM terrain_tiles WHERE dataset_key = ? AND level_key = ? AND x = ? AND y = ?"
+
+    /**
+     * 受け取った SQLite の PRAGMA application_id と user_version で、山むきの SQLite コンテナ(版 1)かを確かめる。
+     * 地表データと同じ入れ物を使う。違えば [TerrainDataException] を投げる。
+     */
+    fun requireContainer(applicationId: Long, containerVersion: Long) {
+        if (applicationId != SurfaceData.CONTAINER_APPLICATION_ID.toLong()) throw TerrainDataException("山むきの SQLite ではありません")
+        if (containerVersion != SurfaceData.CONTAINER_VERSION.toLong()) {
+            throw TerrainDataException("このアプリが読めない形式の地形データです(データの版 $containerVersion)")
+        }
+    }
+
+    /** SQLite として開けない・読めないときの例外。 */
+    fun unreadable(cause: Throwable) = TerrainDataException("地形データを SQLite として読めません", cause)
+
+    /** [DATASET_SQL] で見つけた dataset_key。見つからなければ(null)例外にする。 */
+    fun requireDataset(datasetKey: Long?, datasetId: String): Long =
+        datasetKey ?: throw TerrainDataException("地形のデータセット $datasetId(形式の版 $TERRAIN_FORMAT_VERSION)がありません")
+
+    /**
+     * terrain_levels の 1 行を読む。符号化方式が [ENCODING] でない、補間が Sibson でない、
+     * 座標と標高の刻みが仕様と違うものは例外にする(推測で読まない)。
+     */
+    fun parseLevel(levelKey: Long, z: Int, settingsJson: String): TerrainLevel {
+        val root = try {
+            SimpleJson.parse(settingsJson)
+        } catch (e: IllegalArgumentException) {
+            throw TerrainDataException("地形のレベル z$z の設定を読めません", e)
+        } as? Map<*, *> ?: throw TerrainDataException("地形のレベル z$z の設定がオブジェクトではありません")
+        fun number(key: String) = (root[key] as? Number)?.toDouble()
+            ?: throw TerrainDataException("地形のレベル z$z の設定に $key がありません")
+        if (z !in 0..30) throw TerrainDataException("地形のレベル z$z のズームが不正です")
+        if (root["encoding"] != ENCODING) throw TerrainDataException("地形のレベル z$z の符号化方式 ${root["encoding"]} は読めません")
+        if (root["interpolation"] != "sibson") throw TerrainDataException("地形のレベル z$z の補間 ${root["interpolation"]} は読めません")
+        if (number("xyStepMetres") != 0.0625 || number("heightStepMetres") != 0.125) {
+            throw TerrainDataException("地形のレベル z$z の座標や標高の刻みが仕様と違います")
+        }
+        val up = number("errorUpMetres")
+        val down = number("errorDownMetres")
+        if (up < 0 || down < 0) throw TerrainDataException("地形のレベル z$z の許容誤差が不正です")
+        return TerrainLevel(levelKey, z, up, down)
+    }
+
+    /** 読んだレベルを確かめる。1 つも無い、同じズームが重なるときは例外にする。 */
+    fun requireLevels(levels: List<TerrainLevel>): List<TerrainLevel> {
+        if (levels.isEmpty()) throw TerrainDataException("地形のレベルがありません")
+        if (levels.map { it.z }.toSet().size != levels.size) throw TerrainDataException("地形のレベルに同じズームが重なっています")
+        return levels.sortedBy { it.z }
+    }
+
+    /** タイルの行の符号化方式がレベルと同じ [ENCODING] かを確かめる。 */
+    fun requireTileEncoding(key: TerrainTileKey, encoding: String?) {
+        if (encoding != ENCODING) throw TerrainDataException("地形タイル $key の符号化方式 $encoding は読めません")
+    }
+
     /** 緯度経度を、地形の座標(XYZ タイルの北西が原点、X は東・Y は南へ増える。単位は m)にする。 */
     fun worldX(lon: Double): Double = Math.toRadians(lon) * EARTH_RADIUS_M + WORLD_WIDTH_METRES / 2
 
@@ -351,6 +417,12 @@ object TerrainData {
         }
     }
 }
+
+/**
+ * 地形のレベル(terrain_levels の 1 行)。[levelKey] は SQLite の中のキー、[z] はタイルのズーム。
+ * 許容誤差は元の DEM に対する上下の幅(m)。
+ */
+data class TerrainLevel(val levelKey: Long, val z: Int, val errorUpMetres: Double, val errorDownMetres: Double)
 
 /** 地形のタイルの位置。 */
 data class TerrainTileKey(val z: Int, val x: Int, val y: Int) {
