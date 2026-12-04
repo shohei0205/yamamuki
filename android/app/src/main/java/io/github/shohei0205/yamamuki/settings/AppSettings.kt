@@ -176,7 +176,7 @@ class AppSettings(private val context: Context) {
     companion object {
         /** 自動バックアップに入れる設定。 */
         const val PREFS_NAME = "settings"
-        /** 自動バックアップに入れない、初回起動の確認を済ませたかの記録。 */
+        /** 自動バックアップに入れない、初回起動の確認を済ませたかの記録。方位盤の、正確な位置で端末の設定を開くかの記録も置く。 */
         const val FIRST_LAUNCH_PREFS_NAME = "first_launch"
         private val LOCATION_PERMISSIONS = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         private const val KEY_MIN_ELEVATION = "min_elevation_m"

@@ -4,8 +4,14 @@
 package io.github.shohei0205.yamamuki.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.GeomagneticField
+import android.net.Uri
+import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.em
 import androidx.compose.foundation.clickable
@@ -45,6 +52,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -90,6 +98,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -101,6 +110,7 @@ import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
 import io.github.shohei0205.yamamuki.core.DialGeometry
+import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
 import io.github.shohei0205.yamamuki.core.PlanOffset
@@ -137,6 +147,9 @@ private val LOCATION_PERMISSIONS = arrayOf(
     Manifest.permission.ACCESS_COARSE_LOCATION,
 )
 
+/** 正確な位置を 2 回断られ、許可の画面が出なくなった(ボタンで端末の設定を開く)。first_launch に置く。 */
+private const val KEY_OPEN_SETTINGS_FOR_PRECISE = "open_settings_for_precise_location"
+
 /** 方位盤の画面。位置情報の権限、現在地、方位センサーをつないで [DialCanvas] に渡す。 */
 @Composable
 fun DialScreen(
@@ -151,16 +164,61 @@ fun DialScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val download by downloadViewModel.state.collectAsStateWithLifecycle()
 
-    var hasPermission by remember {
-        mutableStateOf(
-            LOCATION_PERMISSIONS.any {
-                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-            },
-        )
+    var hasPermission by remember { mutableStateOf(isLocationGranted(context)) }
+    // 「おおよその位置」だけを許可されると、位置は 1〜2km ずれ、更新は 10 分おきになり、標高も届かない。
+    // そのまま動くと近くの山の名前を取り違えるので、上部で知らせて正確な位置の許可を求め直せるようにする。
+    var hasPreciseLocation by remember { mutableStateOf(isPreciseLocationGranted(context)) }
+    // 正確な位置のボタンから許可を求めた。
+    var preciseRequested by remember { mutableStateOf(false) }
+    // 2 回断られると Android は許可の画面を出さなくなるので、次からは端末の設定のアプリの画面を開く。
+    // 起動し直しても最初のタップが空振りしないよう、端末に覚えておく(許可と同じく、バックアップからは戻さない)。
+    val firstLaunchPrefs = remember(context) {
+        context.getSharedPreferences(AppSettings.FIRST_LAUNCH_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var openSettingsForPrecise by remember {
+        mutableStateOf(firstLaunchPrefs.getBoolean(KEY_OPEN_SETTINGS_FOR_PRECISE, false))
+    }
+    fun updatePreciseLocation() {
+        hasPreciseLocation = isPreciseLocationGranted(context)
+        // 正確な位置が許可されたら忘れる。あとでおおよその位置に戻されたときは、もう一度許可の画面から求める。
+        if (hasPreciseLocation && openSettingsForPrecise) {
+            openSettingsForPrecise = false
+            firstLaunchPrefs.edit().remove(KEY_OPEN_SETTINGS_FOR_PRECISE).apply()
+        }
     }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { granted -> hasPermission = granted.values.any { it } }
+    ) { granted ->
+        // 要求が取り消されると結果は空になるので、結果ではなく今の許可を見る(おおよその位置の許可が残っていれば使い続ける)。
+        hasPermission = isLocationGranted(context)
+        updatePreciseLocation()
+        // 取り消されたとき(結果が空)は断られていないので、設定を開くかを決めない。
+        if (preciseRequested && !hasPreciseLocation && granted.isNotEmpty()) {
+            val openSettings = context.findActivity()
+                ?.let { !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.ACCESS_FINE_LOCATION) }
+                ?: true
+            if (openSettings) {
+                openSettingsForPrecise = true
+                firstLaunchPrefs.edit().putBoolean(KEY_OPEN_SETTINGS_FOR_PRECISE, true).apply()
+            }
+        }
+        preciseRequested = false
+    }
+    val requestPreciseLocation = {
+        if (openSettingsForPrecise) {
+            val intent = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+            // Activity 以外の Context から開くときは、新しいタスクとして開かないと例外になる。
+            val activity = context.findActivity()
+            if (activity != null) activity.startActivity(intent) else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else {
+            preciseRequested = true
+            permissionLauncher.launch(LOCATION_PERMISSIONS)
+        }
+    }
+    // 端末の設定で正確な位置をオンにして戻ってきたときに、案内を消す。
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { updatePreciseLocation() }
+    }
 
     // 初回は山データをダウンロードするかを先に聞き、答えてから位置情報の許可を求める(ダイアログを重ねない)。
     val peakDataAsked = state.settings.peakDataAsked
@@ -173,7 +231,8 @@ fun DialScreen(
     }
     // 設定の「位置と方位の精度」を変えたら、測り方を変えて頼み直す。
     val precision = state.settings.sensorPrecision
-    LaunchedEffect(hasPermission, precision) {
+    // 位置の精度(おおよそか正確か)は頼んだときの権限で決まるので、正確な位置が許可されたら頼み直す。
+    LaunchedEffect(hasPermission, hasPreciseLocation, precision) {
         if (!hasPermission) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             locationUpdates(context, precision.locationIntervalMs).collect {
@@ -380,6 +439,11 @@ fun DialScreen(
                     labeled = true,
                     mapShown = mapShown,
                 )
+                // 検索位置モードでは現在地を使わないので出さない。
+                if (!hasPreciseLocation && state.viewpoint == null) {
+                    StatusLine(message = stringResource(R.string.dial_location_approximate), labeled = true, mapShown = mapShown)
+                    PeakDataLabel(stringResource(R.string.dial_location_precise_enable), icon = Icons.Filled.LocationOn, onClick = requestPreciseLocation)
+                }
                 StatusLine(message = statusMessage(state, headingAvailable = compassHeading != null), labeled = mapShown, mapShown = mapShown)
                 // 古いデータのままでも使えるので、自動では取り直さず、いつ取りに行くかは利用者に任せる。
                 // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
@@ -949,10 +1013,11 @@ private fun StatusLine(
 
 /**
  * 山データの取り直しが要ることや、新しい山データがあることを知らせるラベル。タップで更新を確かめる。
+ * 正確な位置の許可を求め直すボタンにも使う([icon] を変える)。
  * ほかの知らせと見分けやすいよう、濃い白の札にする。
  */
 @Composable
-private fun PeakDataLabel(text: String, onClick: () -> Unit) {
+private fun PeakDataLabel(text: String, icon: ImageVector = Icons.Filled.Refresh, onClick: () -> Unit) {
     Row(
         Modifier
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -963,7 +1028,7 @@ private fun PeakDataLabel(text: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(Icons.Filled.Refresh, contentDescription = null, tint = DOWNLOAD_BUTTON_ICON_COLOR, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = DOWNLOAD_BUTTON_ICON_COLOR, modifier = Modifier.size(18.dp))
         Text(
             text,
             style = MaterialTheme.typography.bodySmall,
@@ -972,6 +1037,15 @@ private fun PeakDataLabel(text: String, onClick: () -> Unit) {
         )
     }
 }
+
+private fun isLocationGranted(context: Context): Boolean =
+    LOCATION_PERMISSIONS.any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+
+private fun isPreciseLocationGranted(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+private fun Context.findActivity(): Activity? =
+    generateSequence(this) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
 
 @Composable
 private fun PermissionRequest(onRequest: () -> Unit, modifier: Modifier = Modifier) {

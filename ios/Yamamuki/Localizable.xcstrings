@@ -727,6 +727,28 @@
         }
       }
     },
+    "dial_location_approximate": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な位置がオフのため、山の方向がずれることがあります"
+          }
+        }
+      }
+    },
+    "dial_location_precise_enable": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な位置をオンにする"
+          }
+        }
+      }
+    },
     "dial_others": {
       "extractionState": "manual",
       "localizations": {

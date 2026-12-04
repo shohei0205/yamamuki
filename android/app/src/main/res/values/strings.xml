@@ -16,6 +16,8 @@
 
     <!-- 方位盤 -->
     <string name="dial_heading_accuracy_low">方位が不安定です。端末を8の字に動かしてください</string>
+    <string name="dial_location_approximate">正確な位置がオフのため、山の方向がずれることがあります</string>
+    <string name="dial_location_precise_enable">正確な位置をオンにする</string>
     <string name="dial_area_download">山データの事前ダウンロード</string>
     <string name="dial_others">ほか %1$d 山</string>
     <string name="dial_heading_loading">方位を確認中…</string>
