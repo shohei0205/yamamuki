@@ -112,11 +112,11 @@ fun SurfaceDataSection(
         HorizontalDivider()
         ChoiceRow(stringResource(R.string.surface_none), selected = choice == SurfaceChoice.None, enabled = enabled, onClick = onChooseNone)
 
-        // yamamuki-data の地表データはまだ試験的に配っているので、山データの試験版と同じ印を見出しに付ける。
+        // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
         SectionHeading(
             stringResource(R.string.surface_offline_section_title),
             stringResource(R.string.surface_offline_section_description),
-            badge = stringResource(R.string.peak_data_list_experimental),
+            badge = if (Features.SURFACE_EXPERIMENTAL_BADGE) stringResource(R.string.peak_data_list_experimental) else null,
         )
         if (state.checking) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

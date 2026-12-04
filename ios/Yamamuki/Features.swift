@@ -20,4 +20,11 @@ enum Features {
     #else
     static let surfaceDatasets: [SurfaceDataset] = [.esaWorldcoverZ9, .esaWorldcoverZ10]
     #endif
+
+    /// 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。試用版の z11・z12 も選べる開発用のビルドだけ。
+    #if DEBUG
+    static let surfaceExperimentalBadge = true
+    #else
+    static let surfaceExperimentalBadge = false
+    #endif
 }
