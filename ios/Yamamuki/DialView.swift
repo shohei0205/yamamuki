@@ -105,14 +105,20 @@ struct DialView: View {
                             mapShown: mapShown
                         )
                         // 「正確な位置情報」がオフだと位置が数 km ずれて近くの山の名前を取り違えるので、上部で知らせる。
-                        if !model.preciseLocation {
+                        // 検索位置モードでは現在地を使わないので出さない。
+                        if !model.preciseLocation && model.viewpoint == nil {
                             StatusLine(message: Strings.text("dial_location_approximate"), labeled: true, mapShown: mapShown)
                             PeakDataLabel(
                                 text: Strings.text("dial_location_precise_enable"),
                                 identifier: "preciseLocationLabel",
                                 systemImage: "location.fill"
                             ) {
-                                model.requestPreciseLocation()
+                                // 断られたあとは許可の画面が出ないことがあるので、設定アプリの「正確な位置情報」へ案内する。
+                                if model.preciseLocationDeclined {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                                } else {
+                                    model.requestPreciseLocation()
+                                }
                             }
                         }
                         StatusLine(message: statusMessage, labeled: mapShown, mapShown: mapShown)

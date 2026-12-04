@@ -206,9 +206,10 @@ fun DialScreen(
     }
     val requestPreciseLocation = {
         if (openSettingsForPrecise) {
-            context.startActivity(
-                Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
-            )
+            val intent = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+            // Activity 以外の Context から開くときは、新しいタスクとして開かないと例外になる。
+            val activity = context.findActivity()
+            if (activity != null) activity.startActivity(intent) else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } else {
             preciseRequested = true
             permissionLauncher.launch(LOCATION_PERMISSIONS)
@@ -438,7 +439,8 @@ fun DialScreen(
                     labeled = true,
                     mapShown = mapShown,
                 )
-                if (!hasPreciseLocation) {
+                // 検索位置モードでは現在地を使わないので出さない。
+                if (!hasPreciseLocation && state.viewpoint == null) {
                     StatusLine(message = stringResource(R.string.dial_location_approximate), labeled = true, mapShown = mapShown)
                     PeakDataLabel(stringResource(R.string.dial_location_precise_enable), icon = Icons.Filled.LocationOn, onClick = requestPreciseLocation)
                 }
