@@ -104,6 +104,17 @@ struct DialView: View {
                             labeled: true,
                             mapShown: mapShown
                         )
+                        // 「正確な位置情報」がオフだと位置が数 km ずれて近くの山の名前を取り違えるので、上部で知らせる。
+                        if !model.preciseLocation {
+                            StatusLine(message: Strings.text("dial_location_approximate"), labeled: true, mapShown: mapShown)
+                            PeakDataLabel(
+                                text: Strings.text("dial_location_precise_enable"),
+                                identifier: "preciseLocationLabel",
+                                systemImage: "location.fill"
+                            ) {
+                                model.requestPreciseLocation()
+                            }
+                        }
                         StatusLine(message: statusMessage, labeled: mapShown, mapShown: mapShown)
                         // 古いデータのままでも使えるので、自動では取り直さず、いつ取りに行くかは利用者に任せる。
                         // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
@@ -544,16 +555,18 @@ private struct StatusLine: View {
 }
 
 /// 山データの取り直しが要ることや、新しい山データがあることを知らせるラベル。タップで更新を確かめる。
+/// 正確な位置の許可を求め直すボタンにも使う(`systemImage` を変える)。
 /// ほかの知らせと見分けやすいよう、濃い白の札にする。
 private struct PeakDataLabel: View {
     let text: String
     let identifier: String
+    var systemImage = "arrow.clockwise"
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: "arrow.clockwise").foregroundStyle(downloadButtonIconColor)
+                Image(systemName: systemImage).foregroundStyle(downloadButtonIconColor)
                 Text(text).foregroundStyle(tapeInk)
             }
             .font(.footnote.bold())

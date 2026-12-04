@@ -79,6 +79,8 @@ final class DialModel: ObservableObject {
     @Published private(set) var heading: Double?
     /// 方位センサーの精度が低く、方位がずれているかもしれない。
     @Published private(set) var headingAccuracyLow = false
+    /// 正確な位置が許可されている。おおよその位置だけだと、位置が数 km ずれて近くの山の名前を取り違える。
+    @Published private(set) var preciseLocation = true
     /// 現在地から画面上端までの距離。
     @Published private(set) var rangeKm: Double
     /// 保存済みのデータから山を読み込んでいる。
@@ -234,6 +236,7 @@ final class DialModel: ObservableObject {
         surfaceCatalogCache = catalogCache
         onlineSurfaceClient = OnlineSurfaceClient(userAgent: userAgent)
         authorization = locationService.authorization
+        preciseLocation = locationService.isPreciseLocation
         locationService.apply(saved.sensorPrecision)
 
         locationService.onLocation = { [weak self] in self?.onLocation($0) }
@@ -248,6 +251,7 @@ final class DialModel: ObservableObject {
         locationService.onAuthorizationChange = { [weak self] status in
             guard let self else { return }
             authorization = status
+            preciseLocation = locationService.isPreciseLocation
             if hasLocationPermission { locationService.start() }
         }
         rebuildPeakData()
@@ -274,6 +278,10 @@ final class DialModel: ObservableObject {
 
     func requestLocationPermission() {
         locationService.requestAuthorization()
+    }
+
+    func requestPreciseLocation() {
+        locationService.requestPreciseLocation()
     }
 
     private func onLocation(_ loc: CLLocation) {

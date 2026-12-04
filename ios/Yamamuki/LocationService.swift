@@ -55,6 +55,16 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         manager.requestWhenInUseAuthorization()
     }
 
+    /// 正確な位置が許可されているか。「正確な位置情報」をオフにされると、位置はおおよそ(数 km 単位)になる。
+    var isPreciseLocation: Bool { manager.accuracyAuthorization == .fullAccuracy }
+
+    /// アプリを使っている間だけ、正確な位置の許可を求める。理由の文は Info.plist の
+    /// NSLocationTemporaryUsageDescriptionDictionary の `PeakDirection` に書く。
+    /// 結果は locationManagerDidChangeAuthorization で届く。
+    func requestPreciseLocation() {
+        manager.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "PeakDirection")
+    }
+
     func start() {
         if isAuthorized {
             // 最初に端末が持っている直近の位置を流し、以降は更新を流す。
