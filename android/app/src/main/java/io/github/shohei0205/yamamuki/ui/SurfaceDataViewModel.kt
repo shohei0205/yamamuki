@@ -7,6 +7,7 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.core.InstalledSurfaceData
@@ -80,7 +81,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     private fun store(dataset: SurfaceDataset) = app.surfaceDataStores.of(dataset)
 
     private fun installedEntries(): List<SurfaceDataEntry> =
-        SurfaceDataset.entries.mapNotNull { d -> store(d).load()?.let { SurfaceDataEntry(d, it) } }
+        Features.SURFACE_DATASETS.mapNotNull { d -> store(d).load()?.let { SurfaceDataEntry(d, it) } }
 
     /**
      * 選択画面を開いた。取得済みの種類はすぐ出し、通信できればカタログで取り込める版を確かめて足す。データ本体は取らない。
@@ -91,7 +92,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         offers.clear()
         _state.update { it.copy(entries = installedEntries(), checking = true) }
         checkJob = viewModelScope.launch {
-            for (d in SurfaceDataset.entries) {
+            for (d in Features.SURFACE_DATASETS) {
                 val installed = store(d).load()
                 val entry = try {
                     when (val check = app.surfaceDataUpdater(d).check(installed)) {

@@ -3,6 +3,8 @@
 
 package io.github.shohei0205.yamamuki
 
+import io.github.shohei0205.yamamuki.core.SurfaceDataset
+
 /**
  * 版によって出し入れする機能。
  */
@@ -15,7 +17,17 @@ object Features {
 
     /**
      * 方位盤の背景に地表データ(森林・水域・陰影)を描く(山データの選択画面の「地表データ」、設定の「地表を表示」、出典)。
-     * yamamuki-data が地表データを正式に公開するまでは、開発用のビルドだけで出す。
+     * yamamuki-data が地表データの z9・z10 を正式に公開したので、配布用のビルドでも出す(国土地理院の地図も)。
      */
-    val SURFACE = BuildConfig.DEBUG
+    const val SURFACE = true
+
+    /**
+     * 選べる地表データの種類。配布用のビルドは、カタログに正式版(stable)がある z9・z10 だけ。
+     * 開発用のビルドは、試用版(dev)だけの z11・z12 も選べる。
+     */
+    val SURFACE_DATASETS: List<SurfaceDataset> =
+        if (BuildConfig.DEBUG) SurfaceDataset.entries else listOf(SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.ESA_WORLDCOVER_Z10)
+
+    /** 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。試用版の z11・z12 も選べる開発用のビルドだけ。 */
+    val SURFACE_EXPERIMENTAL_BADGE = BuildConfig.DEBUG
 }
