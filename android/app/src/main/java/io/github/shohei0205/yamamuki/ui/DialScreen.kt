@@ -110,6 +110,7 @@ import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
 import io.github.shohei0205.yamamuki.core.DialGeometry
+import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
 import io.github.shohei0205.yamamuki.core.PlanOffset
@@ -146,6 +147,9 @@ private val LOCATION_PERMISSIONS = arrayOf(
     Manifest.permission.ACCESS_COARSE_LOCATION,
 )
 
+/** 正確な位置を 2 回断られ、許可の画面が出なくなった(ボタンで端末の設定を開く)。first_launch に置く。 */
+private const val KEY_OPEN_SETTINGS_FOR_PRECISE = "open_settings_for_precise_location"
+
 /** 方位盤の画面。位置情報の権限、現在地、方位センサーをつないで [DialCanvas] に渡す。 */
 @Composable
 fun DialScreen(
@@ -160,29 +164,43 @@ fun DialScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val download by downloadViewModel.state.collectAsStateWithLifecycle()
 
-    var hasPermission by remember {
-        mutableStateOf(
-            LOCATION_PERMISSIONS.any {
-                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-            },
-        )
-    }
+    var hasPermission by remember { mutableStateOf(isLocationGranted(context)) }
     // 「おおよその位置」だけを許可されると、位置は 1〜2km ずれ、更新は 10 分おきになり、標高も届かない。
     // そのまま動くと近くの山の名前を取り違えるので、上部で知らせて正確な位置の許可を求め直せるようにする。
     var hasPreciseLocation by remember { mutableStateOf(isPreciseLocationGranted(context)) }
     // 正確な位置のボタンから許可を求めた。
     var preciseRequested by remember { mutableStateOf(false) }
     // 2 回断られると Android は許可の画面を出さなくなるので、次からは端末の設定のアプリの画面を開く。
-    var openSettingsForPrecise by remember { mutableStateOf(false) }
+    // 起動し直しても最初のタップが空振りしないよう、端末に覚えておく(許可と同じく、バックアップからは戻さない)。
+    val firstLaunchPrefs = remember(context) {
+        context.getSharedPreferences(AppSettings.FIRST_LAUNCH_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var openSettingsForPrecise by remember {
+        mutableStateOf(firstLaunchPrefs.getBoolean(KEY_OPEN_SETTINGS_FOR_PRECISE, false))
+    }
+    fun updatePreciseLocation() {
+        hasPreciseLocation = isPreciseLocationGranted(context)
+        // 正確な位置が許可されたら忘れる。あとでおおよその位置に戻されたときは、もう一度許可の画面から求める。
+        if (hasPreciseLocation && openSettingsForPrecise) {
+            openSettingsForPrecise = false
+            firstLaunchPrefs.edit().remove(KEY_OPEN_SETTINGS_FOR_PRECISE).apply()
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
-        hasPermission = granted.values.any { it }
-        hasPreciseLocation = isPreciseLocationGranted(context)
-        if (preciseRequested && !hasPreciseLocation) {
-            openSettingsForPrecise = context.findActivity()
+        // 要求が取り消されると結果は空になるので、結果ではなく今の許可を見る(おおよその位置の許可が残っていれば使い続ける)。
+        hasPermission = isLocationGranted(context)
+        updatePreciseLocation()
+        // 取り消されたとき(結果が空)は断られていないので、設定を開くかを決めない。
+        if (preciseRequested && !hasPreciseLocation && granted.isNotEmpty()) {
+            val openSettings = context.findActivity()
                 ?.let { !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.ACCESS_FINE_LOCATION) }
                 ?: true
+            if (openSettings) {
+                openSettingsForPrecise = true
+                firstLaunchPrefs.edit().putBoolean(KEY_OPEN_SETTINGS_FOR_PRECISE, true).apply()
+            }
         }
         preciseRequested = false
     }
@@ -198,7 +216,7 @@ fun DialScreen(
     }
     // 端末の設定で正確な位置をオンにして戻ってきたときに、案内を消す。
     LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { hasPreciseLocation = isPreciseLocationGranted(context) }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { updatePreciseLocation() }
     }
 
     // 初回は山データをダウンロードするかを先に聞き、答えてから位置情報の許可を求める(ダイアログを重ねない)。
@@ -1017,6 +1035,9 @@ private fun PeakDataLabel(text: String, icon: ImageVector = Icons.Filled.Refresh
         )
     }
 }
+
+private fun isLocationGranted(context: Context): Boolean =
+    LOCATION_PERMISSIONS.any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
 
 private fun isPreciseLocationGranted(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
