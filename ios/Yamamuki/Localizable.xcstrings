@@ -2516,7 +2516,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（高精細）"
+            "value": "ESA WorldCover（標準）"
           }
         }
       }
@@ -2527,7 +2527,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（超高精細）"
+            "value": "ESA WorldCover（高精細）"
           }
         }
       }
@@ -2538,7 +2538,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（最高精細）"
+            "value": "ESA WorldCover（超高精細）"
           }
         }
       }
@@ -2549,7 +2549,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（標準）"
+            "value": "ESA WorldCover（低精細）"
           }
         }
       }

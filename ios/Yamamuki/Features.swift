@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The yamamuki Authors
 // SPDX-License-Identifier: MIT
 
+import YamamukiCore
+
 /// 版によって出し入れする機能。
 enum Features {
     /// 目的地の山データを、都道府県単位で Overpass から前もってダウンロードする(方位盤の左下のボタンと、その画面)。
@@ -8,10 +10,14 @@ enum Features {
     static let areaDownload = false
 
     /// 方位盤の背景に地表データ(森林・水域・陰影)を描く(山データの選択画面の「地表データ」、設定の「地表を表示」、出典)。
-    /// yamamuki-data が地表データを正式に公開するまでは、開発用のビルドだけで出す。
-    #if DEBUG
+    /// yamamuki-data が地表データの z9・z10 を正式に公開したので、配布用のビルドでも出す(国土地理院の地図も)。
     static let surface = true
+
+    /// 選べる地表データの種類。配布用のビルドは、カタログに正式版(stable)がある z9・z10 だけ。
+    /// 開発用のビルドは、試用版(dev)だけの z11・z12 も選べる。
+    #if DEBUG
+    static let surfaceDatasets: [SurfaceDataset] = SurfaceDataset.allCases
     #else
-    static let surface = false
+    static let surfaceDatasets: [SurfaceDataset] = [.esaWorldcoverZ9, .esaWorldcoverZ10]
     #endif
 }
