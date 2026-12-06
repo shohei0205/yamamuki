@@ -66,14 +66,16 @@ private let labelPadY: CGFloat = 2
 /// 双眼鏡(現在地)をタップすると [onObserverTap] を呼ぶ。
 /// 現在地がほぼ山頂([summit] が非 nil)のときは、双眼鏡の代わりに山頂アイコンと山名を描き、そのタップも [onMountainTap] に渡す。
 /// [observerStyle] がポイントのときは、双眼鏡と山頂アイコンの代わりに小さなポイントを描く(山頂の山名は残す)。
+/// 検索位置モード([searched])では、[observerStyle] によらず、選んだ山頂を検索位置モード専用の山頂アイコンで描く。
 struct DialCanvasView: View, Animatable {
     let headingDeg: Double
     let mountains: [NearbyMountain]
     let rangeKm: Double
     /// 現在地がほぼ山頂のとき、その山。
     let summit: NearbyMountain?
-    /// 山頂アイコンの横に山名を出すか。検索位置モードでは左上の札に山名があるので出さない。
-    var summitLabel = true
+    /// 検索位置モードで、[summit] は選んだ山頂。左上の札と同じ木の色の丸に山頂アイコンを描き、
+    /// 山名は札にあるので横に出さない。
+    var searched = false
     /// 現在地の標高(海抜)。方位の表示の後ろに添え、山の仰角の計算にも使う。nil なら出さない(仰角は 0m とみなす)。
     let altitudeM: Double?
     /// 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。
@@ -84,6 +86,8 @@ struct DialCanvasView: View, Animatable {
     var gridStyle = GridStyle.rings
     /// 現在地の描き方。
     var observerStyle = ObserverStyle.icon
+    /// 現在地をポイントで描くか。検索位置モードでは、ポイントでは選んだ山頂が分かりにくいので、いつも専用の山頂アイコンで描く。
+    private var pointObserver: Bool { observerStyle == .point && !searched }
     let observerLocation: GeoPoint?
     let viewportLocation: GeoPoint?
     let compassHeading: Double
@@ -196,12 +200,12 @@ struct DialCanvasView: View, Animatable {
             hitTargets.peaks = []
         }
         if let summit {
-            hitTargets.summit = drawSummit(ctx, center: observer, summit: summit, styles: styles, showLabel: summitLabel)
+            hitTargets.summit = drawSummit(ctx, center: observer, summit: summit, styles: styles, searched: searched)
             hitTargets.observer = nil
         } else {
             hitTargets.observerCenter = observer
             hitTargets.observerRotation = Heading.delta(headingDeg, compassHeading)
-            hitTargets.observer = observerStyle == .point
+            hitTargets.observer = pointObserver
                 ? drawObserverPoint(ctx, center: observer)
                 : drawBinoculars(rotatedObserver(ctx, center: observer), center: observer)
             hitTargets.summit = nil
@@ -353,7 +357,7 @@ struct DialCanvasView: View, Animatable {
         let bottom = size.height - originBottom
         ctx.clip(to: Path(CGRect(x: 0, y: chartTop, width: size.width, height: max(0, bottom - chartTop))))
         // 双眼鏡(またはポイント)の白い丸の外から引く。
-        let start: CGFloat = observerStyle == .point ? observerPointRadius + 3 : 26
+        let start: CGFloat = pointObserver ? observerPointRadius + 3 : 26
         let reach = hypot(size.width, size.height) * 2
         func ray(_ a: Double) -> Path {
             let dx = CGFloat(cos(a)), dy = CGFloat(sin(a))
@@ -667,9 +671,12 @@ struct DialCanvasView: View, Animatable {
     /// 現在地がほぼ山頂のとき(検索位置モードでは選んだ山頂)に双眼鏡の代わりに描く、頂上に赤い旗を立てた灰色の三角の山と山名。
     /// 方位盤の山アイコンと見分けられる形にし、双眼鏡と同じ白い丸の中に置いて、同じ視野の扇形を前方へ描く。
     /// 山名は右側に白い下地付きで置く(下は画面の端、上は方位盤のため)。タップの当たり判定用の範囲を返す。
-    private func drawSummit(_ ctx: GraphicsContext, center: CGPoint, summit: NearbyMountain, styles: TextStyles, showLabel: Bool) -> PlacedPeak {
+    /// [searched](検索位置モード)のときは、白い丸の代わりに左上の札と同じ木の色の丸([drawSearchedDisc])に描き、
+    /// 山名は札にあるので出さない。現在地の山頂と見分けられ、札の山だと分かる。
+    private func drawSummit(_ ctx: GraphicsContext, center: CGPoint, summit: NearbyMountain, styles: TextStyles, searched: Bool) -> PlacedPeak {
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: center.x + x, y: center.y + y) }
-        if observerStyle == .point {
+        let showLabel = !searched
+        if pointObserver {
             let dot = drawObserverPoint(ctx, center: center)
             let icon = ScreenBox(left: Double(dot.minX), top: Double(dot.minY), right: Double(dot.maxX), bottom: Double(dot.maxY))
             // 山名の白い下地とポイントの白い丸がつながって見えないよう、間に地面の色が 4dp ほど見える位置に置く。
@@ -683,7 +690,11 @@ struct DialCanvasView: View, Animatable {
         let pole = line(at(1, -19), at(1, -7))
 
         drawViewCone(rotatedObserver(ctx, center: center), apex: CGPoint(x: center.x, y: center.y - 10))
-        drawObserverDisc(ctx, center: center)
+        if searched {
+            drawSearchedDisc(ctx, center: center)
+        } else {
+            drawObserverDisc(ctx, center: center)
+        }
 
         ctx.fill(peak, with: .color(summitRock))
         ctx.stroke(pole, with: .color(flagPole), style: StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -818,6 +829,17 @@ struct DialCanvasView: View, Animatable {
         let disc = CGRect(x: center.x - 23, y: center.y - 1 - 23, width: 46, height: 46)
         ctx.fill(Path(ellipseIn: disc.offsetBy(dx: 0, dy: 1.5)), with: .color(shadowColor))
         ctx.fill(Path(ellipseIn: disc), with: .color(.white))
+    }
+
+    /// 検索位置モードで選んだ山頂のアイコンを載せる、影付きの木の色の丸。左上の札と同じ明るい木の色に、札の縁と同じ茶色の縁を付ける。
+    /// 大きさは [drawObserverDisc] と同じにし、タップの当たり判定も変えない。
+    private func drawSearchedDisc(_ ctx: GraphicsContext, center: CGPoint) {
+        let disc = CGRect(x: center.x - 23, y: center.y - 1 - 23, width: 46, height: 46)
+        ctx.fill(Path(ellipseIn: disc.offsetBy(dx: 0, dy: 1.5)), with: .color(shadowColor))
+        ctx.fill(Path(ellipseIn: disc), with: .linearGradient(Gradient(colors: [woodLight, woodDark]),
+            startPoint: CGPoint(x: disc.midX, y: disc.minY), endPoint: CGPoint(x: disc.midX, y: disc.maxY)))
+        let border: CGFloat = 2
+        ctx.stroke(Path(ellipseIn: disc.insetBy(dx: border / 2, dy: border / 2)), with: .color(woodEdge), lineWidth: border)
     }
 
     /// 画面上部の方位目盛り。向いている方位が中央に来る。上端は高さが決まっているので文字の倍率を掛けない。
