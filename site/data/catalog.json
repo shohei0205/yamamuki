@@ -44,36 +44,6 @@
         "manifestUrl": "https://shohei0205.github.io/yamamuki/data/esa-worldcover-z12/manifests/esa-worldcover-20261112T164326Z-43261736372-1.json",
         "manifestSha256": "dfd3cedc37bc0c90ba18f126d7541a27a97cac913399a9a7e681f569b81463a1"
       }
-    },
-    "gsi-terrain-z9": {
-      "dev": {
-        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/gsi-terrain-z9/manifests/gsi-terrain-20261204T232102Z-47445993359-1.json",
-        "manifestSha256": "ae0f20e555201733763e8519eca297db196d2a99e877cd7262252a9c5d23bbce"
-      }
-    },
-    "gsi-terrain-z10": {
-      "dev": {
-        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/gsi-terrain-z10/manifests/gsi-terrain-20261204T232102Z-47445993359-1.json",
-        "manifestSha256": "fd61f4414405623967b4dd255a4bba0c0824e092b6739f34018f15868bfa3a15"
-      }
-    },
-    "gsi-terrain-z11": {
-      "dev": {
-        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/gsi-terrain-z11/manifests/gsi-terrain-20261204T232102Z-47445993359-1.json",
-        "manifestSha256": "32a38e58d98dc5c700cff98ffa3f22230778c045db53b2fa39349b864a4afe60"
-      }
-    },
-    "gsi-terrain-z12": {
-      "dev": {
-        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/gsi-terrain-z12/manifests/gsi-terrain-20261204T232102Z-47445993359-1.json",
-        "manifestSha256": "453378168ed50f38fb0e017565172e4ca6157b09e7dd0e42d5d48ae0cd03af18"
-      }
-    },
-    "gsi-terrain-z13": {
-      "dev": {
-        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/gsi-terrain-z13/manifests/gsi-terrain-20261204T232102Z-47445993359-1.json",
-        "manifestSha256": "b89e798b4822bf7dc9fbe0c172967af9bfa2de4a63ee9345b0f8eed3c63624ba"
-      }
     }
   }
 }

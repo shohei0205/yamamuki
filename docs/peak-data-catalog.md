@@ -35,14 +35,5 @@ yamamuki-data は 2026-11 から、生成した版を下書き（Draft）→ 試
 - manifest のコピーは `site/data/<種類>/manifests/<Release のタグ>.json`（例: `esa-worldcover-z9`）に、書き換えずに置く。カタログの `manifestUrl` はこのコピーを指す。
 - 地表データのタグには開発版の印が無い。試用版は Pre-release で見分け、`dev` には Pre-release も置ける。`stable` には正式版（Pre-release でない Release）だけを置ける。
 - 「山データの差し替え PR を作る」ワークフローは山データだけを扱う。地表データは、コピーを置いてカタログの行を手で書き換える PR を作る。`manifestSha256` はコピーの SHA-256（`shasum -a 256`）。
-- PR の CI「山データの確認」は、manifest がアプリの読める形か（版 6、`yamamuki-sqlite`、`fileName` が種類と合う、地表のデータセットが 1 つ）、コピーが Release と同じか、データ本体（地表は約 17〜409 MB、地形は約 8〜211 MB）の大きさと SHA-256、`stable` が Pre-release でないかを確かめる。「山データの見張り」は manifest までを確かめ、データ本体は取らない。
+- PR の CI「山データの確認」は、manifest がアプリの読める形か（版 6、`yamamuki-sqlite`、`fileName` が種類と合う、地表のデータセットが 1 つ）、コピーが Release と同じか、データ本体（約 17 MB）の大きさと SHA-256、`stable` が Pre-release でないかを確かめる。「山データの見張り」は manifest までを確かめ、データ本体は取らない。
 - 地表データを読むのは、地表の機能を入れた版のアプリだけ。それより前の版のアプリは、カタログの知らない種類を読み飛ばす。
-
-## 地形データ
-
-国土地理院の標高から作った地形データ（[地形データ](terrain-data.md)、試作）も、地表データと同じ決まりでカタログに入れる。
-
-- カタログの種類は `gsi-terrain-z9`・`z10`・`z11`・`z12`・`z13`。yamamuki-data の Release（タグ `gsi-terrain-<版>`）に添付された SQLite と manifest（`gsi-terrain-z9.manifest.json` など）を使う。
-- manifest のコピーの置き場所、Pre-release の扱い、手で書き換える PR、CI の確認は地表データと同じ。違うのは、manifest の `datasets` に地形のデータセット（`kind` が `terrain`）が 1 つあることを確かめる点だけ。
-- 2026-12-08 から、Pre-release `gsi-terrain-20261204T232102Z-47445993359-1` の 5 構成を `dev` に置いている。`stable` には置いていない。
-- アプリはまだカタログから地形データを取らない（ダウンロードと画面での使い道は未定）。今の版のアプリは、カタログの知らない種類として読み飛ばす。

@@ -17,9 +17,8 @@ site/data/osm-peaks/current.json は 0.6.0・0.7.0 が読んでいた参照先�
   verify-live  公開中のカタログ・廃止した参照先ファイル・manifest が git の内容と同じかを確かめる（Pages の公開のあと）
   watch        公開中のカタログからたどれる manifest とデータ本体が取れて中身が合うかを確かめる（毎日の見張り）
 
-地表データ（方位盤の背景に描く森林・水域・陰影の SQLite）と地形データ（標高の SQLite）も、SURFACE_DATASETS に
-並べた種類をカタログに入れられる。swap は山データだけを扱うので、これらの行と manifest のコピーは手で足し、
-check・verify-live・watch で確かめる。
+地表データ（方位盤の背景に描く森林・水域・陰影の SQLite。SURFACE_DATASETS）もカタログに入れられる。
+swap は山データだけを扱うので、地表データの行と manifest のコピーは手で足し、check・verify-live・watch で確かめる。
 
 標準ライブラリだけで動く。yamamuki-data は公開リポジトリなので、読むのに特別な権限は要らない
 （GH_TOKEN があれば API の回数制限を避けるために使う）。
@@ -60,19 +59,16 @@ DATASETS = ("osm-peaks", "gsi-peaks")
 APP_DATASET = "osm-peaks"
 DATASET_LABELS = {"osm-peaks": "山データ", "gsi-peaks": "国土地理院の山データ（gsi-peaks）"}
 
-# 地表データ（方位盤の背景）と地形データ（標高）。どちらも yamamuki-sqlite の入れ物で、yamamuki-data は 1 つの
-# Release に収録ズームの違う SQLite を添付するので、カタログの種類は配布ファイルごとに分ける。release は Release の
-# タグの頭、file はデータ本体のファイル名、kind は SQLite に入っているデータセットの種類（manifest の datasets[].kind）。
+# 地表データ（方位盤の背景）。yamamuki-data は 1 つの Release に収録ズームの違う SQLite を添付するので、
+# カタログの種類は配布ファイルごとに分ける。release は Release のタグの頭、file はデータ本体のファイル名。
 # manifest のコピーは site/data/<種類>/manifests/<Release のタグ>.json に置く（元は Release の <file の拡張子抜き>.manifest.json）。
 # タグに dev の印は無く、試用版は Pre-release で見分ける。stable には Pre-release を書けない。
 SURFACE_DATASETS = {
-    **{f"esa-worldcover-z{z}": {"release": "esa-worldcover", "file": f"esa-worldcover-z{z}.sqlite3", "kind": "surface"}
-       for z in (9, 10, 11, 12)},
-    # 地形データ（国土地理院の標高から作った gsi-terrain）。アプリはまだ画面で使っていない試作（docs/terrain-data.md）。
-    **{f"gsi-terrain-z{z}": {"release": "gsi-terrain", "file": f"gsi-terrain-z{z}.sqlite3", "kind": "terrain"}
-       for z in (9, 10, 11, 12, 13)},
+    "esa-worldcover-z9": {"release": "esa-worldcover", "file": "esa-worldcover-z9.sqlite3"},
+    "esa-worldcover-z10": {"release": "esa-worldcover", "file": "esa-worldcover-z10.sqlite3"},
+    "esa-worldcover-z11": {"release": "esa-worldcover", "file": "esa-worldcover-z11.sqlite3"},
+    "esa-worldcover-z12": {"release": "esa-worldcover", "file": "esa-worldcover-z12.sqlite3"},
 }
-SURFACE_KIND_LABELS = {"surface": "地表", "terrain": "地形"}
 SURFACE_TAG = re.compile(r"(?P<release>[a-z]+(?:-[a-z]+)*?)-\d{8}T\d{6}Z-\d+-\d+")
 SURFACE_DATA_SCHEMA_FORMAT = "yamamuki-sqlite"
 SURFACE_CONTAINER_VERSION = 1
@@ -326,7 +322,7 @@ def validate_manifest(data, tag, channel):
 
 
 def validate_surface_manifest(data, tag, dataset):
-    """地表・地形データ dataset の manifest を、アプリが読むときと同じ決まりで確かめ、読んだ内容を返す。"""
+    """地表データ dataset の manifest を、アプリが読むときと同じ決まりで確かめ、読んだ内容を返す。"""
     try:
         manifest = json.loads(data)
     except ValueError as e:
@@ -356,15 +352,14 @@ def validate_surface_manifest(data, tag, dataset):
     if not 0 < manifest["sizeBytes"] <= MAX_SURFACE_BYTES:
         raise PeakDataError(f"{where} の sizeBytes（{manifest['sizeBytes']}）は受け取れません")
     datasets = manifest.get("datasets")
-    surfaces = [d for d in datasets if isinstance(d, dict) and d.get("kind") == spec["kind"]] if isinstance(datasets, list) else []
+    surfaces = [d for d in datasets if isinstance(d, dict) and d.get("kind") == "surface"] if isinstance(datasets, list) else []
     if len(surfaces) != 1 or surfaces[0].get("formatVersion") != SURFACE_FORMAT_VERSION or not surfaces[0].get("id"):
-        label = SURFACE_KIND_LABELS[spec["kind"]]
-        raise PeakDataError(f"{where} の datasets が、形式の版 {SURFACE_FORMAT_VERSION} の{label}のデータセット 1 つではありません")
+        raise PeakDataError(f"{where} の datasets が、形式の版 {SURFACE_FORMAT_VERSION} の地表のデータセット 1 つではありません")
     return manifest
 
 
 def check_surface_data(manifest, tag):
-    """地表・地形データの本体（SQLite）を取り、大きさと SHA-256 を確かめる。"""
+    """地表データの本体（SQLite）を取り、大きさと SHA-256 を確かめる。"""
     size, digest = http_sha256(manifest["downloadUrl"], MAX_SURFACE_BYTES)
     if size != manifest["sizeBytes"]:
         raise PeakDataError(f"{tag} の {manifest['fileName']} の大きさが合いません（{size} バイト、manifest では {manifest['sizeBytes']} バイト）")
@@ -753,7 +748,7 @@ def watch():
                 if sha256(data) != entry["manifestSha256"]:
                     raise PeakDataError(f"公開中の {tag}.json の SHA-256 が catalog.json と合いません")
                 if dataset in SURFACE_DATASETS:
-                    # 地表・地形データの本体は大きい（7 MB 以上）ので、毎日の見張りでは manifest までにする。
+                    # 地表データの本体は大きい（17 MB 以上）ので、毎日の見張りでは manifest までにする。
                     validate_surface_manifest(data, tag, dataset)
                     print(f"確認: {dataset} の {channel}: {tag} の manifest を取得できました。")
                     continue
