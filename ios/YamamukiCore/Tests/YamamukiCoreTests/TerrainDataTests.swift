@@ -265,4 +265,70 @@ final class TerrainDataTests: XCTestCase {
             }
         }
     }
+
+    func testTriangulatesWithEmptyCircles() {
+        // 格子(同じ円の上に 4 点ずつ並ぶ)と、まばらな点を混ぜる。
+        var xs: [Double] = []
+        var ys: [Double] = []
+        for i in 0..<20 {
+            for j in 0..<20 {
+                xs.append(Double(i) * 10)
+                ys.append(Double(j) * 10)
+            }
+        }
+        var seed: Int64 = 12345
+        func next() -> Double {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            return Double(seed) / 2147483648.0
+        }
+        for _ in 0..<300 {
+            xs.append(next() * 400 - 100)
+            ys.append(next() * 400 - 100)
+        }
+        let d = TerrainDelaunay(xs: xs, ys: ys)
+        var hull = 0
+        for e in 0..<d.halfedges.count {
+            let h = d.halfedges[e]
+            if h == -1 {
+                hull += 1
+                continue
+            }
+            XCTAssertEqual(d.halfedges[h], e)
+            // 辺の向こうの点は、こちらの三角形の外接円の中に入らない。
+            let f = e / 3 * 3
+            let p = d.triangles[h / 3 * 3 + (h % 3 + 2) % 3]
+            let (a, b, c) = (d.triangles[f], d.triangles[f + 1], d.triangles[f + 2])
+            let ax = xs[a] - xs[p]
+            let ay = ys[a] - ys[p]
+            let bx = xs[b] - xs[p]
+            let by = ys[b] - ys[p]
+            let cx = xs[c] - xs[p]
+            let cy = ys[c] - ys[p]
+            let det = (ax * ax + ay * ay) * (bx * cy - cx * by) - (bx * bx + by * by) * (ax * cy - cx * ay)
+                + (cx * cx + cy * cy) * (ax * by - bx * ay)
+            let orient = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+            let scale = pow(ax * ax + ay * ay + bx * bx + by * by + cx * cx + cy * cy, 2)
+            XCTAssertLessThanOrEqual(orient > 0 ? det : -det, 1e-9 * scale, "辺 \(e) の向こうの点 \(p) が外接円の中")
+        }
+        // 三角形の数は 2n - 2 - (凸包の点の数)
+        XCTAssertEqual(d.triangles.count / 3, 2 * xs.count - 2 - hull)
+        // 一直線なら三角形は無い
+        XCTAssertEqual(TerrainDelaunay(xs: [0, 1, 2], ys: [0, 1, 2]).triangles.count, 0)
+    }
+
+    func testInterpolatesContinuously() throws {
+        // 少しずつ動かしたとき、標高が飛ばない(以前の近傍の選び方では、まれに 2 m ほど飛ぶ所があった)。
+        let points = try fujiPoints()
+        for mode in TerrainSlopeMode.allCases {
+            let surface = try TerrainSurface(points: points, slopeMode: mode)
+            for (x0, y0, _, _) in fujiExpected {
+                var previous = try XCTUnwrap(surface.elevationAt(x: x0, y: y0))
+                for k in 1...200 {
+                    let h = try XCTUnwrap(surface.elevationAt(x: x0 + Double(k) * 0.05, y: y0 + Double(k) * 0.03))
+                    XCTAssertLessThan(abs(h - previous), 0.5, "\(mode) で (\(x0), \(y0)) から \(Double(k) * 0.05) m の所")
+                    previous = h
+                }
+            }
+        }
+    }
 }

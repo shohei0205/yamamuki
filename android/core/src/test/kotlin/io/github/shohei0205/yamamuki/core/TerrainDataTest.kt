@@ -5,6 +5,7 @@ package io.github.shohei0205.yamamuki.core
 
 import java.util.Base64
 import kotlin.math.abs
+import kotlin.math.sign
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -270,6 +271,75 @@ class TerrainDataTest {
                 val plane = (8000 + (x - 500_000_000) / 4.0 - (y - 250_000_000) / 8.0) / 8.0
                 // 整数に丸めた分(最大 1/8 m)だけずれる
                 assertTrue(abs(h - plane) < 0.2, "$mode で平面 $plane m のはずが $h m")
+            }
+        }
+    }
+
+    @Test
+    fun triangulatesWithEmptyCircles() {
+        // 格子(同じ円の上に 4 点ずつ並ぶ)と、まばらな点を混ぜる。
+        val xs = ArrayList<Double>()
+        val ys = ArrayList<Double>()
+        for (i in 0 until 20) for (j in 0 until 20) {
+            xs += i * 10.0
+            ys += j * 10.0
+        }
+        var seed = 12345L
+        fun next(): Double {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            return seed / 2147483648.0
+        }
+        for (k in 0 until 300) {
+            xs += next() * 400 - 100
+            ys += next() * 400 - 100
+        }
+        val x = xs.toDoubleArray()
+        val y = ys.toDoubleArray()
+        val d = TerrainDelaunay(x, y)
+        var hull = 0
+        for (e in d.halfedges.indices) {
+            val h = d.halfedges[e]
+            if (h == -1) {
+                hull++
+                continue
+            }
+            assertEquals(e, d.halfedges[h])
+            // 辺の向こうの点は、こちらの三角形の外接円の中に入らない。
+            val f = e / 3 * 3
+            val p = d.triangles[h / 3 * 3 + (h % 3 + 2) % 3]
+            val a = d.triangles[f]
+            val b = d.triangles[f + 1]
+            val c = d.triangles[f + 2]
+            val ax = x[a] - x[p]
+            val ay = y[a] - y[p]
+            val bx = x[b] - x[p]
+            val by = y[b] - y[p]
+            val cx = x[c] - x[p]
+            val cy = y[c] - y[p]
+            val det = (ax * ax + ay * ay) * (bx * cy - cx * by) - (bx * bx + by * by) * (ax * cy - cx * ay) +
+                (cx * cx + cy * cy) * (ax * by - bx * ay)
+            val orient = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+            val scale = (ax * ax + ay * ay + bx * bx + by * by + cx * cx + cy * cy).let { it * it }
+            assertTrue(det * sign(orient) <= 1e-9 * scale, "辺 $e の向こうの点 $p が外接円の中")
+        }
+        // 三角形の数は 2n - 2 - (凸包の点の数)
+        assertEquals(2 * x.size - 2 - hull, d.triangles.size / 3)
+        // 一直線なら三角形は無い
+        assertEquals(0, TerrainDelaunay(doubleArrayOf(0.0, 1.0, 2.0), doubleArrayOf(0.0, 1.0, 2.0)).triangles.size)
+    }
+
+    @Test
+    fun interpolatesContinuously() {
+        // 少しずつ動かしたとき、標高が飛ばない(以前の近傍の選び方では、まれに 2 m ほど飛ぶ所があった)。
+        for (mode in TerrainSlopeMode.entries) {
+            val surface = TerrainSurface(fujiPoints, mode)
+            for ((x0, y0) in fujiExpected) {
+                var previous = assertNotNull(surface.elevationAt(x0, y0))
+                for (k in 1..200) {
+                    val h = assertNotNull(surface.elevationAt(x0 + k * 0.05, y0 + k * 0.03))
+                    assertTrue(abs(h - previous) < 0.5, "$mode で ($x0, $y0) から ${k * 0.05} m の所で ${h - previous} m 飛ぶ")
+                    previous = h
+                }
             }
         }
     }

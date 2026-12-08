@@ -8,6 +8,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.math.tan
 
@@ -564,140 +565,362 @@ class TerrainControlStore(
  * 制御点から標高を戻す。[slopeMode] が [TerrainSlopeMode.SIBSON] なら Sibson 補間(自然近傍補間)、
  * [TerrainSlopeMode.LOCAL_HERMITE] なら、それを各点の勾配で滑らかにした `local-hermite-v1`。
  *
- * Sibson 補間は、点を加えたときにできる新しい Voronoi 領域が、元の各点の領域から奪う面積の割合を重みにして
- * 標高を平均する。新しい領域は、近い点から順に半平面で切って作る。領域の頂点までの最大距離を R とすると、
- * 2R より遠い点は領域にも重みにも影響しないので、2R までの点を集めた時点で正確な値になる。
+ * 最初に点の Delaunay 三角形分割([TerrainDelaunay])と各三角形の外接円を作っておき、1 か所の標高は次の手順で出す
+ * (yamamuki-data の参照実装 `terrain/common/src/natural_surface.rs` と同じ)。
+ * 1. 照会点を含む三角形を、隣の三角形へ歩いて探す。凸包の外なら null、凸包の辺の上なら辺の両端の線形補間。
+ * 2. 外接円が照会点を含む三角形をつながりでたどり、その頂点を自然近傍とする。
+ * 3. 照会点の Voronoi 領域を、自然近傍との垂直二等分線で切って作る。
+ * 4. 自然近傍それぞれについて、その領域を元の点の Delaunay の隣との二等分線で切った面積を重み(Sibson 座標)とする。
  *
  * `local-hermite-v1` は、重み w_i・点 p_i・標高 z_i・勾配 g_i・距離 r_i から、H0=Σw_i z_i、D=Σw_i/r_i、
  * α=(Σw_i r_i)/D、β=Σw_i r_i²、T=Σ(w_i/r_i)(z_i+g_i·(q−p_i)) として (αH0+βT/D)/(α+β) を返す。
- * 勾配は、その点の Voronoi 領域と辺を共有する点(Delaunay の隣)から、距離の二乗の逆数を重みにした
- * 最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。長さ 0 の辺(同じ円の上の 4 点の対角)は使わない。
+ * 勾配は、Delaunay の隣から、距離の二乗の逆数を重みにした最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。
+ * Voronoi 領域の辺の長さが 0 の隣(同じ円の上の 4 点の対角)は使わない。
+ *
+ * 作業領域を使い回すので、1 つの [TerrainSurface] を同時に複数のスレッドから使わない。
  */
 class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode = TerrainSlopeMode.SIBSON) {
     private val count = points.size / 3
-    private val xs = DoubleArray(count) { points[it * 3] / TerrainData.XY_UNITS_PER_METRE }
-    private val ys = DoubleArray(count) { points[it * 3 + 1] / TerrainData.XY_UNITS_PER_METRE }
+
+    // 座標は、いちばん小さい x・y を原点にした m 単位(整数の 1/16 なので、引き算に誤差は出ない)。
+    private val originUnitsX: Int
+    private val originUnitsY: Int
+    private val originX: Double
+    private val originY: Double
+    private val xs: DoubleArray
+    private val ys: DoubleArray
     private val zs = DoubleArray(count) { points[it * 3 + 2] / TerrainData.Z_UNITS_PER_METRE }
-    private val minX = xs.minOrNull() ?: 0.0
-    private val minY = ys.minOrNull() ?: 0.0
-    private val maxX = xs.maxOrNull() ?: 0.0
-    private val maxY = ys.maxOrNull() ?: 0.0
-    private val cell: Double
-    private val columns: Int
-    private val rows: Int
-    private val cellStart: IntArray
-    private val cellPoints: IntArray
+    private val spanX: Double
+    private val spanY: Double
+
+    private val triangles: IntArray
+    private val halfedges: IntArray
+    private val faces: Int
+    private val circleX: DoubleArray
+    private val circleY: DoubleArray
+    private val circleR2: DoubleArray
+
+    /** 点ごとの Delaunay の隣([neighbourStart] から次の点の始まりまで)と、その辺を勾配に使うか。 */
+    private val neighbourStart: IntArray
+    private val neighbourList: IntArray
+    private val neighbourStable: BooleanArray
 
     /** 点ごとの勾配(x・y の順)。求めていない点は NaN。 */
     private val gradients = DoubleArray(count * 2) { Double.NaN }
 
+    // 作業領域
+    private var hint = 0
+    private var stamp = 0
+    private val seenFace: IntArray
+    private val seenVertex = IntArray(count)
+    private var stack = IntArray(64)
+    private var vertices = IntArray(32)
+    private var vertexCount = 0
+    private var basisIds = IntArray(32)
+    private var basisWeights = DoubleArray(32)
+    private var basisCount = 0
+    private val bary = DoubleArray(3)
+    private var cell = Polygon()
+    private var poly = Polygon()
+    private var temporary = Polygon()
+
     init {
         if (count < 3 || points.size % 3 != 0) throw TerrainDataException("制御点が少なすぎます")
-        val area = max((maxX - minX) * (maxY - minY), 1.0)
-        cell = max(sqrt(area / count) * 2, 1.0)
-        columns = ((maxX - minX) / cell).toInt() + 1
-        rows = ((maxY - minY) / cell).toInt() + 1
-        val counts = IntArray(columns * rows + 1)
-        val cellOf = IntArray(count) { cellIndex(xs[it], ys[it]) }
-        for (c in cellOf) counts[c + 1]++
-        for (i in 1 until counts.size) counts[i] += counts[i - 1]
-        cellStart = counts.copyOf()
-        cellPoints = IntArray(count)
-        val next = counts.copyOf()
-        for (i in 0 until count) cellPoints[next[cellOf[i]]++] = i
-    }
+        var minUx = Int.MAX_VALUE
+        var minUy = Int.MAX_VALUE
+        for (i in 0 until count) {
+            minUx = min(minUx, points[i * 3])
+            minUy = min(minUy, points[i * 3 + 1])
+        }
+        originUnitsX = minUx
+        originUnitsY = minUy
+        originX = minUx / TerrainData.XY_UNITS_PER_METRE
+        originY = minUy / TerrainData.XY_UNITS_PER_METRE
+        xs = DoubleArray(count) { (points[it * 3].toLong() - minUx) / TerrainData.XY_UNITS_PER_METRE }
+        ys = DoubleArray(count) { (points[it * 3 + 1].toLong() - minUy) / TerrainData.XY_UNITS_PER_METRE }
+        spanX = xs.max()
+        spanY = ys.max()
 
-    private fun cellIndex(x: Double, y: Double): Int {
-        val c = ((x - minX) / cell).toInt().coerceIn(0, columns - 1)
-        val r = ((y - minY) / cell).toInt().coerceIn(0, rows - 1)
-        return r * columns + c
-    }
-
-    /** 地形の座標([TerrainData.worldX] / [TerrainData.worldY]、m)での標高(m)。点の外側なら null。 */
-    fun elevationAt(x: Double, y: Double): Double? {
-        if (x < minX || x > maxX || y < minY || y > maxY) return null
-        var radius = cell * 1.5
-        val maxRadius = abs(maxX - minX) + abs(maxY - minY) + cell
-        while (true) {
-            val near = nearPoints(x, y, radius)
-            for (i in near) if (xs[i] == x && ys[i] == y) return zs[i]
-            // 新しい点の Voronoi 領域。最初は十分大きな正方形にしておく。全部の点を見ても閉じないときは、
-            // 外周がほぼ一直線で領域が遠くまで伸びている場合があるので、外枠を十分に遠くして確かめる。
-            val box = if (radius > maxRadius) maxRadius * 1e6 else radius * 4
-            var poly = square(box)
-            for (i in near) {
-                val px = xs[i] - x
-                val py = ys[i] - y
-                poly = clip(poly, px, py, (px * px + py * py) / 2)
+        val delaunay = TerrainDelaunay(xs, ys)
+        triangles = delaunay.triangles
+        halfedges = delaunay.halfedges
+        faces = triangles.size / 3
+        seenFace = IntArray(faces)
+        circleX = DoubleArray(faces)
+        circleY = DoubleArray(faces)
+        circleR2 = DoubleArray(faces)
+        for (f in 0 until faces) {
+            val p = triangles[f * 3]
+            val ax = xs[triangles[f * 3 + 1]] - xs[p]
+            val ay = ys[triangles[f * 3 + 1]] - ys[p]
+            val bx = xs[triangles[f * 3 + 2]] - xs[p]
+            val by = ys[triangles[f * 3 + 2]] - ys[p]
+            val det = 2 * (ax * by - ay * bx)
+            val u = ax * ax + ay * ay
+            val v = bx * bx + by * by
+            val dx = (u * by - v * ay) / det
+            val dy = (ax * v - bx * u) / det
+            if (det != 0.0 && dx.isFinite() && dy.isFinite()) {
+                circleX[f] = xs[p] + dx
+                circleY[f] = ys[p] + dy
+                circleR2[f] = dx * dx + dy * dy
+            } else {
+                // 面積 0 の三角形(通常はできない)。常に自然近傍の探索に含める。
+                circleX[f] = xs[p]
+                circleY[f] = ys[p]
+                circleR2[f] = Double.POSITIVE_INFINITY
             }
-            val reach = reach(poly)
-            val touchesBox = reach >= box * 0.999
-            val basis = when {
-                !touchesBox && reach * 2 <= radius -> weights(x, y, poly, naturalNeighbours(x, y, poly, near.filter { dist(it, x, y) <= reach * 2 + 1e-9 }))
-                radius > maxRadius -> if (touchesBox) return null else weights(x, y, poly, naturalNeighbours(x, y, poly, near))
-                else -> {
-                    radius *= 2
-                    continue
+        }
+
+        // 辺ごとに 1 回だけ、両端の点の隣として登録する。
+        neighbourStart = IntArray(count + 1)
+        for (e in halfedges.indices) {
+            val h = halfedges[e]
+            if (h == -1 || e < h) {
+                neighbourStart[triangles[e] + 1]++
+                neighbourStart[triangles[next(e)] + 1]++
+            }
+        }
+        for (i in 0 until count) neighbourStart[i + 1] += neighbourStart[i]
+        neighbourList = IntArray(neighbourStart[count])
+        neighbourStable = BooleanArray(neighbourStart[count])
+        val fill = neighbourStart.copyOf(count)
+        for (e in halfedges.indices) {
+            val h = halfedges[e]
+            if (h == -1 || e < h) {
+                val a = triangles[e]
+                val b = triangles[next(e)]
+                val stable = stableEdge(e, h, a, b)
+                neighbourList[fill[a]] = b
+                neighbourStable[fill[a]++] = stable
+                neighbourList[fill[b]] = a
+                neighbourStable[fill[b]++] = stable
+            }
+        }
+        // 番号の順に並べる(足し合わせる順を参照実装とそろえる)。
+        for (i in 0 until count) {
+            for (k in neighbourStart[i] + 1 until neighbourStart[i + 1]) {
+                val id = neighbourList[k]
+                val stable = neighbourStable[k]
+                var j = k - 1
+                while (j >= neighbourStart[i] && neighbourList[j] > id) {
+                    neighbourList[j + 1] = neighbourList[j]
+                    neighbourStable[j + 1] = neighbourStable[j]
+                    j--
                 }
-            }
-            if (basis.isEmpty()) return null
-            return when (slopeMode) {
-                TerrainSlopeMode.SIBSON -> basis.sumOf { (i, w) -> w * zs[i] }
-                TerrainSlopeMode.LOCAL_HERMITE -> hermite(x, y, basis)
+                neighbourList[j + 1] = id
+                neighbourStable[j + 1] = stable
             }
         }
     }
 
     /**
-     * [near] のうち、新しい点の Voronoi 領域 [cellPoly] の辺を作る点(自然近傍)。領域の頂点が垂直二等分線の上にある点を残す。
-     * 新しい領域の中で最も近い元の点は自然近傍のどれかなので、重みは自然近傍だけで求めても変わらない。
-     * 余分に残しても重みが 0 になるだけなので、判定は誤差に余裕を持たせる。
+     * 辺 [e](点 [a]→[b]、反対向きの辺 [h])を勾配に使うか。辺の両側の三角形の外接円の中心(Voronoi 領域の辺の両端)が
+     * 重なるなら、同じ円の上の 4 点の対角で、選び方が一意でないので使わない。凸包の辺は使う。
      */
-    private fun naturalNeighbours(x: Double, y: Double, cellPoly: List<DoubleArray>, near: List<Int>): List<Int> = near.filter { i ->
-        val px = xs[i] - x
-        val py = ys[i] - y
-        val c = (px * px + py * py) / 2
-        val tolerance = NEIGHBOUR_TOLERANCE * (c + 1.0)
-        cellPoly.any { v -> abs(px * v[0] + py * v[1] - c) <= tolerance }
+    private fun stableEdge(e: Int, h: Int, a: Int, b: Int): Boolean {
+        if (h == -1) return true
+        val f = e / 3
+        val g = h / 3
+        val r2 = (xs[a] - xs[b]) * (xs[a] - xs[b]) + (ys[a] - ys[b]) * (ys[a] - ys[b])
+        val dx = circleX[f] - circleX[g]
+        val dy = circleY[f] - circleY[g]
+        return !(dx * dx + dy * dy <= 1e-14 * max(r2, 1.0))
     }
 
-    private fun dist(i: Int, x: Double, y: Double) = sqrt((xs[i] - x) * (xs[i] - x) + (ys[i] - y) * (ys[i] - y))
-
-    /** Sibson の重み(合計 1)。重みが 0 の点は入れない。 */
-    private fun weights(x: Double, y: Double, cellPoly: List<DoubleArray>, near: List<Int>): List<Pair<Int, Double>> {
-        var total = 0.0
-        val areas = ArrayList<Pair<Int, Double>>()
-        for (v in near) {
-            val vx = xs[v] - x
-            val vy = ys[v] - y
-            var poly = cellPoly
-            for (u in near) {
-                if (u == v || poly.isEmpty()) continue
-                val ux = xs[u] - x
-                val uy = ys[u] - y
-                // v の方が u より近い側だけを残す。
-                poly = clip(poly, ux - vx, uy - vy, (ux * ux + uy * uy - vx * vx - vy * vy) / 2)
+    /** 地形の座標([TerrainData.worldX] / [TerrainData.worldY]、m)での標高(m)。点の外側なら null。 */
+    fun elevationAt(x: Double, y: Double): Double? {
+        val qx = x - originX
+        val qy = y - originY
+        if (!(qx >= 0 && qx <= spanX && qy >= 0 && qy <= spanY) || faces == 0) return null
+        if (!naturalCoordinates(qx, qy)) return null
+        if (basisCount == 1 && basisWeights[0] == EXACT) return zs[basisIds[0]]
+        return when (slopeMode) {
+            TerrainSlopeMode.SIBSON -> {
+                var value = 0.0
+                for (k in 0 until basisCount) value += basisWeights[k] * zs[basisIds[k]]
+                value
             }
-            val area = area(poly)
-            if (area > 0) {
-                total += area
-                areas += v to area
+            TerrainSlopeMode.LOCAL_HERMITE -> hermite(qx, qy)
+        }
+    }
+
+    /**
+     * 照会点 (qx, qy) の Sibson 座標を [basisIds]・[basisWeights] に入れる。凸包の外なら false。
+     * 制御点そのものなら、その点だけを重み [EXACT] で入れる。
+     */
+    private fun naturalCoordinates(qx: Double, qy: Double): Boolean {
+        basisCount = 0
+        val start = locate(qx, qy)
+        if (start < 0) return false
+        // 凸包の辺の上では、Sibson 座標は辺の線形座標になる。
+        for (k in 0 until 3) {
+            if (abs(bary[k]) < 1e-11 && halfedges[start * 3 + (k + 1) % 3] == -1) {
+                for (j in 0 until 3) addBasis(triangles[start * 3 + j], bary[j])
+                return true
             }
         }
-        return if (total > 0) areas.map { (v, a) -> v to a / total } else emptyList()
+
+        // 外接円が照会点を含む三角形(点を加えたときに消える三角形)をたどり、その頂点を集める。
+        if (stamp == Int.MAX_VALUE) {
+            seenFace.fill(0)
+            seenVertex.fill(0)
+            stamp = 0
+        }
+        stamp++
+        vertexCount = 0
+        var top = 0
+        stack[top++] = start
+        while (top > 0) {
+            val f = stack[--top]
+            if (seenFace[f] == stamp) continue
+            seenFace[f] = stamp
+            if (f != start) {
+                val dx = circleX[f] - qx
+                val dy = circleY[f] - qy
+                if (dx * dx + dy * dy > circleR2[f] * (1 + 1e-12)) continue
+            }
+            for (e in f * 3 until f * 3 + 3) {
+                val v = triangles[e]
+                if (seenVertex[v] != stamp) {
+                    seenVertex[v] = stamp
+                    if (vertexCount == vertices.size) vertices = vertices.copyOf(vertexCount * 2)
+                    vertices[vertexCount++] = v
+                }
+                val h = halfedges[e]
+                if (h != -1) {
+                    if (top == stack.size) stack = stack.copyOf(top * 2)
+                    stack[top++] = h / 3
+                }
+            }
+        }
+        for (k in 0 until vertexCount) {
+            val v = vertices[k]
+            val dx = xs[v] - qx
+            val dy = ys[v] - qy
+            if (dx * dx + dy * dy < 1e-18) {
+                addBasis(v, EXACT)
+                return true
+            }
+        }
+
+        // 照会点の新しい Voronoi 領域。閉じるまで外枠を広げる。
+        var bound = 128000.0
+        var closed = false
+        for (attempt in 0 until 40) {
+            cell.setSquare(bound)
+            for (k in 0 until vertexCount) {
+                val v = vertices[k]
+                val dx = xs[v] - qx
+                val dy = ys[v] - qy
+                cell = clip(cell, dx, dy, (dx * dx + dy * dy) * 0.5)
+            }
+            if (cell.inside(bound * 0.999999)) {
+                closed = true
+                break
+            }
+            bound *= 2
+        }
+        if (!closed || cell.size == 0) return false
+
+        // 自然近傍ごとに、新しい領域のうち元の点の領域に入る部分の面積。
+        var total = 0.0
+        for (k in 0 until vertexCount) {
+            val v = vertices[k]
+            val vx = xs[v] - qx
+            val vy = ys[v] - qy
+            poly.copyFrom(cell)
+            for (m in neighbourStart[v] until neighbourStart[v + 1]) {
+                val u = neighbourList[m]
+                val ux = xs[u] - qx
+                val uy = ys[u] - qy
+                poly = clip(poly, ux - vx, uy - vy, (ux * ux + uy * uy - vx * vx - vy * vy) * 0.5)
+                if (poly.size == 0) break
+            }
+            val area = poly.area()
+            if (area > 0) {
+                total += area
+                addBasis(v, area)
+            }
+        }
+        if (!(total > 1e-15)) {
+            basisCount = 0
+            return false
+        }
+        for (k in 0 until basisCount) basisWeights[k] /= total
+        return true
     }
 
+    private fun addBasis(v: Int, w: Double) {
+        if (basisCount == basisIds.size) {
+            basisIds = basisIds.copyOf(basisCount * 2)
+            basisWeights = basisWeights.copyOf(basisCount * 2)
+        }
+        basisIds[basisCount] = v
+        basisWeights[basisCount++] = w
+    }
+
+    /**
+     * 照会点を含む三角形を、前回の三角形から隣へ歩いて探す。見つかれば番号を返し、重心座標を [bary] に入れる。
+     * 凸包の外なら -1。凸包は凸なので、凸包の辺の外側にあれば外。
+     */
+    private fun locate(qx: Double, qy: Double): Int {
+        var t = hint.coerceIn(0, faces - 1)
+        for (step in 0 until faces) {
+            barycentric(t, qx, qy)
+            val k = minIndex()
+            if (bary[k] >= -WALK_TOLERANCE) {
+                hint = t
+                return t
+            }
+            val h = halfedges[t * 3 + (k + 1) % 3]
+            if (h == -1) return -1
+            t = h / 3
+        }
+        // 歩いて見つからないとき(通常は起きない)は全部の三角形を調べる。
+        for (f in 0 until faces) {
+            barycentric(f, qx, qy)
+            if (bary[minIndex()] >= -WALK_TOLERANCE) {
+                hint = f
+                return f
+            }
+        }
+        return -1
+    }
+
+    private fun barycentric(t: Int, qx: Double, qy: Double) {
+        val a = triangles[t * 3]
+        val b = triangles[t * 3 + 1]
+        val c = triangles[t * 3 + 2]
+        val abx = xs[b] - xs[a]
+        val aby = ys[b] - ys[a]
+        val acx = xs[c] - xs[a]
+        val acy = ys[c] - ys[a]
+        val aqx = qx - xs[a]
+        val aqy = qy - ys[a]
+        val d = abx * acy - aby * acx
+        val v = (aqx * acy - aqy * acx) / d
+        val w = (abx * aqy - aby * aqx) / d
+        bary[0] = 1 - v - w
+        bary[1] = v
+        bary[2] = w
+    }
+
+    private fun minIndex(): Int = if (bary[0] <= bary[1]) (if (bary[0] <= bary[2]) 0 else 2) else (if (bary[1] <= bary[2]) 1 else 2)
+
     /** `local-hermite-v1` の標高。計算の誤差を抑えるため、最初の点の標高を引いてから足し合わせる。 */
-    private fun hermite(x: Double, y: Double, basis: List<Pair<Int, Double>>): Double? {
-        val base = zs[basis[0].first]
+    private fun hermite(qx: Double, qy: Double): Double? {
+        val base = zs[basisIds[0]]
         var original = 0.0
         var tangent = 0.0
         var den = 0.0
         var alpha = 0.0
         var beta = 0.0
-        for ((i, w) in basis) {
-            val dx = xs[i] - x
-            val dy = ys[i] - y
+        for (k in 0 until basisCount) {
+            val i = basisIds[k]
+            val w = basisWeights[k]
+            val dx = xs[i] - qx
+            val dy = ys[i] - qy
             val r2 = dx * dx + dy * dy
             if (r2 < 1e-16) return zs[i]
             val r = sqrt(r2)
@@ -725,11 +948,15 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
         var yz = 0.0
         var positive = false
         var negative = false
-        for (j in neighbours(i)) {
+        for (m in neighbourStart[i] until neighbourStart[i + 1]) {
+            if (!neighbourStable[m]) continue
+            val j = neighbourList[m]
             val x = xs[j] - xs[i]
             val y = ys[j] - ys[i]
             val z = zs[j] - zs[i]
-            val w = 1 / (x * x + y * y)
+            val r2 = x * x + y * y
+            if (r2 <= 0) continue
+            val w = 1 / r2
             xx += w * x * x
             xy += w * x * y
             yy += w * y * y
@@ -755,138 +982,85 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
         gradients[i * 2 + 1] = gy
     }
 
-    /** 点 [i] の Voronoi 領域と、長さのある辺を共有する点(Delaunay の隣)。 */
-    private fun neighbours(i: Int): List<Int> {
-        val px = xs[i]
-        val py = ys[i]
-        var radius = cell * 1.5
-        val maxRadius = abs(maxX - minX) + abs(maxY - minY) + cell
-        while (true) {
-            val near = nearPoints(px, py, radius).filter { it != i && (xs[it] != px || ys[it] != py) }
-            val (poly, sites) = cellOf(px, py, near, radius * 4)
-            val reach = reach(poly)
-            // 領域が閉じていて、2R までの点を見たら決まる。
-            if (reach < radius * 4 * 0.999 && reach * 2 <= radius) return edgeSites(poly, sites, px, py)
-            if (radius > maxRadius) {
-                // 外周の点は領域が閉じない。並びがほぼ一直線の外周では、隣との辺がはるか遠くにあるので、
-                // 全部の点を見たうえで、外枠を十分に遠くして辺を拾う。
-                val (far, farSites) = cellOf(px, py, near, maxRadius * 1e6)
-                return edgeSites(far, farSites, px, py)
-            }
-            radius *= 2
-        }
-    }
-
-    /**
-     * 点 (px, py) の Voronoi 領域を、一辺 2×[half] の正方形から [near] の各点との垂直二等分線で切って作る。
-     * 頂点(px, py を原点とする座標)と、その頂点から出る辺を作った点(外枠は -1)を返す。
-     */
-    private fun cellOf(px: Double, py: Double, near: List<Int>, half: Double): Pair<List<DoubleArray>, IntArray> {
-        var poly = square(half)
-        var sites = IntArray(4) { -1 }
-        for (j in near) {
-            val dx = xs[j] - px
-            val dy = ys[j] - py
-            val c = (dx * dx + dy * dy) / 2
-            val nextPoly = ArrayList<DoubleArray>(poly.size + 1)
-            val nextSites = ArrayList<Int>(poly.size + 1)
-            for (k in poly.indices) {
-                val s = poly[k]
-                val e = poly[(k + 1) % poly.size]
-                val ds = dx * s[0] + dy * s[1] - c
-                val de = dx * e[0] + dy * e[1] - c
-                if (ds <= 0) {
-                    nextPoly += s
-                    nextSites += sites[k]
-                }
+    /** [source] を a·p ≦ c の側に切った多角形を作業領域に書いて返す(Sutherland–Hodgman)。[source] は次の作業領域になる。 */
+    private fun clip(source: Polygon, a: Double, b: Double, c: Double): Polygon {
+        val out = temporary
+        out.size = 0
+        val n = source.size
+        if (n > 0) {
+            var sx = source.xs[n - 1]
+            var sy = source.ys[n - 1]
+            var ds = a * sx + b * sy - c
+            for (k in 0 until n) {
+                val ex = source.xs[k]
+                val ey = source.ys[k]
+                val de = a * ex + b * ey - c
                 if ((ds <= 0) != (de <= 0)) {
                     val t = ds / (ds - de)
-                    nextPoly += doubleArrayOf(s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1]))
-                    // 外へ出るところからは切った線(点 j との二等分線)、入るところからは元の辺が続く。
-                    nextSites += if (ds <= 0) j else sites[k]
+                    out.add(sx + t * (ex - sx), sy + t * (ey - sy))
                 }
-            }
-            poly = nextPoly
-            sites = nextSites.toIntArray()
-        }
-        return poly to sites
-    }
-
-    /** 領域の辺のうち、長さのあるものを作った点。長さ 0 の辺(同じ円の上の 4 点の対角)と外枠は除く。 */
-    private fun edgeSites(poly: List<DoubleArray>, sites: IntArray, px: Double, py: Double): List<Int> {
-        val out = LinkedHashSet<Int>()
-        for (k in poly.indices) {
-            val j = sites[k]
-            if (j < 0) continue
-            val a = poly[k]
-            val b = poly[(k + 1) % poly.size]
-            val r2 = (xs[j] - px) * (xs[j] - px) + (ys[j] - py) * (ys[j] - py)
-            val ex = b[0] - a[0]
-            val ey = b[1] - a[1]
-            if (ex * ex + ey * ey > 1e-14 * max(r2, 1.0)) out += j
-        }
-        return out.toList()
-    }
-
-    private fun nearPoints(x: Double, y: Double, radius: Double): List<Int> {
-        val c0 = ((x - radius - minX) / cell).toInt().coerceIn(0, columns - 1)
-        val c1 = ((x + radius - minX) / cell).toInt().coerceIn(0, columns - 1)
-        val r0 = ((y - radius - minY) / cell).toInt().coerceIn(0, rows - 1)
-        val r1 = ((y + radius - minY) / cell).toInt().coerceIn(0, rows - 1)
-        val out = ArrayList<Int>()
-        for (r in r0..r1) for (c in c0..c1) {
-            val index = r * columns + c
-            for (k in cellStart[index] until cellStart[index + 1]) {
-                val i = cellPoints[k]
-                if (dist(i, x, y) <= radius) out += i
+                if (de <= 0) out.add(ex, ey)
+                sx = ex
+                sy = ey
+                ds = de
             }
         }
-        out.sortBy { dist(it, x, y) }
+        temporary = source
         return out
     }
 
-    private companion object {
-        /** 自然近傍の判定の誤差の余裕(垂直二等分線の式の値に対する比)。 */
-        const val NEIGHBOUR_TOLERANCE = 1e-7
+    /** 作業用の多角形(頂点は照会点を原点にした座標)。 */
+    private class Polygon {
+        var xs = DoubleArray(16)
+        var ys = DoubleArray(16)
+        var size = 0
 
-        fun square(half: Double) =
-            listOf(doubleArrayOf(-half, -half), doubleArrayOf(half, -half), doubleArrayOf(half, half), doubleArrayOf(-half, half))
-
-        /** 原点から多角形の頂点までの最大距離。 */
-        fun reach(poly: List<DoubleArray>): Double {
-            var reach = 0.0
-            for (v in poly) reach = max(reach, v[0] * v[0] + v[1] * v[1])
-            return sqrt(reach)
-        }
-
-        /** a·p ≦ c の側を残す(Sutherland–Hodgman)。 */
-        fun clip(poly: List<DoubleArray>, a: Double, b: Double, c: Double): List<DoubleArray> {
-            if (poly.isEmpty()) return poly
-            val out = ArrayList<DoubleArray>(poly.size + 1)
-            var s = poly.last()
-            var ds = a * s[0] + b * s[1] - c
-            for (e in poly) {
-                val de = a * e[0] + b * e[1] - c
-                if ((ds <= 0) != (de <= 0)) {
-                    val t = ds / (ds - de)
-                    out += doubleArrayOf(s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1]))
-                }
-                if (de <= 0) out += e
-                s = e
-                ds = de
+        fun add(x: Double, y: Double) {
+            if (size == xs.size) {
+                xs = xs.copyOf(size * 2)
+                ys = ys.copyOf(size * 2)
             }
-            return out
+            xs[size] = x
+            ys[size++] = y
         }
 
-        fun area(poly: List<DoubleArray>): Double {
+        fun setSquare(half: Double) {
+            size = 0
+            add(-half, -half)
+            add(half, -half)
+            add(half, half)
+            add(-half, half)
+        }
+
+        fun copyFrom(other: Polygon) {
+            size = 0
+            for (k in 0 until other.size) add(other.xs[k], other.ys[k])
+        }
+
+        /** すべての頂点が、原点を中心にした一辺 2×[half] の正方形の内側か。 */
+        fun inside(half: Double): Boolean {
+            for (k in 0 until size) if (abs(xs[k]) >= half || abs(ys[k]) >= half) return false
+            return true
+        }
+
+        fun area(): Double {
+            if (size < 3) return 0.0
             var a = 0.0
-            for (i in poly.indices) {
-                val p = poly[i]
-                val q = poly[(i + 1) % poly.size]
-                a += p[0] * q[1] - q[0] * p[1]
+            for (k in 1 until size - 1) {
+                a += (xs[k] - xs[0]) * (ys[k + 1] - ys[0]) - (ys[k] - ys[0]) * (xs[k + 1] - xs[0])
             }
-            return abs(a) / 2
+            return abs(a) * 0.5
         }
+    }
+
+    private companion object {
+        /** 制御点そのものに当たったときの印の重み。 */
+        const val EXACT = -1.0
+
+        /** 三角形の内側とみなす重心座標の誤差の余裕。 */
+        const val WALK_TOLERANCE = 1e-12
+
+        fun next(e: Int) = e / 3 * 3 + (e + 1) % 3
     }
 }
 

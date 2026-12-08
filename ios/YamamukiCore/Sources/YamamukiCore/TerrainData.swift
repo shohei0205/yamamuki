@@ -653,167 +653,365 @@ public final class TerrainControlStore {
 /// 制御点から標高を戻す。`slopeMode` が `.sibson` なら Sibson 補間(自然近傍補間)、
 /// `.localHermite` なら、それを各点の勾配で滑らかにした `local-hermite-v1`。
 ///
-/// Sibson 補間は、点を加えたときにできる新しい Voronoi 領域が、元の各点の領域から奪う面積の割合を重みにして
-/// 標高を平均する。新しい領域は、近い点から順に半平面で切って作る。領域の頂点までの最大距離を R とすると、
-/// 2R より遠い点は領域にも重みにも影響しないので、2R までの点を集めた時点で正確な値になる。
+/// 最初に点の Delaunay 三角形分割(`TerrainDelaunay`)と各三角形の外接円を作っておき、1 か所の標高は次の手順で出す
+/// (yamamuki-data の参照実装 `terrain/common/src/natural_surface.rs` と同じ)。
+/// 1. 照会点を含む三角形を、隣の三角形へ歩いて探す。凸包の外なら nil、凸包の辺の上なら辺の両端の線形補間。
+/// 2. 外接円が照会点を含む三角形をつながりでたどり、その頂点を自然近傍とする。
+/// 3. 照会点の Voronoi 領域を、自然近傍との垂直二等分線で切って作る。
+/// 4. 自然近傍それぞれについて、その領域を元の点の Delaunay の隣との二等分線で切った面積を重み(Sibson 座標)とする。
 ///
 /// `local-hermite-v1` は、重み w_i・点 p_i・標高 z_i・勾配 g_i・距離 r_i から、H0=Σw_i z_i、D=Σw_i/r_i、
 /// α=(Σw_i r_i)/D、β=Σw_i r_i²、T=Σ(w_i/r_i)(z_i+g_i·(q−p_i)) として (αH0+βT/D)/(α+β) を返す。
-/// 勾配は、その点の Voronoi 領域と辺を共有する点(Delaunay の隣)から、距離の二乗の逆数を重みにした
-/// 最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。長さ 0 の辺(同じ円の上の 4 点の対角)は使わない。
+/// 勾配は、Delaunay の隣から、距離の二乗の逆数を重みにした最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。
+/// Voronoi 領域の辺の長さが 0 の隣(同じ円の上の 4 点の対角)は使わない。
+///
+/// 作業領域を使い回すので、1 つの `TerrainSurface` を同時に複数のスレッドから使わない。
 /// Android 版の core の TerrainSurface と同じ処理。
 public final class TerrainSurface {
     private let slopeMode: TerrainSlopeMode
+    private let count: Int
+
+    // 座標は、いちばん小さい x・y を原点にした m 単位(整数の 1/16 なので、引き算に誤差は出ない)。
+    private let originX: Double
+    private let originY: Double
     private let xs: [Double]
     private let ys: [Double]
     private let zs: [Double]
-    private let minX: Double
-    private let minY: Double
-    private let maxX: Double
-    private let maxY: Double
-    private let cell: Double
-    private let columns: Int
-    private let rows: Int
-    private let cellStart: [Int]
-    private let cellPoints: [Int]
+    private let spanX: Double
+    private let spanY: Double
+
+    private let triangles: [Int]
+    private let halfedges: [Int]
+    private let faces: Int
+    private let circleX: [Double]
+    private let circleY: [Double]
+    private let circleR2: [Double]
+
+    /// 点ごとの Delaunay の隣(`neighbourStart` から次の点の始まりまで)と、その辺を勾配に使うか。
+    private let neighbourStart: [Int]
+    private let neighbourList: [Int]
+    private let neighbourStable: [Bool]
+
     /// 点ごとの勾配(x・y の順)。求めていない点は NaN。
     private var gradients: [Double]
+
+    // 作業領域
+    private var hint = 0
+    private var stamp = 0
+    private var seenFace: [Int]
+    private var seenVertex: [Int]
+    private var stack: [Int] = []
+    private var vertices: [Int] = []
+    private var basisIds: [Int] = []
+    private var basisWeights: [Double] = []
+    private var bary = (0.0, 0.0, 0.0)
+    private var cell = Polygon()
+    private var poly = Polygon()
+    private var temporary = Polygon()
 
     public init(points: [Int32], slopeMode: TerrainSlopeMode = .sibson) throws {
         let count = points.count / 3
         guard count >= 3, points.count % 3 == 0 else { throw TerrainDataError("制御点が少なすぎます") }
-        let xs = (0..<count).map { Double(points[$0 * 3]) / TerrainData.xyUnitsPerMetre }
-        let ys = (0..<count).map { Double(points[$0 * 3 + 1]) / TerrainData.xyUnitsPerMetre }
-        let minX = xs.min()!
-        let minY = ys.min()!
-        let maxX = xs.max()!
-        let maxY = ys.max()!
-        let area = max((maxX - minX) * (maxY - minY), 1)
-        let cell = max((area / Double(count)).squareRoot() * 2, 1)
-        let columns = Int((maxX - minX) / cell) + 1
-        let rows = Int((maxY - minY) / cell) + 1
-        var counts = [Int](repeating: 0, count: columns * rows + 1)
-        var cellOf = [Int](repeating: 0, count: count)
+        var minUx = Int32.max
+        var minUy = Int32.max
         for i in 0..<count {
-            let c = min(max(Int((xs[i] - minX) / cell), 0), columns - 1)
-            let r = min(max(Int((ys[i] - minY) / cell), 0), rows - 1)
-            cellOf[i] = r * columns + c
-            counts[cellOf[i] + 1] += 1
+            minUx = min(minUx, points[i * 3])
+            minUy = min(minUy, points[i * 3 + 1])
         }
-        for i in 1..<counts.count { counts[i] += counts[i - 1] }
-        var next = counts
-        var sorted = [Int](repeating: 0, count: count)
-        for i in 0..<count {
-            sorted[next[cellOf[i]]] = i
-            next[cellOf[i]] += 1
-        }
+        let xs = (0..<count).map { Double(Int64(points[$0 * 3]) - Int64(minUx)) / TerrainData.xyUnitsPerMetre }
+        let ys = (0..<count).map { Double(Int64(points[$0 * 3 + 1]) - Int64(minUy)) / TerrainData.xyUnitsPerMetre }
+        self.count = count
+        self.slopeMode = slopeMode
+        originX = Double(minUx) / TerrainData.xyUnitsPerMetre
+        originY = Double(minUy) / TerrainData.xyUnitsPerMetre
         self.xs = xs
         self.ys = ys
         zs = (0..<count).map { Double(points[$0 * 3 + 2]) / TerrainData.zUnitsPerMetre }
-        self.minX = minX
-        self.minY = minY
-        self.maxX = maxX
-        self.maxY = maxY
-        self.cell = cell
-        self.columns = columns
-        self.rows = rows
-        cellStart = counts
-        cellPoints = sorted
-        self.slopeMode = slopeMode
+        spanX = xs.max()!
+        spanY = ys.max()!
+
+        let delaunay = TerrainDelaunay(xs: xs, ys: ys)
+        let triangles = delaunay.triangles
+        let halfedges = delaunay.halfedges
+        let faces = triangles.count / 3
+        var circleX = [Double](repeating: 0, count: faces)
+        var circleY = [Double](repeating: 0, count: faces)
+        var circleR2 = [Double](repeating: 0, count: faces)
+        for f in 0..<faces {
+            let p = triangles[f * 3]
+            let ax = xs[triangles[f * 3 + 1]] - xs[p]
+            let ay = ys[triangles[f * 3 + 1]] - ys[p]
+            let bx = xs[triangles[f * 3 + 2]] - xs[p]
+            let by = ys[triangles[f * 3 + 2]] - ys[p]
+            let det = 2 * (ax * by - ay * bx)
+            let u = ax * ax + ay * ay
+            let v = bx * bx + by * by
+            let dx = (u * by - v * ay) / det
+            let dy = (ax * v - bx * u) / det
+            if det != 0, dx.isFinite, dy.isFinite {
+                circleX[f] = xs[p] + dx
+                circleY[f] = ys[p] + dy
+                circleR2[f] = dx * dx + dy * dy
+            } else {
+                // 面積 0 の三角形(通常はできない)。常に自然近傍の探索に含める。
+                circleX[f] = xs[p]
+                circleY[f] = ys[p]
+                circleR2[f] = .infinity
+            }
+        }
+
+        // 辺ごとに 1 回だけ、両端の点の隣として登録する。
+        func next(_ e: Int) -> Int { e / 3 * 3 + (e + 1) % 3 }
+        var start = [Int](repeating: 0, count: count + 1)
+        for e in 0..<halfedges.count {
+            let h = halfedges[e]
+            if h == -1 || e < h {
+                start[triangles[e] + 1] += 1
+                start[triangles[next(e)] + 1] += 1
+            }
+        }
+        for i in 0..<count { start[i + 1] += start[i] }
+        var list = [Int](repeating: 0, count: start[count])
+        var stable = [Bool](repeating: false, count: start[count])
+        var fill = Array(start[0..<count])
+        for e in 0..<halfedges.count {
+            let h = halfedges[e]
+            if h == -1 || e < h {
+                let a = triangles[e]
+                let b = triangles[next(e)]
+                // 辺の両側の三角形の外接円の中心(Voronoi 領域の辺の両端)が重なるなら、同じ円の上の 4 点の対角で、
+                // 選び方が一意でないので勾配に使わない。凸包の辺は使う。
+                var keep = true
+                if h != -1 {
+                    let r2 = (xs[a] - xs[b]) * (xs[a] - xs[b]) + (ys[a] - ys[b]) * (ys[a] - ys[b])
+                    let dx = circleX[e / 3] - circleX[h / 3]
+                    let dy = circleY[e / 3] - circleY[h / 3]
+                    keep = !(dx * dx + dy * dy <= 1e-14 * max(r2, 1))
+                }
+                list[fill[a]] = b
+                stable[fill[a]] = keep
+                fill[a] += 1
+                list[fill[b]] = a
+                stable[fill[b]] = keep
+                fill[b] += 1
+            }
+        }
+        // 番号の順に並べる(足し合わせる順を参照実装とそろえる)。
+        for i in 0..<count where start[i] + 1 < start[i + 1] {
+            for k in (start[i] + 1)..<start[i + 1] {
+                let id = list[k]
+                let keep = stable[k]
+                var j = k - 1
+                while j >= start[i] && list[j] > id {
+                    list[j + 1] = list[j]
+                    stable[j + 1] = stable[j]
+                    j -= 1
+                }
+                list[j + 1] = id
+                stable[j + 1] = keep
+            }
+        }
+
+        self.triangles = triangles
+        self.halfedges = halfedges
+        self.faces = faces
+        self.circleX = circleX
+        self.circleY = circleY
+        self.circleR2 = circleR2
+        neighbourStart = start
+        neighbourList = list
+        neighbourStable = stable
         gradients = [Double](repeating: .nan, count: count * 2)
+        seenFace = [Int](repeating: 0, count: faces)
+        seenVertex = [Int](repeating: 0, count: count)
     }
 
     /// 地形の座標(`TerrainData.worldX` / `worldY`、m)での標高(m)。点の外側なら nil。
     public func elevationAt(x: Double, y: Double) -> Double? {
-        guard x >= minX, x <= maxX, y >= minY, y <= maxY else { return nil }
-        var radius = cell * 1.5
-        let maxRadius = abs(maxX - minX) + abs(maxY - minY) + cell
-        while true {
-            let near = nearPoints(x, y, radius)
-            for i in near where xs[i] == x && ys[i] == y { return zs[i] }
-            // 新しい点の Voronoi 領域。最初は十分大きな正方形にしておく。全部の点を見ても閉じないときは、
-            // 外周がほぼ一直線で領域が遠くまで伸びている場合があるので、外枠を十分に遠くして確かめる。
-            let box = radius > maxRadius ? maxRadius * 1e6 : radius * 4
-            var poly = Self.square(box)
-            for i in near {
-                let px = xs[i] - x
-                let py = ys[i] - y
-                poly = Self.clip(poly, px, py, (px * px + py * py) / 2)
-            }
-            let reach = Self.reach(poly)
-            let touchesBox = reach >= box * 0.999
-            let basis: [(Int, Double)]
-            if !touchesBox && reach * 2 <= radius {
-                basis = weights(x, y, poly, naturalNeighbours(x, y, poly, near.filter { dist($0, x, y) <= reach * 2 + 1e-9 }))
-            } else if radius > maxRadius {
-                if touchesBox { return nil }
-                basis = weights(x, y, poly, naturalNeighbours(x, y, poly, near))
-            } else {
-                radius *= 2
-                continue
-            }
-            guard !basis.isEmpty else { return nil }
-            switch slopeMode {
-            case .sibson: return basis.reduce(0) { $0 + $1.1 * zs[$1.0] }
-            case .localHermite: return hermite(x, y, basis)
-            }
+        let qx = x - originX
+        let qy = y - originY
+        guard qx >= 0, qx <= spanX, qy >= 0, qy <= spanY, faces > 0 else { return nil }
+        guard naturalCoordinates(qx, qy) else { return nil }
+        if basisIds.count == 1 && basisWeights[0] == Self.exact { return zs[basisIds[0]] }
+        switch slopeMode {
+        case .sibson:
+            var value = 0.0
+            for k in 0..<basisIds.count { value += basisWeights[k] * zs[basisIds[k]] }
+            return value
+        case .localHermite:
+            return hermite(qx, qy)
         }
     }
 
-    /// 自然近傍の判定の誤差の余裕(垂直二等分線の式の値に対する比)。
-    private static let neighbourTolerance = 1e-7
-
-    /// `near` のうち、新しい点の Voronoi 領域 `cellPoly` の辺を作る点(自然近傍)。領域の頂点が垂直二等分線の上にある点を残す。
-    /// 新しい領域の中で最も近い元の点は自然近傍のどれかなので、重みは自然近傍だけで求めても変わらない。
-    /// 余分に残しても重みが 0 になるだけなので、判定は誤差に余裕を持たせる。
-    private func naturalNeighbours(_ x: Double, _ y: Double, _ cellPoly: [(Double, Double)], _ near: [Int]) -> [Int] {
-        near.filter { i in
-            let px = xs[i] - x
-            let py = ys[i] - y
-            let c = (px * px + py * py) / 2
-            let tolerance = Self.neighbourTolerance * (c + 1)
-            return cellPoly.contains { abs(px * $0.0 + py * $0.1 - c) <= tolerance }
+    /// 照会点 (qx, qy) の Sibson 座標を `basisIds`・`basisWeights` に入れる。凸包の外なら false。
+    /// 制御点そのものなら、その点だけを重み `exact` で入れる。
+    private func naturalCoordinates(_ qx: Double, _ qy: Double) -> Bool {
+        basisIds.removeAll(keepingCapacity: true)
+        basisWeights.removeAll(keepingCapacity: true)
+        let start = locate(qx, qy)
+        guard start >= 0 else { return false }
+        // 凸包の辺の上では、Sibson 座標は辺の線形座標になる。
+        let weights = [bary.0, bary.1, bary.2]
+        for k in 0..<3 where abs(weights[k]) < 1e-11 && halfedges[start * 3 + (k + 1) % 3] == -1 {
+            for j in 0..<3 {
+                basisIds.append(triangles[start * 3 + j])
+                basisWeights.append(weights[j])
+            }
+            return true
         }
-    }
 
-    private func dist(_ i: Int, _ x: Double, _ y: Double) -> Double {
-        ((xs[i] - x) * (xs[i] - x) + (ys[i] - y) * (ys[i] - y)).squareRoot()
-    }
+        // 外接円が照会点を含む三角形(点を加えたときに消える三角形)をたどり、その頂点を集める。
+        if stamp == Int.max {
+            for i in 0..<seenFace.count { seenFace[i] = 0 }
+            for i in 0..<seenVertex.count { seenVertex[i] = 0 }
+            stamp = 0
+        }
+        stamp += 1
+        vertices.removeAll(keepingCapacity: true)
+        stack.removeAll(keepingCapacity: true)
+        stack.append(start)
+        while let f = stack.popLast() {
+            if seenFace[f] == stamp { continue }
+            seenFace[f] = stamp
+            if f != start {
+                let dx = circleX[f] - qx
+                let dy = circleY[f] - qy
+                if dx * dx + dy * dy > circleR2[f] * (1 + 1e-12) { continue }
+            }
+            for e in (f * 3)..<(f * 3 + 3) {
+                let v = triangles[e]
+                if seenVertex[v] != stamp {
+                    seenVertex[v] = stamp
+                    vertices.append(v)
+                }
+                let h = halfedges[e]
+                if h != -1 { stack.append(h / 3) }
+            }
+        }
+        for v in vertices {
+            let dx = xs[v] - qx
+            let dy = ys[v] - qy
+            if dx * dx + dy * dy < 1e-18 {
+                basisIds.append(v)
+                basisWeights.append(Self.exact)
+                return true
+            }
+        }
 
-    /// Sibson の重み(合計 1)。重みが 0 の点は入れない。
-    private func weights(_ x: Double, _ y: Double, _ cellPoly: [(Double, Double)], _ near: [Int]) -> [(Int, Double)] {
+        // 照会点の新しい Voronoi 領域。閉じるまで外枠を広げる。
+        var bound = 128000.0
+        var closed = false
+        for _ in 0..<40 {
+            cell.setSquare(bound)
+            for v in vertices {
+                let dx = xs[v] - qx
+                let dy = ys[v] - qy
+                cell = clip(cell, dx, dy, (dx * dx + dy * dy) * 0.5)
+            }
+            if cell.inside(bound * 0.999999) {
+                closed = true
+                break
+            }
+            bound *= 2
+        }
+        guard closed, cell.size > 0 else { return false }
+
+        // 自然近傍ごとに、新しい領域のうち元の点の領域に入る部分の面積。
         var total = 0.0
-        var areas: [(Int, Double)] = []
-        for v in near {
-            let vx = xs[v] - x
-            let vy = ys[v] - y
-            var poly = cellPoly
-            for u in near where u != v && !poly.isEmpty {
-                let ux = xs[u] - x
-                let uy = ys[u] - y
-                // v の方が u より近い側だけを残す。
-                poly = Self.clip(poly, ux - vx, uy - vy, (ux * ux + uy * uy - vx * vx - vy * vy) / 2)
+        for v in vertices {
+            let vx = xs[v] - qx
+            let vy = ys[v] - qy
+            poly.copy(from: cell)
+            for m in neighbourStart[v]..<neighbourStart[v + 1] {
+                let u = neighbourList[m]
+                let ux = xs[u] - qx
+                let uy = ys[u] - qy
+                poly = clip(poly, ux - vx, uy - vy, (ux * ux + uy * uy - vx * vx - vy * vy) * 0.5)
+                if poly.size == 0 { break }
             }
-            let area = Self.area(poly)
+            let area = poly.area()
             if area > 0 {
                 total += area
-                areas.append((v, area))
+                basisIds.append(v)
+                basisWeights.append(area)
             }
         }
-        return total > 0 ? areas.map { ($0.0, $0.1 / total) } : []
+        guard total > 1e-15 else {
+            basisIds.removeAll(keepingCapacity: true)
+            basisWeights.removeAll(keepingCapacity: true)
+            return false
+        }
+        for k in 0..<basisWeights.count { basisWeights[k] /= total }
+        return true
+    }
+
+    /// 照会点を含む三角形を、前回の三角形から隣へ歩いて探す。見つかれば番号を返し、重心座標を `bary` に入れる。
+    /// 凸包の外なら -1。凸包は凸なので、凸包の辺の外側にあれば外。
+    private func locate(_ qx: Double, _ qy: Double) -> Int {
+        var t = min(max(hint, 0), faces - 1)
+        for _ in 0..<faces {
+            barycentric(t, qx, qy)
+            let k = minIndex()
+            if weight(k) >= -Self.walkTolerance {
+                hint = t
+                return t
+            }
+            let h = halfedges[t * 3 + (k + 1) % 3]
+            if h == -1 { return -1 }
+            t = h / 3
+        }
+        // 歩いて見つからないとき(通常は起きない)は全部の三角形を調べる。
+        for f in 0..<faces {
+            barycentric(f, qx, qy)
+            if weight(minIndex()) >= -Self.walkTolerance {
+                hint = f
+                return f
+            }
+        }
+        return -1
+    }
+
+    private func barycentric(_ t: Int, _ qx: Double, _ qy: Double) {
+        let a = triangles[t * 3]
+        let b = triangles[t * 3 + 1]
+        let c = triangles[t * 3 + 2]
+        let abx = xs[b] - xs[a]
+        let aby = ys[b] - ys[a]
+        let acx = xs[c] - xs[a]
+        let acy = ys[c] - ys[a]
+        let aqx = qx - xs[a]
+        let aqy = qy - ys[a]
+        let d = abx * acy - aby * acx
+        let v = (aqx * acy - aqy * acx) / d
+        let w = (abx * aqy - aby * aqx) / d
+        bary = (1 - v - w, v, w)
+    }
+
+    private func weight(_ k: Int) -> Double {
+        switch k {
+        case 0: return bary.0
+        case 1: return bary.1
+        default: return bary.2
+        }
+    }
+
+    private func minIndex() -> Int {
+        bary.0 <= bary.1 ? (bary.0 <= bary.2 ? 0 : 2) : (bary.1 <= bary.2 ? 1 : 2)
     }
 
     /// `local-hermite-v1` の標高。計算の誤差を抑えるため、最初の点の標高を引いてから足し合わせる。
-    private func hermite(_ x: Double, _ y: Double, _ basis: [(Int, Double)]) -> Double? {
-        let base = zs[basis[0].0]
+    private func hermite(_ qx: Double, _ qy: Double) -> Double? {
+        let base = zs[basisIds[0]]
         var original = 0.0
         var tangent = 0.0
         var den = 0.0
         var alpha = 0.0
         var beta = 0.0
-        for (i, w) in basis {
-            let dx = xs[i] - x
-            let dy = ys[i] - y
+        for k in 0..<basisIds.count {
+            let i = basisIds[k]
+            let w = basisWeights[k]
+            let dx = xs[i] - qx
+            let dy = ys[i] - qy
             let r2 = dx * dx + dy * dy
             if r2 < 1e-16 { return zs[i] }
             let r = r2.squareRoot()
@@ -834,14 +1032,21 @@ public final class TerrainSurface {
     /// 点 `i` の勾配を求めて `gradients` に入れる。
     private func gradient(_ i: Int) {
         guard gradients[i * 2].isNaN else { return }
-        var xx = 0.0, xy = 0.0, yy = 0.0, xz = 0.0, yz = 0.0
+        var xx = 0.0
+        var xy = 0.0
+        var yy = 0.0
+        var xz = 0.0
+        var yz = 0.0
         var positive = false
         var negative = false
-        for j in neighbours(i) {
+        for m in neighbourStart[i]..<neighbourStart[i + 1] where neighbourStable[m] {
+            let j = neighbourList[m]
             let x = xs[j] - xs[i]
             let y = ys[j] - ys[i]
             let z = zs[j] - zs[i]
-            let w = 1 / (x * x + y * y)
+            let r2 = x * x + y * y
+            if r2 <= 0 { continue }
+            let w = 1 / r2
             xx += w * x * x
             xy += w * x * y
             yy += w * y * y
@@ -867,135 +1072,83 @@ public final class TerrainSurface {
         gradients[i * 2 + 1] = gy
     }
 
-    /// 点 `i` の Voronoi 領域と、長さのある辺を共有する点(Delaunay の隣)。
-    private func neighbours(_ i: Int) -> [Int] {
-        let px = xs[i]
-        let py = ys[i]
-        var radius = cell * 1.5
-        let maxRadius = abs(maxX - minX) + abs(maxY - minY) + cell
-        while true {
-            let near = nearPoints(px, py, radius).filter { $0 != i && (xs[$0] != px || ys[$0] != py) }
-            let (poly, sites) = cellOf(px, py, near, radius * 4)
-            let reach = Self.reach(poly)
-            // 領域が閉じていて、2R までの点を見たら決まる。
-            if reach < radius * 4 * 0.999 && reach * 2 <= radius { return edgeSites(poly, sites, px, py) }
-            if radius > maxRadius {
-                // 外周の点は領域が閉じない。並びがほぼ一直線の外周では、隣との辺がはるか遠くにあるので、
-                // 全部の点を見たうえで、外枠を十分に遠くして辺を拾う。
-                let (far, farSites) = cellOf(px, py, near, maxRadius * 1e6)
-                return edgeSites(far, farSites, px, py)
-            }
-            radius *= 2
-        }
-    }
-
-    /// 点 (px, py) の Voronoi 領域を、一辺 2×`half` の正方形から `near` の各点との垂直二等分線で切って作る。
-    /// 頂点(px, py を原点とする座標)と、その頂点から出る辺を作った点(外枠は -1)を返す。
-    private func cellOf(_ px: Double, _ py: Double, _ near: [Int], _ half: Double) -> ([(Double, Double)], [Int]) {
-        var poly = Self.square(half)
-        var sites = [-1, -1, -1, -1]
-        for j in near {
-            let dx = xs[j] - px
-            let dy = ys[j] - py
-            let c = (dx * dx + dy * dy) / 2
-            var nextPoly: [(Double, Double)] = []
-            var nextSites: [Int] = []
-            nextPoly.reserveCapacity(poly.count + 1)
-            nextSites.reserveCapacity(poly.count + 1)
-            for k in poly.indices {
-                let s = poly[k]
-                let e = poly[(k + 1) % poly.count]
-                let ds = dx * s.0 + dy * s.1 - c
-                let de = dx * e.0 + dy * e.1 - c
-                if ds <= 0 {
-                    nextPoly.append(s)
-                    nextSites.append(sites[k])
-                }
+    /// `source` を a·p ≦ c の側に切った多角形を作業領域に書いて返す(Sutherland–Hodgman)。`source` は次の作業領域になる。
+    private func clip(_ source: Polygon, _ a: Double, _ b: Double, _ c: Double) -> Polygon {
+        let out = temporary
+        out.size = 0
+        let n = source.size
+        if n > 0 {
+            var sx = source.xs[n - 1]
+            var sy = source.ys[n - 1]
+            var ds = a * sx + b * sy - c
+            for k in 0..<n {
+                let ex = source.xs[k]
+                let ey = source.ys[k]
+                let de = a * ex + b * ey - c
                 if (ds <= 0) != (de <= 0) {
                     let t = ds / (ds - de)
-                    nextPoly.append((s.0 + t * (e.0 - s.0), s.1 + t * (e.1 - s.1)))
-                    // 外へ出るところからは切った線(点 j との二等分線)、入るところからは元の辺が続く。
-                    nextSites.append(ds <= 0 ? j : sites[k])
+                    out.add(sx + t * (ex - sx), sy + t * (ey - sy))
                 }
+                if de <= 0 { out.add(ex, ey) }
+                sx = ex
+                sy = ey
+                ds = de
             }
-            poly = nextPoly
-            sites = nextSites
         }
-        return (poly, sites)
-    }
-
-    /// 領域の辺のうち、長さのあるものを作った点。長さ 0 の辺(同じ円の上の 4 点の対角)と外枠は除く。
-    private func edgeSites(_ poly: [(Double, Double)], _ sites: [Int], _ px: Double, _ py: Double) -> [Int] {
-        var out: [Int] = []
-        for k in poly.indices {
-            let j = sites[k]
-            guard j >= 0 else { continue }
-            let a = poly[k]
-            let b = poly[(k + 1) % poly.count]
-            let r2 = (xs[j] - px) * (xs[j] - px) + (ys[j] - py) * (ys[j] - py)
-            let ex = b.0 - a.0
-            let ey = b.1 - a.1
-            if ex * ex + ey * ey > 1e-14 * max(r2, 1), !out.contains(j) { out.append(j) }
-        }
+        temporary = source
         return out
     }
 
-    private func nearPoints(_ x: Double, _ y: Double, _ radius: Double) -> [Int] {
-        let c0 = min(max(Int((x - radius - minX) / cell), 0), columns - 1)
-        let c1 = min(max(Int((x + radius - minX) / cell), 0), columns - 1)
-        let r0 = min(max(Int((y - radius - minY) / cell), 0), rows - 1)
-        let r1 = min(max(Int((y + radius - minY) / cell), 0), rows - 1)
-        var out: [(Int, Double)] = []
-        for r in r0...r1 {
-            for c in c0...c1 {
-                let index = r * columns + c
-                for k in cellStart[index]..<cellStart[index + 1] {
-                    let i = cellPoints[k]
-                    let d = dist(i, x, y)
-                    if d <= radius { out.append((i, d)) }
-                }
+    /// 作業用の多角形(頂点は照会点を原点にした座標)。
+    private final class Polygon {
+        var xs = [Double](repeating: 0, count: 16)
+        var ys = [Double](repeating: 0, count: 16)
+        var size = 0
+
+        func add(_ x: Double, _ y: Double) {
+            if size == xs.count {
+                xs.append(contentsOf: [Double](repeating: 0, count: size))
+                ys.append(contentsOf: [Double](repeating: 0, count: size))
             }
+            xs[size] = x
+            ys[size] = y
+            size += 1
         }
-        return out.sorted { $0.1 < $1.1 }.map { $0.0 }
-    }
 
-    private static func square(_ half: Double) -> [(Double, Double)] {
-        [(-half, -half), (half, -half), (half, half), (-half, half)]
-    }
+        func setSquare(_ half: Double) {
+            size = 0
+            add(-half, -half)
+            add(half, -half)
+            add(half, half)
+            add(-half, half)
+        }
 
-    /// 原点から多角形の頂点までの最大距離。
-    private static func reach(_ poly: [(Double, Double)]) -> Double {
-        poly.map { ($0.0 * $0.0 + $0.1 * $0.1).squareRoot() }.max() ?? 0
-    }
+        func copy(from other: Polygon) {
+            size = 0
+            for k in 0..<other.size { add(other.xs[k], other.ys[k]) }
+        }
 
-    /// a·p ≦ c の側を残す(Sutherland–Hodgman)。
-    private static func clip(_ poly: [(Double, Double)], _ a: Double, _ b: Double, _ c: Double) -> [(Double, Double)] {
-        guard var s = poly.last else { return poly }
-        var out: [(Double, Double)] = []
-        out.reserveCapacity(poly.count + 1)
-        var ds = a * s.0 + b * s.1 - c
-        for e in poly {
-            let de = a * e.0 + b * e.1 - c
-            if (ds <= 0) != (de <= 0) {
-                let t = ds / (ds - de)
-                out.append((s.0 + t * (e.0 - s.0), s.1 + t * (e.1 - s.1)))
+        /// すべての頂点が、原点を中心にした一辺 2×`half` の正方形の内側か。
+        func inside(_ half: Double) -> Bool {
+            for k in 0..<size where abs(xs[k]) >= half || abs(ys[k]) >= half { return false }
+            return true
+        }
+
+        func area() -> Double {
+            guard size >= 3 else { return 0 }
+            var a = 0.0
+            for k in 1..<(size - 1) {
+                a += (xs[k] - xs[0]) * (ys[k + 1] - ys[0]) - (ys[k] - ys[0]) * (xs[k + 1] - xs[0])
             }
-            if de <= 0 { out.append(e) }
-            s = e
-            ds = de
+            return abs(a) * 0.5
         }
-        return out
     }
 
-    private static func area(_ poly: [(Double, Double)]) -> Double {
-        var a = 0.0
-        for i in poly.indices {
-            let p = poly[i]
-            let q = poly[(i + 1) % poly.count]
-            a += p.0 * q.1 - q.0 * p.1
-        }
-        return abs(a) / 2
-    }
+    /// 制御点そのものに当たったときの印の重み。
+    private static let exact = -1.0
+
+    /// 三角形の内側とみなす重心座標の誤差の余裕。
+    private static let walkTolerance = 1e-12
 }
 
 /// 1 つのレベルの地形タイルから、緯度経度の標高を出す。タイルごとの補間の準備は `cacheTiles` 枚まで覚えておく。

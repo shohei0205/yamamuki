@@ -18,6 +18,13 @@ yamamuki-data が作っている全国の地形データ（gsi-terrain）を読�
 
 core の `TerrainData`（Android は `TerrainData.kt`、iOS は `TerrainData.swift`）が 1 と 2 を、`TerrainSurface` が 3 を、`TerrainElevation` が緯度経度からの標高の取り出しを受け持ちます。
 
+3 の補間は、yamamuki-data の参照実装（`terrain/common/src/natural_surface.rs`）と同じ手順で計算します。
+
+- タイルを読んだときに、制御点の Delaunay 三角形分割と、各三角形の外接円を作っておきます。三角形分割は Delaunator（ISC ライセンス）の手順を core に移したもの（`TerrainDelaunay`）です。
+- 1 か所の標高は、その位置を含む三角形を隣へ歩いて探し、外接円がその位置を含む三角形の頂点を自然近傍として、ボロノイ領域の面積から重みを出します。勾配に使う隣も三角形分割の辺から取ります。
+- 点の凸包の外は標高なし、凸包の辺の上は辺の両端から直線で求めます。
+- PC の JVM（1 スレッド）では、z9 で一辺 128 km の範囲の 129 × 129 点が、タイルの準備を含めて 0.1〜0.3 秒でした（2026-12-08 計測。以前の近い点を半径を広げながら集める方法では約 8 秒）。
+
 SQLite からタイルを読むのはアプリ側の `TerrainTileSource`（Android は `data/TerrainTileSource.kt`、iOS は `TerrainTileSource.swift`）です。SQLite を読み取り専用で開き、次を確かめてから使います。読めないものは推測で読まずにエラーにします。
 
 - 入れ物が山むきの SQLite（`PRAGMA application_id` が「YMDB」、`user_version` が 1）であること。
