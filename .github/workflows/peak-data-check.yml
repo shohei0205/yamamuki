@@ -28,4 +28,6 @@ jobs:
           # stable の件数が 5% より多く減るときは、確かめたうえでこのラベルを付けると通る。
           ALLOW_COUNT_DROP: ${{ contains(github.event.pull_request.labels.*.name, '山データの件数減を確認済み') }}
           BASE_REF: ${{ github.base_ref }}
+          # yamamuki-data の Release を種類・構成ごとに API で読むので、認証なしの回数制限（1 時間に 60 回）を避ける。
+          GH_TOKEN: ${{ github.token }}
         run: .github/scripts/peak_data.py check --base "origin/$BASE_REF"
