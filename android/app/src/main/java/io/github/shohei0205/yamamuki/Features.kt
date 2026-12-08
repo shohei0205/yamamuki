@@ -23,7 +23,7 @@ object Features {
 
     /**
      * 選べる地表データの種類。配布用のビルドは、カタログに正式版(stable)がある z9・z10 だけ。
-     * 開発用のビルドは、試用版(dev)だけの z11・z12 も選べる。
+     * 開発用のビルドは、試用版(dev)だけの z11・z12 と、地形データ(gsi-terrain、試作)も選べる。
      */
     val SURFACE_DATASETS: List<SurfaceDataset> =
         if (BuildConfig.DEBUG) SurfaceDataset.entries else listOf(SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.ESA_WORLDCOVER_Z10)

@@ -1,13 +1,13 @@
 ﻿# 地形データ（試作）
 
-yamamuki-data が作っている全国の地形データ（gsi-terrain）を、アプリの core で読めるようにした試作です。アプリの画面からはまだ使っていません。
+yamamuki-data が作っている全国の地形データ（gsi-terrain）を読み、方位盤の背景に標高の色と陰影を描く試作です。開発用のビルドだけで選べます。
 
 ## データ
 
 - 国土地理院の標高タイル（DEM10B）を加工して作ったデータで、地表データと同じ SQLite の入れ物（`yamamuki-sqlite` 版1、manifest は版6）に入っています。
 - データセットの種類（`datasets.kind`）は `terrain`、形式の版は 1 です。タイルは `terrain_levels` と `terrain_tiles` の表にあり、符号化方式は `natural-controls-v1` です。
 - 形式の仕様は yamamuki-data の `terrain/formats/sqlite.md` にあります。
-- 2026-12-08 時点では Pre-release の `gsi-terrain-20261204T232102Z-47445993359-1`（z9〜z13 の 5 構成、7.25〜201 MiB）を試作の基準にしています。カタログ（`site/data/catalog.json`）には入れていません。
+- 2026-12-08 時点では Pre-release の `gsi-terrain-20261204T232102Z-47445993359-1`（z9〜z13 の 5 構成、7.25〜201 MiB）を試作の基準にしています。カタログ（`site/data/catalog.json`）には `gsi-terrain-z9`〜`z13` の `dev` だけを入れています（#251）。
 - この版から、制御点の本体を Zstandard で圧縮したタイル（本体の種類 `NQZ1`・`NDZ1`）と、勾配を使う補間（`slopeMode` が `local-hermite-v1`）が加わりました。z10 の構成（gsi-terrain-z10）では、z6〜z10 の 1,147 枚のうち 804 枚が圧縮されています。
 
 ## 読み方
@@ -25,7 +25,17 @@ SQLite からタイルを読むのはアプリ側の `TerrainTileSource`（Andro
 - `terrain_levels` の各レベルの設定（`settings_json`）が、符号化方式 `natural-controls-v1`、補間 `sibson`、座標の刻み 0.0625 m、標高の刻み 0.125 m であること。`slopeMode` は無いか `local-hermite-v1`、`errorReference` は無いか `raw-dem`・`smoothed-dem` であること。同じズームのレベルが重ならないこと。
 - 読んだタイルの行の `encoding` が `natural-controls-v1` であること。
 
-端末への保存（ダウンロード）と、画面での使い道はまだ決めていません。
+## 方位盤への表示
+
+- 地表データの選択画面の「オフラインデータ」に、地形の 5 構成を「地形（z9）」〜「地形（z13）」として並べます（開発用のビルドだけ。`Features.SURFACE_DATASETS` / `Features.surfaceDatasets`）。core では地表データの種類（`SurfaceDataset`）の 1 つで、データの中身（`SurfaceKind`）が `terrain` です。
+- ダウンロード・更新・削除・保存先は地表データと同じです。manifest は `datasets` の `kind` が `terrain` のデータセットを 1 つ持つものを読み、受け取った SQLite は `terrain_levels` の段の数で確かめます。
+- 方位盤に貼る画像の範囲と作り直し方は地表データと同じです（北が上の一辺 1280 画素の画像を、向きに合わせて回して貼る）。画像は core の `TerrainRaster` が作ります。
+  - 画像に 129 × 129 の格子の点を置き、その点の標高だけを補間で求めます。画素ごとに求めると重いためです。アプリは行のまとまりに分け、4 つまで並行に計算します。
+  - 使うズームは、制御点の間隔（タイルの幅のおよそ 1/64）が格子の間隔より細かい段のうち最も粗い段です。
+  - 画素の標高と明るさは、周りの 4 点から直線で求めます。色は標高の段彩（core の `TerrainPalette.DIAL`。0 m の淡い緑から、1,000〜2,000 m の淡い茶を経て、3,000 m を超えると白に近づく）です。
+  - 選択画面の「陰影を表示」がオンなら、北西（方位 315°、高さ 45°）から光を当てた陰影で明るさを変えます。高さは 2 倍に強調します。
+  - 標高が 0 m 以下か、求められない場所（海・データの外）は透明にし、方位盤の地面をそのまま見せます。
+- 地形を表示しているあいだは、右下の出典に「地理院タイルを加工」を添えます。
 
 ## Zstandard の展開に使うライブラリ
 

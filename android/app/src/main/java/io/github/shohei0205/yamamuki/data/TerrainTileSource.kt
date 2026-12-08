@@ -15,7 +15,7 @@ import java.io.Closeable
 import java.io.File
 
 /**
- * 端末に置いた地形データ(gsi-terrain)の SQLite から、タイルの BLOB を読む。試作で、画面からはまだ使わない。
+ * 端末に置いた地形データ(gsi-terrain)の SQLite から、タイルの BLOB を読む(試作)。方位盤の背景の画像作りに使う。
  * 制御点を戻す処理と標高の補間は core の [TerrainControlStore] と [TerrainElevation] に任せる。
  * SQLite は読み取り専用で開く。開いたときに入れ物の版・データセット・レベルの設定を確かめ、
  * 読めない形式なら [TerrainDataException] を投げる。

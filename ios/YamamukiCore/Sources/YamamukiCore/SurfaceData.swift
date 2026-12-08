@@ -3,8 +3,36 @@
 
 import Foundation
 
+/// 方位盤の背景に描くデータの中身。SQLite の datasets の kind と、ズームの段を数える表が違う。
+public enum SurfaceKind: String, CaseIterable, Sendable {
+    /// 森林・水域・陰影の画像タイル(ESA WorldCover など)。
+    case surface
+
+    /// 標高の制御点(国土地理院の標高から作った gsi-terrain)。読み方は `TerrainData`。
+    case terrain
+
+    /// SQLite の datasets の kind。
+    public var id: String { rawValue }
+
+    /// ズームの段の表。
+    public var levelTable: String {
+        switch self {
+        case .surface: return "surface_levels"
+        case .terrain: return "terrain_levels"
+        }
+    }
+
+    /// `SurfaceData.requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`id`)・
+    /// 形式の版(`SurfaceData.surfaceFormatVersion`)。
+    public var levelCountSql: String {
+        "SELECT COUNT(*) FROM \(levelTable) AS l JOIN datasets AS d USING(dataset_key) "
+            + "WHERE d.id = ? AND d.kind = ? AND d.format_version = ?"
+    }
+}
+
 /// このアプリが読める地表データの種類(カタログの datasets のキー)。yamamuki-data は同じ地表を収録ズームの違う
 /// ファイルに分けて配るので、配布ファイルごとに種類を分ける。並びは選択画面の並び。
+/// 地形データ(`SurfaceKind.terrain`)も同じ流れで取得・選択し、方位盤には標高から作った色と陰影を描く(試作)。
 public enum SurfaceDataset: String, CaseIterable, Codable, Sendable {
     /// ESA WorldCover 2021 の森林・水域と、国土地理院の標高タイルから作った陰影。ズーム 5〜9(約 17 MB)。
     case esaWorldcoverZ9 = "esa-worldcover-z9"
@@ -17,6 +45,29 @@ public enum SurfaceDataset: String, CaseIterable, Codable, Sendable {
 
     /// 同じ地表で、ズーム 5〜12(約 390 MB)まで収める。
     case esaWorldcoverZ12 = "esa-worldcover-z12"
+
+    /// 国土地理院の標高から作った地形。ズーム 6〜9(約 7 MB)。
+    case gsiTerrainZ9 = "gsi-terrain-z9"
+
+    /// 同じ地形で、ズーム 6〜10(約 12 MB)まで収める。
+    case gsiTerrainZ10 = "gsi-terrain-z10"
+
+    /// 同じ地形で、ズーム 6〜11(約 27 MB)まで収める。
+    case gsiTerrainZ11 = "gsi-terrain-z11"
+
+    /// 同じ地形で、ズーム 6〜12(約 83 MB)まで収める。
+    case gsiTerrainZ12 = "gsi-terrain-z12"
+
+    /// 同じ地形で、ズーム 6〜13(約 211 MB)まで収める。
+    case gsiTerrainZ13 = "gsi-terrain-z13"
+
+    /// データの中身(地表か地形か)。
+    public var kind: SurfaceKind {
+        switch self {
+        case .esaWorldcoverZ9, .esaWorldcoverZ10, .esaWorldcoverZ11, .esaWorldcoverZ12: return .surface
+        case .gsiTerrainZ9, .gsiTerrainZ10, .gsiTerrainZ11, .gsiTerrainZ12, .gsiTerrainZ13: return .terrain
+        }
+    }
 
     /// カタログでの名前(datasets のキー)。
     public var id: String { rawValue }
@@ -39,14 +90,20 @@ public struct SurfaceManifest: Equatable, Sendable {
     public let datasetId: String
     /// 試験版のデータ(experimental が true)。
     public let experimental: Bool
+    /// データの中身(地表か地形か)。SQLite を確かめるときに、数える表を選ぶ。
+    public let kind: SurfaceKind
 
-    public init(version: String, downloadUrl: URL, sha256: String, sizeBytes: Int, datasetId: String, experimental: Bool = false) {
+    public init(
+        version: String, downloadUrl: URL, sha256: String, sizeBytes: Int, datasetId: String, experimental: Bool = false,
+        kind: SurfaceKind = .surface
+    ) {
         self.version = version
         self.downloadUrl = downloadUrl
         self.sha256 = sha256
         self.sizeBytes = sizeBytes
         self.datasetId = datasetId
         self.experimental = experimental
+        self.kind = kind
     }
 
     /// データを作った日(UTC)。「2026/10/07」の形。`version` から読めなければ nil。
@@ -59,7 +116,7 @@ public struct SurfaceContainerInfo: Equatable, Sendable {
     public let applicationId: Int
     /// PRAGMA user_version。
     public let containerVersion: Int
-    /// manifest に書かれた地表のデータセットの、ズームの段の数(`SurfaceData.levelCountSql`)。
+    /// manifest に書かれた地表のデータセットの、ズームの段の数(`SurfaceKind.levelCountSql`)。
     public let levelCount: Int
 
     public init(applicationId: Int, containerVersion: Int, levelCount: Int) {
@@ -89,20 +146,11 @@ public enum SurfaceData {
     /// 山むきの SQLite コンテナの目印(PRAGMA application_id。ASCII で「YMDB」)。
     public static let containerApplicationId = 0x594D4442
 
-    /// 地表のデータセットの種類(datasets の kind)。
-    public static let datasetKind = "surface"
-
-    /// 読める地表の形式の版(datasets の formatVersion)。
+    /// 読める地表・地形の形式の版(datasets の formatVersion)。どちらも 1。
     public static let surfaceFormatVersion = 1
 
     /// これより大きいデータは受け取らない。ズーム 9 までの版は約 17 MB、ズーム 10 までの版は約 42 MB。
     public static let maxSizeBytes = 500_000_000
-
-    /// `requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`datasetKind`)・
-    /// 地表の形式の版(`surfaceFormatVersion`)。
-    public static let levelCountSql =
-        "SELECT COUNT(*) FROM surface_levels AS l JOIN datasets AS d USING(dataset_key) "
-        + "WHERE d.id = ? AND d.kind = ? AND d.format_version = ?"
 
     /// 受け取った SQLite から読んだ値で、`manifest` の地表データを収録した山むきの SQLite コンテナかを確かめる。
     /// SQLite を開いて値を読むのはアプリ側で、SQLite として読めなかったときは `container` に nil を渡す。
@@ -149,7 +197,7 @@ public enum SurfaceData {
             throw SurfaceDataError("manifest の fileName が \(dataset.fileName) ではありません(\(root["fileName"].map { "\($0)" } ?? "なし"))")
         }
         // 地表のデータセットを 1 つだけ収録したファイルを読む。形式の版が違うものは、アプリの更新を促す。
-        let surfaces = (root["datasets"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["kind"] as? String == datasetKind }
+        let surfaces = (root["datasets"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["kind"] as? String == dataset.kind.id }
         guard surfaces.count == 1, let surface = surfaces.first else {
             throw SurfaceDataError("manifest の地表のデータセットが 1 つではありません(\(surfaces.count) 件)")
         }
@@ -170,7 +218,8 @@ public enum SurfaceData {
             sha256: try string("sha256").lowercased(),
             sizeBytes: try int("sizeBytes"),
             datasetId: datasetId,
-            experimental: root["experimental"] as? Bool == true
+            experimental: root["experimental"] as? Bool == true,
+            kind: dataset.kind
         )
         guard manifest.sha256.count == 64, manifest.sha256.allSatisfy({ $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }) else {
             throw SurfaceDataError("manifest の sha256 が SHA-256 の形ではありません")

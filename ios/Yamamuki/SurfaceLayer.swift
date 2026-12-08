@@ -18,7 +18,8 @@ private struct RenderedSurface {
     let complete: Bool
 }
 
-/// 方位盤に貼る地表の画像を作るもの。地表データ(`FileSurfaceRenderer`)と、通信して取る地図(`OnlineSurfaceRenderer`)がある。
+/// 方位盤に貼る地表の画像を作るもの。地表データ(`FileSurfaceRenderer`)、地形データ(`TerrainSurfaceRenderer`)と、
+/// 通信して取る地図(`OnlineSurfaceRenderer`)がある。
 private protocol SurfaceRenderer: Actor {
     /// `frame` の画像を作る。作れなければ nil。
     func render(_ frame: SurfaceFrame) async -> RenderedSurface?
@@ -69,6 +70,53 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         guard let pixels = try? SurfaceRaster.render(frame, level: level, palette: .dial, shade: hillshade ? source.shade : nil, size: size, tile: { tile in
             source.tile(tile, level: level, hillshade: hillshade)
         }), let image = makeImage(pixels, size: size) else { return nil }
+        return RenderedSurface(image: image, complete: true)
+    }
+}
+
+/// 地形データ(gsi-terrain)の SQLite から、標高の段彩と陰影の画像を作る(試作)。SQLite は最初に画像を作るときに開く。
+/// 標高の補間は重いので、格子の点だけで求め(`TerrainRaster.samplePoints`)、行のまとまりごとに分けて並行に計算する。
+/// `hillshade` が false なら陰影を付けない。Android 版の TerrainSurfaceRenderer と同じ。
+private actor TerrainSurfaceRenderer: SurfaceRenderer {
+    private let file: URL
+    private let datasetId: String
+    private let hillshade: Bool
+    private var source: TerrainTileSource?
+
+    /// 標高を並行に計算する数の上限。
+    private static let maxWorkers = 4
+
+    init(file: URL, datasetId: String, hillshade: Bool) {
+        self.file = file
+        self.datasetId = datasetId
+        self.hillshade = hillshade
+    }
+
+    func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
+        if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
+        guard let source, let level = TerrainRaster.chooseLevel(source.levels, frame: frame) else { return nil }
+        let samples = TerrainRaster.samples
+        let points = TerrainRaster.samplePoints(frame, samples: samples)
+        let store = source.store!
+        let workers = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers)
+        let rowsPerWorker = (samples + workers - 1) / workers
+        var elevations = [Double](repeating: .nan, count: samples * samples)
+        elevations.withUnsafeMutableBufferPointer { buffer in
+            let out = buffer
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点は共有する)。
+                let elevation = TerrainElevation(store: store, level: level)
+                for b in (worker * rowsPerWorker)..<min(samples, (worker + 1) * rowsPerWorker) {
+                    for a in 0..<samples {
+                        let n = b * samples + a
+                        out[n] = (try? elevation.elevationM(lat: points[n * 2], lon: points[n * 2 + 1])) ?? .nan
+                    }
+                }
+            }
+        }
+        let size = SurfaceRaster.size
+        let pixels = TerrainRaster.render(frame, elevations: elevations, palette: .dial, hillshade: hillshade, samples: samples, size: size)
+        guard let image = makeImage(pixels, size: size) else { return nil }
         return RenderedSurface(image: image, complete: true)
     }
 }
@@ -143,6 +191,8 @@ final class SurfaceLayerModel: ObservableObject {
     @Published private(set) var shown = false
     /// 通信して取る地図を表示している。出典を地理院タイルにする。
     @Published private(set) var online = false
+    /// 地形データを表示している。出典を地理院タイルの加工にする。
+    @Published private(set) var terrain = false
 
     /// 画像を作るのに要る、今の画面の状態。
     struct Request: Equatable {
@@ -157,6 +207,8 @@ final class SurfaceLayerModel: ObservableObject {
         var rangeKm: Double
         /// 陰影も重ねる。
         var hillshade = false
+        /// 表示するデータが地形データ(`SurfaceKind.terrain`)。
+        var terrain = false
     }
 
     private var renderer: (any SurfaceRenderer)?
@@ -174,7 +226,10 @@ final class SurfaceLayerModel: ObservableObject {
     /// 画面の状態が変わるたびに呼ぶ。作り直す必要があれば、少し待ってから作る。呼び出し元のタスクが取り消されたらやめる。
     /// - Parameter onlineClient: 通信して取る地図のタイルを取るもの。
     func update(_ request: Request, onlineClient: OnlineSurfaceClient) async {
-        let key = [request.online?.id, request.file?.path, request.datasetId, request.version, request.hillshade ? "hillshade" : nil]
+        let key = [
+            request.online?.id, request.file?.path, request.datasetId, request.version, request.hillshade ? "hillshade" : nil,
+            request.terrain ? "terrain" : nil,
+        ]
         if key != rendererKey {
             // 地表の種類や地表データが変わったら、作り直す。地表を表示しなくなったら、画像も捨てる。
             rendererKey = key
@@ -183,6 +238,8 @@ final class SurfaceLayerModel: ObservableObject {
             lastAttempt = nil
             if let online = request.online {
                 renderer = OnlineSurfaceRenderer(client: onlineClient, surface: online)
+            } else if let file = request.file, let datasetId = request.datasetId, request.terrain {
+                renderer = TerrainSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
             } else if let file = request.file, let datasetId = request.datasetId {
                 renderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
             } else {
@@ -191,6 +248,7 @@ final class SurfaceLayerModel: ObservableObject {
         }
         shown = renderer != nil
         online = request.online != nil && renderer != nil
+        terrain = request.online == nil && request.terrain && renderer != nil
         guard let renderer, let lat = request.centerLat, let lon = request.centerLon else { return }
         while !Task.isCancelled {
             guard retryNeeded || SurfaceRaster.needsRender(image?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
@@ -240,7 +298,8 @@ struct SurfaceLayerDriver: View {
             centerLat: model.location?.latitude,
             centerLon: model.location?.longitude,
             rangeKm: model.rangeKm,
-            hillshade: model.settings.showHillshade
+            hillshade: model.settings.showHillshade,
+            terrain: dataset.kind == .terrain
         )
     }
 }

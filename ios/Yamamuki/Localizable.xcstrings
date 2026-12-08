@@ -2576,6 +2576,61 @@
         }
       }
     },
+    "surface_dataset_gsi_terrain_z10": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z10）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z11": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z11）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z12": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z12）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z13": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z13）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z9": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z9）"
+          }
+        }
+      }
+    },
     "surface_none": {
       "extractionState": "manual",
       "localizations": {
@@ -2605,6 +2660,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "オフラインデータ"
+          }
+        }
+      }
+    },
+    "terrain_attribution": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地理院タイルを加工"
           }
         }
       }

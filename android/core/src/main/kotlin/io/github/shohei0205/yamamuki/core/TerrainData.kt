@@ -633,8 +633,8 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
             val reach = reach(poly)
             val touchesBox = reach >= box * 0.999
             val basis = when {
-                !touchesBox && reach * 2 <= radius -> weights(x, y, poly, near.filter { dist(it, x, y) <= reach * 2 + 1e-9 })
-                radius > maxRadius -> if (touchesBox) return null else weights(x, y, poly, near)
+                !touchesBox && reach * 2 <= radius -> weights(x, y, poly, naturalNeighbours(x, y, poly, near.filter { dist(it, x, y) <= reach * 2 + 1e-9 }))
+                radius > maxRadius -> if (touchesBox) return null else weights(x, y, poly, naturalNeighbours(x, y, poly, near))
                 else -> {
                     radius *= 2
                     continue
@@ -646,6 +646,19 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
                 TerrainSlopeMode.LOCAL_HERMITE -> hermite(x, y, basis)
             }
         }
+    }
+
+    /**
+     * [near] のうち、新しい点の Voronoi 領域 [cellPoly] の辺を作る点(自然近傍)。領域の頂点が垂直二等分線の上にある点を残す。
+     * 新しい領域の中で最も近い元の点は自然近傍のどれかなので、重みは自然近傍だけで求めても変わらない。
+     * 余分に残しても重みが 0 になるだけなので、判定は誤差に余裕を持たせる。
+     */
+    private fun naturalNeighbours(x: Double, y: Double, cellPoly: List<DoubleArray>, near: List<Int>): List<Int> = near.filter { i ->
+        val px = xs[i] - x
+        val py = ys[i] - y
+        val c = (px * px + py * py) / 2
+        val tolerance = NEIGHBOUR_TOLERANCE * (c + 1.0)
+        cellPoly.any { v -> abs(px * v[0] + py * v[1] - c) <= tolerance }
     }
 
     private fun dist(i: Int, x: Double, y: Double) = sqrt((xs[i] - x) * (xs[i] - x) + (ys[i] - y) * (ys[i] - y))
@@ -833,6 +846,9 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
     }
 
     private companion object {
+        /** 自然近傍の判定の誤差の余裕(垂直二等分線の式の値に対する比)。 */
+        const val NEIGHBOUR_TOLERANCE = 1e-7
+
         fun square(half: Double) =
             listOf(doubleArrayOf(-half, -half), doubleArrayOf(half, -half), doubleArrayOf(half, half), doubleArrayOf(-half, half))
 

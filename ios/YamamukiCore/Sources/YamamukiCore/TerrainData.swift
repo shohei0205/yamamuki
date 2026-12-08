@@ -744,10 +744,10 @@ public final class TerrainSurface {
             let touchesBox = reach >= box * 0.999
             let basis: [(Int, Double)]
             if !touchesBox && reach * 2 <= radius {
-                basis = weights(x, y, poly, near.filter { dist($0, x, y) <= reach * 2 + 1e-9 })
+                basis = weights(x, y, poly, naturalNeighbours(x, y, poly, near.filter { dist($0, x, y) <= reach * 2 + 1e-9 }))
             } else if radius > maxRadius {
                 if touchesBox { return nil }
-                basis = weights(x, y, poly, near)
+                basis = weights(x, y, poly, naturalNeighbours(x, y, poly, near))
             } else {
                 radius *= 2
                 continue
@@ -757,6 +757,22 @@ public final class TerrainSurface {
             case .sibson: return basis.reduce(0) { $0 + $1.1 * zs[$1.0] }
             case .localHermite: return hermite(x, y, basis)
             }
+        }
+    }
+
+    /// 自然近傍の判定の誤差の余裕(垂直二等分線の式の値に対する比)。
+    private static let neighbourTolerance = 1e-7
+
+    /// `near` のうち、新しい点の Voronoi 領域 `cellPoly` の辺を作る点(自然近傍)。領域の頂点が垂直二等分線の上にある点を残す。
+    /// 新しい領域の中で最も近い元の点は自然近傍のどれかなので、重みは自然近傍だけで求めても変わらない。
+    /// 余分に残しても重みが 0 になるだけなので、判定は誤差に余裕を持たせる。
+    private func naturalNeighbours(_ x: Double, _ y: Double, _ cellPoly: [(Double, Double)], _ near: [Int]) -> [Int] {
+        near.filter { i in
+            let px = xs[i] - x
+            let py = ys[i] - y
+            let c = (px * px + py * py) / 2
+            let tolerance = Self.neighbourTolerance * (c + 1)
+            return cellPoly.contains { abs(px * $0.0 + py * $0.1 - c) <= tolerance }
         }
     }
 

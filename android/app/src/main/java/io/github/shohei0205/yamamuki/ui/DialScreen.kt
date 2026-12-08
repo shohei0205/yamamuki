@@ -110,6 +110,7 @@ import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
 import io.github.shohei0205.yamamuki.core.DialGeometry
+import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
@@ -365,6 +366,8 @@ fun DialScreen(
         val surfaceRenderer: SurfaceRenderer? = remember(onlineSurface, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             when {
                 onlineSurface != null -> OnlineSurfaceRenderer(app.onlineSurfaceClient, onlineSurface)
+                surfaceInstalled != null && surfaceDataset.kind == SurfaceKind.TERRAIN ->
+                    TerrainSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, surfaceInstalled.datasetId, hillshade)
                 surfaceInstalled != null ->
                     FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, surfaceInstalled.datasetId, hillshade)
                 else -> null
@@ -420,7 +423,8 @@ fun DialScreen(
             if (onlineSurface != null) {
                 Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall)
             } else if (surfaceInstalled != null) {
-                Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall)
+                val attribution = if (surfaceDataset.kind == SurfaceKind.TERRAIN) R.string.terrain_attribution else R.string.surface_attribution
+                Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall)
             }
             Text(stringResource(state.settings.peakDataset.attribution), style = MaterialTheme.typography.labelSmall)
         }

@@ -19,12 +19,20 @@ import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
 import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
+import io.github.shohei0205.yamamuki.core.TerrainElevation
+import io.github.shohei0205.yamamuki.core.TerrainPalette
+import io.github.shohei0205.yamamuki.core.TerrainRaster
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
+import io.github.shohei0205.yamamuki.data.TerrainTileSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,7 +44,10 @@ import java.io.File
  */
 class SurfaceImage(val bitmap: ImageBitmap, val frame: SurfaceFrame, val complete: Boolean = true)
 
-/** 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。 */
+/**
+ * 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])、地形データ([TerrainSurfaceRenderer])と、
+ * 通信して取る地図([OnlineSurfaceRenderer])がある。
+ */
 interface SurfaceRenderer {
     /** [frame] の画像を作る。作れなければ null。 */
     suspend fun render(frame: SurfaceFrame): SurfaceImage?
@@ -67,6 +78,54 @@ class FileSurfaceRenderer(private val file: File, private val datasetId: String,
         source = null
     }
 }
+
+/**
+ * 地形データ(gsi-terrain)の SQLite から、標高の段彩と陰影の画像を作る(試作)。SQLite は最初に画像を作るときに開く。
+ * 標高の補間は重いので、格子の点だけで求め([TerrainRaster.samplePoints])、行のまとまりごとに分けて並行に計算する。
+ * [hillshade] が false なら陰影を付けない。
+ */
+class TerrainSurfaceRenderer(private val file: File, private val datasetId: String, private val hillshade: Boolean) : SurfaceRenderer {
+    private val mutex = Mutex()
+    private var source: TerrainTileSource? = null
+
+    override suspend fun render(frame: SurfaceFrame): SurfaceImage? = mutex.withLock {
+        withContext(Dispatchers.Default) {
+            val source = source ?: TerrainTileSource(file, datasetId).also { source = it }
+            val level = TerrainRaster.chooseLevel(source.levels, frame) ?: return@withContext null
+            val samples = TerrainRaster.SAMPLES
+            val points = TerrainRaster.samplePoints(frame, samples)
+            val elevations = DoubleArray(samples * samples)
+            val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_TERRAIN_WORKERS)
+            val rowsPerWorker = (samples + workers - 1) / workers
+            coroutineScope {
+                (0 until workers).map { worker ->
+                    async {
+                        // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点は共有する)。
+                        val elevation = TerrainElevation(source.store, level)
+                        for (b in worker * rowsPerWorker until minOf(samples, (worker + 1) * rowsPerWorker)) {
+                            ensureActive()
+                            for (a in 0 until samples) {
+                                val n = b * samples + a
+                                elevations[n] = elevation.elevationM(points[n * 2], points[n * 2 + 1]) ?: Double.NaN
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            val size = SurfaceRaster.SIZE
+            val pixels = TerrainRaster.render(frame, elevations, TerrainPalette.DIAL, hillshade, samples, size)
+            SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
+        }
+    }
+
+    override suspend fun close() = mutex.withLock {
+        source?.close()
+        source = null
+    }
+}
+
+/** 地形の標高を並行に計算する数の上限。 */
+private const val MAX_TERRAIN_WORKERS = 4
 
 /**
  * 通信して取る地図(地理院タイル)から、方位盤に貼る画像を作る。画像の範囲にかかるタイルをまとめて取り、並べ直す。

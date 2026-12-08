@@ -240,7 +240,7 @@ struct DialView: View {
                                     if surfaceLayer.online {
                                         Text(Strings.text("online_surface_attribution"))
                                     } else if surfaceLayer.shown {
-                                        Text(Strings.text("surface_attribution"))
+                                        Text(Strings.text(surfaceLayer.terrain ? "terrain_attribution" : "surface_attribution"))
                                     }
                                     Text(model.dataset.attribution)
                                 }
