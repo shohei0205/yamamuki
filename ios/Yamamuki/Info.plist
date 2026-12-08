@@ -16,6 +16,11 @@
 	<false/>
 	<key>FirebaseAutomaticScreenReportingEnabled</key>
 	<false/>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>PeakDirection</key>
+		<string>現在地から見える山の方向を正しく表示するために、正確な位置を使います。</string>
+	</dict>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>

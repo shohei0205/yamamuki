@@ -22,14 +22,19 @@ val adsBuildTypes = when (ads) {
 
 android {
     namespace = "io.github.shohei0205.yamamuki"
-    compileSdk = 37
+    // Compose 1.13 (BOM 2026.11.01) は API 37.1 以上でのコンパイルを求める
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.shohei0205.yamamuki"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.11.0"
+        versionCode = 12
+        versionName = "1.0.0"
     }
 
     // 配布版の署名鍵。キーストアとパスワードはリポジトリに入れず、PC 内の properties ファイルから読む

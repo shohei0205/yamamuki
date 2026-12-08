@@ -727,6 +727,28 @@
         }
       }
     },
+    "dial_location_approximate": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な位置がオフのため、山の方向がずれることがあります"
+          }
+        }
+      }
+    },
+    "dial_location_precise_enable": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な位置をオンにする"
+          }
+        }
+      }
+    },
     "dial_others": {
       "extractionState": "manual",
       "localizations": {
@@ -1894,6 +1916,39 @@
         }
       }
     },
+    "settings_observer_style": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在地の表示"
+          }
+        }
+      }
+    },
+    "settings_observer_style_icon": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アイコン"
+          }
+        }
+      }
+    },
+    "settings_observer_style_point": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ポイント"
+          }
+        }
+      }
+    },
     "settings_peak_data_auto_check": {
       "extractionState": "manual",
       "localizations": {
@@ -2483,7 +2538,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（高精細）"
+            "value": "ESA WorldCover（標準）"
           }
         }
       }
@@ -2494,7 +2549,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（超高精細）"
+            "value": "ESA WorldCover（高精細）"
           }
         }
       }
@@ -2505,7 +2560,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（最高精細）"
+            "value": "ESA WorldCover（超高精細）"
           }
         }
       }
@@ -2516,7 +2571,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ESA WorldCover（標準）"
+            "value": "ESA WorldCover（低精細）"
           }
         }
       }

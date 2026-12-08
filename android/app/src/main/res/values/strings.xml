@@ -16,6 +16,8 @@
 
     <!-- 方位盤 -->
     <string name="dial_heading_accuracy_low">方位が不安定です。端末を8の字に動かしてください</string>
+    <string name="dial_location_approximate">正確な位置がオフのため、山の方向がずれることがあります</string>
+    <string name="dial_location_precise_enable">正確な位置をオンにする</string>
     <string name="dial_area_download">山データの事前ダウンロード</string>
     <string name="dial_others">ほか %1$d 山</string>
     <string name="dial_heading_loading">方位を確認中…</string>
@@ -115,6 +117,9 @@
     <string name="settings_grid_style_bearing_lines">方位線</string>
     <string name="settings_grid_style_ring_ticks">目盛り</string>
     <string name="settings_grid_style_none">なし</string>
+    <string name="settings_observer_style">現在地の表示</string>
+    <string name="settings_observer_style_icon">アイコン</string>
+    <string name="settings_observer_style_point">ポイント</string>
     <string name="settings_initial_range">起動時の表示距離（km）</string>
     <string name="settings_section_battery">バッテリー</string>
     <string name="settings_keep_screen_on">画面を常に点灯</string>
@@ -216,10 +221,10 @@
     <!-- 地表データ(方位盤の背景) -->
     <string name="surface_data_section_title">地表データ</string>
     <string name="surface_data_section_description">方位盤の背景に表示する地表を選択します。表示すると、バッテリー消費が増える場合があります。</string>
-    <string name="surface_dataset_esa_worldcover_z9">ESA WorldCover（標準）</string>
-    <string name="surface_dataset_esa_worldcover_z10">ESA WorldCover（高精細）</string>
-    <string name="surface_dataset_esa_worldcover_z11">ESA WorldCover（超高精細）</string>
-    <string name="surface_dataset_esa_worldcover_z12">ESA WorldCover（最高精細）</string>
+    <string name="surface_dataset_esa_worldcover_z9">ESA WorldCover（低精細）</string>
+    <string name="surface_dataset_esa_worldcover_z10">ESA WorldCover（標準）</string>
+    <string name="surface_dataset_esa_worldcover_z11">ESA WorldCover（高精細）</string>
+    <string name="surface_dataset_esa_worldcover_z12">ESA WorldCover（超高精細）</string>
     <string name="surface_data_summary_installed">リリース：%1$s・取得日 %2$s・約 %3$s</string>
     <string name="surface_data_summary_installed_no_release">取得日 %1$s・約 %2$s</string>
     <string name="surface_data_summary_available">リリース：%1$s・約 %2$s</string>

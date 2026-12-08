@@ -102,10 +102,12 @@ struct SurfaceDataForm: View {
                     }
                 }
             } header: {
-                // yamamuki-data の地表データはまだ試験的に配っているので、山データの試験版と同じ印を見出しに付ける。
+                // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
                 HStack(spacing: 8) {
                     Text(Strings.text("surface_offline_section_title"))
-                    SurfaceBadge(text: Strings.text("peak_data_list_experimental")).textCase(nil)
+                    if Features.surfaceExperimentalBadge {
+                        SurfaceBadge(text: Strings.text("peak_data_list_experimental")).textCase(nil)
+                    }
                 }
             } footer: {
                 Text(Strings.text("surface_offline_section_description"))

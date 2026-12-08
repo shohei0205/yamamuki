@@ -79,6 +79,11 @@ final class DialModel: ObservableObject {
     @Published private(set) var heading: Double?
     /// 方位センサーの精度が低く、方位がずれているかもしれない。
     @Published private(set) var headingAccuracyLow = false
+    /// 正確な位置が許可されている。おおよその位置だけだと、位置が数 km ずれて近くの山の名前を取り違える。
+    @Published private(set) var preciseLocation = true
+    /// 正確な位置の許可を断られた。iOS は同じ起動の間は許可の画面を出し直さないことがあるので、次のボタンでは設定アプリを開く。
+    /// 起動し直すとまた許可の画面を出せるので、端末には覚えない。
+    @Published private(set) var preciseLocationDeclined = false
     /// 現在地から画面上端までの距離。
     @Published private(set) var rangeKm: Double
     /// 保存済みのデータから山を読み込んでいる。
@@ -234,6 +239,7 @@ final class DialModel: ObservableObject {
         surfaceCatalogCache = catalogCache
         onlineSurfaceClient = OnlineSurfaceClient(userAgent: userAgent)
         authorization = locationService.authorization
+        preciseLocation = locationService.isPreciseLocation
         locationService.apply(saved.sensorPrecision)
 
         locationService.onLocation = { [weak self] in self?.onLocation($0) }
@@ -248,6 +254,8 @@ final class DialModel: ObservableObject {
         locationService.onAuthorizationChange = { [weak self] status in
             guard let self else { return }
             authorization = status
+            preciseLocation = locationService.isPreciseLocation
+            if preciseLocation { preciseLocationDeclined = false }
             if hasLocationPermission { locationService.start() }
         }
         rebuildPeakData()
@@ -274,6 +282,14 @@ final class DialModel: ObservableObject {
 
     func requestLocationPermission() {
         locationService.requestAuthorization()
+    }
+
+    func requestPreciseLocation() {
+        locationService.requestPreciseLocation { [weak self] precise in
+            guard let self else { return }
+            preciseLocation = precise
+            preciseLocationDeclined = !precise
+        }
     }
 
     private func onLocation(_ loc: CLLocation) {

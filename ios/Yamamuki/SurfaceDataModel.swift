@@ -84,7 +84,7 @@ final class SurfaceDataModel: ObservableObject {
     }
 
     private func installedEntries() -> [SurfaceDataEntry] {
-        SurfaceDataset.allCases.compactMap { d in stores[d]!.load().map { SurfaceDataEntry(dataset: d, installed: $0) } }
+        Features.surfaceDatasets.compactMap { d in stores[d]!.load().map { SurfaceDataEntry(dataset: d, installed: $0) } }
     }
 
     /// 選択画面を開いた。取得済みの種類はすぐ出し、通信できればカタログで取り込める版を確かめて足す。データ本体は取らない。
@@ -96,7 +96,7 @@ final class SurfaceDataModel: ObservableObject {
         guard updating == nil else { return }
         checking = true
         checkTask = Task { [weak self] in
-            for d in SurfaceDataset.allCases {
+            for d in Features.surfaceDatasets {
                 guard let self, !Task.isCancelled else { return }
                 let installed = self.stores[d]!.load()
                 var entry = installed.map { SurfaceDataEntry(dataset: d, installed: $0) }
