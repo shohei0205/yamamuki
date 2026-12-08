@@ -8,7 +8,7 @@ yamamuki-data が作っている全国の地形データ（gsi-terrain）を、�
 - データセットの種類（`datasets.kind`）は `terrain`、形式の版は 1 です。タイルは `terrain_levels` と `terrain_tiles` の表にあり、符号化方式は `natural-controls-v1` です。
 - 形式の仕様は yamamuki-data の `terrain/formats/sqlite.md` にあります。
 - 2026-12-08 時点では Pre-release の `gsi-terrain-20261204T232102Z-47445993359-1`（z9〜z13 の 5 構成、7.25〜201 MiB）を試作の基準にしています。カタログ（`site/data/catalog.json`）には入れていません。
-- この版から、制御点の本体を Zstandard で圧縮したタイル（本体の種類 `NQZ1`・`NDZ1`）と、勾配を使う補間（`slopeMode` が `local-hermite-v1`）が加わりました。z10 では 1,181 枚のうち 804 枚が圧縮されています。
+- この版から、制御点の本体を Zstandard で圧縮したタイル（本体の種類 `NQZ1`・`NDZ1`）と、勾配を使う補間（`slopeMode` が `local-hermite-v1`）が加わりました。z10 の構成（gsi-terrain-z10）では、z6〜z10 の 1,147 枚のうち 804 枚が圧縮されています。
 
 ## 読み方
 
