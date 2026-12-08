@@ -518,6 +518,40 @@ class SurfaceManifestTest(unittest.TestCase):
             pd.validate_surface_manifest(b"not json", SURFACE_TAG, SURFACE)
 
 
+TERRAIN = "gsi-terrain-z10"
+TERRAIN_TAG = "gsi-terrain-20261204T232102Z-47445993359-1"
+TERRAIN_DATASETS = [{"id": "gsi-terrain-japan", "kind": "terrain", "formatVersion": 1}]
+
+
+class TerrainManifestTest(unittest.TestCase):
+    """地形データ（gsi-terrain）も、地表データと同じ決まりで、データセットの種類だけ terrain として確かめる。"""
+
+    def test_accepts_terrain_dataset_in_catalog_and_manifest(self):
+        data = surface_manifest_bytes(TERRAIN_TAG, TERRAIN, datasets=TERRAIN_DATASETS)
+        tags = pd.validate_catalog(catalog(osm_peaks={"stable": entry(STABLE_OLD)},
+                                           gsi_terrain_z10={"dev": surface_entry(data, TERRAIN_TAG, TERRAIN)}))
+        self.assertEqual({"dev": TERRAIN_TAG}, tags[TERRAIN])
+        manifest = pd.validate_surface_manifest(data, TERRAIN_TAG, TERRAIN)
+        self.assertEqual("gsi-terrain-z10.sqlite3", manifest["fileName"])
+        self.assertEqual("gsi-terrain-z10.manifest.json", pd.surface_manifest_name(TERRAIN))
+
+    def test_rejects_surface_dataset_and_tag_of_surface_release(self):
+        with self.assertRaises(pd.PeakDataError):
+            pd.validate_surface_manifest(surface_manifest_bytes(TERRAIN_TAG, TERRAIN), TERRAIN_TAG, TERRAIN)
+        with self.assertRaises(pd.PeakDataError):
+            pd.validate_surface_manifest(surface_manifest_bytes(datasets=TERRAIN_DATASETS), SURFACE_TAG, SURFACE)
+        with self.assertRaises(pd.PeakDataError):
+            pd.validate_catalog(catalog(osm_peaks={"stable": entry(STABLE_OLD)},
+                                        gsi_terrain_z10={"dev": surface_entry(b"", SURFACE_TAG, TERRAIN)}))
+
+    def test_site_catalog_terrain_copies_are_readable(self):
+        root = Path(__file__).resolve().parents[3]
+        tags = pd.validate_catalog(pd.read_catalog(root))
+        for dataset in (d for d in tags if pd.SURFACE_DATASETS.get(d, {}).get("kind") == "terrain"):
+            for tag in tags[dataset].values():
+                pd.validate_surface_manifest(pd.manifest_path(root, tag, dataset).read_bytes(), tag, dataset)
+
+
 class SurfaceCheckTest(SiteTestCase):
     """カタログに地表データの dev を足した状態で、PR の確認を動かす。"""
 
