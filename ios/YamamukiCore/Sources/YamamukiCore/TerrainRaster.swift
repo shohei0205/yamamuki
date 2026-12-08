@@ -6,13 +6,16 @@ import Foundation
 /// 地形データ(gsi-terrain)の標高から、方位盤の背景に貼る画像を作る(試作)。範囲と向きは地表データの画像
 /// (`SurfaceRaster`)と同じで、表示している場所を中心にした北が上の正方形。
 ///
-/// 標高を画素ごとに補間すると重いので、画像に `samples` × `samples` の格子の点を置いて、その点だけ標高を求める
-/// (`samplePoints`)。画素の標高と陰影は、周りの 4 点から直線で求める。色は標高の段彩(低いほど緑、高いほど茶)で、
+/// 標高を画素ごとに補間すると重いので、画像に格子の点を置いて、その点だけ標高を求める(`samplePoints`)。
+/// 格子の細かさは、使える最も細かい段の制御点の間隔に合わせ、`samples`〜`maxSamples` 点にする(`plan`)。画素の標高と陰影は、周りの 4 点から直線で求める。色は標高の段彩(低いほど緑、高いほど茶)で、
 /// 北西から光を当てた陰影で明るさを変える。標高が 0 m 以下か、求められない場所(海・データの外)は透明にする。
 /// Android の TerrainRaster と同じ。
 public enum TerrainRaster {
-    /// 標高を求める格子の、一辺の点の数。
+    /// 標高を求める格子の、一辺の点の数の最小。
     public static let samples = 129
+
+    /// 標高を求める格子の、一辺の点の数の最大。計算の時間は点の数(この 2 乗)に比例する。
+    public static let maxSamples = 513
 
     /// 1 枚のタイルの幅を、制御点のおおよその間隔で割った値。ズームを選ぶときの目安。
     private static let pointsPerTileSide = 64.0
@@ -42,6 +45,17 @@ public enum TerrainRaster {
         let target = metersPerSample(frame, samples: samples)
         let coarseFirst = levels.sorted { $0.z < $1.z }
         return coarseFirst.first { pointSpacing(z: $0.z, lat: frame.centerLat) <= target } ?? coarseFirst.last
+    }
+
+    /// `frame` の画像を作る格子の一辺の点の数と、使うレベル。格子の間隔を、`levels` のうち最も細かい段の制御点の間隔
+    /// 以上でなるべく近くし(`samples`〜`maxSamples` 点)、その格子に合う段を `chooseLevel` で選ぶ。段が無ければ nil。
+    /// 粗い段しか無いデータで点を増やしても細かくならないので、そのときは `samples` 点のまま。
+    public static func plan(_ levels: [TerrainLevel], frame: SurfaceFrame) -> TerrainRasterPlan? {
+        guard let finest = levels.max(by: { $0.z < $1.z }) else { return nil }
+        let intervals = (frame.radiusKm * 2000 / pointSpacing(z: finest.z, lat: frame.centerLat)).rounded(.down)
+        let count = intervals.isFinite ? Int(min(max(intervals + 1, Double(samples)), Double(maxSamples))) : samples
+        guard let level = chooseLevel(levels, frame: frame, samples: count) else { return nil }
+        return TerrainRasterPlan(level: level, samples: count)
     }
 
     /// ズーム `z` のタイルの、緯度 `lat` でのおおよその制御点の間隔(m)。
@@ -196,4 +210,10 @@ public struct TerrainPalette: Sendable {
         (3000, 0xDDD6D2),
         (3800, 0xF4F2F0),
     ])
+}
+
+/// 地形の画像の作り方(`TerrainRaster.plan`)。`samples` は格子の一辺の点の数、`level` は標高を求めるレベル。
+public struct TerrainRasterPlan: Equatable, Sendable {
+    public let level: TerrainLevel
+    public let samples: Int
 }

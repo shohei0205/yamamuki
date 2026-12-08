@@ -18,6 +18,18 @@ final class TerrainRasterTests: XCTestCase {
         XCTAssertNil(TerrainRaster.chooseLevel([], frame: frame))
     }
 
+    func testPlansSamplesForFinestLevel() {
+        // 緯度 35° の制御点の間隔は z12 で約 125 m、z11 で約 249 m、z9 で約 997 m。一辺 64 km。
+        XCTAssertEqual(TerrainRaster.plan(levels, frame: frame), TerrainRasterPlan(level: levels[6], samples: 513))
+        XCTAssertEqual(TerrainRaster.plan(levels.filter { $0.z <= 11 }, frame: frame), TerrainRasterPlan(level: levels[5], samples: 257))
+        // 粗い段しか無ければ、点は増やさない
+        XCTAssertEqual(TerrainRaster.plan(levels.filter { $0.z <= 9 }, frame: frame), TerrainRasterPlan(level: levels[3], samples: 129))
+        // 狭い範囲は最も細かい段で、最小の点の数
+        let narrow = SurfaceFrame(centerLat: 35.3606, centerLon: 138.7274, radiusKm: 2)
+        XCTAssertEqual(TerrainRaster.plan(levels, frame: narrow), TerrainRasterPlan(level: levels[7], samples: 129))
+        XCTAssertNil(TerrainRaster.plan([], frame: frame))
+    }
+
     func testSamplesFromNorthWestByDistanceAndBearing() {
         let points = TerrainRaster.samplePoints(frame, samples: 3)
         XCTAssertEqual(points.count, 18)

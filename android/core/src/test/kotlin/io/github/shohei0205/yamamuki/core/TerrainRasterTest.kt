@@ -23,6 +23,18 @@ class TerrainRasterTest {
     }
 
     @Test
+    fun plansSamplesForFinestLevel() {
+        // 緯度 35° の制御点の間隔は z12 で約 125 m、z11 で約 249 m、z9 で約 997 m。一辺 64 km。
+        assertEquals(TerrainRasterPlan(levels[6], 513), TerrainRaster.plan(levels, frame))
+        assertEquals(TerrainRasterPlan(levels[5], 257), TerrainRaster.plan(levels.filter { it.z <= 11 }, frame))
+        // 粗い段しか無ければ、点は増やさない
+        assertEquals(TerrainRasterPlan(levels[3], 129), TerrainRaster.plan(levels.filter { it.z <= 9 }, frame))
+        // 狭い範囲は最も細かい段で、最小の点の数
+        assertEquals(TerrainRasterPlan(levels[7], 129), TerrainRaster.plan(levels, frame.copy(radiusKm = 2.0)))
+        assertEquals(null, TerrainRaster.plan(emptyList(), frame))
+    }
+
+    @Test
     fun samplesFromNorthWestByDistanceAndBearing() {
         val points = TerrainRaster.samplePoints(frame, 3)
         assertEquals(18, points.size)

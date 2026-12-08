@@ -76,6 +76,7 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
 
 /// 地形データ(gsi-terrain)の SQLite から、標高の段彩と陰影の画像を作る(試作)。SQLite は最初に画像を作るときに開く。
 /// 標高の補間は重いので、格子の点だけで求め(`TerrainRaster.samplePoints`)、行のまとまりごとに分けて並行に計算する。
+/// 格子の細かさと使うレベルは `TerrainRaster.plan` で決める。
 /// `hillshade` が false なら陰影を付けない。Android 版の TerrainSurfaceRenderer と同じ。
 private actor TerrainSurfaceRenderer: SurfaceRenderer {
     private let file: URL
@@ -94,8 +95,9 @@ private actor TerrainSurfaceRenderer: SurfaceRenderer {
 
     func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
-        guard let source, let level = TerrainRaster.chooseLevel(source.levels, frame: frame) else { return nil }
-        let samples = TerrainRaster.samples
+        guard let source, let plan = TerrainRaster.plan(source.levels, frame: frame) else { return nil }
+        let level = plan.level
+        let samples = plan.samples
         let points = TerrainRaster.samplePoints(frame, samples: samples)
         let store = source.store!
         let workers = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers)

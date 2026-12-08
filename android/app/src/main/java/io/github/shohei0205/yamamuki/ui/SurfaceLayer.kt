@@ -82,6 +82,7 @@ class FileSurfaceRenderer(private val file: File, private val datasetId: String,
 /**
  * 地形データ(gsi-terrain)の SQLite から、標高の段彩と陰影の画像を作る(試作)。SQLite は最初に画像を作るときに開く。
  * 標高の補間は重いので、格子の点だけで求め([TerrainRaster.samplePoints])、行のまとまりごとに分けて並行に計算する。
+ * 格子の細かさと使うレベルは [TerrainRaster.plan] で決める。
  * [hillshade] が false なら陰影を付けない。
  */
 class TerrainSurfaceRenderer(private val file: File, private val datasetId: String, private val hillshade: Boolean) : SurfaceRenderer {
@@ -91,8 +92,9 @@ class TerrainSurfaceRenderer(private val file: File, private val datasetId: Stri
     override suspend fun render(frame: SurfaceFrame): SurfaceImage? = mutex.withLock {
         withContext(Dispatchers.Default) {
             val source = source ?: TerrainTileSource(file, datasetId).also { source = it }
-            val level = TerrainRaster.chooseLevel(source.levels, frame) ?: return@withContext null
-            val samples = TerrainRaster.SAMPLES
+            val plan = TerrainRaster.plan(source.levels, frame) ?: return@withContext null
+            val level = plan.level
+            val samples = plan.samples
             val points = TerrainRaster.samplePoints(frame, samples)
             val elevations = DoubleArray(samples * samples)
             val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_TERRAIN_WORKERS)

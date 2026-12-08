@@ -16,13 +16,16 @@ import kotlin.math.sqrt
  * 地形データ(gsi-terrain)の標高から、方位盤の背景に貼る画像を作る(試作)。範囲と向きは地表データの画像
  * ([SurfaceRaster])と同じで、表示している場所を中心にした北が上の正方形。
  *
- * 標高を画素ごとに補間すると重いので、画像に [SAMPLES] × [SAMPLES] の格子の点を置いて、その点だけ標高を求める
- * ([samplePoints])。画素の標高と陰影は、周りの 4 点から直線で求める。色は標高の段彩(低いほど緑、高いほど茶)で、
+ * 標高を画素ごとに補間すると重いので、画像に格子の点を置いて、その点だけ標高を求める([samplePoints])。
+ * 格子の細かさは、使える最も細かい段の制御点の間隔に合わせ、[SAMPLES]〜[MAX_SAMPLES] 点にする([plan])。画素の標高と陰影は、周りの 4 点から直線で求める。色は標高の段彩(低いほど緑、高いほど茶)で、
  * 北西から光を当てた陰影で明るさを変える。標高が 0 m 以下か、求められない場所(海・データの外)は透明にする。
  */
 object TerrainRaster {
-    /** 標高を求める格子の、一辺の点の数。 */
+    /** 標高を求める格子の、一辺の点の数の最小。 */
     const val SAMPLES = 129
+
+    /** 標高を求める格子の、一辺の点の数の最大。計算の時間は点の数(この 2 乗)に比例する。 */
+    const val MAX_SAMPLES = 513
 
     /** 1 枚のタイルの幅を、制御点のおおよその間隔で割った値。ズームを選ぶときの目安。 */
     private const val POINTS_PER_TILE_SIDE = 64.0
@@ -52,6 +55,19 @@ object TerrainRaster {
         val target = metersPerSample(frame, samples)
         val coarseFirst = levels.sortedBy { it.z }
         return coarseFirst.firstOrNull { pointSpacing(it.z, frame.centerLat) <= target } ?: coarseFirst.lastOrNull()
+    }
+
+    /**
+     * [frame] の画像を作る格子の一辺の点の数と、使うレベル。格子の間隔を、[levels] のうち最も細かい段の制御点の間隔
+     * 以上でなるべく近くし([SAMPLES]〜[MAX_SAMPLES] 点)、その格子に合う段を [chooseLevel] で選ぶ。段が無ければ null。
+     * 粗い段しか無いデータで点を増やしても細かくならないので、そのときは [SAMPLES] 点のまま。
+     */
+    fun plan(levels: List<TerrainLevel>, frame: SurfaceFrame): TerrainRasterPlan? {
+        val finest = levels.maxByOrNull { it.z } ?: return null
+        val intervals = floor(frame.radiusKm * 2000.0 / pointSpacing(finest.z, frame.centerLat))
+        val samples = if (intervals.isFinite()) (intervals + 1).coerceIn(SAMPLES.toDouble(), MAX_SAMPLES.toDouble()).toInt() else SAMPLES
+        val level = chooseLevel(levels, frame, samples) ?: return null
+        return TerrainRasterPlan(level, samples)
     }
 
     /** ズーム [z] のタイルの、緯度 [lat] でのおおよその制御点の間隔(m)。 */
@@ -206,3 +222,6 @@ class TerrainPalette(private val stops: List<Pair<Double, Int>>) {
         )
     }
 }
+
+/** 地形の画像の作り方([TerrainRaster.plan])。[samples] は格子の一辺の点の数、[level] は標高を求めるレベル。 */
+data class TerrainRasterPlan(val level: TerrainLevel, val samples: Int)
