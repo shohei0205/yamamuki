@@ -23,6 +23,8 @@ kotlin {
 dependencies {
     api(libs.kotlinx.coroutines.core)
     api(libs.ktor.client.core)
+    // 地形データの Zstandard の展開。JVM 用の jar(テスト用)。Android のアプリは同じものの aar に差し替える。
+    implementation(libs.zstd.jni)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)

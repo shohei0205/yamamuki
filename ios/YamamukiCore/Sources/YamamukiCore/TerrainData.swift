@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The yamamuki Authors
 // SPDX-License-Identifier: MIT
 
+import CZstd
 import Foundation
 #if canImport(CryptoKit)
 import CryptoKit
@@ -9,8 +10,9 @@ import CryptoKit
 /// yamamuki-data の地形データ(国土地理院の標高から作った gsi-terrain)を読む。試作。
 ///
 /// 地形の SQLite(`datasets.kind = 'terrain'`)のタイル 1 枚は、制御点(位置と標高の点)を
-/// `natural-controls-v1`(NTS1)で符号化したもの。点を戻したあと、Sibson の自然近傍補間で
-/// 任意の位置の標高を出す。形式は yamamuki-data の `terrain/formats/sqlite.md`(版 1)に従う。
+/// `natural-controls-v1`(NTS1)で符号化したもの。点を戻したあと、Sibson の自然近傍補間
+/// (レベルの設定によっては、点の勾配で滑らかにした `local-hermite-v1`)で任意の位置の標高を出す。
+/// 形式は yamamuki-data の `terrain/formats/sqlite.md`(版 1)に従う。
 /// Android 版の core の TerrainData.kt と同じ処理。
 public enum TerrainData {
     /// 地形のデータセットの種類(datasets の kind)。
@@ -34,10 +36,18 @@ public enum TerrainData {
     public static let maxDependencies = 16
 
     private static let earthRadius = 6378137.0
-    private static let maxPoints = 262_144
+    /// 点数の上限。仕様では u32 の範囲だが、X・Y・Z を 1 つの配列に入れられる数までにする。
+    private static let maxPoints = (Int(Int32.max) - 8) / 3
     private static let maxParents = 4
     private static let maxControlsBytes = 16_777_216
     private static let maxParentIndex = 1 << 24
+    private static let maxCoordinate: Int32 = 641_200_267
+
+    /// 点の勾配で滑らかにする標高の戻し方(terrain_levels.settings_json の slopeMode)。
+    public static let localHermiteSlopeMode = "local-hermite-v1"
+
+    /// Zstandard で圧縮した本文(NQZ1・NDZ1)の、ブロックの個数の log2 として許す値。
+    private static let zstdBlockLog2: Set<UInt8> = [7, 9, 10, 12]
 
     /// 国土地理院の地形データの、SQLite の中のデータセットの ID(datasets の id)。
     public static let gsiDatasetId = "gsi-terrain-japan"
@@ -72,7 +82,7 @@ public enum TerrainData {
     }
 
     /// terrain_levels の 1 行を読む。符号化方式が `encoding` でない、補間が Sibson でない、
-    /// 座標と標高の刻みが仕様と違うものはエラーにする(推測で読まない)。
+    /// 座標と標高の刻みが仕様と違う、知らない slopeMode・errorReference のものはエラーにする(推測で読まない)。
     public static func parseLevel(levelKey: Int, z: Int, settingsJson: String) throws -> TerrainLevel {
         guard let root = (try? JSONSerialization.jsonObject(with: Data(settingsJson.utf8))) as? [String: Any] else {
             throw TerrainDataError("地形のレベル z\(z) の設定を読めません")
@@ -93,10 +103,25 @@ public enum TerrainData {
         guard try number("xyStepMetres") == 0.0625, try number("heightStepMetres") == 0.125 else {
             throw TerrainDataError("地形のレベル z\(z) の座標や標高の刻みが仕様と違います")
         }
+        let slopeMode: TerrainSlopeMode
+        switch root["slopeMode"] {
+        case nil:
+            slopeMode = .sibson
+        case let mode as String where mode == localHermiteSlopeMode:
+            slopeMode = .localHermite
+        case let mode:
+            throw TerrainDataError("地形のレベル z\(z) の標高の戻し方 \(String(describing: mode ?? "なし")) は読めません")
+        }
+        // 許容誤差の基準(元の DEM か、細かな起伏を除いた DEM か)。標高の戻し方は変わらない。
+        if let reference = root["errorReference"] {
+            guard let text = reference as? String, ["raw-dem", "smoothed-dem"].contains(text) else {
+                throw TerrainDataError("地形のレベル z\(z) の許容誤差の基準 \(String(describing: reference)) は読めません")
+            }
+        }
         let up = try number("errorUpMetres")
         let down = try number("errorDownMetres")
         guard up >= 0, down >= 0 else { throw TerrainDataError("地形のレベル z\(z) の許容誤差が不正です") }
-        return TerrainLevel(levelKey: levelKey, z: z, errorUpMetres: up, errorDownMetres: down)
+        return TerrainLevel(levelKey: levelKey, z: z, errorUpMetres: up, errorDownMetres: down, slopeMode: slopeMode)
     }
 
     /// 読んだレベルを確かめる。1 つも無い、同じズームが重なるときはエラーにする。
@@ -104,6 +129,12 @@ public enum TerrainData {
         guard !levels.isEmpty else { throw TerrainDataError("地形のレベルがありません") }
         guard Set(levels.map(\.z)).count == levels.count else { throw TerrainDataError("地形のレベルに同じズームが重なっています") }
         return levels.sorted { $0.z < $1.z }
+    }
+
+    /// `levels` のうちズーム `z` のレベル。無ければエラーにする。
+    public static func requireLevel(_ levels: [TerrainLevel], z: Int) throws -> TerrainLevel {
+        guard let level = levels.first(where: { $0.z == z }) else { throw TerrainDataError("地形のレベル z\(z) がありません") }
+        return level
     }
 
     /// タイルの行の符号化方式がレベルと同じ `encoding` かを確かめる。
@@ -165,8 +196,8 @@ public enum TerrainData {
             throw TerrainDataError("地形タイル \(key) の制御点本文の長さが不正です")
         }
         let controls = Array(bytes[r.pos...])
-        let independent = controls.starts(with: Array("NQC1".utf8))
-        guard independent || controls.starts(with: Array("NDC1".utf8)) else {
+        let independent = controls.starts(with: Array("NQC1".utf8)) || controls.starts(with: Array("NQZ1".utf8))
+        guard independent || controls.starts(with: Array("NDC1".utf8)) || controls.starts(with: Array("NDZ1".utf8)) else {
             throw TerrainDataError("地形タイル \(key) の制御点形式が未対応です")
         }
         if independent && parentCount != 0 { throw TerrainDataError("独立タイル \(key) に親参照があります") }
@@ -216,8 +247,11 @@ public enum TerrainData {
         #endif
     }
 
-    private static func decodeControls(_ bytes: [UInt8], originX: Int32, originY: Int32, parents: [[Int32]]) throws -> [Int32] {
-        guard bytes.count <= maxControlsBytes, parents.count <= maxParents else { throw fail() }
+    private static func decodeControls(_ compressed: [UInt8], originX: Int32, originY: Int32, parents: [[Int32]]) throws -> [Int32] {
+        guard compressed.count <= maxControlsBytes, parents.count <= maxParents else { throw fail() }
+        // NQZ1・NDZ1 は、展開して NQC1・NDC1 と同じ並びに戻してから読む。整数列のブロックだけが大きい。
+        let zstd = compressed.starts(with: Array("NQZ1".utf8)) || compressed.starts(with: Array("NDZ1".utf8))
+        let (bytes, block) = zstd ? try expandZstd(compressed) : (compressed, 128)
         var r = ByteReader(bytes, 0)
         let magic = Array(try r.take(4))
         let n = Int(try r.u32())
@@ -229,7 +263,7 @@ public enum TerrainData {
         while !r.atEnd {
             guard columns.count < 7 else { throw fail() }
             let len = Int(try r.u32())
-            columns.append(try decodeStream(try r.take(len), limit: n))
+            columns.append(try decodeStream(try r.take(len), limit: n, block: block))
         }
         var out = [Int32](repeating: 0, count: n * 3)
         let origin: [Int64] = [Int64(originX), Int64(originY), 0]
@@ -281,12 +315,33 @@ public enum TerrainData {
         } else {
             throw fail()
         }
+        for i in 0..<n {
+            guard (0...maxCoordinate).contains(out[i * 3]), (0...maxCoordinate).contains(out[i * 3 + 1]) else { throw fail() }
+        }
         return out
     }
 
-    /// 整数ストリームを戻す。最初に個数、続いて最大 128 個ごとのブロック(FOR・ゼロ連続・Rice のどれか)。
-    /// 個数が `limit` を超えるもの、未知の方式、余分なバイトは拒否する。
-    static func decodeStream(_ bytes: [UInt8], limit: Int) throws -> [Int64] {
+    /// NQZ1・NDZ1 の本文を展開し、NQC1・NDC1 と同じ並びのバイト列と、整数列のブロックの個数を返す。
+    /// 見出しの値、展開後の長さ(31N+64 まで)、フレームが 1 つだけで末尾まで読み切ることを確かめる。
+    private static func expandZstd(_ bytes: [UInt8]) throws -> ([UInt8], Int) {
+        guard bytes.count >= 33 else { throw fail() }
+        var r = ByteReader(bytes, 4)
+        let n = UInt64(try r.u32())
+        r.pos = 24
+        let log2 = try r.byte()
+        guard zstdBlockLog2.contains(log2), try r.byte() == 0, try r.byte() == 0, try r.byte() == 0 else { throw fail() }
+        let length = UInt64(try r.u32())
+        guard n > 0, length <= 31 * n + 64, length <= UInt64(maxControlsBytes) else { throw fail() }
+        let raw = try TerrainZstd.decompress(Array(bytes[32...]), length: Int(length))
+        var legacy = Array((bytes.starts(with: Array("NQZ1".utf8)) ? "NQC1" : "NDC1").utf8)
+        legacy.append(contentsOf: bytes[4..<24])
+        legacy.append(contentsOf: raw)
+        return (legacy, 1 << Int(log2))
+    }
+
+    /// 整数ストリームを戻す。最初に個数、続いて最大 `block` 個(NQC1・NDC1 は 128)ごとのブロック
+    /// (FOR・ゼロ連続・Rice のどれか)。個数が `limit` を超えるもの、未知の方式、余分なバイトは拒否する。
+    static func decodeStream(_ bytes: [UInt8], limit: Int, block: Int = 128) throws -> [Int64] {
         var r = ByteReader(bytes, 0)
         let countRaw = try r.leb128()
         guard countRaw <= UInt64(limit) else { throw fail() }
@@ -297,7 +352,7 @@ public enum TerrainData {
             let blockSize = try r.leb128()
             guard blockSize <= UInt64(bytes.count) else { throw fail() }
             var b = ByteReader(try r.take(Int(blockSize)), 0)
-            let n = min(count - size, 128)
+            let n = min(count - size, block)
             switch try b.byte() {
             case 0:
                 let base = zigzag(try b.leb128())
@@ -461,12 +516,40 @@ public struct TerrainLevel: Equatable, Sendable {
     public let z: Int
     public let errorUpMetres: Double
     public let errorDownMetres: Double
+    public let slopeMode: TerrainSlopeMode
 
-    public init(levelKey: Int, z: Int, errorUpMetres: Double, errorDownMetres: Double) {
+    public init(levelKey: Int, z: Int, errorUpMetres: Double, errorDownMetres: Double, slopeMode: TerrainSlopeMode = .sibson) {
         self.levelKey = levelKey
         self.z = z
         self.errorUpMetres = errorUpMetres
         self.errorDownMetres = errorDownMetres
+        self.slopeMode = slopeMode
+    }
+}
+
+/// 制御点から標高を戻す方法(terrain_levels.settings_json の slopeMode)。
+public enum TerrainSlopeMode: Sendable, CaseIterable {
+    /// Sibson の自然近傍補間そのもの(slopeMode が無いとき)。
+    case sibson
+    /// 各点の勾配を使って滑らかにする `local-hermite-v1`。
+    case localHermite
+}
+
+/// 地形タイルの本文(NQZ1・NDZ1)の Zstandard を展開する。zstd の展開部分の C ソース(CZstd)を使う。
+enum TerrainZstd {
+    /// フレームがちょうど 1 つで、展開後の長さが `length` のときだけ中身を返す。ほかはエラーにする。
+    static func decompress(_ frame: [UInt8], length: Int) throws -> [UInt8] {
+        let frameSize = frame.withUnsafeBytes { ZSTD_findFrameCompressedSize($0.baseAddress, $0.count) }
+        guard ZSTD_isError(frameSize) == 0, frameSize == frame.count else {
+            throw TerrainDataError("Zstandard のフレームが 1 つではありません")
+        }
+        var out = [UInt8](repeating: 0, count: length)
+        let written = out.withUnsafeMutableBytes { dst in
+            frame.withUnsafeBytes { src in ZSTD_decompress(dst.baseAddress, dst.count, src.baseAddress, src.count) }
+        }
+        guard ZSTD_isError(written) == 0 else { throw TerrainDataError("Zstandard の本文を展開できません") }
+        guard written == length else { throw TerrainDataError("Zstandard を展開した長さが合いません") }
+        return out
     }
 }
 
@@ -567,12 +650,20 @@ public final class TerrainControlStore {
     }
 }
 
-/// 制御点の Sibson 補間(自然近傍補間)。点を加えたときにできる新しい Voronoi 領域が、
-/// 元の各点の領域から奪う面積の割合を重みにして、標高を平均する。
+/// 制御点から標高を戻す。`slopeMode` が `.sibson` なら Sibson 補間(自然近傍補間)、
+/// `.localHermite` なら、それを各点の勾配で滑らかにした `local-hermite-v1`。
 ///
-/// 新しい領域は、近い点から順に半平面で切って作る。領域の頂点までの最大距離を R とすると、
+/// Sibson 補間は、点を加えたときにできる新しい Voronoi 領域が、元の各点の領域から奪う面積の割合を重みにして
+/// 標高を平均する。新しい領域は、近い点から順に半平面で切って作る。領域の頂点までの最大距離を R とすると、
 /// 2R より遠い点は領域にも重みにも影響しないので、2R までの点を集めた時点で正確な値になる。
+///
+/// `local-hermite-v1` は、重み w_i・点 p_i・標高 z_i・勾配 g_i・距離 r_i から、H0=Σw_i z_i、D=Σw_i/r_i、
+/// α=(Σw_i r_i)/D、β=Σw_i r_i²、T=Σ(w_i/r_i)(z_i+g_i·(q−p_i)) として (αH0+βT/D)/(α+β) を返す。
+/// 勾配は、その点の Voronoi 領域と辺を共有する点(Delaunay の隣)から、距離の二乗の逆数を重みにした
+/// 最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。長さ 0 の辺(同じ円の上の 4 点の対角)は使わない。
+/// Android 版の core の TerrainSurface と同じ処理。
 public final class TerrainSurface {
+    private let slopeMode: TerrainSlopeMode
     private let xs: [Double]
     private let ys: [Double]
     private let zs: [Double]
@@ -585,8 +676,10 @@ public final class TerrainSurface {
     private let rows: Int
     private let cellStart: [Int]
     private let cellPoints: [Int]
+    /// 点ごとの勾配(x・y の順)。求めていない点は NaN。
+    private var gradients: [Double]
 
-    public init(points: [Int32]) throws {
+    public init(points: [Int32], slopeMode: TerrainSlopeMode = .sibson) throws {
         let count = points.count / 3
         guard count >= 3, points.count % 3 == 0 else { throw TerrainDataError("制御点が少なすぎます") }
         let xs = (0..<count).map { Double(points[$0 * 3]) / TerrainData.xyUnitsPerMetre }
@@ -626,6 +719,8 @@ public final class TerrainSurface {
         self.rows = rows
         cellStart = counts
         cellPoints = sorted
+        self.slopeMode = slopeMode
+        gradients = [Double](repeating: .nan, count: count * 2)
     }
 
     /// 地形の座標(`TerrainData.worldX` / `worldY`、m)での標高(m)。点の外側なら nil。
@@ -636,21 +731,32 @@ public final class TerrainSurface {
         while true {
             let near = nearPoints(x, y, radius)
             for i in near where xs[i] == x && ys[i] == y { return zs[i] }
-            // 新しい点の Voronoi 領域。最初は十分大きな正方形にしておく。
-            let box = radius * 4
-            var poly: [(Double, Double)] = [(-box, -box), (box, -box), (box, box), (-box, box)]
+            // 新しい点の Voronoi 領域。最初は十分大きな正方形にしておく。全部の点を見ても閉じないときは、
+            // 外周がほぼ一直線で領域が遠くまで伸びている場合があるので、外枠を十分に遠くして確かめる。
+            let box = radius > maxRadius ? maxRadius * 1e6 : radius * 4
+            var poly = Self.square(box)
             for i in near {
                 let px = xs[i] - x
                 let py = ys[i] - y
                 poly = Self.clip(poly, px, py, (px * px + py * py) / 2)
             }
-            let reach = poly.map { ($0.0 * $0.0 + $0.1 * $0.1).squareRoot() }.max() ?? 0
+            let reach = Self.reach(poly)
             let touchesBox = reach >= box * 0.999
+            let basis: [(Int, Double)]
             if !touchesBox && reach * 2 <= radius {
-                return weighted(x, y, poly, near.filter { dist($0, x, y) <= reach * 2 + 1e-9 })
+                basis = weights(x, y, poly, near.filter { dist($0, x, y) <= reach * 2 + 1e-9 })
+            } else if radius > maxRadius {
+                if touchesBox { return nil }
+                basis = weights(x, y, poly, near)
+            } else {
+                radius *= 2
+                continue
             }
-            if radius > maxRadius { return touchesBox ? nil : weighted(x, y, poly, near) }
-            radius *= 2
+            guard !basis.isEmpty else { return nil }
+            switch slopeMode {
+            case .sibson: return basis.reduce(0) { $0 + $1.1 * zs[$1.0] }
+            case .localHermite: return hermite(x, y, basis)
+            }
         }
     }
 
@@ -658,9 +764,10 @@ public final class TerrainSurface {
         ((xs[i] - x) * (xs[i] - x) + (ys[i] - y) * (ys[i] - y)).squareRoot()
     }
 
-    private func weighted(_ x: Double, _ y: Double, _ cellPoly: [(Double, Double)], _ near: [Int]) -> Double? {
+    /// Sibson の重み(合計 1)。重みが 0 の点は入れない。
+    private func weights(_ x: Double, _ y: Double, _ cellPoly: [(Double, Double)], _ near: [Int]) -> [(Int, Double)] {
         var total = 0.0
-        var sum = 0.0
+        var areas: [(Int, Double)] = []
         for v in near {
             let vx = xs[v] - x
             let vy = ys[v] - y
@@ -674,10 +781,147 @@ public final class TerrainSurface {
             let area = Self.area(poly)
             if area > 0 {
                 total += area
-                sum += area * zs[v]
+                areas.append((v, area))
             }
         }
-        return total > 0 ? sum / total : nil
+        return total > 0 ? areas.map { ($0.0, $0.1 / total) } : []
+    }
+
+    /// `local-hermite-v1` の標高。計算の誤差を抑えるため、最初の点の標高を引いてから足し合わせる。
+    private func hermite(_ x: Double, _ y: Double, _ basis: [(Int, Double)]) -> Double? {
+        let base = zs[basis[0].0]
+        var original = 0.0
+        var tangent = 0.0
+        var den = 0.0
+        var alpha = 0.0
+        var beta = 0.0
+        for (i, w) in basis {
+            let dx = xs[i] - x
+            let dy = ys[i] - y
+            let r2 = dx * dx + dy * dy
+            if r2 < 1e-16 { return zs[i] }
+            let r = r2.squareRoot()
+            let inverse = w / r
+            gradient(i)
+            original += w * (zs[i] - base)
+            den += inverse
+            tangent += inverse * (zs[i] - base - gradients[i * 2] * dx - gradients[i * 2 + 1] * dy)
+            alpha += w * r
+            beta += w * r2
+        }
+        guard den > 0 else { return nil }
+        alpha /= den
+        let h = base + (alpha * original + beta * tangent / den) / (alpha + beta)
+        return h.isFinite ? h : nil
+    }
+
+    /// 点 `i` の勾配を求めて `gradients` に入れる。
+    private func gradient(_ i: Int) {
+        guard gradients[i * 2].isNaN else { return }
+        var xx = 0.0, xy = 0.0, yy = 0.0, xz = 0.0, yz = 0.0
+        var positive = false
+        var negative = false
+        for j in neighbours(i) {
+            let x = xs[j] - xs[i]
+            let y = ys[j] - ys[i]
+            let z = zs[j] - zs[i]
+            let w = 1 / (x * x + y * y)
+            xx += w * x * x
+            xy += w * x * y
+            yy += w * y * y
+            xz += w * x * z
+            yz += w * y * z
+            positive = positive || z > 1e-8
+            negative = negative || z < -1e-8
+        }
+        var gx = 0.0
+        var gy = 0.0
+        // 山頂・窪地には傾きを与えない(尖らせない)。ほかは正規化した 2×2 の最小二乗。
+        if positive && negative {
+            let ridge = (xx + yy) * 1e-12
+            xx += ridge
+            yy += ridge
+            let d = xx * yy - xy * xy
+            if d > 1e-20 {
+                gx = (yy * xz - xy * yz) / d
+                gy = (xx * yz - xy * xz) / d
+            }
+        }
+        gradients[i * 2] = gx
+        gradients[i * 2 + 1] = gy
+    }
+
+    /// 点 `i` の Voronoi 領域と、長さのある辺を共有する点(Delaunay の隣)。
+    private func neighbours(_ i: Int) -> [Int] {
+        let px = xs[i]
+        let py = ys[i]
+        var radius = cell * 1.5
+        let maxRadius = abs(maxX - minX) + abs(maxY - minY) + cell
+        while true {
+            let near = nearPoints(px, py, radius).filter { $0 != i && (xs[$0] != px || ys[$0] != py) }
+            let (poly, sites) = cellOf(px, py, near, radius * 4)
+            let reach = Self.reach(poly)
+            // 領域が閉じていて、2R までの点を見たら決まる。
+            if reach < radius * 4 * 0.999 && reach * 2 <= radius { return edgeSites(poly, sites, px, py) }
+            if radius > maxRadius {
+                // 外周の点は領域が閉じない。並びがほぼ一直線の外周では、隣との辺がはるか遠くにあるので、
+                // 全部の点を見たうえで、外枠を十分に遠くして辺を拾う。
+                let (far, farSites) = cellOf(px, py, near, maxRadius * 1e6)
+                return edgeSites(far, farSites, px, py)
+            }
+            radius *= 2
+        }
+    }
+
+    /// 点 (px, py) の Voronoi 領域を、一辺 2×`half` の正方形から `near` の各点との垂直二等分線で切って作る。
+    /// 頂点(px, py を原点とする座標)と、その頂点から出る辺を作った点(外枠は -1)を返す。
+    private func cellOf(_ px: Double, _ py: Double, _ near: [Int], _ half: Double) -> ([(Double, Double)], [Int]) {
+        var poly = Self.square(half)
+        var sites = [-1, -1, -1, -1]
+        for j in near {
+            let dx = xs[j] - px
+            let dy = ys[j] - py
+            let c = (dx * dx + dy * dy) / 2
+            var nextPoly: [(Double, Double)] = []
+            var nextSites: [Int] = []
+            nextPoly.reserveCapacity(poly.count + 1)
+            nextSites.reserveCapacity(poly.count + 1)
+            for k in poly.indices {
+                let s = poly[k]
+                let e = poly[(k + 1) % poly.count]
+                let ds = dx * s.0 + dy * s.1 - c
+                let de = dx * e.0 + dy * e.1 - c
+                if ds <= 0 {
+                    nextPoly.append(s)
+                    nextSites.append(sites[k])
+                }
+                if (ds <= 0) != (de <= 0) {
+                    let t = ds / (ds - de)
+                    nextPoly.append((s.0 + t * (e.0 - s.0), s.1 + t * (e.1 - s.1)))
+                    // 外へ出るところからは切った線(点 j との二等分線)、入るところからは元の辺が続く。
+                    nextSites.append(ds <= 0 ? j : sites[k])
+                }
+            }
+            poly = nextPoly
+            sites = nextSites
+        }
+        return (poly, sites)
+    }
+
+    /// 領域の辺のうち、長さのあるものを作った点。長さ 0 の辺(同じ円の上の 4 点の対角)と外枠は除く。
+    private func edgeSites(_ poly: [(Double, Double)], _ sites: [Int], _ px: Double, _ py: Double) -> [Int] {
+        var out: [Int] = []
+        for k in poly.indices {
+            let j = sites[k]
+            guard j >= 0 else { continue }
+            let a = poly[k]
+            let b = poly[(k + 1) % poly.count]
+            let r2 = (xs[j] - px) * (xs[j] - px) + (ys[j] - py) * (ys[j] - py)
+            let ex = b.0 - a.0
+            let ey = b.1 - a.1
+            if ex * ex + ey * ey > 1e-14 * max(r2, 1), !out.contains(j) { out.append(j) }
+        }
+        return out
     }
 
     private func nearPoints(_ x: Double, _ y: Double, _ radius: Double) -> [Int] {
@@ -697,6 +941,15 @@ public final class TerrainSurface {
             }
         }
         return out.sorted { $0.1 < $1.1 }.map { $0.0 }
+    }
+
+    private static func square(_ half: Double) -> [(Double, Double)] {
+        [(-half, -half), (half, -half), (half, half), (-half, half)]
+    }
+
+    /// 原点から多角形の頂点までの最大距離。
+    private static func reach(_ poly: [(Double, Double)]) -> Double {
+        poly.map { ($0.0 * $0.0 + $0.1 * $0.1).squareRoot() }.max() ?? 0
     }
 
     /// a·p ≦ c の側を残す(Sutherland–Hodgman)。
@@ -729,18 +982,20 @@ public final class TerrainSurface {
     }
 }
 
-/// 1 つのズームの地形タイルから、緯度経度の標高を出す。タイルごとの補間の準備は `cacheTiles` 枚まで覚えておく。
+/// 1 つのレベルの地形タイルから、緯度経度の標高を出す。タイルごとの補間の準備は `cacheTiles` 枚まで覚えておく。
+/// 標高の戻し方はレベルの `TerrainLevel.slopeMode` に従う。
 public final class TerrainElevation {
     private let store: TerrainControlStore
-    private let z: Int
+    private let level: TerrainLevel
+    private var z: Int { level.z }
     private let cacheTiles: Int
     private var surfaces: [TerrainTileKey: TerrainSurface?] = [:]
     private var order: [TerrainTileKey] = []
     private let lock = NSLock()
 
-    public init(store: TerrainControlStore, z: Int, cacheTiles: Int = 16) {
+    public init(store: TerrainControlStore, level: TerrainLevel, cacheTiles: Int = 16) {
         self.store = store
-        self.z = z
+        self.level = level
         self.cacheTiles = cacheTiles
     }
 
@@ -753,7 +1008,7 @@ public final class TerrainElevation {
         if let known = surfaces[key] {
             surface = known
         } else {
-            surface = try store.points(key).map { try TerrainSurface(points: $0) }
+            surface = try store.points(key).map { try TerrainSurface(points: $0, slopeMode: level.slopeMode) }
             surfaces[key] = .some(surface)
             order.append(key)
             if order.count > cacheTiles { surfaces[order.removeFirst()] = nil }

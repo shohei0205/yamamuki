@@ -79,8 +79,9 @@ final class TerrainTileSource {
     }
 
     /// ズーム `z` のタイルから緯度経度の標高を出す。既定は収録されたいちばん細かいレベル。
-    func elevation(z: Int? = nil) -> TerrainElevation {
-        TerrainElevation(store: store, z: z ?? levels.last!.z)
+    /// 標高の戻し方はそのレベルの設定(slopeMode)に従う。そのズームのレベルが無ければエラーにする。
+    func elevation(z: Int? = nil) throws -> TerrainElevation {
+        TerrainElevation(store: store, level: try TerrainData.requireLevel(levels, z: z ?? levels.last!.z))
     }
 
     private static func text(_ statement: OpaquePointer?, _ column: Int32) -> String? {

@@ -15,8 +15,9 @@ import kotlin.math.tan
  * yamamuki-data の地形データ(国土地理院の標高から作った gsi-terrain)を読む。試作。
  *
  * 地形の SQLite(`datasets.kind = 'terrain'`)のタイル 1 枚は、制御点(位置と標高の点)を
- * `natural-controls-v1`(NTS1)で符号化したもの。点を戻したあと、Sibson の自然近傍補間で
- * 任意の位置の標高を出す。形式は yamamuki-data の `terrain/formats/sqlite.md`(版 1)に従う。
+ * `natural-controls-v1`(NTS1)で符号化したもの。点を戻したあと、Sibson の自然近傍補間
+ * (レベルの設定によっては、点の勾配で滑らかにした `local-hermite-v1`)で任意の位置の標高を出す。
+ * 形式は yamamuki-data の `terrain/formats/sqlite.md`(版 1)に従う。
  */
 object TerrainData {
     /** 地形のデータセットの種類(datasets の kind)。 */
@@ -36,10 +37,18 @@ object TerrainData {
     const val Z_UNITS_PER_METRE = 8.0
 
     private const val EARTH_RADIUS_M = 6378137.0
-    private const val MAX_POINTS = 262_144
+    /** 点数の上限。仕様では u32 の範囲だが、X・Y・Z を 1 つの IntArray に入れられる数までにする。 */
+    private const val MAX_POINTS = (Int.MAX_VALUE - 8) / 3
     private const val MAX_PARENTS = 4
     private const val MAX_CONTROLS_BYTES = 16_777_216
     private const val MAX_PARENT_INDEX = 1 shl 24
+    private const val MAX_COORDINATE = 641_200_267
+
+    /** 点の勾配で滑らかにする標高の戻し方(terrain_levels.settings_json の slopeMode)。 */
+    const val LOCAL_HERMITE_SLOPE_MODE = "local-hermite-v1"
+
+    /** Zstandard で圧縮した本文(NQZ1・NDZ1)の、ブロックの個数の log2 として許す値。 */
+    private val ZSTD_BLOCK_LOG2 = setOf(7, 9, 10, 12)
 
     /** 親をたどる深さの上限と、1 枚の復元に使うタイルの数の上限(自身を含む)。 */
     const val MAX_PARENT_DEPTH = 2
@@ -77,7 +86,7 @@ object TerrainData {
 
     /**
      * terrain_levels の 1 行を読む。符号化方式が [ENCODING] でない、補間が Sibson でない、
-     * 座標と標高の刻みが仕様と違うものは例外にする(推測で読まない)。
+     * 座標と標高の刻みが仕様と違う、知らない slopeMode・errorReference のものは例外にする(推測で読まない)。
      */
     fun parseLevel(levelKey: Long, z: Int, settingsJson: String): TerrainLevel {
         val root = try {
@@ -93,10 +102,20 @@ object TerrainData {
         if (number("xyStepMetres") != 0.0625 || number("heightStepMetres") != 0.125) {
             throw TerrainDataException("地形のレベル z$z の座標や標高の刻みが仕様と違います")
         }
+        val slopeMode = when (val mode = root["slopeMode"]) {
+            null -> TerrainSlopeMode.SIBSON
+            LOCAL_HERMITE_SLOPE_MODE -> TerrainSlopeMode.LOCAL_HERMITE
+            else -> throw TerrainDataException("地形のレベル z$z の標高の戻し方 $mode は読めません")
+        }
+        // 許容誤差の基準(元の DEM か、細かな起伏を除いた DEM か)。標高の戻し方は変わらない。
+        when (val reference = root["errorReference"]) {
+            null, "raw-dem", "smoothed-dem" -> Unit
+            else -> throw TerrainDataException("地形のレベル z$z の許容誤差の基準 $reference は読めません")
+        }
         val up = number("errorUpMetres")
         val down = number("errorDownMetres")
         if (up < 0 || down < 0) throw TerrainDataException("地形のレベル z$z の許容誤差が不正です")
-        return TerrainLevel(levelKey, z, up, down)
+        return TerrainLevel(levelKey, z, up, down, slopeMode)
     }
 
     /** 読んだレベルを確かめる。1 つも無い、同じズームが重なるときは例外にする。 */
@@ -105,6 +124,10 @@ object TerrainData {
         if (levels.map { it.z }.toSet().size != levels.size) throw TerrainDataException("地形のレベルに同じズームが重なっています")
         return levels.sortedBy { it.z }
     }
+
+    /** [levels] のうちズーム [z] のレベル。無ければ例外にする。 */
+    fun requireLevel(levels: List<TerrainLevel>, z: Int): TerrainLevel =
+        levels.firstOrNull { it.z == z } ?: throw TerrainDataException("地形のレベル z$z がありません")
 
     /** タイルの行の符号化方式がレベルと同じ [ENCODING] かを確かめる。 */
     fun requireTileEncoding(key: TerrainTileKey, encoding: String?) {
@@ -155,8 +178,10 @@ object TerrainData {
             throw TerrainDataException("地形タイル $key の制御点本文の長さが不正です")
         }
         val controls = bytes.copyOfRange(r.pos, bytes.size)
-        val independent = controls.startsWith("NQC1")
-        if (!independent && !controls.startsWith("NDC1")) throw TerrainDataException("地形タイル $key の制御点形式が未対応です")
+        val independent = controls.startsWith("NQC1") || controls.startsWith("NQZ1")
+        if (!independent && !controls.startsWith("NDC1") && !controls.startsWith("NDZ1")) {
+            throw TerrainDataException("地形タイル $key の制御点形式が未対応です")
+        }
         if (independent && parentCount != 0L) throw TerrainDataException("独立タイル $key に親参照があります")
         val inner = ByteReader(controls, 4)
         if (inner.u32() != count || inner.u32() != parentCount) {
@@ -194,8 +219,10 @@ object TerrainData {
         return MessageDigest.getInstance("SHA-256").digest(bytes)
     }
 
-    private fun decodeControls(bytes: ByteArray, originX: Int, originY: Int, parents: List<IntArray>): IntArray {
-        if (bytes.size > MAX_CONTROLS_BYTES || parents.size > MAX_PARENTS) fail()
+    private fun decodeControls(compressed: ByteArray, originX: Int, originY: Int, parents: List<IntArray>): IntArray {
+        if (compressed.size > MAX_CONTROLS_BYTES || parents.size > MAX_PARENTS) fail()
+        // NQZ1・NDZ1 は、展開して NQC1・NDC1 と同じ並びに戻してから読む。整数列のブロックだけが大きい。
+        val (bytes, block) = if (compressed.startsWith("NQZ1") || compressed.startsWith("NDZ1")) expandZstd(compressed) else compressed to 128
         val r = ByteReader(bytes, 0)
         val magic = String(bytes, 0, 4, Charsets.US_ASCII)
         r.pos = 4
@@ -211,7 +238,7 @@ object TerrainData {
         while (!r.atEnd) {
             if (columns.size == 7) fail()
             val len = r.u32()
-            columns += decodeStream(r.take(len), n.toInt())
+            columns += decodeStream(r.take(len), n.toInt(), block)
         }
         val count = n.toInt()
         val fresh = nf.toInt()
@@ -267,14 +294,39 @@ object TerrainData {
         } else {
             fail()
         }
+        for (i in 0 until count) {
+            if (out[i * 3] !in 0..MAX_COORDINATE || out[i * 3 + 1] !in 0..MAX_COORDINATE) fail()
+        }
         return out
     }
 
     /**
-     * 整数ストリームを戻す。最初に個数、続いて最大 128 個ごとのブロック(FOR・ゼロ連続・Rice のどれか)。
-     * 個数が [limit] を超えるもの、未知の方式、余分なバイトは拒否する。
+     * NQZ1・NDZ1 の本文を展開し、NQC1・NDC1 と同じ並びのバイト列と、整数列のブロックの個数を返す。
+     * 見出しの値、展開後の長さ(31N+64 まで)、フレームが 1 つだけで末尾まで読み切ることを確かめる。
      */
-    internal fun decodeStream(bytes: ByteArray, limit: Int): LongArray {
+    private fun expandZstd(bytes: ByteArray): Pair<ByteArray, Int> {
+        if (bytes.size < 33) fail()
+        val r = ByteReader(bytes, 4)
+        val n = r.u32()
+        r.pos = 24
+        val log2 = r.byte()
+        if (log2 !in ZSTD_BLOCK_LOG2 || r.byte() != 0 || r.byte() != 0 || r.byte() != 0) fail()
+        val length = r.u32()
+        if (n == 0L || length > 31 * n + 64 || length > MAX_CONTROLS_BYTES) fail()
+        val raw = TerrainZstd.decompress(bytes.copyOfRange(32, bytes.size), length.toInt())
+        val legacy = ByteArray(24 + raw.size)
+        val magic = if (bytes.startsWith("NQZ1")) "NQC1" else "NDC1"
+        for (i in 0..3) legacy[i] = magic[i].code.toByte()
+        bytes.copyInto(legacy, 4, 4, 24)
+        raw.copyInto(legacy, 24)
+        return legacy to (1 shl log2)
+    }
+
+    /**
+     * 整数ストリームを戻す。最初に個数、続いて最大 [block] 個(NQC1・NDC1 は 128)ごとのブロック
+     * (FOR・ゼロ連続・Rice のどれか)。個数が [limit] を超えるもの、未知の方式、余分なバイトは拒否する。
+     */
+    internal fun decodeStream(bytes: ByteArray, limit: Int, block: Int = 128): LongArray {
         val r = ByteReader(bytes, 0)
         val countRaw = r.leb128()
         if (countRaw < 0 || countRaw > limit) fail()
@@ -285,7 +337,7 @@ object TerrainData {
             val blockSize = r.leb128()
             if (blockSize < 0 || blockSize > bytes.size) fail()
             val b = ByteReader(r.take(blockSize), 0)
-            val n = minOf(count - size, 128)
+            val n = minOf(count - size, block)
             when (b.byte()) {
                 0 -> {
                     val base = zigzag(b.leb128())
@@ -422,7 +474,22 @@ object TerrainData {
  * 地形のレベル(terrain_levels の 1 行)。[levelKey] は SQLite の中のキー、[z] はタイルのズーム。
  * 許容誤差は元の DEM に対する上下の幅(m)。
  */
-data class TerrainLevel(val levelKey: Long, val z: Int, val errorUpMetres: Double, val errorDownMetres: Double)
+data class TerrainLevel(
+    val levelKey: Long,
+    val z: Int,
+    val errorUpMetres: Double,
+    val errorDownMetres: Double,
+    val slopeMode: TerrainSlopeMode = TerrainSlopeMode.SIBSON,
+)
+
+/** 制御点から標高を戻す方法(terrain_levels.settings_json の slopeMode)。 */
+enum class TerrainSlopeMode {
+    /** Sibson の自然近傍補間そのもの(slopeMode が無いとき)。 */
+    SIBSON,
+
+    /** 各点の勾配を使って滑らかにする `local-hermite-v1`。 */
+    LOCAL_HERMITE,
+}
 
 /** 地形のタイルの位置。 */
 data class TerrainTileKey(val z: Int, val x: Int, val y: Int) {
@@ -494,13 +561,19 @@ class TerrainControlStore(
 }
 
 /**
- * 制御点の Sibson 補間(自然近傍補間)。点を加えたときにできる新しい Voronoi 領域が、
- * 元の各点の領域から奪う面積の割合を重みにして、標高を平均する。
+ * 制御点から標高を戻す。[slopeMode] が [TerrainSlopeMode.SIBSON] なら Sibson 補間(自然近傍補間)、
+ * [TerrainSlopeMode.LOCAL_HERMITE] なら、それを各点の勾配で滑らかにした `local-hermite-v1`。
  *
- * 新しい領域は、近い点から順に半平面で切って作る。領域の頂点までの最大距離を R とすると、
+ * Sibson 補間は、点を加えたときにできる新しい Voronoi 領域が、元の各点の領域から奪う面積の割合を重みにして
+ * 標高を平均する。新しい領域は、近い点から順に半平面で切って作る。領域の頂点までの最大距離を R とすると、
  * 2R より遠い点は領域にも重みにも影響しないので、2R までの点を集めた時点で正確な値になる。
+ *
+ * `local-hermite-v1` は、重み w_i・点 p_i・標高 z_i・勾配 g_i・距離 r_i から、H0=Σw_i z_i、D=Σw_i/r_i、
+ * α=(Σw_i r_i)/D、β=Σw_i r_i²、T=Σ(w_i/r_i)(z_i+g_i·(q−p_i)) として (αH0+βT/D)/(α+β) を返す。
+ * 勾配は、その点の Voronoi 領域と辺を共有する点(Delaunay の隣)から、距離の二乗の逆数を重みにした
+ * 最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。長さ 0 の辺(同じ円の上の 4 点の対角)は使わない。
  */
-class TerrainSurface(points: IntArray) {
+class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode = TerrainSlopeMode.SIBSON) {
     private val count = points.size / 3
     private val xs = DoubleArray(count) { points[it * 3] / TerrainData.XY_UNITS_PER_METRE }
     private val ys = DoubleArray(count) { points[it * 3 + 1] / TerrainData.XY_UNITS_PER_METRE }
@@ -514,6 +587,9 @@ class TerrainSurface(points: IntArray) {
     private val rows: Int
     private val cellStart: IntArray
     private val cellPoints: IntArray
+
+    /** 点ごとの勾配(x・y の順)。求めていない点は NaN。 */
+    private val gradients = DoubleArray(count * 2) { Double.NaN }
 
     init {
         if (count < 3 || points.size % 3 != 0) throw TerrainDataException("制御点が少なすぎます")
@@ -545,29 +621,39 @@ class TerrainSurface(points: IntArray) {
         while (true) {
             val near = nearPoints(x, y, radius)
             for (i in near) if (xs[i] == x && ys[i] == y) return zs[i]
-            // 新しい点の Voronoi 領域。最初は十分大きな正方形にしておく。
-            val box = radius * 4
-            var poly = listOf(doubleArrayOf(-box, -box), doubleArrayOf(box, -box), doubleArrayOf(box, box), doubleArrayOf(-box, box))
+            // 新しい点の Voronoi 領域。最初は十分大きな正方形にしておく。全部の点を見ても閉じないときは、
+            // 外周がほぼ一直線で領域が遠くまで伸びている場合があるので、外枠を十分に遠くして確かめる。
+            val box = if (radius > maxRadius) maxRadius * 1e6 else radius * 4
+            var poly = square(box)
             for (i in near) {
                 val px = xs[i] - x
                 val py = ys[i] - y
                 poly = clip(poly, px, py, (px * px + py * py) / 2)
             }
-            var reach = 0.0
-            for (v in poly) reach = max(reach, v[0] * v[0] + v[1] * v[1])
-            reach = sqrt(reach)
+            val reach = reach(poly)
             val touchesBox = reach >= box * 0.999
-            if (!touchesBox && reach * 2 <= radius) return weighted(x, y, poly, near.filter { dist(it, x, y) <= reach * 2 + 1e-9 })
-            if (radius > maxRadius) return if (touchesBox) null else weighted(x, y, poly, near)
-            radius *= 2
+            val basis = when {
+                !touchesBox && reach * 2 <= radius -> weights(x, y, poly, near.filter { dist(it, x, y) <= reach * 2 + 1e-9 })
+                radius > maxRadius -> if (touchesBox) return null else weights(x, y, poly, near)
+                else -> {
+                    radius *= 2
+                    continue
+                }
+            }
+            if (basis.isEmpty()) return null
+            return when (slopeMode) {
+                TerrainSlopeMode.SIBSON -> basis.sumOf { (i, w) -> w * zs[i] }
+                TerrainSlopeMode.LOCAL_HERMITE -> hermite(x, y, basis)
+            }
         }
     }
 
     private fun dist(i: Int, x: Double, y: Double) = sqrt((xs[i] - x) * (xs[i] - x) + (ys[i] - y) * (ys[i] - y))
 
-    private fun weighted(x: Double, y: Double, cellPoly: List<DoubleArray>, near: List<Int>): Double? {
+    /** Sibson の重み(合計 1)。重みが 0 の点は入れない。 */
+    private fun weights(x: Double, y: Double, cellPoly: List<DoubleArray>, near: List<Int>): List<Pair<Int, Double>> {
         var total = 0.0
-        var sum = 0.0
+        val areas = ArrayList<Pair<Int, Double>>()
         for (v in near) {
             val vx = xs[v] - x
             val vy = ys[v] - y
@@ -582,10 +668,151 @@ class TerrainSurface(points: IntArray) {
             val area = area(poly)
             if (area > 0) {
                 total += area
-                sum += area * zs[v]
+                areas += v to area
             }
         }
-        return if (total > 0) sum / total else null
+        return if (total > 0) areas.map { (v, a) -> v to a / total } else emptyList()
+    }
+
+    /** `local-hermite-v1` の標高。計算の誤差を抑えるため、最初の点の標高を引いてから足し合わせる。 */
+    private fun hermite(x: Double, y: Double, basis: List<Pair<Int, Double>>): Double? {
+        val base = zs[basis[0].first]
+        var original = 0.0
+        var tangent = 0.0
+        var den = 0.0
+        var alpha = 0.0
+        var beta = 0.0
+        for ((i, w) in basis) {
+            val dx = xs[i] - x
+            val dy = ys[i] - y
+            val r2 = dx * dx + dy * dy
+            if (r2 < 1e-16) return zs[i]
+            val r = sqrt(r2)
+            val inverse = w / r
+            gradient(i)
+            original += w * (zs[i] - base)
+            den += inverse
+            tangent += inverse * (zs[i] - base - gradients[i * 2] * dx - gradients[i * 2 + 1] * dy)
+            alpha += w * r
+            beta += w * r2
+        }
+        if (den <= 0) return null
+        alpha /= den
+        val h = base + (alpha * original + beta * tangent / den) / (alpha + beta)
+        return if (h.isFinite()) h else null
+    }
+
+    /** 点 [i] の勾配を求めて [gradients] に入れる。 */
+    private fun gradient(i: Int) {
+        if (!gradients[i * 2].isNaN()) return
+        var xx = 0.0
+        var xy = 0.0
+        var yy = 0.0
+        var xz = 0.0
+        var yz = 0.0
+        var positive = false
+        var negative = false
+        for (j in neighbours(i)) {
+            val x = xs[j] - xs[i]
+            val y = ys[j] - ys[i]
+            val z = zs[j] - zs[i]
+            val w = 1 / (x * x + y * y)
+            xx += w * x * x
+            xy += w * x * y
+            yy += w * y * y
+            xz += w * x * z
+            yz += w * y * z
+            positive = positive || z > 1e-8
+            negative = negative || z < -1e-8
+        }
+        var gx = 0.0
+        var gy = 0.0
+        // 山頂・窪地には傾きを与えない(尖らせない)。ほかは正規化した 2×2 の最小二乗。
+        if (positive && negative) {
+            val ridge = (xx + yy) * 1e-12
+            xx += ridge
+            yy += ridge
+            val d = xx * yy - xy * xy
+            if (d > 1e-20) {
+                gx = (yy * xz - xy * yz) / d
+                gy = (xx * yz - xy * xz) / d
+            }
+        }
+        gradients[i * 2] = gx
+        gradients[i * 2 + 1] = gy
+    }
+
+    /** 点 [i] の Voronoi 領域と、長さのある辺を共有する点(Delaunay の隣)。 */
+    private fun neighbours(i: Int): List<Int> {
+        val px = xs[i]
+        val py = ys[i]
+        var radius = cell * 1.5
+        val maxRadius = abs(maxX - minX) + abs(maxY - minY) + cell
+        while (true) {
+            val near = nearPoints(px, py, radius).filter { it != i && (xs[it] != px || ys[it] != py) }
+            val (poly, sites) = cellOf(px, py, near, radius * 4)
+            val reach = reach(poly)
+            // 領域が閉じていて、2R までの点を見たら決まる。
+            if (reach < radius * 4 * 0.999 && reach * 2 <= radius) return edgeSites(poly, sites, px, py)
+            if (radius > maxRadius) {
+                // 外周の点は領域が閉じない。並びがほぼ一直線の外周では、隣との辺がはるか遠くにあるので、
+                // 全部の点を見たうえで、外枠を十分に遠くして辺を拾う。
+                val (far, farSites) = cellOf(px, py, near, maxRadius * 1e6)
+                return edgeSites(far, farSites, px, py)
+            }
+            radius *= 2
+        }
+    }
+
+    /**
+     * 点 (px, py) の Voronoi 領域を、一辺 2×[half] の正方形から [near] の各点との垂直二等分線で切って作る。
+     * 頂点(px, py を原点とする座標)と、その頂点から出る辺を作った点(外枠は -1)を返す。
+     */
+    private fun cellOf(px: Double, py: Double, near: List<Int>, half: Double): Pair<List<DoubleArray>, IntArray> {
+        var poly = square(half)
+        var sites = IntArray(4) { -1 }
+        for (j in near) {
+            val dx = xs[j] - px
+            val dy = ys[j] - py
+            val c = (dx * dx + dy * dy) / 2
+            val nextPoly = ArrayList<DoubleArray>(poly.size + 1)
+            val nextSites = ArrayList<Int>(poly.size + 1)
+            for (k in poly.indices) {
+                val s = poly[k]
+                val e = poly[(k + 1) % poly.size]
+                val ds = dx * s[0] + dy * s[1] - c
+                val de = dx * e[0] + dy * e[1] - c
+                if (ds <= 0) {
+                    nextPoly += s
+                    nextSites += sites[k]
+                }
+                if ((ds <= 0) != (de <= 0)) {
+                    val t = ds / (ds - de)
+                    nextPoly += doubleArrayOf(s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1]))
+                    // 外へ出るところからは切った線(点 j との二等分線)、入るところからは元の辺が続く。
+                    nextSites += if (ds <= 0) j else sites[k]
+                }
+            }
+            poly = nextPoly
+            sites = nextSites.toIntArray()
+        }
+        return poly to sites
+    }
+
+    /** 領域の辺のうち、長さのあるものを作った点。長さ 0 の辺(同じ円の上の 4 点の対角)と外枠は除く。 */
+    private fun edgeSites(poly: List<DoubleArray>, sites: IntArray, px: Double, py: Double): List<Int> {
+        val out = LinkedHashSet<Int>()
+        for (k in poly.indices) {
+            val j = sites[k]
+            if (j < 0) continue
+            val a = poly[k]
+            val b = poly[(k + 1) % poly.size]
+            val r2 = (xs[j] - px) * (xs[j] - px) + (ys[j] - py) * (ys[j] - py)
+            val ex = b[0] - a[0]
+            val ey = b[1] - a[1]
+            if (ex * ex + ey * ey > 1e-14 * max(r2, 1.0)) out += j
+        }
+        return out.toList()
     }
 
     private fun nearPoints(x: Double, y: Double, radius: Double): List<Int> {
@@ -606,6 +833,16 @@ class TerrainSurface(points: IntArray) {
     }
 
     private companion object {
+        fun square(half: Double) =
+            listOf(doubleArrayOf(-half, -half), doubleArrayOf(half, -half), doubleArrayOf(half, half), doubleArrayOf(-half, half))
+
+        /** 原点から多角形の頂点までの最大距離。 */
+        fun reach(poly: List<DoubleArray>): Double {
+            var reach = 0.0
+            for (v in poly) reach = max(reach, v[0] * v[0] + v[1] * v[1])
+            return sqrt(reach)
+        }
+
         /** a·p ≦ c の側を残す(Sutherland–Hodgman)。 */
         fun clip(poly: List<DoubleArray>, a: Double, b: Double, c: Double): List<DoubleArray> {
             if (poly.isEmpty()) return poly
@@ -638,13 +875,16 @@ class TerrainSurface(points: IntArray) {
 }
 
 /**
- * 1 つのズームの地形タイルから、緯度経度の標高を出す。タイルごとの補間の準備は [cacheTiles] 枚まで覚えておく。
+ * 1 つのレベルの地形タイルから、緯度経度の標高を出す。タイルごとの補間の準備は [cacheTiles] 枚まで覚えておく。
+ * 標高の戻し方はレベルの [TerrainLevel.slopeMode] に従う。
  */
 class TerrainElevation(
     private val store: TerrainControlStore,
-    private val z: Int,
+    private val level: TerrainLevel,
     private val cacheTiles: Int = 16,
 ) {
+    private val z = level.z
+
     private val surfaces = object : LinkedHashMap<TerrainTileKey, TerrainSurface?>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TerrainTileKey, TerrainSurface?>?) = size > cacheTiles
     }
@@ -656,7 +896,7 @@ class TerrainElevation(
         val surface = if (surfaces.containsKey(key)) {
             surfaces[key]
         } else {
-            store.points(key)?.let { TerrainSurface(it) }.also { surfaces[key] = it }
+            store.points(key)?.let { TerrainSurface(it, level.slopeMode) }.also { surfaces[key] = it }
         }
         return surface?.elevationAt(TerrainData.worldX(lon), TerrainData.worldY(lat))
     }

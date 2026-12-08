@@ -72,8 +72,12 @@ class TerrainTileSource(file: File, datasetId: String = TerrainData.GSI_DATASET_
         }
     }
 
-    /** ズーム [z] のタイルから緯度経度の標高を出す。既定は収録されたいちばん細かいレベル。 */
-    fun elevation(z: Int = levels.last().z): TerrainElevation = TerrainElevation(store, z)
+    /**
+     * ズーム [z] のタイルから緯度経度の標高を出す。既定は収録されたいちばん細かいレベル。
+     * 標高の戻し方はそのレベルの設定(slopeMode)に従う。そのズームのレベルが無ければ例外にする。
+     */
+    fun elevation(z: Int = levels.last().z): TerrainElevation =
+        TerrainElevation(store, TerrainData.requireLevel(levels, z))
 
     override fun close() = db.close()
 

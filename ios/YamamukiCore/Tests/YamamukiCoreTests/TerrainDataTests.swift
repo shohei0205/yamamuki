@@ -6,7 +6,8 @@ import XCTest
 @testable import YamamukiCore
 
 /// 地形データ(natural-controls-v1)の読み込みと標高の補間。Android 版の TerrainDataTest と同じ内容。
-/// 期待値は yamamuki-data の参照実装(Rust、コミット bf20994 の terrain/common)で計算した値。
+/// 期待値は yamamuki-data の参照実装(Rust の terrain/common)で計算した値。整数ストリームと小さなタイルはコミット bf20994、
+/// 実データと標高の補間は 19b8b1c(#121)。
 final class TerrainDataTests: XCTestCase {
     private func hex(_ s: String) -> [UInt8] {
         let chars = Array(s)
@@ -111,59 +112,97 @@ final class TerrainDataTests: XCTestCase {
         XCTAssertThrowsError(try TerrainData.parseTile(TerrainTileKey(z: 9, x: 453, y: 202), childBlob))
     }
 
-    // MARK: - 実データ(国土地理院の標高から作った gsi-terrain、版 20261118T102140Z の z9 の 1 枚)
+    // MARK: - 実データ(国土地理院の標高から作った gsi-terrain、Pre-release gsi-terrain-20261204T232102Z-47445993359-1)
 
-    /// 富士山を含むタイル 9/453/202。独立タイルで 2,154 点。
-    private var fujiTile: Data {
-        Data(base64Encoded: TerrainFixture.fujiTileBase64, options: .ignoreUnknownCharacters)!
+    /// 富士山を含むタイル 9/453/202(独立・Zstandard の NQZ1、4,407 点)と、差分タイル 10/878/429
+    /// (NDZ1、446 点)とその親 4 枚(NQC1 と NQZ1)。
+    private static let realTiles: [TerrainTileKey: Data] = Dictionary(uniqueKeysWithValues: TerrainFixture.tiles.map { key, blob in
+        let p = key.split(separator: "/").map { Int($0)! }
+        return (TerrainTileKey(z: p[0], x: p[1], y: p[2]), Data(base64Encoded: blob, options: .ignoreUnknownCharacters)!)
+    })
+    private let fujiKey = TerrainTileKey(z: 9, x: 453, y: 202)
+    private let childKey10 = TerrainTileKey(z: 10, x: 878, y: 429)
+    private var fujiTile: Data { Self.realTiles[fujiKey]! }
+    private func fujiPoints() throws -> [Int32] { try TerrainData.decodePoints(TerrainData.parseTile(fujiKey, fujiTile), parents: []) }
+    private func realStore() -> TerrainControlStore { TerrainControlStore { Self.realTiles[$0] } }
+
+    func testDecodesRealTiles() throws {
+        let points = try fujiPoints()
+        XCTAssertEqual(points.count / 3, 4407)
+        XCTAssertEqual(Array(points[0..<3]), [567303929, 252969033, 2538])
+        // 親 4 枚をたどる差分タイル
+        let child = try XCTUnwrap(try realStore().points(childKey10))
+        XCTAssertEqual(child.count / 3, 446)
+        XCTAssertEqual(Array(child[0..<3]), [550393913, 269275077, 27])
     }
 
-    func testDecodesRealTile() throws {
-        let tile = try TerrainData.parseTile(parentKey, fujiTile)
-        let points = try TerrainData.decodePoints(tile, parents: [])
-        XCTAssertEqual(points.count / 3, 2154)
-        XCTAssertEqual(Array(points[(7 * 3)..<(8 * 3)]), [568081294, 252986919, 10400])
+    func testRejectsBrokenZstdBodies() {
+        // 本文は 56 バイト目から。24 バイト目がブロックの log2、25〜27 が予約、28〜31 が展開後の長さ、32 からがフレーム。
+        let original = [UInt8](fujiTile)
+        func broken(_ at: Int, _ value: UInt8) -> Data {
+            var bytes = original
+            bytes[56 + at] = value
+            return Data(bytes)
+        }
+        for data in [broken(24, 8), broken(25, 1), broken(28, original[56 + 28] &+ 1), broken(40, original[56 + 40] &+ 1)] {
+            XCTAssertThrowsError(try TerrainData.decodePoints(TerrainData.parseTile(fujiKey, data), parents: []))
+        }
     }
+
+    /// 参照実装(コミット 19b8b1c の natural_regional_surface・local_slope)で出した、位置と Sibson・local-hermite-v1 の値。
+    private let fujiExpected: [(Double, Double, Double, Double)] = [
+        (35497521.6375, 15880762.95, 381.040506447, 354.821091685),
+        (35517145.3, 15900369.0125, 152.141723416, 142.652165276),
+        (35536768.9625, 15919975.075, -88.264377426, -95.124492488),
+        (35496132.943183, 15849982.185214, 224.060213227, 198.864231528),
+        (35480571.869864024, 15824514.478267122, 3772.894317060, 3773.996931162), // 富士山頂
+    ]
 
     func testInterpolatesLikeReference() throws {
-        let surface = try TerrainSurface(points: TerrainData.decodePoints(TerrainData.parseTile(parentKey, fujiTile), parents: []))
-        let expected: [(Double, Double, Double)] = [
-            (35496132.943183, 15849982.185214, 268.474632),
-            (35464824.336398, 15881290.792000, 6.022684),
-            (35514135.392085, 15827283.445295, 588.485612),
-            (35457779.899871, 15812411.857071, 767.130226),
-            (35534485.986496, 15849982.185214, 23.945764),
-            (35480571.869864, 15824514.478267, 3772.501048), // 富士山頂
-        ]
-        for (x, y, z) in expected {
-            let h = try XCTUnwrap(surface.elevationAt(x: x, y: y))
-            XCTAssertEqual(h, z, accuracy: 1e-3, "(\(x), \(y))")
+        let points = try fujiPoints()
+        let sibson = try TerrainSurface(points: points)
+        let hermite = try TerrainSurface(points: points, slopeMode: .localHermite)
+        for (x, y, s, h) in fujiExpected {
+            XCTAssertEqual(try XCTUnwrap(sibson.elevationAt(x: x, y: y)), s, accuracy: 1e-5, "Sibson で (\(x), \(y))")
+            XCTAssertEqual(try XCTUnwrap(hermite.elevationAt(x: x, y: y)), h, accuracy: 1e-5, "local-hermite-v1 で (\(x), \(y))")
         }
         // 制御点の上では、その点の標高そのもの
-        XCTAssertEqual(surface.elevationAt(x: 568081294 / 16.0, y: 252986919 / 16.0), 10400 / 8.0)
+        XCTAssertEqual(hermite.elevationAt(x: 567303929 / 16.0, y: 252969033 / 16.0), 2538 / 8.0)
         // 点の外側は nil
-        XCTAssertNil(surface.elevationAt(x: 0, y: 0))
+        XCTAssertNil(hermite.elevationAt(x: 0, y: 0))
+        // 差分タイルでも同じ
+        let child = try TerrainSurface(points: XCTUnwrap(try realStore().points(childKey10)), slopeMode: .localHermite)
+        XCTAssertEqual(try XCTUnwrap(child.elevationAt(x: 34267197.675, y: 16700057.45)), -1607.635070648, accuracy: 1e-5)
     }
 
     func testElevationByLatLon() throws {
-        let parentKey = self.parentKey
+        let fujiKey = self.fujiKey
         let fujiTile = self.fujiTile
-        let elevation = TerrainElevation(store: TerrainControlStore { $0 == parentKey ? fujiTile : nil }, z: 9)
+        let level = TerrainLevel(levelKey: 9, z: 9, errorUpMetres: 156.25, errorDownMetres: 156.25, slopeMode: .localHermite)
+        let elevation = TerrainElevation(store: TerrainControlStore { $0 == fujiKey ? fujiTile : nil }, level: level)
         let fuji = try XCTUnwrap(try elevation.elevationM(lat: 35.3606, lon: 138.7274))
-        XCTAssertEqual(fuji, 3772.501048, accuracy: 1e-3, "富士山頂")
+        XCTAssertEqual(fuji, 3773.996931162, accuracy: 1e-5, "富士山頂")
         XCTAssertNil(try elevation.elevationM(lat: 43.0, lon: 141.0), "タイルが無い場所は nil")
     }
 
     // MARK: - SQLite の値の確認
 
-    /// yamamuki-data の Draft(版 20261118T102140Z)の terrain_levels の z9 の設定。
+    /// Pre-release(gsi-terrain-20261204T232102Z-47445993359-1)の terrain_levels の z9 の設定。
     private let z9Settings =
-        #"{"anchor":true,"errorDownMetres":156.25,"errorUpMetres":156.25,"heightStepMetres":0.125,"interpolation":"sibson","#
-            + #""maxDependencies":16,"maxParentDepth":2,"xyStepMetres":0.0625,"encoding":"natural-controls-v1"}"#
+        #"{"anchor":true,"encoding":"natural-controls-v1","errorDownMetres":156.25,"errorReference":"smoothed-dem","#
+            + #""errorUpMetres":156.25,"heightStepMetres":0.125,"interpolation":"sibson","maxDependencies":16,"maxParentDepth":2,"#
+            + #""slopeMode":"local-hermite-v1","xyStepMetres":0.0625}"#
 
     func testParsesLevelSettings() throws {
         XCTAssertEqual(
             try TerrainData.parseLevel(levelKey: 9, z: 9, settingsJson: z9Settings),
+            TerrainLevel(levelKey: 9, z: 9, errorUpMetres: 156.25, errorDownMetres: 156.25, slopeMode: .localHermite)
+        )
+        // slopeMode・errorReference の無い、以前の Draft の設定は Sibson のまま
+        let older = z9Settings.replacingOccurrences(of: #""errorReference":"smoothed-dem","#, with: "")
+            .replacingOccurrences(of: #""slopeMode":"local-hermite-v1","#, with: "")
+        XCTAssertEqual(
+            try TerrainData.parseLevel(levelKey: 9, z: 9, settingsJson: older),
             TerrainLevel(levelKey: 9, z: 9, errorUpMetres: 156.25, errorDownMetres: 156.25)
         )
         // 推測で読まないもの
@@ -172,6 +211,8 @@ final class TerrainDataTests: XCTestCase {
             z9Settings.replacingOccurrences(of: "sibson", with: "bilinear"),
             z9Settings.replacingOccurrences(of: #""xyStepMetres":0.0625"#, with: #""xyStepMetres":0.125"#),
             z9Settings.replacingOccurrences(of: #","errorUpMetres":156.25"#, with: ""),
+            z9Settings.replacingOccurrences(of: "local-hermite-v1", with: "local-hermite-v2"),
+            z9Settings.replacingOccurrences(of: "smoothed-dem", with: "other-dem"),
             "[]",
             "{",
         ] {
@@ -190,6 +231,8 @@ final class TerrainDataTests: XCTestCase {
         let z10 = TerrainLevel(levelKey: 2, z: 10, errorUpMetres: 1, errorDownMetres: 1)
         XCTAssertEqual(try TerrainData.requireLevels([z10, z9]), [z9, z10])
         XCTAssertThrowsError(try TerrainData.requireLevels([]))
+        XCTAssertEqual(try TerrainData.requireLevel([z9, z10], z: 10), z10)
+        XCTAssertThrowsError(try TerrainData.requireLevel([z9, z10], z: 11))
         XCTAssertThrowsError(try TerrainData.requireLevels([z9, TerrainLevel(levelKey: 5, z: 9, errorUpMetres: 1, errorDownMetres: 1)]))
         XCTAssertNoThrow(try TerrainData.requireTileEncoding(parentKey, "natural-controls-v1"))
         XCTAssertThrowsError(try TerrainData.requireTileEncoding(parentKey, "heightmap-u8-webp-v1"))
@@ -209,14 +252,17 @@ final class TerrainDataTests: XCTestCase {
             let y = next(0..<160_000)
             points += [Int32(500_000_000 + x), Int32(250_000_000 + y), Int32(8000 + x / 4 - y / 8)]
         }
-        let surface = try TerrainSurface(points: points)
-        for _ in 0..<50 {
-            let x = 500_000_000 + next(30_000..<130_000)
-            let y = 250_000_000 + next(30_000..<130_000)
-            let h = try XCTUnwrap(surface.elevationAt(x: Double(x) / 16, y: Double(y) / 16))
-            let plane = (8000 + Double(x - 500_000_000) / 4 - Double(y - 250_000_000) / 8) / 8
-            // 整数に丸めた分(最大 1/8 m)だけずれる
-            XCTAssertEqual(h, plane, accuracy: 0.2)
+        // local-hermite-v1 も、勾配が平面の傾きになるので平面を再現する
+        for mode in TerrainSlopeMode.allCases {
+            let surface = try TerrainSurface(points: points, slopeMode: mode)
+            for _ in 0..<50 {
+                let x = 500_000_000 + next(30_000..<130_000)
+                let y = 250_000_000 + next(30_000..<130_000)
+                let h = try XCTUnwrap(surface.elevationAt(x: Double(x) / 16, y: Double(y) / 16))
+                let plane = (8000 + Double(x - 500_000_000) / 4 - Double(y - 250_000_000) / 8) / 8
+                // 整数に丸めた分(最大 1/8 m)だけずれる
+                XCTAssertEqual(h, plane, accuracy: 0.2, "\(mode)")
+            }
         }
     }
 }
