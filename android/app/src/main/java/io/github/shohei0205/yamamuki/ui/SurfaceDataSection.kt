@@ -50,6 +50,11 @@ val SurfaceDataset.label: Int
         SurfaceDataset.ESA_WORLDCOVER_Z10 -> R.string.surface_dataset_esa_worldcover_z10
         SurfaceDataset.ESA_WORLDCOVER_Z11 -> R.string.surface_dataset_esa_worldcover_z11
         SurfaceDataset.ESA_WORLDCOVER_Z12 -> R.string.surface_dataset_esa_worldcover_z12
+        SurfaceDataset.GSI_TERRAIN_Z9 -> R.string.surface_dataset_gsi_terrain_z9
+        SurfaceDataset.GSI_TERRAIN_Z10 -> R.string.surface_dataset_gsi_terrain_z10
+        SurfaceDataset.GSI_TERRAIN_Z11 -> R.string.surface_dataset_gsi_terrain_z11
+        SurfaceDataset.GSI_TERRAIN_Z12 -> R.string.surface_dataset_gsi_terrain_z12
+        SurfaceDataset.GSI_TERRAIN_Z13 -> R.string.surface_dataset_gsi_terrain_z13
     }
 
 /** 通信して取る地図の種類の名前。 */

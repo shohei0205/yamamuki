@@ -14,7 +14,7 @@ enum Features {
     static let surface = true
 
     /// 選べる地表データの種類。配布用のビルドは、カタログに正式版(stable)がある z9・z10 だけ。
-    /// 開発用のビルドは、試用版(dev)だけの z11・z12 も選べる。
+    /// 開発用のビルドは、試用版(dev)だけの z11・z12 と、地形データ(gsi-terrain、試作)も選べる。
     #if DEBUG
     static let surfaceDatasets: [SurfaceDataset] = SurfaceDataset.allCases
     #else

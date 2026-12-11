@@ -234,6 +234,20 @@ final class SurfaceTests: XCTestCase {
         rejects(manifest(sizeBytes: SurfaceData.maxSizeBytes + 1))
     }
 
+    func testTerrainManifestIsParsedByItsKind() throws {
+        let terrainDatasets = #"[{"formatVersion":1,"id":"gsi-terrain-japan","kind":"terrain"}]"#
+        let m = try SurfaceData.parseManifest(manifest(fileName: "gsi-terrain-z10.sqlite3", datasets: terrainDatasets), dataset: .gsiTerrainZ10)
+        XCTAssertEqual(m.datasetId, "gsi-terrain-japan")
+        XCTAssertEqual(m.kind, .terrain)
+        XCTAssertEqual(try parse(manifest()).kind, .surface)
+        XCTAssertTrue(m.kind.levelCountSql.contains("FROM terrain_levels"))
+        XCTAssertTrue(SurfaceKind.surface.levelCountSql.contains("FROM surface_levels"))
+        // 地形の種類に地表の manifest、地表の種類に地形の manifest を渡しても読まない。
+        XCTAssertThrowsError(try SurfaceData.parseManifest(manifest(fileName: "gsi-terrain-z10.sqlite3"), dataset: .gsiTerrainZ10))
+        XCTAssertThrowsError(try parse(manifest(datasets: terrainDatasets)))
+        XCTAssertEqual(SurfaceDataset(rawValue: "gsi-terrain-z13"), .gsiTerrainZ13)
+    }
+
     func testContainerMustHoldTheSurfaceDataset() throws {
         let m = try parse(manifest())
         func info(applicationId: Int = 0x594D4442, containerVersion: Int = 1, levelCount: Int = 5) -> SurfaceContainerInfo {

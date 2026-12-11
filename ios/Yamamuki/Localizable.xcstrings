@@ -1256,6 +1256,72 @@
       },
       "shouldTranslate": false
     },
+    "panorama_building": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望を作成中"
+          }
+        }
+      }
+    },
+    "panorama_exaggeration": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "縦の強調 %1$ld 倍（タップで切り替え）"
+          }
+        }
+      }
+    },
+    "panorama_no_terrain": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この場所の地形データなし"
+          }
+        }
+      }
+    },
+    "panorama_origin": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の地点"
+          }
+        }
+      }
+    },
+    "panorama_origin_distance": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の地点・現在地から %1$@"
+          }
+        }
+      }
+    },
+    "panorama_refresh": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望を作り直す"
+          }
+        }
+      }
+    },
     "peak_data_delete_message": {
       "extractionState": "manual",
       "localizations": {
@@ -2576,6 +2642,61 @@
         }
       }
     },
+    "surface_dataset_gsi_terrain_z10": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z10）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z11": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z11）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z12": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z12）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z13": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z13）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z9": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z9）"
+          }
+        }
+      }
+    },
     "surface_none": {
       "extractionState": "manual",
       "localizations": {
@@ -2605,6 +2726,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "オフラインデータ"
+          }
+        }
+      }
+    },
+    "terrain_attribution": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地理院タイルを加工"
           }
         }
       }

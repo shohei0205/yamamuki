@@ -90,8 +90,8 @@ object SurfaceDatabaseValidator {
                 // 山むきの SQLite でなければ、地表の表があるとは限らないので数えない。
                 val levels = if (applicationId == SurfaceData.CONTAINER_APPLICATION_ID.toLong()) {
                     db.longOf(
-                        SurfaceData.LEVEL_COUNT_SQL,
-                        manifest.datasetId, SurfaceData.DATASET_KIND, SurfaceData.SURFACE_FORMAT_VERSION.toString(),
+                        manifest.kind.levelCountSql,
+                        manifest.datasetId, manifest.kind.id, SurfaceData.SURFACE_FORMAT_VERSION.toString(),
                     )
                 } else {
                     0L

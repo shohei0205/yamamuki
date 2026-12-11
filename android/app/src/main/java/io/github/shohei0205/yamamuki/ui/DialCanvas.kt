@@ -126,7 +126,7 @@ private const val TAPE_SPAN_DEG = DialGeometry.TAPE_SPAN_DEG
  * 方位盤の文字。設定の文字サイズ([scale])を山名・距離の目盛り・方位の表示に掛ける。
  * 上端の方位目盛りは高さが決まっているので倍率を掛けない。
  */
-private class DialTextStyles(scale: Float) {
+internal class DialTextStyles(scale: Float) {
     val label = TextStyle(color = TapeInk, fontSize = 13.sp * scale, fontWeight = FontWeight.Bold)
     val others = TextStyle(color = TapeSubtle, fontSize = 11.sp * scale, fontWeight = FontWeight.Bold)
     val ringLabel = TextStyle(color = TapeSubtle, fontSize = 11.sp * scale, fontWeight = FontWeight.Bold)
@@ -1217,10 +1217,14 @@ private fun DrawScope.drawSearchedDisc(center: Offset) {
     drawCircle(WoodEdge, radius = radius - border / 2, center = disc, style = Stroke(width = border))
 }
 
-/** 画面上部の方位目盛り。向いている方位が中央に来る。 */
-private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasurer: TextMeasurer) {
+/**
+ * 画面上部の方位目盛り。向いている方位が中央に来る。画面の幅に方位 [spanDeg] 度を入れる(眺望ではピンチで変わる)。
+ * 幅が 30° 以下のときは、1° ごとに線を引き、10° ごとに数字を出す。
+ */
+internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasurer: TextMeasurer, spanDeg: Double = TAPE_SPAN_DEG) {
     val center = size.width / 2
-    val half = TAPE_SPAN_DEG / 2
+    val half = spanDeg / 2
+    val fine = spanDeg <= 30.0
     val baseline = 1.5.dp.toPx()
     // 帯は中央ほど明るく、左右の端で背景に溶かす。帯の両端は視野の扇の縁と同じ方位なので、下端の線も扇の縁と同じ橙色にする。
     // 上端も山並みに溶かし、ヘッダーとの境目に筋を作らない。横のぼかしに縦のぼかしを重ねるため、別の層に描いて上側を削る。
@@ -1247,12 +1251,12 @@ private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasur
         size = Size(size.width, baseline),
     )
     val labelBottom = tapeHeight - baseline - TAPE_MAJOR_TICK_DP.dp.toPx()
-    for (tick in DialGeometry.tapeTicks(headingDeg, TAPE_SPAN_DEG)) {
-        val x = center + (tick.offsetDeg / TAPE_SPAN_DEG * size.width).toFloat()
+    for (tick in DialGeometry.tapeTicks(headingDeg, spanDeg, stepDeg = if (fine) 1 else 5)) {
+        val x = center + (tick.offsetDeg / spanDeg * size.width).toFloat()
         // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
         val edge = (kotlin.math.abs(tick.offsetDeg) / half).toFloat().coerceAtMost(1f)
         val ink = TapeInk.copy(alpha = 1f - 0.4f * edge * edge)
-        val major = tick.angleDeg % 10 == 0
+        val major = tick.angleDeg % (if (fine) 5 else 10) == 0
         val length = (if (major) TAPE_MAJOR_TICK_DP else TAPE_MINOR_TICK_DP).dp.toPx()
         drawLine(
             ink,
@@ -1268,7 +1272,7 @@ private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasur
                 fontSize = if (cardinal.length == 1) 20.sp else 14.sp,
                 fontWeight = FontWeight.Bold,
             )
-            tick.angleDeg % 30 == 0 -> TextStyle(color = TapeSubtle.copy(alpha = ink.alpha), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            tick.angleDeg % (if (fine) 10 else 30) == 0 -> TextStyle(color = TapeSubtle.copy(alpha = ink.alpha), fontSize = 11.sp, fontWeight = FontWeight.Bold)
             else -> null
         } ?: continue
         val label = textMeasurer.measure(cardinal ?: tick.angleDeg.toString(), style)
@@ -1277,7 +1281,7 @@ private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasur
 }
 
 /** 目盛りの中央を指す赤い印と、その下の淡い白の札に「北東 45°　標高 312m」(標高は分かるときだけ)。 */
-private fun DrawScope.drawReadout(
+internal fun DrawScope.drawReadout(
     headingDeg: Double,
     altitudeM: Double?,
     tapeHeight: Float,

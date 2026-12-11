@@ -19,6 +19,7 @@ private struct RenderedSurface {
 }
 
 /// 方位盤に貼る地表の画像を作るもの。地表データ(`FileSurfaceRenderer`)と、通信して取る地図(`OnlineSurfaceRenderer`)がある。
+/// 地形データは方位盤の代わりに眺望に使う(`PanoramaModel`)。
 private protocol SurfaceRenderer: Actor {
     /// `frame` の画像を作る。作れなければ nil。
     func render(_ frame: SurfaceFrame) async -> RenderedSurface?
@@ -143,6 +144,8 @@ final class SurfaceLayerModel: ObservableObject {
     @Published private(set) var shown = false
     /// 通信して取る地図を表示している。出典を地理院タイルにする。
     @Published private(set) var online = false
+    /// 地形データの眺望を出している。出典を地理院タイルの加工にする。
+    @Published private(set) var terrain = false
 
     /// 画像を作るのに要る、今の画面の状態。
     struct Request: Equatable {
@@ -157,6 +160,8 @@ final class SurfaceLayerModel: ObservableObject {
         var rangeKm: Double
         /// 陰影も重ねる。
         var hillshade = false
+        /// 表示するデータが地形データ(`SurfaceKind.terrain`)。
+        var terrain = false
     }
 
     private var renderer: (any SurfaceRenderer)?
@@ -174,7 +179,10 @@ final class SurfaceLayerModel: ObservableObject {
     /// 画面の状態が変わるたびに呼ぶ。作り直す必要があれば、少し待ってから作る。呼び出し元のタスクが取り消されたらやめる。
     /// - Parameter onlineClient: 通信して取る地図のタイルを取るもの。
     func update(_ request: Request, onlineClient: OnlineSurfaceClient) async {
-        let key = [request.online?.id, request.file?.path, request.datasetId, request.version, request.hillshade ? "hillshade" : nil]
+        let key = [
+            request.online?.id, request.file?.path, request.datasetId, request.version, request.hillshade ? "hillshade" : nil,
+            request.terrain ? "terrain" : nil,
+        ]
         if key != rendererKey {
             // 地表の種類や地表データが変わったら、作り直す。地表を表示しなくなったら、画像も捨てる。
             rendererKey = key
@@ -183,13 +191,18 @@ final class SurfaceLayerModel: ObservableObject {
             lastAttempt = nil
             if let online = request.online {
                 renderer = OnlineSurfaceRenderer(client: onlineClient, surface: online)
+            } else if request.terrain {
+                // 地形データは眺望に使うので、方位盤の画像は作らない。
+                renderer = nil
             } else if let file = request.file, let datasetId = request.datasetId {
                 renderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
             } else {
                 renderer = nil
             }
         }
-        shown = renderer != nil
+        // 地形データの眺望を出しているときも、出典を添える。
+        terrain = request.online == nil && request.terrain && request.file != nil
+        shown = renderer != nil || terrain
         online = request.online != nil && renderer != nil
         guard let renderer, let lat = request.centerLat, let lon = request.centerLon else { return }
         while !Task.isCancelled {
@@ -240,7 +253,8 @@ struct SurfaceLayerDriver: View {
             centerLat: model.location?.latitude,
             centerLon: model.location?.longitude,
             rangeKm: model.rangeKm,
-            hillshade: model.settings.showHillshade
+            hillshade: model.settings.showHillshade,
+            terrain: dataset.kind == .terrain
         )
     }
 }

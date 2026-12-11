@@ -12,6 +12,11 @@ extension SurfaceDataset {
         case .esaWorldcoverZ10: return Strings.text("surface_dataset_esa_worldcover_z10")
         case .esaWorldcoverZ11: return Strings.text("surface_dataset_esa_worldcover_z11")
         case .esaWorldcoverZ12: return Strings.text("surface_dataset_esa_worldcover_z12")
+        case .gsiTerrainZ9: return Strings.text("surface_dataset_gsi_terrain_z9")
+        case .gsiTerrainZ10: return Strings.text("surface_dataset_gsi_terrain_z10")
+        case .gsiTerrainZ11: return Strings.text("surface_dataset_gsi_terrain_z11")
+        case .gsiTerrainZ12: return Strings.text("surface_dataset_gsi_terrain_z12")
+        case .gsiTerrainZ13: return Strings.text("surface_dataset_gsi_terrain_z13")
         }
     }
 }

@@ -7,6 +7,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -104,6 +108,32 @@ fun MapModeButton(manual: Boolean, enabled: Boolean, onClick: () -> Unit, modifi
                 }
                 drawPath(arrow, color)
             }
+        }
+    }
+}
+
+/**
+ * 眺望を今の現在地から作り直すボタン。モード切替ボタンの代わりに置く。作っているあいだは進み具合([progress]、0〜1)を輪で出す。
+ */
+@Composable
+fun PanoramaRefreshButton(progress: Float?, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    RoundMapButton(onClick = onClick, enabled = enabled, iconColor = MODE_BUTTON_ICON_COLOR, modifier = modifier) {
+        if (progress != null) {
+            CircularProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.size(28.dp),
+                color = MODE_BUTTON_ICON_COLOR,
+                strokeWidth = 3.dp,
+                // 進みの少ないうちも輪の形が見えるよう、下地を描く。
+                trackColor = MODE_BUTTON_ICON_COLOR.copy(alpha = 0.25f),
+            )
+        } else {
+            Icon(
+                Icons.Filled.Refresh,
+                contentDescription = stringResource(R.string.panorama_refresh),
+                tint = if (enabled) MODE_BUTTON_ICON_COLOR else Color.LightGray,
+                modifier = Modifier.size(28.dp),
+            )
         }
     }
 }
