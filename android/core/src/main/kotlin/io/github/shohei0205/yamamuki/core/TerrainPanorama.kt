@@ -246,6 +246,19 @@ object TerrainPanorama {
         return true
     }
 
+    /**
+     * [peaks] のうち、視点(目の高さ [eyeM] m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
+     * 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順([PanoramaPeak.priority] の高い順)に並べる。
+     */
+    fun visiblePeaks(grid: PanoramaGrid, eyeM: Double, peaks: List<NearbyMountain>): List<PanoramaPeak> = peaks.mapNotNull { p ->
+        val elevation = p.mountain.elevationM ?: return@mapNotNull null
+        if (p.distanceKm < 0.05 || !isVisible(grid, eyeM, p.distanceKm, p.bearingDeg, elevation)) return@mapNotNull null
+        PanoramaPeak(p, GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm))
+    }.sortedByDescending { it.priority }
+
+    /** 眺望を作り直すほど視点が動いたか(km)。 */
+    const val REBUILD_KM = 0.2
+
     private fun lightVector(): DoubleArray {
         val azimuth = Math.toRadians(LIGHT_AZIMUTH)
         val altitude = Math.toRadians(LIGHT_ALTITUDE)
@@ -338,5 +351,83 @@ class PanoramaPalette(
             skyHorizon = 0xD8E6F2,
             skyZenith = 0x8DB6E2,
         )
+    }
+}
+
+/** 眺望で見えている山と、視点から見上げる角度([angleDeg]、°)。 */
+data class PanoramaPeak(val peak: NearbyMountain, val angleDeg: Double) {
+    /** 山名を出す順。見上げる角度が大きいほど、タグ(「日本百名山」など)が多いほど先にする(方位盤と同じ上乗せ)。 */
+    val priority: Double get() = angleDeg + PeakLayout.TAG_BONUS_DEG * peak.mountain.tagCount
+}
+
+/**
+ * 眺望を画面に出すときの位置。画面の中央が方位 [headingDeg]、地平線(仰角 0°)が上から [horizonY] 画素で、
+ * 1° を [pxPerDeg] 画素で描く。
+ */
+data class PanoramaScreen(val widthPx: Double, val headingDeg: Double, val pxPerDeg: Double, val horizonY: Double) {
+    /** 方位 [bearingDeg] の横の位置(画素)。正面から ±180° の範囲で、画面の外にもなる。 */
+    fun x(bearingDeg: Double): Double = widthPx / 2 + Heading.delta(headingDeg, bearingDeg) * pxPerDeg
+
+    /** 仰角 [elevationDeg] の縦の位置(画素)。 */
+    fun y(elevationDeg: Double): Double = horizonY - elevationDeg * pxPerDeg
+
+    /** 画面の幅に入る方位の幅(°)。 */
+    val fovDeg: Double get() = widthPx / pxPerDeg
+
+    companion object {
+        /** 画面の幅に入れる方位の幅(°)の既定と範囲。既定は方位盤の目盛りと同じ 60°。 */
+        const val DEFAULT_FOV_DEG = 60.0
+        const val MIN_FOV_DEG = 15.0
+        const val MAX_FOV_DEG = 120.0
+
+        /** 地平線を置く高さ(画面の上からの割合)。 */
+        const val HORIZON_RATIO = 0.6
+
+        /** 画面の幅 [widthPx] に方位 [fovDeg] 度を入れるときの 1° あたりの画素。 */
+        fun pxPerDeg(widthPx: Double, fovDeg: Double): Double = widthPx / fovDeg.coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
+
+        /** ピンチの倍率 [zoom] を反映した方位の幅。指を広げる(zoom > 1)と狭くなる(拡大する)。 */
+        fun zoomedFov(fovDeg: Double, zoom: Float): Double {
+            if (zoom <= 0f || zoom.isNaN()) return fovDeg
+            return (fovDeg / zoom).coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
+        }
+    }
+}
+
+/**
+ * 眺望の山名の札を、重ならないように選んで段に並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす
+ * ([levels] 段まで)。どの段でも重なる札は出さない。
+ */
+object PanoramaLabels {
+    /** 札の大きさ。[x] は山頂の横の位置、[bottom] は 0 段目の札の下端、[width]・[height] は札の大きさ(画素)。 */
+    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double)
+
+    /** 出す札。[index] は候補の番号、[level] は段(0 が山頂のすぐ上)。 */
+    data class Placed(val index: Int, val level: Int)
+
+    /**
+     * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
+     * はみ出す札は出さない。
+     */
+    fun place(candidates: List<Candidate>, widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4.0): List<Placed> {
+        val boxes = ArrayList<DoubleArray>()
+        val out = ArrayList<Placed>()
+        for ((index, c) in candidates.withIndex()) {
+            if (out.size >= maxCount) break
+            val left = c.x - c.width / 2
+            val right = c.x + c.width / 2
+            if (left < 0 || right > widthPx) continue
+            for (level in 0 until levels) {
+                val bottom = c.bottom - level * (c.height + gap)
+                val box = doubleArrayOf(left, bottom - c.height, right, bottom)
+                val overlaps = boxes.any { it[0] < box[2] + gap && box[0] - gap < it[2] && it[1] < box[3] + gap && box[1] - gap < it[3] }
+                if (!overlaps) {
+                    boxes += box
+                    out += Placed(index, level)
+                    break
+                }
+            }
+        }
+        return out
     }
 }

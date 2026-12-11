@@ -94,4 +94,50 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(p.sky(-3), 0xFF00_0000)
         XCTAssertEqual(p.sky(40), 0xFFFF_FFFF)
     }
+
+    func testListsVisiblePeaksByPriority() {
+        func peak(_ id: String, _ distance: Double, _ bearing: Double, _ elevation: Double?, tags: [String] = []) -> NearbyMountain {
+            NearbyMountain(
+                mountain: Mountain(id: id, name: id, latitude: 0, longitude: 0, elevationM: elevation, tags: tags),
+                distanceKm: distance, bearingDeg: bearing
+            )
+        }
+        let peaks = [
+            peak("behind", 15, 0, 500),
+            peak("cone", 10, 0, 1100),
+            peak("east", 8, 90, 400),
+            peak("famous", 12, 180, 300, tags: ["日本百名山"]),
+            peak("unknown", 5, 200, nil),
+            peak("here", 0.01, 0, 100),
+        ]
+        let visible = TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks)
+        // タグ 1 つで 3° 上乗せするので、角度の小さい famous が east より先
+        XCTAssertEqual(visible.map(\.peak.mountain.id), ["cone", "famous", "east"])
+        XCTAssertEqual(
+            visible[0].angleDeg,
+            GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 1100, distanceKm: 10), accuracy: 1e-9
+        )
+    }
+
+    func testPlacesPeaksOnScreen() {
+        let screen = PanoramaScreen(widthPx: 600, headingDeg: 350, pxPerDeg: PanoramaScreen.pxPerDeg(widthPx: 600, fovDeg: 60), horizonY: 300)
+        XCTAssertEqual(screen.pxPerDeg, 10, accuracy: 1e-9)
+        XCTAssertEqual(screen.fovDeg, 60, accuracy: 1e-9)
+        XCTAssertEqual(screen.x(0), 400, accuracy: 1e-9)
+        XCTAssertEqual(screen.x(330), 100, accuracy: 1e-9)
+        XCTAssertEqual(screen.y(5), 250, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 2), 30, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 0.1), PanoramaScreen.maxFovDeg, accuracy: 1e-9)
+    }
+
+    func testStacksLabelsWithoutOverlap() {
+        let c = { (x: Double) in PanoramaLabels.Candidate(x: x, bottom: 200, width: 80, height: 20) }
+        let placed = PanoramaLabels.place([c(100), c(120), c(140), c(160), c(400), c(590)], widthPx: 600, maxCount: 10)
+        // 近い 4 つのうち 3 つを 3 段に積み、4 つ目は出さない。画面からはみ出す札も出さない。
+        XCTAssertEqual(placed, [
+            PanoramaLabels.Placed(index: 0, level: 0), PanoramaLabels.Placed(index: 1, level: 1),
+            PanoramaLabels.Placed(index: 2, level: 2), PanoramaLabels.Placed(index: 4, level: 0),
+        ])
+        XCTAssertEqual(PanoramaLabels.place([c(100), c(120), c(400)], widthPx: 600, maxCount: 2).count, 2)
+    }
 }

@@ -108,4 +108,46 @@ class TerrainPanoramaTest {
         assertEquals(0xFF000000.toInt(), p.sky(-3.0))
         assertEquals(0xFFFFFFFF.toInt(), p.sky(40.0))
     }
+
+    @Test
+    fun listsVisiblePeaksByPriority() {
+        fun peak(id: String, distance: Double, bearing: Double, elevation: Double?, tags: List<String> = emptyList()) =
+            NearbyMountain(Mountain(id, id, 0.0, 0.0, elevation, tags = tags), distance, bearing)
+        val peaks = listOf(
+            peak("behind", 15.0, 0.0, 500.0),
+            peak("cone", 10.0, 0.0, 1100.0),
+            peak("east", 8.0, 90.0, 400.0),
+            peak("famous", 12.0, 180.0, 300.0, listOf("日本百名山")),
+            peak("unknown", 5.0, 200.0, null),
+            peak("here", 0.01, 0.0, 100.0),
+        )
+        val visible = TerrainPanorama.visiblePeaks(grid, eye, peaks)
+        // タグ 1 つで 3° 上乗せするので、角度の小さい famous が east より先
+        assertEquals(listOf("cone", "famous", "east"), visible.map { it.peak.mountain.id })
+        assertEquals(GeoMath.elevationAngleDeg(eye, 1100.0, 10.0), visible[0].angleDeg, 1e-9)
+    }
+
+    @Test
+    fun placesPeaksOnScreen() {
+        val screen = PanoramaScreen(widthPx = 600.0, headingDeg = 350.0, pxPerDeg = PanoramaScreen.pxPerDeg(600.0, 60.0), horizonY = 300.0)
+        assertEquals(10.0, screen.pxPerDeg, 1e-9)
+        assertEquals(60.0, screen.fovDeg, 1e-9)
+        assertEquals(400.0, screen.x(0.0), 1e-9)
+        assertEquals(100.0, screen.x(330.0), 1e-9)
+        assertEquals(250.0, screen.y(5.0), 1e-9)
+        assertEquals(30.0, PanoramaScreen.zoomedFov(60.0, 2f), 1e-9)
+        assertEquals(PanoramaScreen.MAX_FOV_DEG, PanoramaScreen.zoomedFov(60.0, 0.1f), 1e-9)
+    }
+
+    @Test
+    fun stacksLabelsWithoutOverlap() {
+        val c = { x: Double -> PanoramaLabels.Candidate(x, 200.0, 80.0, 20.0) }
+        val placed = PanoramaLabels.place(listOf(c(100.0), c(120.0), c(140.0), c(160.0), c(400.0), c(590.0)), 600.0, maxCount = 10)
+        // 近い 4 つのうち 3 つを 3 段に積み、4 つ目は出さない。画面からはみ出す札も出さない。
+        assertEquals(
+            listOf(PanoramaLabels.Placed(0, 0), PanoramaLabels.Placed(1, 1), PanoramaLabels.Placed(2, 2), PanoramaLabels.Placed(4, 0)),
+            placed,
+        )
+        assertEquals(2, PanoramaLabels.place(listOf(c(100.0), c(120.0), c(400.0)), 600.0, maxCount = 2).size)
+    }
 }

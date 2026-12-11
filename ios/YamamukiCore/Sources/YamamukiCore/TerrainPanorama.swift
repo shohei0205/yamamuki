@@ -254,6 +254,22 @@ public enum TerrainPanorama {
         return true
     }
 
+    /// `peaks` のうち、視点(目の高さ `eyeM` m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
+    /// 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順(`PanoramaPeak.priority` の高い順)に並べる。
+    public static func visiblePeaks(_ grid: PanoramaGrid, eyeM: Double, peaks: [NearbyMountain]) -> [PanoramaPeak] {
+        peaks.compactMap { p -> PanoramaPeak? in
+            guard let elevation = p.mountain.elevationM, p.distanceKm >= 0.05,
+                  isVisible(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation) else { return nil }
+            return PanoramaPeak(
+                peak: p,
+                angleDeg: GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
+            )
+        }.sorted { $0.priority > $1.priority }
+    }
+
+    /// 眺望を作り直すほど視点が動いたか(km)。
+    public static let rebuildKm = 0.2
+
     private static func lightVector() -> (Double, Double, Double) {
         let azimuth = lightAzimuth * .pi / 180
         let altitude = lightAltitude * .pi / 180
@@ -346,4 +362,120 @@ public struct PanoramaPalette: Sendable {
         [(0, 0x7A9A6A), (800, 0x6E8F60), (1600, 0x7D8A64), (2300, 0x8C7F6E), (2800, 0xA59C96), (3300, 0xEDEDF0)],
         sea: 0x9FB8C8, haze: 0xB4C6DA, skyHorizon: 0xD8E6F2, skyZenith: 0x8DB6E2
     )
+}
+
+/// 眺望で見えている山と、視点から見上げる角度(`angleDeg`、°)。Android の PanoramaPeak と同じ。
+public struct PanoramaPeak: Equatable, Sendable {
+    public let peak: NearbyMountain
+    public let angleDeg: Double
+
+    public init(peak: NearbyMountain, angleDeg: Double) {
+        self.peak = peak
+        self.angleDeg = angleDeg
+    }
+
+    /// 山名を出す順。見上げる角度が大きいほど、タグ(「日本百名山」など)が多いほど先にする(方位盤と同じ上乗せ)。
+    public var priority: Double { angleDeg + PeakLayout.tagBonusDeg * Double(peak.mountain.tagCount) }
+}
+
+/// 眺望を画面に出すときの位置。画面の中央が方位 `headingDeg`、地平線(仰角 0°)が上から `horizonY` 画素で、
+/// 1° を `pxPerDeg` 画素で描く。Android の PanoramaScreen と同じ。
+public struct PanoramaScreen: Equatable, Sendable {
+    public let widthPx: Double
+    public let headingDeg: Double
+    public let pxPerDeg: Double
+    public let horizonY: Double
+
+    public init(widthPx: Double, headingDeg: Double, pxPerDeg: Double, horizonY: Double) {
+        self.widthPx = widthPx
+        self.headingDeg = headingDeg
+        self.pxPerDeg = pxPerDeg
+        self.horizonY = horizonY
+    }
+
+    /// 方位 `bearingDeg` の横の位置(画素)。正面から ±180° の範囲で、画面の外にもなる。
+    public func x(_ bearingDeg: Double) -> Double { widthPx / 2 + Heading.delta(headingDeg, bearingDeg) * pxPerDeg }
+
+    /// 仰角 `elevationDeg` の縦の位置(画素)。
+    public func y(_ elevationDeg: Double) -> Double { horizonY - elevationDeg * pxPerDeg }
+
+    /// 画面の幅に入る方位の幅(°)。
+    public var fovDeg: Double { widthPx / pxPerDeg }
+
+    /// 画面の幅に入れる方位の幅(°)の既定と範囲。既定は方位盤の目盛りと同じ 60°。
+    public static let defaultFovDeg = 60.0
+    public static let minFovDeg = 15.0
+    public static let maxFovDeg = 120.0
+
+    /// 地平線を置く高さ(画面の上からの割合)。
+    public static let horizonRatio = 0.6
+
+    /// 画面の幅 `widthPx` に方位 `fovDeg` 度を入れるときの 1° あたりの画素。
+    public static func pxPerDeg(widthPx: Double, fovDeg: Double) -> Double {
+        widthPx / min(max(fovDeg, minFovDeg), maxFovDeg)
+    }
+
+    /// ピンチの倍率 `zoom` を反映した方位の幅。指を広げる(zoom > 1)と狭くなる(拡大する)。
+    public static func zoomedFov(_ fovDeg: Double, zoom: Double) -> Double {
+        guard zoom > 0, !zoom.isNaN else { return fovDeg }
+        return min(max(fovDeg / zoom, minFovDeg), maxFovDeg)
+    }
+}
+
+/// 眺望の山名の札を、重ならないように選んで段に並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす
+/// (`levels` 段まで)。どの段でも重なる札は出さない。Android の PanoramaLabels と同じ。
+public enum PanoramaLabels {
+    /// 札の大きさ。`x` は山頂の横の位置、`bottom` は 0 段目の札の下端、`width`・`height` は札の大きさ(画素)。
+    public struct Candidate: Equatable, Sendable {
+        public let x: Double
+        public let bottom: Double
+        public let width: Double
+        public let height: Double
+
+        public init(x: Double, bottom: Double, width: Double, height: Double) {
+            self.x = x
+            self.bottom = bottom
+            self.width = width
+            self.height = height
+        }
+    }
+
+    /// 出す札。`index` は候補の番号、`level` は段(0 が山頂のすぐ上)。
+    public struct Placed: Equatable, Sendable {
+        public let index: Int
+        public let level: Int
+
+        public init(index: Int, level: Int) {
+            self.index = index
+            self.level = level
+        }
+    }
+
+    /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
+    /// はみ出す札は出さない。
+    public static func place(
+        _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4
+    ) -> [Placed] {
+        var boxes: [(Double, Double, Double, Double)] = []
+        var out: [Placed] = []
+        for (index, c) in candidates.enumerated() {
+            if out.count >= maxCount { break }
+            let left = c.x - c.width / 2
+            let right = c.x + c.width / 2
+            if left < 0 || right > widthPx { continue }
+            for level in 0..<levels {
+                let bottom = c.bottom - Double(level) * (c.height + gap)
+                let box = (left, bottom - c.height, right, bottom)
+                let overlaps = boxes.contains { b in
+                    b.0 < box.2 + gap && box.0 - gap < b.2 && b.1 < box.3 + gap && box.1 - gap < b.3
+                }
+                if !overlaps {
+                    boxes.append(box)
+                    out.append(Placed(index: index, level: level))
+                    break
+                }
+            }
+        }
+        return out
+    }
 }
