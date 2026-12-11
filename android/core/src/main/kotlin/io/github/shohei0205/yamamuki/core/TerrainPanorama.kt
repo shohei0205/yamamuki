@@ -421,7 +421,7 @@ data class PanoramaScreen(
          * 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
          * 山の眺望図と同じように縦だけ伸ばす。
          */
-        const val VERTICAL_EXAGGERATION = 2.5
+        const val VERTICAL_EXAGGERATION = 3.0
 
         /** 稜線の目安([TerrainPanorama.skylineDeg])を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。 */
         const val SKYLINE_RATIO = 0.45

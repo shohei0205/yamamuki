@@ -442,7 +442,7 @@ public struct PanoramaScreen: Equatable, Sendable {
 
     /// 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
     /// 山の眺望図と同じように縦だけ伸ばす。
-    public static let verticalExaggeration = 2.5
+    public static let verticalExaggeration = 3.0
 
     /// 稜線の目安(`TerrainPanorama.skylineDeg`)を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。
     public static let skylineRatio = 0.45
