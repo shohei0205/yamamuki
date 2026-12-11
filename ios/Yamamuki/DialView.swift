@@ -56,6 +56,8 @@ struct DialView: View {
                         visible: panorama.visible,
                         headingDeg: model.heading ?? 0,
                         fovDeg: panoramaFov,
+                        // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
+                        altitudeM: model.viewpoint == nil ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale
                     ) { mountain in
@@ -187,8 +189,8 @@ struct DialView: View {
                 // 手動位置モードでは、方位目盛りの代わりに左上の向きの表示と右上のコンパスを左右から出す。どちらもヘッダーの下に置く。
                 VStack {
                     HStack(alignment: .top) {
-                        // 眺望では方位の目盛りが無いので、左上に向き(検索した山から見ているときはその山)を出す。
-                        if manualChrome || model.panorama {
+                        // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaSceneView)ので、左上には検索した山だけを出す。
+                        if manualChrome || (model.panorama && model.viewpoint != nil) {
                             // 検索位置モードでは、手動位置モードと見分けられるよう、向きの代わりに選んだ山の札を出す。
                             Group {
                                 if let viewpoint = model.viewpoint {
@@ -222,7 +224,8 @@ struct DialView: View {
                     }
                     Spacer()
                 }
-                .padding(.top, CGFloat(DialGeometry.headerHeight) + 8)
+                // 眺望では、方位目盛りと方位の札の下に置く。
+                .padding(.top, CGFloat(model.panorama ? DialGeometry.chartTop : DialGeometry.headerHeight) + 8)
                 .padding(.horizontal, 8)
                 .animation(modeAnimation, value: manualChrome)
 

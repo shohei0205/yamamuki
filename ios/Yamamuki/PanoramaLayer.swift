@@ -16,6 +16,8 @@ struct PanoramaImage {
     let eyeM: Double
     let latitude: Double
     let longitude: Double
+    /// 稜線の見上げる角度の目安(`TerrainPanorama.skylineDeg`)。画面の地平線の高さを決めるのに使う。
+    let skylineDeg: Double
 }
 
 /// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
@@ -103,7 +105,8 @@ actor PanoramaBuilder {
             guard let image = Self.makeOpaqueImage(part, width: w, height: height) else { return nil }
             chunks.append(image)
         }
-        return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon)
+        return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
+                             skylineDeg: TerrainPanorama.skylineDeg(grid, eyeM: eyeM))
     }
 
     /// 透明なところの無い 0xAARRGGBB の画素を CGImage にする。
@@ -240,12 +243,16 @@ final class PanoramaModel: ObservableObject {
 }
 
 /// 眺望の画像を、端末の向き `headingDeg` が画面の中央に来るように描き、見えている山に山名の札を付ける。
-/// 画面の幅に入る方位の幅は `fovDeg`。札はタップできる(`onMountainTap`)。Android 版の PanoramaScene と同じ。
+/// 画面の幅に入る方位の幅は `fovDeg`。縦は `PanoramaScreen.verticalExaggeration` 倍に強調し、地平線は稜線の目安が
+/// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。
+/// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
+/// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。Android 版の PanoramaScene と同じ。
 struct PanoramaSceneView: View {
     let image: PanoramaImage?
     let visible: [PanoramaPeak]
     let headingDeg: Double
     let fovDeg: Double
+    let altitudeM: Double?
     let maxPeaks: Int
     let textScale: Double
     let onMountainTap: (Mountain) -> Void
@@ -285,8 +292,11 @@ struct PanoramaSceneView: View {
 
     private func screen(_ size: CGSize) -> PanoramaScreen {
         let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
-        return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg,
-                              horizonY: Double(size.height) * PanoramaScreen.horizonRatio)
+        let verticalScale = PanoramaScreen.verticalExaggeration
+        let horizonY = PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
+                                               skylineDeg: image?.skylineDeg ?? .nan)
+        return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,
+                              verticalScale: verticalScale)
     }
 
     /// 画面に入る山の札を、出す順に測って並べる。
@@ -322,6 +332,7 @@ struct PanoramaSceneView: View {
         let view = image?.view ?? PanoramaView()
         // 画像の上より上は空の色で塗る。
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: PanoramaPalette.view.sky(view.topDeg) & 0xFFFFFF)))
+        defer { drawTape(context, size: size) }
         guard let image else { return }
         let screen = screen(size)
         let scale = screen.pxPerDeg * view.degPerPx
@@ -357,6 +368,16 @@ struct PanoramaSceneView: View {
             let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium)).foregroundColor(Self.labelText)
             context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)
         }
+    }
+
+    /// ヘッダーの高さの下に、画面の幅と同じ方位の幅の目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
+    private func drawTape(_ context: GraphicsContext, size: CGSize) {
+        var tape = context
+        tape.translateBy(x: 0, y: CGFloat(DialGeometry.headerHeight))
+        let tapeHeight = CGFloat(DialGeometry.tapeHeight)
+        drawHeadingTape(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, spanDeg: screen(size).fovDeg)
+        drawHeadingReadout(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
+                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5)
     }
 }
 

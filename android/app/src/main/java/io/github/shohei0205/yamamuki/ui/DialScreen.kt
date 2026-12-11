@@ -444,6 +444,8 @@ fun DialScreen(
             image = panoramaImage,
             headingDeg = compassHeading ?: 0.0,
             fovDeg = panoramaFov,
+            // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
+            altitudeM = location?.mslAltitudeM?.takeIf { state.viewpoint == null },
             mountains = state.mountains,
             maxPeaks = state.settings.maxPeaks,
             textScale = state.settings.textScale,
@@ -537,15 +539,11 @@ fun DialScreen(
             }
         }
 
-        // 眺望では方位の目盛りが無いので、左上に向き(検索した山から見ているときはその山)を出す。
-        if (panorama) {
-            Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = DialGeometry.HEADER_HEIGHT_DP.dp + 8.dp)) {
-                val viewpoint = state.viewpoint
-                if (viewpoint != null) {
-                    ViewpointLabel(mountain = viewpoint, headingDeg = compassHeading, textScale = state.settings.textScale)
-                } else {
-                    HeadingLabel(headingDeg = compassHeading, altitudeM = location?.mslAltitudeM, textScale = state.settings.textScale)
-                }
+        // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaScene)。検索した山から見ているときは、その山を目盛りの下の左に出す。
+        val panoramaViewpoint = state.viewpoint
+        if (panorama && panoramaViewpoint != null) {
+            Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = DialGeometry.CHART_TOP_DP.dp + 8.dp)) {
+                ViewpointLabel(mountain = panoramaViewpoint, headingDeg = compassHeading, textScale = state.settings.textScale)
             }
         }
 

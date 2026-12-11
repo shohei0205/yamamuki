@@ -128,6 +128,30 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(screen.y(5), 250, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 2), 30, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 0.1), PanoramaScreen.maxFovDeg, accuracy: 1e-9)
+        // 縦を強調すると、縦の位置だけが伸びる
+        let tall = PanoramaScreen(widthPx: 600, headingDeg: 350, pxPerDeg: 10, horizonY: 300, verticalScale: 2.5)
+        XCTAssertEqual(tall.y(5), 175, accuracy: 1e-9)
+        XCTAssertEqual(tall.x(0), 400, accuracy: 1e-9)
+    }
+
+    func testSkylineFollowsTerrain() {
+        // 北の山の方位だけ高く、ほかの方位は平地なので地平線(0° のわずか下)
+        let peak = GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 1100, distanceKm: 10)
+        XCTAssertEqual(TerrainPanorama.skylineDeg(grid, eyeM: eye, fraction: 1), peak, accuracy: 0.2)
+        let median = TerrainPanorama.skylineDeg(grid, eyeM: eye, fraction: 0.5)
+        XCTAssertTrue(median < 0 && median > -0.5, "平地の方位の稜線は地平線のすぐ下: \(median)")
+        let empty = PanoramaGrid(rings: [PanoramaRing(halfKm: 2, samples: 3)], heights: [[Float](repeating: .nan, count: 9)])
+        XCTAssertTrue(TerrainPanorama.skylineDeg(empty, eyeM: eye).isNaN)
+    }
+
+    func testHorizonKeepsSkylineInView() {
+        // 稜線 2° を、縦 20 画素/° で高さ 1,000 画素の 45% に置く
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: 2), 490, accuracy: 1e-9)
+        // 谷底で稜線が高くても、地平線は画面の 8 割より下に下げない
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: 30), 800, accuracy: 1e-9)
+        // 山頂で稜線が地平線より下でも、3.5 割より上に上げない
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: -10), 350, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: .nan), 600, accuracy: 1e-9)
     }
 
     func testStacksLabelsWithoutOverlap() {

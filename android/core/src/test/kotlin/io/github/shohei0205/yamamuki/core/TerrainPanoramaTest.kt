@@ -137,6 +137,32 @@ class TerrainPanoramaTest {
         assertEquals(250.0, screen.y(5.0), 1e-9)
         assertEquals(30.0, PanoramaScreen.zoomedFov(60.0, 2f), 1e-9)
         assertEquals(PanoramaScreen.MAX_FOV_DEG, PanoramaScreen.zoomedFov(60.0, 0.1f), 1e-9)
+        // 縦を強調すると、縦の位置だけが伸びる
+        val tall = screen.copy(verticalScale = 2.5)
+        assertEquals(175.0, tall.y(5.0), 1e-9)
+        assertEquals(400.0, tall.x(0.0), 1e-9)
+    }
+
+    @Test
+    fun skylineFollowsTerrain() {
+        // 北の山の方位だけ高く、ほかの方位は平地なので地平線(0° のわずか下)
+        val peak = GeoMath.elevationAngleDeg(eye, 1100.0, 10.0)
+        assertEquals(peak, TerrainPanorama.skylineDeg(grid, eye, fraction = 1.0), 0.2)
+        val median = TerrainPanorama.skylineDeg(grid, eye, fraction = 0.5)
+        assertTrue(median < 0.0 && median > -0.5, "平地の方位の稜線は地平線のすぐ下: $median")
+        val empty = PanoramaGrid(listOf(PanoramaRing(2.0, 3)), listOf(FloatArray(9) { Float.NaN }))
+        assertTrue(TerrainPanorama.skylineDeg(empty, eye).isNaN())
+    }
+
+    @Test
+    fun horizonKeepsSkylineInView() {
+        // 稜線 2° を、縦 20 画素/° で高さ 1,000 画素の 45% に置く
+        assertEquals(490.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0), 1e-9)
+        // 谷底で稜線が高くても、地平線は画面の 8 割より下に下げない
+        assertEquals(800.0, PanoramaScreen.horizonY(1000.0, 20.0, 30.0), 1e-9)
+        // 山頂で稜線が地平線より下でも、3.5 割より上に上げない
+        assertEquals(350.0, PanoramaScreen.horizonY(1000.0, 20.0, -10.0), 1e-9)
+        assertEquals(600.0, PanoramaScreen.horizonY(1000.0, 20.0, Double.NaN), 1e-9)
     }
 
     @Test

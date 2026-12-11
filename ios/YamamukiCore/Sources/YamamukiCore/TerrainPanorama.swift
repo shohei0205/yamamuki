@@ -267,6 +267,34 @@ public enum TerrainPanorama {
         }.sorted { $0.priority > $1.priority }
     }
 
+    /// 視点(目の高さ `eyeM` m)から見た、空との境(稜線)の見上げる角度の目安(°)。方位 `stepDeg` 度ごとに、遠くへ向かって
+    /// 地形を見上げる角度の最大を求め、低い方から `fraction` の位置の値を返す(一部の方位の近い斜面に引っ張られないため)。
+    /// 画面の地平線の高さを決めるのに使う(`PanoramaScreen.horizonY`)。どの方位も地形が無ければ NaN。Android と同じ。
+    public static func skylineDeg(_ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1, fraction: Double = 0.9) -> Double {
+        let maxKm = min(maxDistanceKm, grid.reachKm)
+        var angles: [Double] = []
+        var bearingDeg = 0.0
+        while bearingDeg < 360 {
+            let bearing = bearingDeg * .pi / 180
+            let se = sin(bearing)
+            let ce = cos(bearing)
+            var best = -Double.infinity
+            var d = startKm
+            while d <= maxKm {
+                let h = grid.heightAt(d * se, d * ce)
+                if !h.isNaN {
+                    best = max(best, GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d))
+                }
+                d += max(minStepKm, d * stepRatio)
+            }
+            if best.isFinite { angles.append(best) }
+            bearingDeg += stepDeg
+        }
+        guard !angles.isEmpty else { return .nan }
+        angles.sort()
+        return angles[Int((Double(angles.count - 1) * min(max(fraction, 0), 1)).rounded())]
+    }
+
     /// 眺望を作り直すほど視点が動いたか(km)。
     public static let rebuildKm = 0.2
 
@@ -385,19 +413,21 @@ public struct PanoramaScreen: Equatable, Sendable {
     public let headingDeg: Double
     public let pxPerDeg: Double
     public let horizonY: Double
+    public let verticalScale: Double
 
-    public init(widthPx: Double, headingDeg: Double, pxPerDeg: Double, horizonY: Double) {
+    public init(widthPx: Double, headingDeg: Double, pxPerDeg: Double, horizonY: Double, verticalScale: Double = 1) {
         self.widthPx = widthPx
         self.headingDeg = headingDeg
         self.pxPerDeg = pxPerDeg
         self.horizonY = horizonY
+        self.verticalScale = verticalScale
     }
 
     /// 方位 `bearingDeg` の横の位置(画素)。正面から ±180° の範囲で、画面の外にもなる。
     public func x(_ bearingDeg: Double) -> Double { widthPx / 2 + Heading.delta(headingDeg, bearingDeg) * pxPerDeg }
 
     /// 仰角 `elevationDeg` の縦の位置(画素)。
-    public func y(_ elevationDeg: Double) -> Double { horizonY - elevationDeg * pxPerDeg }
+    public func y(_ elevationDeg: Double) -> Double { horizonY - elevationDeg * pxPerDeg * verticalScale }
 
     /// 画面の幅に入る方位の幅(°)。
     public var fovDeg: Double { widthPx / pxPerDeg }
@@ -407,8 +437,28 @@ public struct PanoramaScreen: Equatable, Sendable {
     public static let minFovDeg = 15.0
     public static let maxFovDeg = 120.0
 
-    /// 地平線を置く高さ(画面の上からの割合)。
+    /// 稜線が分からないときに地平線を置く高さ(画面の上からの割合)。
     public static let horizonRatio = 0.6
+
+    /// 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
+    /// 山の眺望図と同じように縦だけ伸ばす。
+    public static let verticalExaggeration = 2.5
+
+    /// 稜線の目安(`TerrainPanorama.skylineDeg`)を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。
+    public static let skylineRatio = 0.45
+
+    /// 地平線を置ける高さの範囲(画面の上からの割合)。
+    public static let minHorizonRatio = 0.35
+    public static let maxHorizonRatio = 0.8
+
+    /// 高さ `heightPx` の画面で、稜線の目安 `skylineDeg`(°)が `skylineRatio` の高さに来るような地平線の位置(画素)。
+    /// 縦は 1° を `verticalPxPerDeg` 画素で描く。`minHorizonRatio`〜`maxHorizonRatio` に収め、
+    /// `skylineDeg` が NaN なら `horizonRatio` にする。
+    public static func horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double) -> Double {
+        guard !skylineDeg.isNaN else { return heightPx * horizonRatio }
+        let y = heightPx * skylineRatio + skylineDeg * verticalPxPerDeg
+        return min(max(y, heightPx * minHorizonRatio), heightPx * maxHorizonRatio)
+    }
 
     /// 画面の幅 `widthPx` に方位 `fovDeg` 度を入れるときの 1° あたりの画素。
     public static func pxPerDeg(widthPx: Double, fovDeg: Double) -> Double {

@@ -256,6 +256,34 @@ object TerrainPanorama {
         PanoramaPeak(p, GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm))
     }.sortedByDescending { it.priority }
 
+    /**
+     * 視点(目の高さ [eyeM] m)から見た、空との境(稜線)の見上げる角度の目安(°)。方位 [stepDeg] 度ごとに、遠くへ向かって
+     * 地形を見上げる角度の最大を求め、低い方から [fraction] の位置の値を返す(一部の方位の近い斜面に引っ張られないため)。
+     * 画面の地平線の高さを決めるのに使う([PanoramaScreen.horizonY])。どの方位も地形が無ければ NaN。
+     */
+    fun skylineDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0, fraction: Double = 0.9): Double {
+        val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
+        val angles = ArrayList<Double>()
+        var bearingDeg = 0.0
+        while (bearingDeg < 360.0) {
+            val bearing = Math.toRadians(bearingDeg)
+            val se = sin(bearing)
+            val ce = cos(bearing)
+            var best = Double.NEGATIVE_INFINITY
+            var d = START_KM
+            while (d <= maxKm) {
+                val h = grid.heightAt(d * se, d * ce)
+                if (!h.isNaN()) best = max(best, GeoMath.elevationAngleDeg(eyeM, h, d))
+                d += max(MIN_STEP_KM, d * STEP_RATIO)
+            }
+            if (best.isFinite()) angles += best
+            bearingDeg += stepDeg
+        }
+        if (angles.isEmpty()) return Double.NaN
+        angles.sort()
+        return angles[((angles.size - 1) * fraction.coerceIn(0.0, 1.0)).roundToInt()]
+    }
+
     /** 眺望を作り直すほど視点が動いたか(km)。 */
     const val REBUILD_KM = 0.2
 
@@ -362,14 +390,20 @@ data class PanoramaPeak(val peak: NearbyMountain, val angleDeg: Double) {
 
 /**
  * 眺望を画面に出すときの位置。画面の中央が方位 [headingDeg]、地平線(仰角 0°)が上から [horizonY] 画素で、
- * 1° を [pxPerDeg] 画素で描く。
+ * 横は 1° を [pxPerDeg] 画素、縦はその [verticalScale] 倍で描く。
  */
-data class PanoramaScreen(val widthPx: Double, val headingDeg: Double, val pxPerDeg: Double, val horizonY: Double) {
+data class PanoramaScreen(
+    val widthPx: Double,
+    val headingDeg: Double,
+    val pxPerDeg: Double,
+    val horizonY: Double,
+    val verticalScale: Double = 1.0,
+) {
     /** 方位 [bearingDeg] の横の位置(画素)。正面から ±180° の範囲で、画面の外にもなる。 */
     fun x(bearingDeg: Double): Double = widthPx / 2 + Heading.delta(headingDeg, bearingDeg) * pxPerDeg
 
     /** 仰角 [elevationDeg] の縦の位置(画素)。 */
-    fun y(elevationDeg: Double): Double = horizonY - elevationDeg * pxPerDeg
+    fun y(elevationDeg: Double): Double = horizonY - elevationDeg * pxPerDeg * verticalScale
 
     /** 画面の幅に入る方位の幅(°)。 */
     val fovDeg: Double get() = widthPx / pxPerDeg
@@ -380,8 +414,32 @@ data class PanoramaScreen(val widthPx: Double, val headingDeg: Double, val pxPer
         const val MIN_FOV_DEG = 15.0
         const val MAX_FOV_DEG = 120.0
 
-        /** 地平線を置く高さ(画面の上からの割合)。 */
+        /** 稜線が分からないときに地平線を置く高さ(画面の上からの割合)。 */
         const val HORIZON_RATIO = 0.6
+
+        /**
+         * 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
+         * 山の眺望図と同じように縦だけ伸ばす。
+         */
+        const val VERTICAL_EXAGGERATION = 2.5
+
+        /** 稜線の目安([TerrainPanorama.skylineDeg])を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。 */
+        const val SKYLINE_RATIO = 0.45
+
+        /** 地平線を置ける高さの範囲(画面の上からの割合)。 */
+        const val MIN_HORIZON_RATIO = 0.35
+        const val MAX_HORIZON_RATIO = 0.8
+
+        /**
+         * 高さ [heightPx] の画面で、稜線の目安 [skylineDeg](°)が [SKYLINE_RATIO] の高さに来るような地平線の位置(画素)。
+         * 縦は 1° を [verticalPxPerDeg] 画素で描く。[MIN_HORIZON_RATIO]〜[MAX_HORIZON_RATIO] に収め、
+         * [skylineDeg] が NaN なら [HORIZON_RATIO] にする。
+         */
+        fun horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double): Double {
+            if (skylineDeg.isNaN()) return heightPx * HORIZON_RATIO
+            return (heightPx * SKYLINE_RATIO + skylineDeg * verticalPxPerDeg)
+                .coerceIn(heightPx * MIN_HORIZON_RATIO, heightPx * MAX_HORIZON_RATIO)
+        }
 
         /** 画面の幅 [widthPx] に方位 [fovDeg] 度を入れるときの 1° あたりの画素。 */
         fun pxPerDeg(widthPx: Double, fovDeg: Double): Double = widthPx / fovDeg.coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)

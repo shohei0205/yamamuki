@@ -24,7 +24,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +36,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
@@ -65,6 +69,7 @@ import kotlin.math.roundToInt
 /**
  * 視点から見た 360° の眺望の画像。端末の GPU が一度に扱える幅を超えないよう、横に [CHUNK_WIDTH] 画素ずつに分けて持つ。
  * 山が見えるかを確かめるため、作るのに使った格子([grid])と目の高さ([eyeM])、視点の位置も残す。
+ * [skylineDeg] は稜線の見上げる角度の目安([TerrainPanorama.skylineDeg])で、画面の地平線の高さを決めるのに使う。
  */
 class PanoramaImage(
     val chunks: List<ImageBitmap>,
@@ -73,6 +78,7 @@ class PanoramaImage(
     val eyeM: Double,
     val latitude: Double,
     val longitude: Double,
+    val skylineDeg: Double,
 )
 
 /**
@@ -149,7 +155,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String) {
         val chunks = (0 until width step CHUNK_WIDTH).map { x ->
             Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
-        PanoramaImage(chunks, view, grid, eyeM, lat, lon)
+        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(grid, eyeM))
     }
 
     suspend fun close() = mutex.withLock {
@@ -171,7 +177,10 @@ private val LABEL_LEADER = 10.dp
 
 /**
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
- * 画面の幅に入る方位の幅は [fovDeg]。札はタップできる([onMountainTap])。
+ * 画面の幅に入る方位の幅は [fovDeg]。縦は [PanoramaScreen.VERTICAL_EXAGGERATION] 倍に強調し、地平線は稜線の目安が
+ * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。
+ * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
+ * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。
  * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
  */
 @Composable
@@ -179,6 +188,7 @@ fun PanoramaScene(
     image: PanoramaImage?,
     headingDeg: Double,
     fovDeg: Double,
+    altitudeM: Double?,
     mountains: List<NearbyMountain>,
     maxPeaks: Int,
     textScale: Float,
@@ -205,6 +215,9 @@ fun PanoramaScene(
     val currentOnTap by rememberUpdatedState(onMountainTap)
     val density = LocalDensity.current
     val palette = PanoramaPalette.VIEW
+    val tapeMeasurer = rememberTextMeasurer()
+    val tapeStyles = remember(textScale) { DialTextStyles(textScale) }
+    val tapeTexts = rememberDialTexts()
     Canvas(
         modifier.pointerInput(Unit) {
             detectTapGestures { offset ->
@@ -214,12 +227,15 @@ fun PanoramaScene(
         },
     ) {
         val pxPerDeg = PanoramaScreen.pxPerDeg(size.width.toDouble(), fovDeg)
-        val screen = PanoramaScreen(size.width.toDouble(), headingDeg, pxPerDeg, size.height * PanoramaScreen.HORIZON_RATIO)
+        val verticalScale = PanoramaScreen.VERTICAL_EXAGGERATION
+        val horizonY = PanoramaScreen.horizonY(size.height.toDouble(), pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN)
+        val screen = PanoramaScreen(size.width.toDouble(), headingDeg, pxPerDeg, horizonY, verticalScale)
         val view = image?.view ?: PanoramaView()
         // 画像の上より上は空の色で塗る。
         drawRect(Color(palette.sky(view.topDeg)))
         if (image == null) {
             synchronized(placedLabels) { placedLabels.clear() }
+            drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
             return@Canvas
         }
         val scale = pxPerDeg * view.degPerPx
@@ -284,6 +300,23 @@ fun PanoramaScene(
             placedLabels.clear()
             placedLabels.addAll(hits)
         }
+        drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
+    }
+}
+
+/** ヘッダーの高さの下に、幅 [spanDeg] 度の方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。 */
+private fun DrawScope.drawHeadingTape(
+    headingDeg: Double,
+    altitudeM: Double?,
+    spanDeg: Double,
+    textMeasurer: TextMeasurer,
+    styles: DialTextStyles,
+    texts: DialTexts,
+) {
+    val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
+    translate(top = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()) {
+        drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg)
+        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts)
     }
 }
 
