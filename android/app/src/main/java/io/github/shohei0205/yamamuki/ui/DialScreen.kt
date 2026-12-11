@@ -392,7 +392,7 @@ fun DialScreen(
             onGroupTap = { peaks -> groupIds = peaks.map { it.mountain.id } },
             onObserverTap = { showObserver = true },
             summit = state.summit,
-            summitLabel = state.viewpoint == null,
+            searched = state.viewpoint != null,
             altitudeM = location?.mslAltitudeM,
             maxPeaks = state.settings.maxPeaks,
             textScale = state.settings.textScale,
@@ -978,9 +978,9 @@ private fun DrawScope.drawWoodGrain() {
     }
 }
 
-private val WoodLight = Color(0xFFE9CFA2)
-private val WoodDark = Color(0xFFDDBB86)
-private val WoodEdge = Color(0xFF7A5230)
+internal val WoodLight = Color(0xFFE9CFA2)
+internal val WoodDark = Color(0xFFDDBB86)
+internal val WoodEdge = Color(0xFF7A5230)
 private val WoodScrew = Color(0xFF5B3A1E)
 private val WoodInk = Color(0xFF1E140A)
 private val WoodInkSubtle = Color(0xFF2B1D10)
