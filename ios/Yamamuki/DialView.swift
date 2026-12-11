@@ -76,8 +76,8 @@ struct DialView: View {
                         mountains: model.mountains,
                         rangeKm: model.rangeKm,
                         summit: model.summit,
-                        // 検索位置モードでは、山名は左上の札に出すので、山頂アイコンの横には出さない。
-                        summitLabel: model.viewpoint == nil,
+                        // 検索位置モードでは、選んだ山頂を専用の山頂アイコンで描き、山名は左上の札に出すので横には出さない。
+                        searched: model.viewpoint != nil,
                         altitudeM: model.observer?.mslAltitudeM,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale,
@@ -795,9 +795,9 @@ private struct WoodGrain: View {
     }
 }
 
-private let woodLight = Color(hex: 0xE9CFA2)
-private let woodDark = Color(hex: 0xDDBB86)
-private let woodEdge = Color(hex: 0x7A5230)
+let woodLight = Color(hex: 0xE9CFA2)
+let woodDark = Color(hex: 0xDDBB86)
+let woodEdge = Color(hex: 0x7A5230)
 private let woodScrew = Color(hex: 0x5B3A1E)
 private let woodInk = Color(hex: 0x1E140A)
 private let woodInkSubtle = Color(hex: 0x2B1D10)

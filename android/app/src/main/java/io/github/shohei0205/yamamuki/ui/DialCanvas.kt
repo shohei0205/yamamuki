@@ -145,6 +145,7 @@ private class DialTextStyles(scale: Float) {
  * 双眼鏡(現在地)をタップすると [onObserverTap] を呼ぶ。
  * 現在地がほぼ山頂([summit] が非 null)のときは、双眼鏡の代わりに山頂アイコンと山名を描き、そのタップも [onMountainTap] に渡す。
  * [observerStyle] がポイントのときは、双眼鏡と山頂アイコンの代わりに小さなポイントを描く(山頂の山名は残す)。
+ * 検索位置モード([searched])では、[observerStyle] によらず、選んだ山頂を検索位置モード専用の山頂アイコンで描く。
  */
 @Composable
 fun DialCanvas(
@@ -158,8 +159,11 @@ fun DialCanvas(
     onObserverTap: () -> Unit = {},
     /** 現在地がほぼ山頂のとき、その山。 */
     summit: NearbyMountain? = null,
-    /** 山頂アイコンの横に山名を出すか。検索位置モードでは左上の札に山名があるので出さない。 */
-    summitLabel: Boolean = true,
+    /**
+     * 検索位置モードで、[summit] は選んだ山頂。左上の札と同じ木の色の丸に山頂アイコンを描き、
+     * 山名は札にあるので横に出さない。
+     */
+    searched: Boolean = false,
     /** 現在地の標高(海抜)。方位の表示の後ろに添え、山の仰角の計算にも使う。null なら出さない(仰角は 0m とみなす)。 */
     altitudeM: Double? = null,
     /** 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。 */
@@ -244,7 +248,8 @@ fun DialCanvas(
         }
         clipRect {
             val coneAlpha = 1f - viewFanAlpha
-            val point = observerStyle == ObserverStyle.POINT
+            // 検索位置モードでは、ポイントでは選んだ山頂が分かりにくいので、いつも専用の山頂アイコンで描く。
+            val point = observerStyle == ObserverStyle.POINT && !searched
             hitTargets.peaks = if (pxPerKm > 0f) {
                 // 方位線は円と距離の数字の下に引き、距離の数字を線で隠さない。方位名の札は円の上に置く。
                 if (gridStyle == GridStyle.BEARING_LINES) drawBearingLines(observer, headingDeg, observerRotation, chartTop, point)
@@ -261,7 +266,7 @@ fun DialCanvas(
                 emptyList()
             }
             if (summit != null) {
-                hitTargets.summit = drawSummit(observer, summit, textMeasurer, styles, observerRotation, coneAlpha, summitLabel, point)
+                hitTargets.summit = drawSummit(observer, summit, textMeasurer, styles, observerRotation, coneAlpha, searched, point)
                 hitTargets.observer = null
             } else {
                 hitTargets.observerCenter = observer
@@ -1001,6 +1006,8 @@ private fun polygon(points: List<Offset>): Path = Path().apply {
  * 方位盤の山アイコンと見分けられる形にし、双眼鏡と同じ白い丸の中に置いて、同じ視野の扇形を前方へ描く。
  * 山名は右側に白い下地付きで置く(下は画面の端、上は方位盤のため)。タップの当たり判定用の範囲を返す。
  * [point] のときは、山頂アイコンの代わりにポイント([drawObserverPoint])を描き、山名をそのすぐ右に置く。
+ * [searched](検索位置モード)のときは、白い丸の代わりに左上の札と同じ木の色の丸([drawSearchedDisc])に描き、
+ * 山名は札にあるので出さない。現在地の山頂と見分けられ、札の山だと分かる。
  */
 private fun DrawScope.drawSummit(
     center: Offset,
@@ -1009,9 +1016,10 @@ private fun DrawScope.drawSummit(
     styles: DialTextStyles,
     observerRotation: Float,
     coneAlpha: Float,
-    showLabel: Boolean,
+    searched: Boolean,
     point: Boolean,
 ): PlacedPeak {
+    val showLabel = !searched
     val u = 1.dp.toPx()
     fun at(x: Float, y: Float) = Offset(center.x + x * u, center.y + y * u)
     val label = textMeasurer.measure(summit.mountain.name, styles.label)
@@ -1028,7 +1036,7 @@ private fun DrawScope.drawSummit(
     val poleBottom = at(1f, -7f)
 
     if (coneAlpha > 0f) rotate(observerRotation, pivot = center) { drawViewCone(Offset(center.x, center.y - 10f * u), coneAlpha) }
-    drawObserverDisc(center)
+    if (searched) drawSearchedDisc(center) else drawObserverDisc(center)
 
     drawPath(peak, SummitRock)
     drawLine(FlagPole, poleTop, poleBottom, strokeWidth = 2f * u, cap = StrokeCap.Round)
@@ -1189,6 +1197,24 @@ private fun DrawScope.drawObserverDisc(center: Offset) {
     val disc = Offset(center.x, center.y - 1f * u)
     drawCircle(ShadowColor, radius = 23f * u, center = disc + Offset(0f, 1.5f * u))
     drawCircle(Color.White, radius = 23f * u, center = disc)
+}
+
+/**
+ * 検索位置モードで選んだ山頂のアイコンを載せる、影付きの木の色の丸。左上の札と同じ明るい木の色に、札の縁と同じ茶色の縁を付ける。
+ * 大きさは [drawObserverDisc] と同じにし、タップの当たり判定も変えない。
+ */
+private fun DrawScope.drawSearchedDisc(center: Offset) {
+    val u = 1.dp.toPx()
+    val disc = Offset(center.x, center.y - 1f * u)
+    val radius = 23f * u
+    drawCircle(ShadowColor, radius = radius, center = disc + Offset(0f, 1.5f * u))
+    drawCircle(
+        Brush.verticalGradient(listOf(WoodLight, WoodDark), startY = disc.y - radius, endY = disc.y + radius),
+        radius = radius,
+        center = disc,
+    )
+    val border = 2f * u
+    drawCircle(WoodEdge, radius = radius - border / 2, center = disc, style = Stroke(width = border))
 }
 
 /** 画面上部の方位目盛り。向いている方位が中央に来る。 */
