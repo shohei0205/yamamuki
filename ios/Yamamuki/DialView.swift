@@ -19,6 +19,8 @@ struct DialView: View {
     @State private var panoramaRefresh = 0
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。
     @State private var panoramaFov = PanoramaScreen.defaultFovDeg
+    /// 縦の強調の倍率。写真と見比べるため、下部の眺望の地点の札をタップすると 1・2・3 倍を切り替える(試作)。
+    @State private var panoramaExaggeration = PanoramaScreen.verticalExaggeration
     /// ピンチを始めたときの方位の幅。
     @State private var pinchStartFov: Double?
     /// 選んだ山は ID で持ち、表示中の一覧から引く。歩いて現在地が変わると距離も更新される。
@@ -56,6 +58,7 @@ struct DialView: View {
                         visible: panorama.visible,
                         headingDeg: model.heading ?? 0,
                         fovDeg: panoramaFov,
+                        verticalScale: panoramaExaggeration,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
                         altitudeM: model.viewpoint == nil ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
@@ -243,7 +246,9 @@ struct DialView: View {
                         if model.panorama, let image = panorama.image {
                             VStack(spacing: 12) {
                                 PanoramaOriginLabel(latitude: image.latitude, longitude: image.longitude, current: model.gpsLocation,
-                                                    textScale: model.settings.textScale)
+                                                    exaggeration: panoramaExaggeration, textScale: model.settings.textScale) {
+                                    panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration)
+                                }
                                 attributionSpace
                             }
                             Spacer()
@@ -900,12 +905,15 @@ private extension View {
 }
 
 /// 眺望を作った地点(緯度 `latitude`・経度 `longitude`)と、今の現在地 `current` からの距離。現在地が分からなければ距離は出さない。
-/// 歩いて眺望の地点から離れたことが分かるように出す。Android の PanoramaOriginLabel と同じ。
+/// 歩いて眺望の地点から離れたことが分かるように出す。今の縦の強調の倍率 `exaggeration` も添え、タップ(`onTap`)で切り替える(試作)。
+/// Android の PanoramaOriginLabel と同じ。
 private struct PanoramaOriginLabel: View {
     let latitude: Double
     let longitude: Double
     let current: GeoPoint?
+    let exaggeration: Double
     let textScale: Double
+    let onTap: () -> Void
 
     var body: some View {
         let distance = current.map { GeoMath.distanceKm($0.latitude, $0.longitude, latitude, longitude) }
@@ -913,6 +921,7 @@ private struct PanoramaOriginLabel: View {
             Text(distance.map { Strings.format("panorama_origin_distance", distanceText($0)) } ?? Strings.text("panorama_origin"))
             // 緯度と経度は、詳細表示の 2 行(coordinateLabel)を 1 行に並べる。
             Text(coordinateLabel(latitude: latitude, longitude: longitude, separator: "  "))
+            Text(Strings.format("panorama_exaggeration", Int(exaggeration.rounded())))
         }
         .font(.system(size: 11 * textScale))
         .foregroundStyle(tapeInk)
@@ -921,5 +930,7 @@ private struct PanoramaOriginLabel: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapPanelOpacity)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
     }
 }

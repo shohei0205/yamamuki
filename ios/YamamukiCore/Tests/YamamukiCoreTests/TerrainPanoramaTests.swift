@@ -144,6 +144,14 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.skylineDeg(empty, eyeM: eye).isNaN)
     }
 
+    func testCyclesExaggeration() {
+        XCTAssertEqual(PanoramaScreen.nextExaggeration(3), 1)
+        XCTAssertEqual(PanoramaScreen.nextExaggeration(1), 2)
+        XCTAssertEqual(PanoramaScreen.nextExaggeration(2), 3)
+        XCTAssertEqual(PanoramaScreen.nextExaggeration(2.5), 1)
+        XCTAssertTrue(PanoramaScreen.exaggerationChoices.contains(PanoramaScreen.verticalExaggeration))
+    }
+
     func testHorizonKeepsSkylineInView() {
         // 稜線 2° を、縦 20 画素/° で高さ 1,000 画素の 45% に置く
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: 2), 490, accuracy: 1e-9)

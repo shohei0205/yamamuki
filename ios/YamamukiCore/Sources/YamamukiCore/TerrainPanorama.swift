@@ -444,6 +444,15 @@ public struct PanoramaScreen: Equatable, Sendable {
     /// 山の眺望図と同じように縦だけ伸ばす。
     public static let verticalExaggeration = 3.0
 
+    /// 試しに切り替えられる縦の強調の倍率(試作)。山岳帯では近くの山が大きく見えるので、写真と見比べて倍率を決めるために使う。
+    public static let exaggerationChoices: [Double] = [1, 2, 3]
+
+    /// `current` の次の倍率(`exaggerationChoices` を順に回る)。選べる倍率でなければ最初の倍率。Android と同じ。
+    public static func nextExaggeration(_ current: Double) -> Double {
+        guard let i = exaggerationChoices.firstIndex(of: current) else { return exaggerationChoices[0] }
+        return exaggerationChoices[(i + 1) % exaggerationChoices.count]
+    }
+
     /// 稜線の目安(`TerrainPanorama.skylineDeg`)を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。
     public static let skylineRatio = 0.45
 

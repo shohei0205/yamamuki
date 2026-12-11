@@ -130,6 +130,7 @@ import io.github.shohei0205.yamamuki.sensor.locationUpdates
 import io.github.shohei0205.yamamuki.sensor.magneticHeadingUpdates
 import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import android.util.Log
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import kotlinx.coroutines.CancellationException
@@ -304,6 +305,8 @@ fun DialScreen(
     var panoramaRequest by remember(panoramaBuilder) { mutableStateOf(0) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
     var panoramaFov by rememberSaveable { mutableStateOf(PanoramaScreen.DEFAULT_FOV_DEG) }
+    // 縦の強調の倍率。写真と見比べるため、下部の眺望の地点の札をタップすると 1・2・3 倍を切り替える(試作)。
+    var panoramaExaggeration by rememberSaveable { mutableStateOf(PanoramaScreen.VERTICAL_EXAGGERATION) }
     // 眺望は、入ったとき・検索した山を選んだとき(と山から現在地へ戻ったとき)・最初に現在地が分かったとき・「更新」を押したときに作る。
     // 歩いて現在地が変わっても、自動では作り直さない。
     val panoramaObserverKnown = state.observer != null
@@ -445,6 +448,7 @@ fun DialScreen(
             image = panoramaImage,
             headingDeg = compassHeading ?: 0.0,
             fovDeg = panoramaFov,
+            verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
             altitudeM = location?.mslAltitudeM?.takeIf { state.viewpoint == null },
             mountains = state.mountains,
@@ -594,6 +598,8 @@ fun DialScreen(
                 latitude = panoramaOrigin.latitude,
                 longitude = panoramaOrigin.longitude,
                 current = state.gpsLocation,
+                exaggeration = panoramaExaggeration,
+                onClick = { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MAP_BUTTONS_BOTTOM_DP.dp),
             )
         }
@@ -938,13 +944,22 @@ private fun coordinateLabel(latitude: Double, longitude: Double, separator: Stri
 
 /**
  * 眺望を作った地点(緯度 [latitude]・経度 [longitude])と、今の現在地 [current] からの距離。現在地が分からなければ距離は出さない。
- * 歩いて眺望の地点から離れたことが分かるように出す。
+ * 歩いて眺望の地点から離れたことが分かるように出す。今の縦の強調の倍率 [exaggeration] も添え、タップ([onClick])で切り替える(試作)。
  */
 @Composable
-private fun PanoramaOriginLabel(latitude: Double, longitude: Double, current: GeoPoint?, modifier: Modifier = Modifier) {
+private fun PanoramaOriginLabel(
+    latitude: Double,
+    longitude: Double,
+    current: GeoPoint?,
+    exaggeration: Double,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val distance = current?.let { GeoMath.distanceKm(it.latitude, it.longitude, latitude, longitude) }
     Column(
         modifier
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick)
             .background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -956,6 +971,7 @@ private fun PanoramaOriginLabel(latitude: Double, longitude: Double, current: Ge
         )
         // 緯度と経度は、詳細表示の 2 行(coordinateLabel)を 1 行に並べる。
         Text(coordinateLabel(latitude, longitude, separator = "  "), style = MaterialTheme.typography.labelSmall)
+        Text(stringResource(R.string.panorama_exaggeration, exaggeration.roundToInt()), style = MaterialTheme.typography.labelSmall)
     }
 }
 

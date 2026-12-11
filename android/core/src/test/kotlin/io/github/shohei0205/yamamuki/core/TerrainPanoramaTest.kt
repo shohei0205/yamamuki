@@ -155,6 +155,15 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun cyclesExaggeration() {
+        assertEquals(1.0, PanoramaScreen.nextExaggeration(3.0))
+        assertEquals(2.0, PanoramaScreen.nextExaggeration(1.0))
+        assertEquals(3.0, PanoramaScreen.nextExaggeration(2.0))
+        assertEquals(1.0, PanoramaScreen.nextExaggeration(2.5))
+        assertTrue(PanoramaScreen.VERTICAL_EXAGGERATION in PanoramaScreen.EXAGGERATION_CHOICES)
+    }
+
+    @Test
     fun horizonKeepsSkylineInView() {
         // 稜線 2° を、縦 20 画素/° で高さ 1,000 画素の 45% に置く
         assertEquals(490.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0), 1e-9)

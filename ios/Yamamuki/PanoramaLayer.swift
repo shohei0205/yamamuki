@@ -243,7 +243,7 @@ final class PanoramaModel: ObservableObject {
 }
 
 /// 眺望の画像を、端末の向き `headingDeg` が画面の中央に来るように描き、見えている山に山名の札を付ける。
-/// 画面の幅に入る方位の幅は `fovDeg`。縦は `PanoramaScreen.verticalExaggeration` 倍に強調し、地平線は稜線の目安が
+/// 画面の幅に入る方位の幅は `fovDeg`。縦は `verticalScale` 倍に強調し、地平線は稜線の目安が
 /// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。
 /// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
 /// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。Android 版の PanoramaScene と同じ。
@@ -252,6 +252,7 @@ struct PanoramaSceneView: View {
     let visible: [PanoramaPeak]
     let headingDeg: Double
     let fovDeg: Double
+    let verticalScale: Double
     let altitudeM: Double?
     let maxPeaks: Int
     let textScale: Double
@@ -292,7 +293,6 @@ struct PanoramaSceneView: View {
 
     private func screen(_ size: CGSize) -> PanoramaScreen {
         let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
-        let verticalScale = PanoramaScreen.verticalExaggeration
         let horizonY = PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
                                                skylineDeg: image?.skylineDeg ?? .nan)
         return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,

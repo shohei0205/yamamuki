@@ -177,7 +177,7 @@ private val LABEL_LEADER = 10.dp
 
 /**
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
- * 画面の幅に入る方位の幅は [fovDeg]。縦は [PanoramaScreen.VERTICAL_EXAGGERATION] 倍に強調し、地平線は稜線の目安が
+ * 画面の幅に入る方位の幅は [fovDeg]。縦は [verticalScale] 倍に強調し、地平線は稜線の目安が
  * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。
  * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
  * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。
@@ -188,6 +188,7 @@ fun PanoramaScene(
     image: PanoramaImage?,
     headingDeg: Double,
     fovDeg: Double,
+    verticalScale: Double,
     altitudeM: Double?,
     mountains: List<NearbyMountain>,
     maxPeaks: Int,
@@ -227,7 +228,6 @@ fun PanoramaScene(
         },
     ) {
         val pxPerDeg = PanoramaScreen.pxPerDeg(size.width.toDouble(), fovDeg)
-        val verticalScale = PanoramaScreen.VERTICAL_EXAGGERATION
         val horizonY = PanoramaScreen.horizonY(size.height.toDouble(), pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN)
         val screen = PanoramaScreen(size.width.toDouble(), headingDeg, pxPerDeg, horizonY, verticalScale)
         val view = image?.view ?: PanoramaView()

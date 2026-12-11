@@ -1267,6 +1267,17 @@
         }
       }
     },
+    "panorama_exaggeration": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "縦の強調 %1$ld 倍（タップで切り替え）"
+          }
+        }
+      }
+    },
     "panorama_no_terrain": {
       "extractionState": "manual",
       "localizations": {
