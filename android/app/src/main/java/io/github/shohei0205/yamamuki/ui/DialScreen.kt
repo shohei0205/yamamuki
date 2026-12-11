@@ -110,6 +110,7 @@ import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
 import io.github.shohei0205.yamamuki.core.DialGeometry
+import io.github.shohei0205.yamamuki.core.GeoMath
 import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
@@ -586,6 +587,17 @@ fun DialScreen(
             )
         }
 
+        // 眺望を作った地点の緯度経度と、今の現在地からの距離を、下部の左右のボタンの間に出す。
+        val panoramaOrigin = panoramaImage
+        if (panorama && panoramaOrigin != null) {
+            PanoramaOriginLabel(
+                latitude = panoramaOrigin.latitude,
+                longitude = panoramaOrigin.longitude,
+                current = state.gpsLocation,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MAP_BUTTONS_BOTTOM_DP.dp),
+            )
+        }
+
         // 右下: 山の検索と、モードの切り替え。検索はどちらのモードからでも使える。
         // 右下の出典が 2 行(地表の出典と山データの出典)になっても重ならないよう、出典の上に置く。
         Column(
@@ -912,7 +924,7 @@ internal fun elevationListLabel(elevationM: Double?): String =
 
 /** 詳細表示の緯度経度。狭い画面で途中で折り返さないよう、緯度と経度を改行で分ける。山と現在地で共通に使う。 */
 @Composable
-private fun coordinateLabel(latitude: Double, longitude: Double): String {
+private fun coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n"): String {
     val lat = stringResource(
         if (latitude >= 0) R.string.detail_latitude_north else R.string.detail_latitude_south,
         degreeText(latitude),
@@ -921,7 +933,30 @@ private fun coordinateLabel(latitude: Double, longitude: Double): String {
         if (longitude >= 0) R.string.detail_longitude_east else R.string.detail_longitude_west,
         degreeText(longitude),
     )
-    return "$lat\n$lon"
+    return "$lat$separator$lon"
+}
+
+/**
+ * 眺望を作った地点(緯度 [latitude]・経度 [longitude])と、今の現在地 [current] からの距離。現在地が分からなければ距離は出さない。
+ * 歩いて眺望の地点から離れたことが分かるように出す。
+ */
+@Composable
+private fun PanoramaOriginLabel(latitude: Double, longitude: Double, current: GeoPoint?, modifier: Modifier = Modifier) {
+    val distance = current?.let { GeoMath.distanceKm(it.latitude, it.longitude, latitude, longitude) }
+    Column(
+        modifier
+            .background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            if (distance == null) stringResource(R.string.panorama_origin)
+            else stringResource(R.string.panorama_origin_distance, distanceText(distance)),
+            style = MaterialTheme.typography.labelSmall,
+        )
+        // 緯度と経度は、詳細表示の 2 行(coordinateLabel)を 1 行に並べる。
+        Text(coordinateLabel(latitude, longitude, separator = "  "), style = MaterialTheme.typography.labelSmall)
+    }
 }
 
 @Composable

@@ -239,6 +239,15 @@ struct DialView: View {
                         }
                         .padding(.leading, 8)
                         Spacer()
+                        // 眺望を作った地点の緯度経度と、今の現在地からの距離を、下部の左右のボタンの間に出す。
+                        if model.panorama, let image = panorama.image {
+                            VStack(spacing: 12) {
+                                PanoramaOriginLabel(latitude: image.latitude, longitude: image.longitude, current: model.gpsLocation,
+                                                    textScale: model.settings.textScale)
+                                attributionSpace
+                            }
+                            Spacer()
+                        }
                         VStack(alignment: .trailing, spacing: 12) {
                             // 山の検索。どちらのモードからでも使える。
                             RoundButton(label: Strings.text("search_open"), iconColor: searchButtonIconColor) {
@@ -887,5 +896,30 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+/// 眺望を作った地点(緯度 `latitude`・経度 `longitude`)と、今の現在地 `current` からの距離。現在地が分からなければ距離は出さない。
+/// 歩いて眺望の地点から離れたことが分かるように出す。Android の PanoramaOriginLabel と同じ。
+private struct PanoramaOriginLabel: View {
+    let latitude: Double
+    let longitude: Double
+    let current: GeoPoint?
+    let textScale: Double
+
+    var body: some View {
+        let distance = current.map { GeoMath.distanceKm($0.latitude, $0.longitude, latitude, longitude) }
+        VStack(spacing: 0) {
+            Text(distance.map { Strings.format("panorama_origin_distance", distanceText($0)) } ?? Strings.text("panorama_origin"))
+            // 緯度と経度は、詳細表示の 2 行(coordinateLabel)を 1 行に並べる。
+            Text(coordinateLabel(latitude: latitude, longitude: longitude, separator: "  "))
+        }
+        .font(.system(size: 11 * textScale))
+        .foregroundStyle(tapeInk)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapPanelOpacity)))
     }
 }

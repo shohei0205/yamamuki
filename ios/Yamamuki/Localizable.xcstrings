@@ -1278,6 +1278,28 @@
         }
       }
     },
+    "panorama_origin": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の地点"
+          }
+        }
+      }
+    },
+    "panorama_origin_distance": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の地点・現在地から %1$@"
+          }
+        }
+      }
+    },
     "panorama_refresh": {
       "extractionState": "manual",
       "localizations": {
