@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+package io.github.shohei0205.yamamuki.core
+
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class TerrainPanoramaTest {
+    /** 標高 100 m の平地の、北へ 10 km の所に高さ 1,100 m・裾の半径 3 km の円すいの山がある地形。 */
+    private fun ground(east: Double, north: Double): Double = 100 + max(0.0, 1000 * (1 - hypot(east, north - 10) / 3))
+
+    private val rings = listOf(PanoramaRing(2.0, 81), PanoramaRing(20.0, 401))
+    private val grid = PanoramaGrid(rings, rings.map { ring ->
+        FloatArray(ring.samples * ring.samples) {
+            val a = it % ring.samples
+            val b = it / ring.samples
+            ground(a * ring.stepKm - ring.halfKm, ring.halfKm - b * ring.stepKm).toFloat()
+        }
+    })
+    private val eye = TerrainPanorama.eyeAltitude(100.0)
+
+    @Test
+    fun heightsFromFinestRing() {
+        assertEquals(100.0, grid.heightAt(0.5, -1.0), 1e-3)
+        assertEquals(1100.0, grid.heightAt(0.0, 10.0), 1.0)
+        assertEquals(600.0, grid.heightAt(1.5, 10.0), 10.0)
+        assertTrue(grid.heightAt(25.0, 0.0).isNaN(), "格子の外")
+        assertEquals(0.05, grid.stepAt(1.0, 1.0), 1e-9)
+        assertEquals(0.1, grid.stepAt(5.0, 1.0), 1e-9)
+    }
+
+    @Test
+    fun drawsMountainWhereItIsSeen() {
+        val view = PanoramaView(degPerPx = 0.1, topDeg = 10.0, bottomDeg = -5.0)
+        val image = IntArray(view.width * view.height)
+        TerrainPanorama.render(grid, eye, view, PanoramaPalette.VIEW, image)
+        val x = view.x(0.0).toInt()
+        val peakRow = view.y(GeoMath.elevationAngleDeg(eye, 1100.0, 10.0)).roundToInt()
+        val sky = { y: Int -> PanoramaPalette.VIEW.sky(view.topDeg - (y + 0.5) * view.degPerPx) }
+        // 山頂の少し上は空、少し下は地面
+        assertEquals(sky(peakRow - 3), image[(peakRow - 3) * view.width + x])
+        assertNotEquals(sky(peakRow + 3), image[(peakRow + 3) * view.width + x])
+        // 東には山が無いので、同じ高さは空
+        val east = view.x(90.0).toInt()
+        assertEquals(sky(peakRow + 3), image[(peakRow + 3) * view.width + east])
+        // 地平線の下は地面で埋まる
+        val below = view.y(-1.0).toInt()
+        assertNotEquals(sky(below), image[below * view.width + east])
+    }
+
+    @Test
+    fun hidesPeaksBehindNearMountain() {
+        assertFalse(TerrainPanorama.isVisible(grid, eye, 15.0, 0.0, 500.0), "山の向こうの低い山")
+        assertTrue(TerrainPanorama.isVisible(grid, eye, 15.0, 0.0, 3000.0), "山より高く見える山")
+        assertTrue(TerrainPanorama.isVisible(grid, eye, 5.0, 0.0, 300.0), "手前の山")
+        assertTrue(TerrainPanorama.isVisible(grid, eye, 15.0, 90.0, 500.0), "山の無い方角")
+        assertTrue(TerrainPanorama.isVisible(grid, eye, 10.0, 0.0, 1100.0), "山頂そのもの")
+        assertFalse(TerrainPanorama.isVisible(grid, eye, 30.0, 90.0, 500.0), "格子の外")
+    }
+
+    @Test
+    fun choosesLevelPerRing() {
+        val levels = (9..13).map { TerrainLevel(it.toLong(), it, 1.0, 1.0, TerrainSlopeMode.LOCAL_HERMITE) }
+        // 緯度 35° の制御点の間隔は z13 で約 62 m、z12 で 125 m、z11 で 250 m、z10 で 501 m、z9 で 1,002 m。
+        val z = TerrainPanorama.RINGS.map { TerrainPanorama.ringLevel(levels, it, 35.0)?.z }
+        assertEquals(listOf(13, 13, 11, 10), z)
+        assertEquals(null, TerrainPanorama.ringLevel(emptyList(), TerrainPanorama.RINGS[0], 35.0))
+    }
+
+    @Test
+    fun ringPointsAroundViewer() {
+        val ring = PanoramaRing(10.0, 3)
+        val p = TerrainPanorama.ringPoints(35.0, 138.0, ring)
+        assertEquals(18, p.size)
+        // 真ん中は視点、北西の角は方位 315° へ 14.1 km
+        assertEquals(35.0, p[8], 1e-9)
+        assertEquals(138.0, p[9], 1e-9)
+        assertEquals(hypot(10.0, 10.0), GeoMath.distanceKm(35.0, 138.0, p[0], p[1]), 1e-6)
+        assertEquals(315.0, GeoMath.bearingDeg(35.0, 138.0, p[0], p[1]), 0.1)
+    }
+
+    @Test
+    fun viewMapsAnglesToPixels() {
+        val view = PanoramaView(degPerPx = 0.5, topDeg = 10.0, bottomDeg = -10.0)
+        assertEquals(720, view.width)
+        assertEquals(40, view.height)
+        assertEquals(180.0, view.x(90.0), 1e-9)
+        assertEquals(0.0, view.x(360.0), 1e-9)
+        assertEquals(20.0, view.y(0.0), 1e-9)
+        assertTrue(abs(view.y(10.0)) < 1e-9)
+    }
+
+    @Test
+    fun paletteBlendsHazeAndSea() {
+        val p = PanoramaPalette(listOf(0.0 to 0x000000, 1000.0 to 0xC8C8C8), sea = 0x0000FF, haze = 0xFFFFFF,
+            skyHorizon = 0x000000, skyZenith = 0xFFFFFF, shadeStrength = 0.0)
+        assertEquals(0xFF646464.toInt(), p.ground(500.0, false, 1.0, 0.0))
+        assertEquals(0xFFFFFFFF.toInt(), p.ground(500.0, false, 1.0, 1.0))
+        assertEquals(0xFF0000FF.toInt(), p.ground(500.0, true, 0.3, 0.0))
+        assertEquals(0xFF000000.toInt(), p.sky(-3.0))
+        assertEquals(0xFFFFFFFF.toInt(), p.sky(40.0))
+    }
+}

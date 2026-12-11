@@ -71,7 +71,7 @@ object TerrainRaster {
     }
 
     /** ズーム [z] のタイルの、緯度 [lat] でのおおよその制御点の間隔(m)。 */
-    private fun pointSpacing(z: Int, lat: Double): Double =
+    internal fun pointSpacing(z: Int, lat: Double): Double =
         EARTH_CIRCUMFERENCE_M * cos(Math.toRadians(lat)) / 2.0.pow(z) / POINTS_PER_TILE_SIDE
 
     /**

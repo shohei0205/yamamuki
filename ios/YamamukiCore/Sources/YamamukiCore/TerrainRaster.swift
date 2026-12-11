@@ -59,7 +59,7 @@ public enum TerrainRaster {
     }
 
     /// ズーム `z` のタイルの、緯度 `lat` でのおおよその制御点の間隔(m)。
-    private static func pointSpacing(z: Int, lat: Double) -> Double {
+    static func pointSpacing(z: Int, lat: Double) -> Double {
         earthCircumferenceM * cos(lat * .pi / 180) / pow(2.0, Double(z)) / pointsPerTileSide
     }
 
