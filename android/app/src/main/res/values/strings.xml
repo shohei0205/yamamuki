@@ -34,6 +34,9 @@
     <string name="map_mode_heading_up">ヘディングアップモード</string>
     <string name="map_mode_to_heading_up">現在地へ戻ります（進行方向が上になります）</string>
     <string name="map_mode_to_manual">地図を手動で操作します</string>
+    <string name="panorama_building">眺望を作成中</string>
+    <string name="panorama_no_terrain">この場所の地形データなし</string>
+    <string name="panorama_refresh">眺望を作り直す</string>
     <string name="map_mode_search">検索位置モード</string>
     <string name="compass_face_device">端末の向きに合わせる</string>
     <string name="compass_face_north">北を上にする</string>

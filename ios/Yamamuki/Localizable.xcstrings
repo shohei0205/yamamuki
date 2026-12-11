@@ -1256,6 +1256,39 @@
       },
       "shouldTranslate": false
     },
+    "panorama_building": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望を作成中"
+          }
+        }
+      }
+    },
+    "panorama_no_terrain": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この場所の地形データなし"
+          }
+        }
+      }
+    },
+    "panorama_refresh": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望を作り直す"
+          }
+        }
+      }
+    },
     "peak_data_delete_message": {
       "extractionState": "manual",
       "localizations": {
