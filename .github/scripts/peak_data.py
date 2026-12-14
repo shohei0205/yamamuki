@@ -77,7 +77,7 @@ SURFACE_KIND_LABELS = {"surface": "地表", "terrain": "地形"}
 
 # 地表データのタイプ（カタログの surfaceTypes）。アプリ（1.1.0 から）は「低精細」「標準」などのタイプを選ばせ、
 # タイプが指すデータを取る。タイプのチャンネル（stable・dev）ごとに、役割から datasets のキーへの対応を書く。
-# 1.0.0 は surfaceTypes を読まず、datasets の esa-worldcover-z9・z10 を直接読む。
+# 1.0.0 は surfaceTypes を読まず、datasets の地表の種類を直接読む（配布用は esa-worldcover-z9・z10 だけ）。
 # 役割は使い道で決める。surface は方位盤の背景（地表）、terrain は 3D の眺望（地形。PR #242 で試作中）。
 SURFACE_TYPES_KEY = "surfaceTypes"
 SURFACE_TYPES = ("low", "standard")

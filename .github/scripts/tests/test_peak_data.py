@@ -611,6 +611,7 @@ class SurfaceCheckTest(SiteTestCase):
         with self.assertRaises(pd.PeakDataError):
             pd.check(self.root, "origin/main", False)
 
+
 class SurfaceTypesTest(unittest.TestCase):
     """カタログの surfaceTypes（地表データのタイプ「低精細」「標準」が指す地表・地形の種類）を確かめる。"""
 
@@ -688,7 +689,7 @@ class SurfaceTypesTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         value = pd.read_catalog(root)
         pd.validate_catalog(value)
-        # 1.0.0 が直接読む種類と同じものを、配布用のタイプが指している。
+        # 配布用の 1.0.0 が直接読む種類と同じものを、配布用のタイプが指している。
         self.assertEqual({"surface": "esa-worldcover-z9"}, value[pd.SURFACE_TYPES_KEY]["low"]["stable"])
         self.assertEqual({"surface": "esa-worldcover-z10"}, value[pd.SURFACE_TYPES_KEY]["standard"]["stable"])
 
