@@ -75,5 +75,17 @@
         "manifestSha256": "b89e798b4822bf7dc9fbe0c172967af9bfa2de4a63ee9345b0f8eed3c63624ba"
       }
     }
+  },
+  "surfaceTypes": {
+    "low": {
+      "stable": {
+        "surface": "esa-worldcover-z9"
+      }
+    },
+    "standard": {
+      "stable": {
+        "surface": "esa-worldcover-z10"
+      }
+    }
   }
 }

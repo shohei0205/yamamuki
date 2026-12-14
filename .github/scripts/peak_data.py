@@ -19,7 +19,8 @@ site/data/osm-peaks/current.json は 0.6.0・0.7.0 が読んでいた参照先�
 
 地表データ（方位盤の背景に描く森林・水域・陰影の SQLite）と地形データ（標高の SQLite）も、SURFACE_DATASETS に
 並べた種類をカタログに入れられる。swap は山データだけを扱うので、これらの行と manifest のコピーは手で足し、
-check・verify-live・watch で確かめる。
+check・verify-live・watch で確かめる。カタログの surfaceTypes（地表データのタイプ「低精細」「標準」が指す
+地表・地形の種類）も手で書き、check で形と指す先を確かめる。swap は surfaceTypes をそのまま残す。
 
 標準ライブラリだけで動く。yamamuki-data は公開リポジトリなので、読むのに特別な権限は要らない
 （GH_TOKEN があれば API の回数制限を避けるために使う）。
@@ -73,6 +74,16 @@ SURFACE_DATASETS = {
        for z in (9, 10, 11, 12, 13)},
 }
 SURFACE_KIND_LABELS = {"surface": "地表", "terrain": "地形"}
+
+# 地表データのタイプ（カタログの surfaceTypes）。アプリ（1.1.0 から）は「低精細」「標準」などのタイプを選ばせ、
+# タイプが指すデータを取る。タイプのチャンネル（stable・dev）ごとに、役割から datasets のキーへの対応を書く。
+# 1.0.0 は surfaceTypes を読まず、datasets の地表の種類を直接読む（配布用は esa-worldcover-z9・z10 だけ）。
+# 役割は使い道で決める。surface は方位盤の背景（地表）、terrain は 3D の眺望（地形。PR #242 で試作中）。
+SURFACE_TYPES_KEY = "surfaceTypes"
+SURFACE_TYPES = ("low", "standard")
+SURFACE_ROLES = {"surface": ("surface",), "terrain": ("terrain",)}
+# タイプの中心になる役割。stable・dev とも必ず書く（terrain はそれに付け足す役割）。
+SURFACE_REQUIRED_ROLE = "surface"
 SURFACE_TAG = re.compile(r"(?P<release>[a-z]+(?:-[a-z]+)*?)-\d{8}T\d{6}Z-\d+-\d+")
 SURFACE_DATA_SCHEMA_FORMAT = "yamamuki-sqlite"
 SURFACE_CONTAINER_VERSION = 1
@@ -244,7 +255,7 @@ def validate_catalog(catalog):
         raise PeakDataError("catalog.json がオブジェクトではありません")
     if catalog.get("schemaVersion") != CATALOG_SCHEMA_VERSION:
         raise PeakDataError(f"catalog.json の schemaVersion は {CATALOG_SCHEMA_VERSION} にしてください")
-    unknown = set(catalog) - {"schemaVersion", "datasets"}
+    unknown = set(catalog) - {"schemaVersion", "datasets", SURFACE_TYPES_KEY}
     if unknown:
         raise PeakDataError(f"catalog.json に知らない項目があります: {', '.join(sorted(unknown))}")
     datasets = catalog.get("datasets")
@@ -270,7 +281,56 @@ def validate_catalog(catalog):
             raise PeakDataError(f"{where} に stable がありません")
         tags[dataset] = {channel: validate_entry(channels[channel], dataset, channel, where)
                          for channel in CHANNELS if channel in channels}
+    if SURFACE_TYPES_KEY in catalog:
+        validate_surface_types(catalog[SURFACE_TYPES_KEY], tags)
     return tags
+
+
+def validate_surface_types(surface_types, tags):
+    """カタログの surfaceTypes を確かめる。tags は validate_catalog が datasets から読んだ {種類: {チャンネル: タグ}}。
+
+    タイプはすべて（low・standard）置き、それぞれに stable を置く（配布用のアプリは stable だけを読むので、
+    無いと選択画面からタイプが消える）。stable・dev とも、方位盤の背景になる surface の役割は必ず書く。
+    タイプの stable が指す種類には datasets の stable が要る（配布用のアプリは stable だけを読むため）。
+    タイプの dev が指す種類には、datasets の dev か stable が要る（開発用のアプリは dev が無ければ stable を読むため）。
+    """
+    where = f"catalog.json の {SURFACE_TYPES_KEY}"
+    if not isinstance(surface_types, dict) or not surface_types:
+        raise PeakDataError(f"{where} が空か、オブジェクトではありません")
+    unknown = set(surface_types) - set(SURFACE_TYPES)
+    if unknown:
+        raise PeakDataError(f"{where} に知らないタイプがあります: {', '.join(sorted(unknown))}")
+    missing = [type_id for type_id in SURFACE_TYPES if type_id not in surface_types]
+    if missing:
+        raise PeakDataError(f"{where} に {', '.join(missing)} がありません（タイプはすべて置いてください）")
+    for type_id, channels in surface_types.items():
+        type_where = f"{where} の {type_id}"
+        if not isinstance(channels, dict) or not channels:
+            raise PeakDataError(f"{type_where} が空か、オブジェクトではありません")
+        unknown = set(channels) - set(CHANNELS)
+        if unknown:
+            raise PeakDataError(f"{type_where} に知らない項目があります: {', '.join(sorted(unknown))}")
+        if "stable" not in channels:
+            raise PeakDataError(f"{type_where} に stable がありません")
+        for channel, roles in channels.items():
+            channel_where = f"{type_where} の {channel}"
+            if not isinstance(roles, dict) or not roles:
+                raise PeakDataError(f"{channel_where} が空か、オブジェクトではありません")
+            unknown = set(roles) - set(SURFACE_ROLES)
+            if unknown:
+                raise PeakDataError(f"{channel_where} に知らない役割があります: {', '.join(sorted(unknown))}")
+            if SURFACE_REQUIRED_ROLE not in roles:
+                raise PeakDataError(f"{channel_where} に {SURFACE_REQUIRED_ROLE} がありません")
+            for role, dataset in roles.items():
+                if not isinstance(dataset, str) or dataset not in SURFACE_DATASETS:
+                    raise PeakDataError(f"{channel_where} の {role} が、地表・地形の種類ではないものを指しています: {dataset}")
+                kind = SURFACE_DATASETS[dataset]["kind"]
+                if kind not in SURFACE_ROLES[role]:
+                    raise PeakDataError(f"{channel_where} の {role} に{SURFACE_KIND_LABELS[kind]}のデータ {dataset} は使えません")
+                readable = tags.get(dataset, {})
+                if "stable" not in readable and (channel == "stable" or "dev" not in readable):
+                    need = "stable" if channel == "stable" else "dev か stable"
+                    raise PeakDataError(f"{channel_where} の {role} が指す {dataset} に、datasets の {need} がありません")
 
 
 def validate_retired_pointer(pointer):
@@ -450,7 +510,11 @@ def write_catalog(root, catalog):
         channels = catalog["datasets"].get(dataset)
         if channels:
             datasets[dataset] = {channel: channels[channel] for channel in CHANNELS if channel in channels}
-    write_json(catalog_path(root), {"schemaVersion": catalog["schemaVersion"], "datasets": datasets})
+    value = {"schemaVersion": catalog["schemaVersion"], "datasets": datasets}
+    # 地表データのタイプは、山データの差し替えでは変えないので、そのまま残す。
+    if SURFACE_TYPES_KEY in catalog:
+        value[SURFACE_TYPES_KEY] = catalog[SURFACE_TYPES_KEY]
+    write_json(catalog_path(root), value)
 
 
 def read_pointer(root):
