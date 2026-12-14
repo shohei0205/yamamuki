@@ -52,12 +52,12 @@ yamamuki-data は 2026-11 から、生成した版を下書き（Draft）→ 試
 地表データの選択画面で選ぶオフラインデータ（方位盤の背景の地表。あとで 3D の眺望の地形も組にする）を、「低精細」「標準」などのタイプで選べるようにするため、カタログの最上位に `surfaceTypes` を置く（読むのは 1.1.0 からのアプリ）。タイプが指すデータを、アプリを更新せずにカタログだけで変えられるようにするのがねらい。地表データ以外のオフラインデータをタイプで選ばせるときは、そのデータの名前を付けた別の項目を最上位に足す。
 
 - タイプは `low`（低精細）と `standard`（標準）。表示名はアプリの文字列リソースに置き、カタログには書かない。
-- タイプごとに `stable` と `dev` を置き、それぞれに「役割 → `datasets` のキー」を書く。manifest の URL と SHA-256 は `datasets` の側にだけ書く。
-  - 役割は使い道で決める。`surface` は方位盤の背景（地表データ）、`terrain` は 3D の眺望（地形データ。PR #242 で試作中）。
+- `low`・`standard` の両方を置く。タイプごとに `stable`（必須）と `dev`（省略可）を置き、それぞれに「役割 → `datasets` のキー」を書く。manifest の URL と SHA-256 は `datasets` の側にだけ書く。
+  - 役割は使い道で決める。`surface` は方位盤の背景（地表データ）で、`stable`・`dev` とも必ず書く。`terrain` は 3D の眺望（地形データ。PR #242 で試作中）で、`surface` に付け足す。
   - 今は両方のタイプとも `stable` の `surface` だけで、`low` が `esa-worldcover-z9`、`standard` が `esa-worldcover-z10` を指す（1.0.0 が直接読む種類と同じ）。`dev` は、`stable` と違う組み合わせを開発用のアプリで試すときだけ置く（無ければ開発用のアプリも `stable` を読む）。`terrain` は、十分に試してから `dev` に書き、配布版の `stable` にはそのあと入れる。
 - 1.0.0 は `surfaceTypes` を読まず、`datasets` の `esa-worldcover-z9`・`z10` を直接読む。そのため次を守る。
   - カタログの `schemaVersion` は 1 のままにする（上げると 1.0.0 は山データも読めなくなる）。
   - `esa-worldcover-z9`・`z10` の `stable` は消さない。1.0.0 が読める形（manifest 版 6、コンテナ版 1、地表の形式の版 1）のデータだけを置く。1.0.0 が読めない形のデータは新しい種類として `datasets` に入れ、タイプだけをそちらに向ける。
   - `esa-worldcover-z9`・`z10` の `stable` は、タイルの中身が変わったときだけ差し替える。版の文字列や収録範囲などの付帯情報だけが変わった Release で差し替えると、1.0.0 の利用者に同じ中身を取り直させてしまう。
 - `surfaceTypes` は手で書き換える PR で変える。「山データの差し替え PR を作る」はカタログを書き直すが、`surfaceTypes` はそのまま残す。
-- PR の CI「山データの確認」は、タイプが `low`・`standard` だけか、チャンネルが `stable`・`dev` だけか、役割が `surface`・`terrain` だけか、指す種類が `datasets` にあって役割に合う種類（`surface` は地表、`terrain` は地形）か、タイプの `stable` が指す種類に `datasets` の `stable` があるか（タイプの `dev` は `datasets` の `dev` か `stable`）を確かめる。
+- PR の CI「山データの確認」は、タイプが `low`・`standard` の両方だけか、各タイプに `stable` があるか、`stable`・`dev` に `surface` があるか、チャンネルが `stable`・`dev` だけか、役割が `surface`・`terrain` だけか、指す種類が `datasets` にあって役割に合う種類（`surface` は地表、`terrain` は地形）か、タイプの `stable` が指す種類に `datasets` の `stable` があるか（タイプの `dev` は `datasets` の `dev` か `stable`）を確かめる。

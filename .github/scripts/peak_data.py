@@ -82,6 +82,8 @@ SURFACE_KIND_LABELS = {"surface": "地表", "terrain": "地形"}
 SURFACE_TYPES_KEY = "surfaceTypes"
 SURFACE_TYPES = ("low", "standard")
 SURFACE_ROLES = {"surface": ("surface",), "terrain": ("terrain",)}
+# タイプの中心になる役割。stable・dev とも必ず書く（terrain はそれに付け足す役割）。
+SURFACE_REQUIRED_ROLE = "surface"
 SURFACE_TAG = re.compile(r"(?P<release>[a-z]+(?:-[a-z]+)*?)-\d{8}T\d{6}Z-\d+-\d+")
 SURFACE_DATA_SCHEMA_FORMAT = "yamamuki-sqlite"
 SURFACE_CONTAINER_VERSION = 1
@@ -287,6 +289,8 @@ def validate_catalog(catalog):
 def validate_surface_types(surface_types, tags):
     """カタログの surfaceTypes を確かめる。tags は validate_catalog が datasets から読んだ {種類: {チャンネル: タグ}}。
 
+    タイプはすべて（low・standard）置き、それぞれに stable を置く（配布用のアプリは stable だけを読むので、
+    無いと選択画面からタイプが消える）。stable・dev とも、方位盤の背景になる surface の役割は必ず書く。
     タイプの stable が指す種類には datasets の stable が要る（配布用のアプリは stable だけを読むため）。
     タイプの dev が指す種類には、datasets の dev か stable が要る（開発用のアプリは dev が無ければ stable を読むため）。
     """
@@ -296,6 +300,9 @@ def validate_surface_types(surface_types, tags):
     unknown = set(surface_types) - set(SURFACE_TYPES)
     if unknown:
         raise PeakDataError(f"{where} に知らないタイプがあります: {', '.join(sorted(unknown))}")
+    missing = [type_id for type_id in SURFACE_TYPES if type_id not in surface_types]
+    if missing:
+        raise PeakDataError(f"{where} に {', '.join(missing)} がありません（タイプはすべて置いてください）")
     for type_id, channels in surface_types.items():
         type_where = f"{where} の {type_id}"
         if not isinstance(channels, dict) or not channels:
@@ -303,6 +310,8 @@ def validate_surface_types(surface_types, tags):
         unknown = set(channels) - set(CHANNELS)
         if unknown:
             raise PeakDataError(f"{type_where} に知らない項目があります: {', '.join(sorted(unknown))}")
+        if "stable" not in channels:
+            raise PeakDataError(f"{type_where} に stable がありません")
         for channel, roles in channels.items():
             channel_where = f"{type_where} の {channel}"
             if not isinstance(roles, dict) or not roles:
@@ -310,6 +319,8 @@ def validate_surface_types(surface_types, tags):
             unknown = set(roles) - set(SURFACE_ROLES)
             if unknown:
                 raise PeakDataError(f"{channel_where} に知らない役割があります: {', '.join(sorted(unknown))}")
+            if SURFACE_REQUIRED_ROLE not in roles:
+                raise PeakDataError(f"{channel_where} に {SURFACE_REQUIRED_ROLE} がありません")
             for role, dataset in roles.items():
                 if not isinstance(dataset, str) or dataset not in SURFACE_DATASETS:
                     raise PeakDataError(f"{channel_where} の {role} が、地表・地形の種類ではないものを指しています: {dataset}")
