@@ -46,12 +46,16 @@ struct SurfaceDataStore {
 }
 
 extension SurfaceDataStore {
-    /// 端末に置いてある種類(surface-data/ の下のフォルダ)。カタログのタイプが指した、アプリが名前を知らない種類も含む。
+    /// 端末にデータ本体を置いてある種類(surface-data/<種類>/<種類>.sqlite3 があるもの)。カタログのタイプが指した、
+    /// アプリが名前を知らない種類も含む。削除した種類や、記録を作っただけの種類はフォルダだけがあるので、数えない。
     static func present() -> [SurfaceDataset] {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("surface-data", isDirectory: true)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
-        return names.compactMap { SurfaceDataset.of($0) }.sorted { ($0.order, $0.id) < ($1.order, $1.id) }
+        return names
+            .compactMap { SurfaceDataset.of($0) }
+            .filter { FileManager.default.fileExists(atPath: root.appendingPathComponent($0.id).appendingPathComponent($0.fileName).path) }
+            .sorted { ($0.order, $0.id) < ($1.order, $1.id) }
     }
 }
 

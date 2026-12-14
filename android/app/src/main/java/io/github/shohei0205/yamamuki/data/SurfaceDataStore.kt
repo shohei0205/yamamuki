@@ -87,11 +87,13 @@ class SurfaceDataStores(private val context: Context) {
 
     fun of(dataset: SurfaceDataset): SurfaceDataStore = stores.getOrPut(dataset) { SurfaceDataStore(context, dataset) }
 
-    /** 端末に置いてある種類(surface-data/ の下のフォルダ)。知らない種類も含む。 */
+    /**
+     * 端末にデータ本体を置いてある種類(surface-data/<種類>/<種類>.sqlite3 があるもの)。知らない種類も含む。
+     * 削除した種類はフォルダだけが残るので、数えない。
+     */
     fun present(): List<SurfaceDataset> =
         File(context.noBackupFilesDir, "surface-data").listFiles().orEmpty()
-            .filter { it.isDirectory }
-            .mapNotNull { SurfaceDataset.of(it.name) }
+            .mapNotNull { dir -> SurfaceDataset.of(dir.name)?.takeIf { File(dir, it.fileName).isFile } }
             .sortedWith(compareBy({ it.order }, { it.id }))
 }
 
