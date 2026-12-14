@@ -127,7 +127,7 @@ enum SurfaceDatabaseValidator {
         guard applicationId == SurfaceData.containerApplicationId else {
             return SurfaceContainerInfo(applicationId: applicationId, containerVersion: containerVersion, levelCount: 0)
         }
-        let arguments = [manifest.datasetId, SurfaceData.datasetKind]
+        let arguments = [manifest.datasetId, SurfaceData.datasetKind, String(SurfaceData.surfaceFormatVersion)]
         guard let levels = integer(db, SurfaceData.levelCountSql, arguments) else { return nil }
         return SurfaceContainerInfo(applicationId: applicationId, containerVersion: containerVersion, levelCount: levels)
     }

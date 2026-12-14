@@ -25,6 +25,8 @@ import io.github.shohei0205.yamamuki.core.SurfaceTypeCheck
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -187,6 +189,8 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             Log.w(TAG, "地表データのタイプの確認に失敗\n${e.stackTraceToString()}")
             return false
         }
+        // 利用者が頼んだ取得や消去が始まっていたら(確認が取り消されたら)、古い結果で記録を上書きしない。
+        currentCoroutineContext().ensureActive()
         targets = catalog
         for (t in types) {
             val check = try {
@@ -199,6 +203,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
                 Log.w(TAG, "地表データのタイプ(${t.id})の確認に失敗\n${e.stackTraceToString()}")
                 continue
             }
+            currentCoroutineContext().ensureActive()
             applyCheck(t, check)
         }
         saveUpdateFound()
@@ -227,7 +232,9 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun checkDataset(d: SurfaceDataset) {
         val installed = store(d).load()
         try {
-            when (val check = app.surfaceDataUpdater(d).check(installed)) {
+            val check = app.surfaceDataUpdater(d).check(installed)
+            currentCoroutineContext().ensureActive()
+            when (check) {
                 is SurfaceDataUpdater.Check.UpToDate -> {
                     store(d).save(check.installed)
                     offers.remove(d)
