@@ -75,6 +75,12 @@ class SurfaceDataStoreTest {
     }
 
     @Test
+    fun validatorAcceptsSurfaceFormatVersion2() {
+        // 版 2 は標高のレイヤーが加わった形で、版 1 のレイヤーはそのまま読める。
+        validate(container("v2.sqlite3", formatVersion = 2))
+    }
+
+    @Test
     fun validatorRejectsOtherFiles() {
         fun rejects(file: File) {
             assertThrows(SurfaceDataException::class.java) { validate(file) }
@@ -84,7 +90,7 @@ class SurfaceDataStoreTest {
         rejects(container("new-container.sqlite3", userVersion = 2))
         rejects(container("other-dataset.sqlite3", datasetId = "another"))
         rejects(container("points.sqlite3", kind = "points"))
-        rejects(container("new-format.sqlite3", formatVersion = 2))
+        rejects(container("new-format.sqlite3", formatVersion = 3))
         rejects(container("no-levels.sqlite3", levels = 0))
     }
 

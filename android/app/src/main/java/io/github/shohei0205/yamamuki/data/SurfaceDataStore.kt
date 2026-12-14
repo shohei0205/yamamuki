@@ -91,7 +91,7 @@ object SurfaceDatabaseValidator {
                 val levels = if (applicationId == SurfaceData.CONTAINER_APPLICATION_ID.toLong()) {
                     db.longOf(
                         SurfaceData.LEVEL_COUNT_SQL,
-                        manifest.datasetId, SurfaceData.DATASET_KIND, SurfaceData.SURFACE_FORMAT_VERSION.toString(),
+                        manifest.datasetId, SurfaceData.DATASET_KIND,
                     )
                 } else {
                     0L

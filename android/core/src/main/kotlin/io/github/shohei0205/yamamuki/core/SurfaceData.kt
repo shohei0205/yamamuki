@@ -78,8 +78,11 @@ object SurfaceData {
     /** 地表のデータセットの種類(datasets の kind)。 */
     const val DATASET_KIND = "surface"
 
-    /** 読める地表の形式の版(datasets の formatVersion)。 */
-    const val SURFACE_FORMAT_VERSION = 1
+    /**
+     * 読める地表の形式の版(datasets の formatVersion)。版 2 は標高のレイヤー(elevation)が加わった形で、
+     * 版 1 のレイヤーの読み方は変わらない。このアプリは版 2 の標高のレイヤーを使わず、読み飛ばす。
+     */
+    val SURFACE_FORMAT_VERSIONS = setOf(1L, 2L)
 
     /** これより大きいデータは受け取らない。ズーム 9 までの版は約 17 MB、ズーム 10 までの版は約 42 MB。 */
     const val MAX_SIZE_BYTES = 500_000_000L
@@ -101,12 +104,12 @@ object SurfaceData {
     }
 
     /**
-     * [requireContainer] に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類([DATASET_KIND])・
-     * 地表の形式の版([SURFACE_FORMAT_VERSION])。
+     * [requireContainer] に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類([DATASET_KIND])。
+     * 地表の形式の版は [SURFACE_FORMAT_VERSIONS] のどれか。
      */
-    const val LEVEL_COUNT_SQL =
+    val LEVEL_COUNT_SQL =
         "SELECT COUNT(*) FROM surface_levels AS l JOIN datasets AS d USING(dataset_key) " +
-            "WHERE d.id = ? AND d.kind = ? AND d.format_version = ?"
+            "WHERE d.id = ? AND d.kind = ? AND d.format_version IN (${SURFACE_FORMAT_VERSIONS.sorted().joinToString()})"
 
     /** [dataset] の manifest を読む。山データなど、ほかの種類の manifest は読まない。 */
     fun parseManifest(body: String, dataset: SurfaceDataset): SurfaceManifest {
@@ -140,7 +143,7 @@ object SurfaceData {
         val surfaces = (root["datasets"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }.filter { it["kind"] == DATASET_KIND }
         val surface = surfaces.singleOrNull() ?: throw SurfaceDataException("manifest の地表のデータセットが 1 つではありません(${surfaces.size} 件)")
         val formatVersion = surface["formatVersion"] as? Long
-        if (formatVersion != SURFACE_FORMAT_VERSION.toLong()) {
+        if (formatVersion !in SURFACE_FORMAT_VERSIONS) {
             throw SurfaceDataException("このアプリが読めない形式の地表データです(地表の形式の版 ${formatVersion ?: "不明"})。アプリを更新してください。")
         }
         val datasetId = (surface["id"] as? String)?.ifEmpty { null } ?: throw SurfaceDataException("manifest の地表のデータセットに id がありません")

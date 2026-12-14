@@ -248,13 +248,21 @@ class SurfaceTest {
         rejects(manifest(fileName = "esa-worldcover-z10.sqlite3"))
         rejects(manifest(datasets = "[]"))
         rejects(manifest(datasets = """[{"formatVersion":1,"id":"osm-peaks","kind":"points"}]"""))
-        rejects(manifest(datasets = """[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"""))
+        rejects(manifest(datasets = """[{"formatVersion":3,"id":"esa-worldcover-japan","kind":"surface"}]"""))
         rejects(manifest(datasets = """[{"formatVersion":1,"kind":"surface"}]"""))
         rejects(manifest(datasets = """[{"formatVersion":1,"id":"a","kind":"surface"},{"formatVersion":1,"id":"b","kind":"surface"}]"""))
         rejects(manifest(downloadUrl = "http://example.com/esa-worldcover-z9.sqlite3"))
         rejects(manifest(sha256 = "457d"))
         rejects(manifest(sizeBytes = 0))
         rejects(manifest(sizeBytes = SurfaceData.MAX_SIZE_BYTES + 1))
+    }
+
+    @Test
+    fun surfaceFormatVersion2IsAccepted() {
+        // 版 2 は標高のレイヤーが加わった形。版 1 のレイヤーの読み方は同じなので読める。
+        val m = parse(manifest(datasets = """[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"""))
+        assertEquals("esa-worldcover-japan", m.datasetId)
+        assertTrue(SurfaceData.LEVEL_COUNT_SQL.endsWith("d.format_version IN (1, 2)"))
     }
 
     @Test
