@@ -610,3 +610,75 @@ class SurfaceCheckTest(SiteTestCase):
         self.added = f"A\tsite/data/{SURFACE}/manifests/{STABLE_OLD}.json\n"
         with self.assertRaises(pd.PeakDataError):
             pd.check(self.root, "origin/main", False)
+
+class SurfaceTypesTest(unittest.TestCase):
+    """カタログの surfaceTypes（地表データのタイプ「低精細」「標準」が指す地表・地形の種類）を確かめる。"""
+
+    def catalog(self, surface_types, **datasets):
+        datasets.setdefault("osm_peaks", {"stable": entry(STABLE_OLD)})
+        datasets.setdefault("esa_worldcover_z9", {"stable": surface_entry(surface_manifest_bytes())})
+        value = catalog(**datasets)
+        value[pd.SURFACE_TYPES_KEY] = surface_types
+        return value
+
+    def test_accepts_types_that_point_to_datasets(self):
+        terrain = surface_manifest_bytes(TERRAIN_TAG, TERRAIN, datasets=TERRAIN_DATASETS)
+        tags = pd.validate_catalog(self.catalog(
+            {"low": {"stable": {"surface": SURFACE}, "dev": {"surface": SURFACE, "terrain": TERRAIN}}},
+            gsi_terrain_z10={"dev": surface_entry(terrain, TERRAIN_TAG, TERRAIN)}))
+        # タイプは datasets を読んだ結果を変えない。
+        self.assertEqual({"stable": SURFACE_TAG}, tags[SURFACE])
+
+    def test_rejects_unknown_type_channel_and_role(self):
+        for surface_types in (
+                {},
+                {"high": {"stable": {"surface": SURFACE}}},
+                {"low": {}},
+                {"low": {"beta": {"surface": SURFACE}}},
+                {"low": {"stable": {}}},
+                {"low": {"stable": {"background": SURFACE}}},
+                {"low": {"stable": {"surface": [SURFACE]}}},
+        ):
+            with self.subTest(surface_types=surface_types), self.assertRaises(pd.PeakDataError):
+                pd.validate_catalog(self.catalog(surface_types))
+
+    def test_rejects_dataset_that_is_missing_or_of_another_kind(self):
+        terrain = surface_manifest_bytes(TERRAIN_TAG, TERRAIN, datasets=TERRAIN_DATASETS)
+        terrain_dev = {"dev": surface_entry(terrain, TERRAIN_TAG, TERRAIN)}
+        for surface_types in (
+                {"low": {"stable": {"surface": "osm-peaks"}}},
+                {"low": {"stable": {"surface": "esa-worldcover-z10"}}},
+                {"low": {"dev": {"surface": TERRAIN}}},
+                {"low": {"dev": {"terrain": SURFACE}}},
+        ):
+            with self.subTest(surface_types=surface_types), self.assertRaises(pd.PeakDataError):
+                pd.validate_catalog(self.catalog(surface_types, gsi_terrain_z10=terrain_dev))
+
+    def test_stable_type_needs_stable_dataset_but_dev_type_can_use_dev(self):
+        dev_only = {"dev": surface_entry(surface_manifest_bytes())}
+        with self.assertRaises(pd.PeakDataError):
+            pd.validate_catalog(self.catalog({"low": {"stable": {"surface": SURFACE}}}, esa_worldcover_z9=dev_only))
+        pd.validate_catalog(self.catalog({"low": {"dev": {"surface": SURFACE}}}, esa_worldcover_z9=dev_only))
+        # 開発用のアプリは datasets の dev が無ければ stable を読むので、タイプの dev は stable だけの種類も指せる。
+        pd.validate_catalog(self.catalog({"low": {"dev": {"surface": SURFACE}}}))
+
+    def test_site_catalog_types_point_to_stable_surface(self):
+        root = Path(__file__).resolve().parents[3]
+        value = pd.read_catalog(root)
+        pd.validate_catalog(value)
+        # 1.0.0 が直接読む種類と同じものを、配布用のタイプが指している。
+        self.assertEqual({"surface": "esa-worldcover-z9"}, value[pd.SURFACE_TYPES_KEY]["low"]["stable"])
+        self.assertEqual({"surface": "esa-worldcover-z10"}, value[pd.SURFACE_TYPES_KEY]["standard"]["stable"])
+
+
+class SwapKeepsSurfaceTypesTest(SiteTestCase):
+    """山データの差し替えでカタログを書き直しても、surfaceTypes は残す。"""
+
+    def test_swap_keeps_surface_types(self):
+        value = self.catalog()
+        value["datasets"][SURFACE] = {"stable": surface_entry(surface_manifest_bytes())}
+        value[pd.SURFACE_TYPES_KEY] = {"low": {"stable": {"surface": SURFACE}}}
+        pd.write_catalog(self.root, value)
+        pd.swap(self.root, "osm-peaks", "stable", STABLE_NEW, False)
+        self.assertEqual({"low": {"stable": {"surface": SURFACE}}}, self.catalog()[pd.SURFACE_TYPES_KEY])
+        self.tags()
