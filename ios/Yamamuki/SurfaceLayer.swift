@@ -231,7 +231,7 @@ struct SurfaceLayerDriver: View {
         let dataset = model.settings.surfaceDataset
         // 設定で地表を表示にしていて、通信して取る地図を選んでいるか、その地表データを取得済みなら、背景に貼る画像を作る。
         let online = model.settings.showSurface ? model.settings.onlineSurface : nil
-        let installed = model.settings.showSurface && online == nil ? surface.entries.first { $0.dataset == dataset }?.installed : nil
+        let installed = model.settings.showSurface && online == nil ? surface.installedData[dataset] : nil
         return SurfaceLayerModel.Request(
             file: installed.map { _ in surface.databaseFile(dataset) },
             datasetId: installed?.datasetId,

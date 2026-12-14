@@ -81,6 +81,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -136,6 +137,9 @@ import kotlinx.coroutines.withContext
 /** これより小さい方位の変化は画面に反映しない。 */
 /** 方位盤の左下・右下のボタンの、画面下端からの高さ。右下の出典が 2 行になっても、ボタンと重ならない高さにする。 */
 private const val MAP_BUTTONS_BOTTOM_DP = 52
+
+/** 地表データのボタンに付ける、更新ありの印の色(赤)。 */
+private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
 
 private const val MIN_HEADING_CHANGE_DEG = 0.1
 
@@ -229,6 +233,15 @@ fun DialScreen(
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.autoCheckPeakData() }
     }
+    // 地表データも同じ時機に、取得済みのタイプ(「低精細」「標準」)に更新があるかを確かめる(同じく 30 日おき)。
+    val surfaceModel: SurfaceDataViewModel? = if (Features.SURFACE) viewModel() else null
+    LaunchedEffect(lifecycleOwner, surfaceModel) {
+        if (surfaceModel == null) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { surfaceModel.autoCheck() }
+    }
+    // 更新が見つかったら、地表データのボタンに印を出す。設定で自動の確認をオフにしたときは出さない。
+    val surfaceUpdateFound = surfaceModel?.state?.collectAsStateWithLifecycle()?.value?.updateFound == true &&
+        state.settings.autoCheckPeakData
     // 設定の「位置と方位の精度」を変えたら、測り方を変えて頼み直す。
     val precision = state.settings.sensorPrecision
     // 位置の精度(おおよそか正確か)は頼んだときの権限で決まるので、正確な位置が許可されたら頼み直す。
@@ -358,7 +371,7 @@ fun DialScreen(
         val surfaceState = surfaceViewModel?.state?.collectAsStateWithLifecycle()?.value
         val surfaceDataset = state.settings.surfaceDataset
         val onlineSurface = state.settings.onlineSurface?.takeIf { surfaceViewModel != null && state.settings.showSurface }
-        val surfaceInstalled = surfaceState?.entries?.firstOrNull { it.dataset == surfaceDataset }?.installed
+        val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
             ?.takeIf { state.settings.showSurface && onlineSurface == null }
         val app = context.applicationContext as YamamukiApp
         val hillshade = state.settings.showHillshade
@@ -533,12 +546,27 @@ fun DialScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (Features.SURFACE) {
-                RoundMapButton(onClick = { showSurfaceData = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
-                    Icon(
-                        painterResource(R.drawable.ic_surface_layers),
-                        contentDescription = stringResource(R.string.surface_data_section_title),
-                        Modifier.size(28.dp),
-                    )
+                Box {
+                    RoundMapButton(onClick = { showSurfaceData = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
+                        Icon(
+                            painterResource(R.drawable.ic_surface_layers),
+                            contentDescription = stringResource(
+                                if (surfaceUpdateFound) R.string.surface_data_button_update_found else R.string.surface_data_section_title,
+                            ),
+                            Modifier.size(28.dp),
+                        )
+                    }
+                    if (surfaceUpdateFound) {
+                        // 更新ありの印。ボタンの右上に小さな丸を重ねる。
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .size(14.dp)
+                                .background(Color.White, CircleShape)
+                                .padding(2.dp)
+                                .background(UPDATE_BADGE_COLOR, CircleShape),
+                        )
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

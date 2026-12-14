@@ -13,15 +13,18 @@ enum Features {
     /// yamamuki-data が地表データの z9・z10 を正式に公開したので、配布用のビルドでも出す(国土地理院の地図も)。
     static let surface = true
 
-    /// 選べる地表データの種類。配布用のビルドは、カタログに正式版(stable)がある z9・z10 だけ。
-    /// 開発用のビルドは、試用版(dev)だけの z11・z12 も選べる。
+    /// 地表データの選択画面に、タイプ(「低精細」「標準」)とは別に、種類を直接選ぶ一覧を出す。開発用のビルドだけ。
+    /// 試用版(dev)だけの z11・z12 や、カタログに足した新しい種類を試すため。
     #if DEBUG
-    static let surfaceDatasets: [SurfaceDataset] = SurfaceDataset.allCases
+    static let surfaceDatasetList = true
     #else
-    static let surfaceDatasets: [SurfaceDataset] = [.esaWorldcoverZ9, .esaWorldcoverZ10]
+    static let surfaceDatasetList = false
     #endif
 
-    /// 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。試用版の z11・z12 も選べる開発用のビルドだけ。
+    /// 種類を直接選ぶ一覧(`surfaceDatasetList`)に、取得していなくても並べる種類。カタログに無い種類は出ない。
+    static let surfaceDatasets: [SurfaceDataset] = SurfaceDataset.allCases
+
+    /// 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。種類を直接選べる開発用のビルドだけ。
     #if DEBUG
     static let surfaceExperimentalBadge = true
     #else

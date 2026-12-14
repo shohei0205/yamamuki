@@ -5,13 +5,24 @@ import SwiftUI
 import YamamukiCore
 
 extension SurfaceDataset {
-    /// 地表データの種類の名前。
+    /// 地表データの種類の名前。アプリが名前を知らない種類(カタログに足した新しい種類)は、カタログのキーを出す。
     var label: String {
         switch self {
         case .esaWorldcoverZ9: return Strings.text("surface_dataset_esa_worldcover_z9")
         case .esaWorldcoverZ10: return Strings.text("surface_dataset_esa_worldcover_z10")
         case .esaWorldcoverZ11: return Strings.text("surface_dataset_esa_worldcover_z11")
         case .esaWorldcoverZ12: return Strings.text("surface_dataset_esa_worldcover_z12")
+        default: return id
+        }
+    }
+}
+
+extension SurfaceType {
+    /// 地表データのタイプの名前。
+    var label: String {
+        switch self {
+        case .low: return Strings.text("surface_type_low")
+        case .standard: return Strings.text("surface_type_standard")
         }
     }
 }
@@ -33,7 +44,9 @@ extension OnlineSurface {
 enum SurfaceChoice: Equatable {
     /// 表示しない。
     case none
-    /// オフラインデータ(yamamuki-data の地表データ)。
+    /// オフラインデータ(yamamuki-data の地表データ)のタイプ。
+    case type(SurfaceType)
+    /// オフラインデータの種類を直接選んだもの(開発用のアプリだけ)。
     case offline(SurfaceDataset)
     /// オンラインデータ(地理院タイル)。
     case online(OnlineSurface)
@@ -43,21 +56,29 @@ enum SurfaceChoice: Equatable {
     static func of(_ settings: Settings, surface: SurfaceDataModel) -> SurfaceChoice {
         guard settings.showSurface else { return .none }
         if let online = settings.onlineSurface { return .online(online) }
+        if let type = settings.surfaceType {
+            return surface.types.first { $0.type == type }?.installed != nil ? .type(type) : .none
+        }
         return surface.installed(settings.surfaceDataset) ? .offline(settings.surfaceDataset) : .none
     }
 }
 
 /// 地表データの選択画面(`SurfaceDataView`)の一覧。方位盤の背景に描くものを、「表示しない」、オフラインデータ
 /// (yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から 1 つ選ぶ。
-/// オフラインデータは取得済みの種類とカタログで取得できる種類を並べ、選ぶとその種類を表示する(取得していなければ
-/// ダウンロードするかを聞く)。取得済みの種類は更新と削除ができ、陰影を重ねるかもここで切り替える。
+/// オフラインデータはタイプ(「低精細」「標準」)を並べ、選ぶとそのタイプを表示する(取得していなければダウンロードするかを
+/// 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかもここで切り替える。開発用のアプリは、取得済みの種類と
+/// カタログで取得できる種類も並べ、種類を直接選べる。
 /// オンラインデータはダウンロードせず、選ぶとすぐ表示する。
 struct SurfaceDataForm: View {
     @ObservedObject var surface: SurfaceDataModel
     let settings: Settings
     @State private var deleting: SurfaceDataset?
+    @State private var deletingType: SurfaceType?
 
     private var choice: SurfaceChoice { SurfaceChoice.of(settings, surface: surface) }
+
+    /// 取得済みか、カタログで取得できるタイプだけを並べる。
+    private var types: [SurfaceTypeEntry] { surface.types.filter { $0.installed != nil || $0.available != nil } }
 
     var body: some View {
         // 確認や知らせは、節ではなく一覧全体に付ける。一覧は画面に入った節しか作らないので、節に付けると、その節が画面の外に
@@ -75,15 +96,19 @@ struct SurfaceDataForm: View {
                     .textCase(nil)
             }
             Section {
-                ForEach(surface.entries, id: \.dataset) { entry in
+                ForEach(types, id: \.type) { entry in
                     SurfaceDataRow(
-                        entry: entry,
-                        selected: choice == .offline(entry.dataset),
+                        label: entry.type.label,
+                        installed: entry.installed,
+                        available: entry.available,
+                        experimental: entry.experimental,
+                        updateFound: entry.updateFound,
+                        selected: choice == .type(entry.type),
                         enabled: surface.updating == nil,
-                        progress: surface.updating == entry.dataset ? surface.progress : nil,
-                        onChoose: { surface.choose(entry.dataset) },
-                        onUpdate: { surface.offerDownload(entry.dataset) },
-                        onDelete: { deleting = entry.dataset },
+                        progress: surface.updating != nil && surface.updatingType == entry.type ? surface.progress : nil,
+                        onChoose: { surface.chooseType(entry.type) },
+                        onUpdate: { surface.offerTypeDownload(entry.type) },
+                        onDelete: { deletingType = entry.type },
                         onCancel: { surface.cancelDownload() }
                     )
                 }
@@ -92,7 +117,7 @@ struct SurfaceDataForm: View {
                         ProgressView()
                         Text(Strings.text("surface_data_checking")).foregroundStyle(.secondary)
                     }
-                } else if surface.entries.isEmpty {
+                } else if types.isEmpty && surface.entries.isEmpty {
                     Text(Strings.text("surface_data_none")).foregroundStyle(.secondary)
                 }
                 Toggle(isOn: Binding(get: { settings.showHillshade }, set: { surface.setHillshade($0) })) {
@@ -111,6 +136,30 @@ struct SurfaceDataForm: View {
                 }
             } footer: {
                 Text(Strings.text("surface_offline_section_description"))
+            }
+            if Features.surfaceDatasetList && !surface.entries.isEmpty {
+                Section {
+                    ForEach(surface.entries, id: \.dataset) { entry in
+                        SurfaceDataRow(
+                            label: entry.dataset.label,
+                            installed: entry.installed,
+                            available: entry.available,
+                            experimental: entry.experimental,
+                            updateFound: entry.updateFound,
+                            selected: choice == .offline(entry.dataset),
+                            enabled: surface.updating == nil,
+                            progress: surface.updating == entry.dataset && surface.updatingType == nil ? surface.progress : nil,
+                            onChoose: { surface.choose(entry.dataset) },
+                            onUpdate: { surface.offerDownload(entry.dataset) },
+                            onDelete: { deleting = entry.dataset },
+                            onCancel: { surface.cancelDownload() }
+                        )
+                    }
+                } header: {
+                    Text(Strings.text("surface_datasets_section_title"))
+                } footer: {
+                    Text(Strings.text("surface_datasets_section_description"))
+                }
             }
             Section {
                 ForEach(OnlineSurface.allCases, id: \.self) { online in
@@ -133,7 +182,7 @@ struct SurfaceDataForm: View {
             Button(Strings.text("peak_data_offer_download")) { surface.answerOffer(download: true) }
             Button(Strings.text("peak_data_offer_later"), role: .cancel) { surface.answerOffer(download: false) }
         } message: { offer in
-            Text(Strings.format("surface_data_offer_message", offer.dataset.label, offerDetail(offer.manifest)))
+            Text(Strings.format("surface_data_offer_message", offer.type?.label ?? offer.dataset.label, offerDetail(offer.manifest)))
         }
         .alert(
             Strings.text("surface_data_error_title"),
@@ -153,6 +202,16 @@ struct SurfaceDataForm: View {
         } message: { _ in
             Text(Strings.text("surface_data_delete_message"))
         }
+        .alert(
+            deletingType.map { Strings.format("surface_data_delete_title", $0.label) } ?? "",
+            isPresented: Binding(get: { deletingType != nil }, set: { if !$0 { deletingType = nil } }),
+            presenting: deletingType
+        ) { t in
+            Button(Strings.text("peak_data_list_delete"), role: .destructive) { surface.deleteType(t) }
+            Button(Strings.text("common_cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(Strings.text("surface_data_delete_message"))
+        }
     }
 
     /// データを作った日が版の文字列から読めなければ、大きさだけを出す。
@@ -163,9 +222,13 @@ struct SurfaceDataForm: View {
     }
 }
 
-/// 種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日・取得日・大きさ、ダウンロード中は進み具合を出す。
+/// タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日・取得日・大きさ、ダウンロード中は進み具合を出す。
 private struct SurfaceDataRow: View {
-    let entry: SurfaceDataEntry
+    let label: String
+    let installed: InstalledSurfaceData?
+    let available: SurfaceManifest?
+    let experimental: Bool
+    let updateFound: Bool
     let selected: Bool
     let enabled: Bool
     let progress: Double?
@@ -174,7 +237,7 @@ private struct SurfaceDataRow: View {
     let onDelete: () -> Void
     let onCancel: () -> Void
 
-    private var inUse: Bool { selected && entry.installed != nil }
+    private var inUse: Bool { selected && installed != nil }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -185,7 +248,7 @@ private struct SurfaceDataRow: View {
                         .font(.title3)
                     VStack(alignment: .leading, spacing: 4) {
                         // ボタンの中は文字が強調色になるので、黒を指定する。
-                        Text(entry.dataset.label).foregroundStyle(Color.primary)
+                        Text(label).foregroundStyle(Color.primary)
                         if !badges.isEmpty {
                             HStack(spacing: 6) {
                                 ForEach(badges, id: \.self) { SurfaceBadge(text: $0) }
@@ -210,9 +273,9 @@ private struct SurfaceDataRow: View {
             if progress != nil {
                 // ダウンロード中は、中止のボタンだけを出す。
                 Button(Strings.text("surface_data_cancel"), action: onCancel).buttonStyle(.borderless)
-            } else if entry.installed != nil {
+            } else if installed != nil {
                 VStack(alignment: .trailing, spacing: 8) {
-                    if entry.updateFound {
+                    if updateFound {
                         Button(Strings.text("surface_data_update"), action: onUpdate).buttonStyle(.borderless)
                     }
                     Button(Strings.text("peak_data_list_delete"), role: .destructive, action: onDelete).buttonStyle(.borderless)
@@ -225,14 +288,14 @@ private struct SurfaceDataRow: View {
     /// 名前の下に出す印(試験版・使用中・更新あり)。
     private var badges: [String] {
         var texts: [String] = []
-        if entry.experimental { texts.append(Strings.text("peak_data_list_experimental")) }
+        if experimental { texts.append(Strings.text("peak_data_list_experimental")) }
         if inUse { texts.append(Strings.text("peak_data_list_in_use")) }
-        if entry.updateFound { texts.append(Strings.text("peak_data_list_update_found")) }
+        if updateFound { texts.append(Strings.text("peak_data_list_update_found")) }
         return texts
     }
 
     private var summary: String {
-        if let installed = entry.installed {
+        if let installed {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "ja_JP")
             formatter.dateFormat = "yyyy/MM/dd"
@@ -241,7 +304,7 @@ private struct SurfaceDataRow: View {
             if let release = installed.releaseDate { return Strings.format("surface_data_summary_installed", release, date, size) }
             return Strings.format("surface_data_summary_installed_no_release", date, size)
         }
-        if let available = entry.available {
+        if let available {
             let size = byteSizeText(Int64(available.sizeBytes))
             if let release = available.releaseDate { return Strings.format("surface_data_summary_available", release, size) }
             return Strings.format("peak_data_offer_size", size)
