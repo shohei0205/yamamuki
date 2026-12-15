@@ -139,7 +139,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@のダウンロードを中断しています。「ダウンロードを再開する」を選ぶと再開できます。"
+            "value": "%1$@のダウンロードを中断しています。「ダウンロードを再開」を選ぶと再開できます。"
           }
         }
       }
@@ -172,7 +172,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ダウンロードを再開する"
+            "value": "ダウンロードを再開"
           }
         }
       }
@@ -601,7 +601,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山頂へ移動する"
+            "value": "山頂へ移動"
           }
         }
       }
@@ -766,7 +766,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山データをダウンロードする"
+            "value": "山データをダウンロード"
           }
         }
       }

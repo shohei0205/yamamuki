@@ -63,7 +63,7 @@
     <string name="detail_coordinate">緯度経度</string>
     <string name="detail_distance">現在地からの距離</string>
     <string name="detail_distance_from_summit">山頂からの距離</string>
-    <string name="detail_go_to_summit">山頂へ移動する</string>
+    <string name="detail_go_to_summit">山頂へ移動</string>
     <string name="detail_latitude_north">北緯 %1$s</string>
     <string name="detail_latitude_south">南緯 %1$s</string>
     <string name="detail_longitude_east">東経 %1$s</string>
@@ -74,7 +74,7 @@
 
     <!-- 山データの取得 -->
     <string name="dial_peak_data_missing">山データがありません</string>
-    <string name="dial_peak_data_download">山データをダウンロードする</string>
+    <string name="dial_peak_data_download">山データをダウンロード</string>
     <string name="peak_data_refresh_needed">山データの更新が必要です</string>
     <string name="peak_data_update_found">新しい山データがあります</string>
     <string name="peak_data_offer_title">山データのダウンロード</string>
@@ -193,12 +193,12 @@
     <string name="area_status_waiting_retry">サーバーの応答を待っています（%1$d秒・再試行%2$d回目）</string>
     <string name="area_status_retrying">通信に失敗しました。%1$d秒後に再試行します（%2$d回目）</string>
     <string name="area_cancel">中断</string>
-    <string name="area_resume">ダウンロードを再開する</string>
+    <string name="area_resume">ダウンロードを再開</string>
     <string name="area_saved_summary">ダウンロード：%1$s・山%2$,d件</string>
     <string name="area_update">再ダウンロード</string>
     <string name="area_saved">ダウンロード済み</string>
     <string name="area_tiles">%1$d区画</string>
-    <string name="area_notice_pending">%1$sのダウンロードを中断しています。「ダウンロードを再開する」を選ぶと再開できます。</string>
+    <string name="area_notice_pending">%1$sのダウンロードを中断しています。「ダウンロードを再開」を選ぶと再開できます。</string>
     <string name="area_notice_done">%1$sのダウンロードが完了しました（山%2$,d件）。</string>
     <string name="area_notice_failed">%1$sをダウンロードできませんでした。サーバーの混雑か通信状況が原因の可能性があります。</string>
     <string name="area_notice_failed_progress">%1$sをダウンロードできませんでした（%2$d / %3$d区画保存済み）。サーバーの混雑か通信状況が原因の可能性があります。</string>
