@@ -132,8 +132,8 @@
     <string name="settings_section_peak_data">山データ</string>
     <string name="settings_peak_data_title">ダウンロードした山データ</string>
     <string name="settings_peak_data_none">ダウンロードしていません</string>
-    <string name="settings_peak_data_summary">山%1$,d件・リリース：%2$s・ダウンロード：%3$s</string>
-    <string name="settings_peak_data_summary_no_release">山%1$,d件・ダウンロード：%2$s</string>
+    <string name="settings_peak_data_summary">山%1$,d件・リリース：%2$s・保存：%3$s</string>
+    <string name="settings_peak_data_summary_no_release">山%1$,d件・保存：%2$s</string>
     <string name="settings_peak_data_description">新しい山データが公開されている場合は更新できます。</string>
     <string name="settings_peak_data_fetching">ダウンロードしています…</string>
     <string name="settings_peak_data_fetch">山データを更新</string>
@@ -194,7 +194,7 @@
     <string name="area_status_retrying">通信に失敗しました。%1$d秒後に再試行します（%2$d回目）</string>
     <string name="area_cancel">中断</string>
     <string name="area_resume">ダウンロードを再開</string>
-    <string name="area_saved_summary">ダウンロード：%1$s・山%2$,d件</string>
+    <string name="area_saved_summary">保存：%1$s・山%2$,d件</string>
     <string name="area_update">再ダウンロード</string>
     <string name="area_saved">ダウンロード済み</string>
     <string name="area_tiles">%1$d区画</string>
@@ -230,8 +230,8 @@
     <string name="surface_datasets_section_title">個別のデータ</string>
     <string name="surface_datasets_section_description">開発版だけの一覧です。カタログにある地表データを1つずつ選べます。</string>
     <string name="surface_data_button_update_found">地表データ（更新あり）</string>
-    <string name="surface_data_summary_installed">リリース：%1$s・ダウンロード：%2$s・約 %3$s</string>
-    <string name="surface_data_summary_installed_no_release">ダウンロード：%1$s・約 %2$s</string>
+    <string name="surface_data_summary_installed">リリース：%1$s・保存：%2$s・約 %3$s</string>
+    <string name="surface_data_summary_installed_no_release">保存：%1$s・約 %2$s</string>
     <string name="surface_data_summary_available">リリース：%1$s・約 %2$s</string>
     <string name="surface_data_checking">利用可能な地表データを確認しています…</string>
     <string name="surface_data_none">利用できる地表データはありません。</string>
