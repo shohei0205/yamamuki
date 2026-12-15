@@ -83,9 +83,10 @@ public final class PanoramaGrid: @unchecked Sendable {
                 var sum = 0.0
                 var weight = 0.0
                 var missing = false
-                for (index, w) in [(i, (1 - fx) * (1 - fy)), (i + 1, fx * (1 - fy)), (i + n, (1 - fx) * fy), (i + n + 1, fx * fy)] {
+                // 眺望を作るあいだに何十万回も呼ばれるので、点の組を配列にせずに足す。
+                func add(_ index: Int, _ w: Double) {
                     // 重みが 0 の点は、求められなくても結果に関わらない(NaN に 0 を掛けても NaN になるので外す)。
-                    if w <= 0 { continue }
+                    if w <= 0 { return }
                     let v = Double(h[index])
                     if v.isNaN {
                         missing = true
@@ -94,6 +95,10 @@ public final class PanoramaGrid: @unchecked Sendable {
                         weight += w
                     }
                 }
+                add(i, (1 - fx) * (1 - fy))
+                add(i + 1, fx * (1 - fy))
+                add(i + n, (1 - fx) * fy)
+                add(i + n + 1, fx * fy)
                 return (sum, weight, missing)
             }
             // 細かい段の端で求められない点があれば、粗い段で求め直す。
