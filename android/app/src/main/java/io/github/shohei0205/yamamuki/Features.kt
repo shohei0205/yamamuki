@@ -22,12 +22,14 @@ object Features {
     const val SURFACE = true
 
     /**
-     * 選べる地表データの種類。配布用のビルドは、カタログに正式版(stable)がある z9・z10 だけ。
-     * 開発用のビルドは、試用版(dev)だけの z11・z12 と、地形データ(gsi-terrain、試作)も選べる。
+     * 地表データの選択画面に、タイプ(「低精細」「標準」)とは別に、種類を直接選ぶ一覧を出す。開発用のビルドだけ。
+     * 試用版(dev)だけの z11・z12 や、カタログに足した新しい種類を試すため。
      */
-    val SURFACE_DATASETS: List<SurfaceDataset> =
-        if (BuildConfig.DEBUG) SurfaceDataset.entries else listOf(SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.ESA_WORLDCOVER_Z10)
+    val SURFACE_DATASET_LIST = BuildConfig.DEBUG
 
-    /** 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。試用版の z11・z12 も選べる開発用のビルドだけ。 */
+    /** 種類を直接選ぶ一覧([SURFACE_DATASET_LIST])に、取得していなくても並べる種類。カタログに無い種類は出ない。 */
+    val SURFACE_DATASETS: List<SurfaceDataset> = SurfaceDataset.entries
+
+    /** 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。種類を直接選べる開発用のビルドだけ。 */
     val SURFACE_EXPERIMENTAL_BADGE = BuildConfig.DEBUG
 }

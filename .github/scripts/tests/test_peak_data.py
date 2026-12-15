@@ -610,3 +610,99 @@ class SurfaceCheckTest(SiteTestCase):
         self.added = f"A\tsite/data/{SURFACE}/manifests/{STABLE_OLD}.json\n"
         with self.assertRaises(pd.PeakDataError):
             pd.check(self.root, "origin/main", False)
+
+
+class SurfaceTypesTest(unittest.TestCase):
+    """カタログの surfaceTypes（地表データのタイプ「低精細」「標準」が指す地表・地形の種類）を確かめる。"""
+
+    def catalog(self, low, standard=None, **datasets):
+        """low と standard のタイプを置いたカタログ。standard を省くと stable で z9 を指す。"""
+        datasets.setdefault("osm_peaks", {"stable": entry(STABLE_OLD)})
+        datasets.setdefault("esa_worldcover_z9", {"stable": surface_entry(surface_manifest_bytes())})
+        value = catalog(**datasets)
+        value[pd.SURFACE_TYPES_KEY] = {"low": low, "standard": standard or {"stable": {"surface": SURFACE}}}
+        return value
+
+    def test_accepts_types_that_point_to_datasets(self):
+        terrain = surface_manifest_bytes(TERRAIN_TAG, TERRAIN, datasets=TERRAIN_DATASETS)
+        tags = pd.validate_catalog(self.catalog(
+            {"stable": {"surface": SURFACE}, "dev": {"surface": SURFACE, "terrain": TERRAIN}},
+            gsi_terrain_z10={"dev": surface_entry(terrain, TERRAIN_TAG, TERRAIN)}))
+        # タイプは datasets を読んだ結果を変えない。
+        self.assertEqual({"stable": SURFACE_TAG}, tags[SURFACE])
+
+    def test_rejects_unknown_type_channel_and_role(self):
+        for low in (
+                {},
+                {"beta": {"surface": SURFACE}},
+                {"stable": {}},
+                {"stable": {"background": SURFACE}},
+                {"stable": {"surface": [SURFACE]}},
+        ):
+            with self.subTest(low=low), self.assertRaises(pd.PeakDataError):
+                pd.validate_catalog(self.catalog(low))
+        value = self.catalog({"stable": {"surface": SURFACE}})
+        value[pd.SURFACE_TYPES_KEY]["high"] = {"stable": {"surface": SURFACE}}
+        with self.assertRaises(pd.PeakDataError):
+            pd.validate_catalog(value)
+
+    def test_needs_every_type_with_stable_and_surface(self):
+        terrain = surface_manifest_bytes(TERRAIN_TAG, TERRAIN, datasets=TERRAIN_DATASETS)
+        terrain_stable = {"stable": surface_entry(terrain, TERRAIN_TAG, TERRAIN)}
+        for low in (
+                # 配布用のアプリは stable だけを読むので、dev だけのタイプは選択画面から消えてしまう。
+                {"dev": {"surface": SURFACE}},
+                # 方位盤の背景（surface）の無いタイプは置けない。
+                {"stable": {"terrain": TERRAIN}},
+                {"stable": {"surface": SURFACE}, "dev": {"terrain": TERRAIN}},
+        ):
+            with self.subTest(low=low), self.assertRaises(pd.PeakDataError):
+                pd.validate_catalog(self.catalog(low, gsi_terrain_z10=terrain_stable))
+        for surface_types in ({}, {"low": {"stable": {"surface": SURFACE}}}):
+            value = self.catalog({"stable": {"surface": SURFACE}})
+            value[pd.SURFACE_TYPES_KEY] = surface_types
+            with self.subTest(surface_types=surface_types), self.assertRaises(pd.PeakDataError):
+                pd.validate_catalog(value)
+
+    def test_rejects_dataset_that_is_missing_or_of_another_kind(self):
+        terrain = surface_manifest_bytes(TERRAIN_TAG, TERRAIN, datasets=TERRAIN_DATASETS)
+        terrain_dev = {"dev": surface_entry(terrain, TERRAIN_TAG, TERRAIN)}
+        for low in (
+                {"stable": {"surface": "osm-peaks"}},
+                {"stable": {"surface": "esa-worldcover-z10"}},
+                {"stable": {"surface": SURFACE}, "dev": {"surface": TERRAIN}},
+                {"stable": {"surface": SURFACE}, "dev": {"surface": SURFACE, "terrain": SURFACE}},
+        ):
+            with self.subTest(low=low), self.assertRaises(pd.PeakDataError):
+                pd.validate_catalog(self.catalog(low, gsi_terrain_z10=terrain_dev))
+
+    def test_stable_type_needs_stable_dataset_but_dev_type_can_use_dev(self):
+        z10_dev = {"dev": surface_entry(surface_manifest_bytes(dataset="esa-worldcover-z10"), dataset="esa-worldcover-z10")}
+        with self.assertRaises(pd.PeakDataError):
+            pd.validate_catalog(self.catalog({"stable": {"surface": "esa-worldcover-z10"}}, esa_worldcover_z10=z10_dev))
+        pd.validate_catalog(self.catalog({"stable": {"surface": SURFACE}, "dev": {"surface": "esa-worldcover-z10"}},
+                                         esa_worldcover_z10=z10_dev))
+        # 開発用のアプリは datasets の dev が無ければ stable を読むので、タイプの dev は stable だけの種類も指せる。
+        pd.validate_catalog(self.catalog({"stable": {"surface": SURFACE}, "dev": {"surface": SURFACE}}))
+
+    def test_site_catalog_types_point_to_stable_surface(self):
+        root = Path(__file__).resolve().parents[3]
+        value = pd.read_catalog(root)
+        pd.validate_catalog(value)
+        # 配布用の 1.0.0 が直接読む種類と同じものを、配布用のタイプが指している。
+        self.assertEqual({"surface": "esa-worldcover-z9"}, value[pd.SURFACE_TYPES_KEY]["low"]["stable"])
+        self.assertEqual({"surface": "esa-worldcover-z10"}, value[pd.SURFACE_TYPES_KEY]["standard"]["stable"])
+
+
+class SwapKeepsSurfaceTypesTest(SiteTestCase):
+    """山データの差し替えでカタログを書き直しても、surfaceTypes は残す。"""
+
+    def test_swap_keeps_surface_types(self):
+        value = self.catalog()
+        value["datasets"][SURFACE] = {"stable": surface_entry(surface_manifest_bytes())}
+        types = {type_id: {"stable": {"surface": SURFACE}} for type_id in pd.SURFACE_TYPES}
+        value[pd.SURFACE_TYPES_KEY] = types
+        pd.write_catalog(self.root, value)
+        pd.swap(self.root, "osm-peaks", "stable", STABLE_NEW, False)
+        self.assertEqual(types, self.catalog()[pd.SURFACE_TYPES_KEY])
+        self.tags()

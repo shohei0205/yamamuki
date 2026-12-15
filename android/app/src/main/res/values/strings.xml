@@ -236,6 +236,11 @@
     <string name="surface_dataset_gsi_terrain_z11">地形（z11）</string>
     <string name="surface_dataset_gsi_terrain_z12">地形（z12）</string>
     <string name="surface_dataset_gsi_terrain_z13">地形（z13）</string>
+    <string name="surface_type_low">低精細</string>
+    <string name="surface_type_standard">標準</string>
+    <string name="surface_datasets_section_title">個別のデータ</string>
+    <string name="surface_datasets_section_description">開発版だけの一覧です。カタログにある地表データを 1 つずつ選べます。</string>
+    <string name="surface_data_button_update_found">地表データ（更新あり）</string>
     <string name="surface_data_summary_installed">リリース：%1$s・取得日 %2$s・約 %3$s</string>
     <string name="surface_data_summary_installed_no_release">取得日 %1$s・約 %2$s</string>
     <string name="surface_data_summary_available">リリース：%1$s・約 %2$s</string>

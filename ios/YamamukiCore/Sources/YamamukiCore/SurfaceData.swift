@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// 方位盤の背景に描くデータの中身。SQLite の datasets の kind と、ズームの段を数える表が違う。
+/// 方位盤の背景に描くデータの中身。SQLite の datasets の kind と、ズームの段を数える表と、読める形式の版が違う。
 public enum SurfaceKind: String, CaseIterable, Sendable {
     /// 森林・水域・陰影の画像タイル(ESA WorldCover など)。
     case surface
@@ -22,58 +22,115 @@ public enum SurfaceKind: String, CaseIterable, Sendable {
         }
     }
 
-    /// `SurfaceData.requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`id`)・
-    /// 形式の版(`SurfaceData.surfaceFormatVersion`)。
-    public var levelCountSql: String {
-        "SELECT COUNT(*) FROM \(levelTable) AS l JOIN datasets AS d USING(dataset_key) "
-            + "WHERE d.id = ? AND d.kind = ? AND d.format_version = ?"
-    }
-}
-
-/// このアプリが読める地表データの種類(カタログの datasets のキー)。yamamuki-data は同じ地表を収録ズームの違う
-/// ファイルに分けて配るので、配布ファイルごとに種類を分ける。並びは選択画面の並び。
-/// 地形データ(`SurfaceKind.terrain`)も同じ流れで取得・選択し、方位盤には標高から作った色と陰影を描く(試作)。
-public enum SurfaceDataset: String, CaseIterable, Codable, Sendable {
-    /// ESA WorldCover 2021 の森林・水域と、国土地理院の標高タイルから作った陰影。ズーム 5〜9(約 17 MB)。
-    case esaWorldcoverZ9 = "esa-worldcover-z9"
-
-    /// `esaWorldcoverZ9` と同じ地表で、ズーム 5〜10(約 42 MB)まで収める。拡大したときに細かく見える。
-    case esaWorldcoverZ10 = "esa-worldcover-z10"
-
-    /// 同じ地表で、ズーム 5〜11(約 127 MB)まで収める。
-    case esaWorldcoverZ11 = "esa-worldcover-z11"
-
-    /// 同じ地表で、ズーム 5〜12(約 390 MB)まで収める。
-    case esaWorldcoverZ12 = "esa-worldcover-z12"
-
-    /// 国土地理院の標高から作った地形。ズーム 6〜9(約 7 MB)。
-    case gsiTerrainZ9 = "gsi-terrain-z9"
-
-    /// 同じ地形で、ズーム 6〜10(約 12 MB)まで収める。
-    case gsiTerrainZ10 = "gsi-terrain-z10"
-
-    /// 同じ地形で、ズーム 6〜11(約 27 MB)まで収める。
-    case gsiTerrainZ11 = "gsi-terrain-z11"
-
-    /// 同じ地形で、ズーム 6〜12(約 83 MB)まで収める。
-    case gsiTerrainZ12 = "gsi-terrain-z12"
-
-    /// 同じ地形で、ズーム 6〜13(約 211 MB)まで収める。
-    case gsiTerrainZ13 = "gsi-terrain-z13"
-
-    /// データの中身(地表か地形か)。
-    public var kind: SurfaceKind {
+    /// 読める形式の版(datasets の formatVersion)。地表の版 2 は標高(elevation)のレイヤーが加わった形で、知らない
+    /// レイヤーは読み飛ばすので、版 1 と同じく読める。地形は版 1 だけ。
+    public var formatVersions: Set<Int> {
         switch self {
-        case .esaWorldcoverZ9, .esaWorldcoverZ10, .esaWorldcoverZ11, .esaWorldcoverZ12: return .surface
-        case .gsiTerrainZ9, .gsiTerrainZ10, .gsiTerrainZ11, .gsiTerrainZ12, .gsiTerrainZ13: return .terrain
+        case .surface: return [1, 2]
+        case .terrain: return [1]
         }
     }
 
+    /// `SurfaceData.requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`id`)。
+    /// 形式の版は、読める版(`formatVersions`)のどれかであるものだけを数える。
+    public var levelCountSql: String {
+        "SELECT COUNT(*) FROM \(levelTable) AS l JOIN datasets AS d USING(dataset_key) "
+            + "WHERE d.id = ? AND d.kind = ? AND d.format_version IN (\(formatVersions.sorted().map(String.init).joined(separator: ", ")))"
+    }
+}
+
+/// 地表データの種類(カタログの datasets のキー)。yamamuki-data は同じ地表を収録ズームの違うファイルに分けて配るので、
+/// 配布ファイルごとに種類を分ける。アプリが名前を知っている種類は `allCases` に並べる(並びは選択画面の並び)。
+/// カタログの地表データのタイプ(`SurfaceType`)は、アプリが知らない種類も指せるので、キーの形が正しければ
+/// 知らない種類も扱う(保存場所・ファイル名・manifest の置き場所はキーから決まる)。
+/// 地形データ(`SurfaceKind.terrain`)も同じ流れで取得し、眺望に使う(試作)。同じ種類かはキーだけで比べる。
+public struct SurfaceDataset: Hashable, Codable, Sendable, CustomStringConvertible {
     /// カタログでの名前(datasets のキー)。
-    public var id: String { rawValue }
+    public let id: String
+
+    /// データの中身(地表か地形か)。
+    public let kind: SurfaceKind
+
+    private init(uncheckedId id: String, kind: SurfaceKind = .surface) {
+        self.id = id
+        self.kind = kind
+    }
+
+    public static func == (lhs: SurfaceDataset, rhs: SurfaceDataset) -> Bool { lhs.id == rhs.id }
+
+    public func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    /// ESA WorldCover 2021 の森林・水域と、国土地理院の標高タイルから作った陰影。ズーム 5〜9(約 17 MB)。
+    public static let esaWorldcoverZ9 = SurfaceDataset(uncheckedId: "esa-worldcover-z9")
+
+    /// `esaWorldcoverZ9` と同じ地表で、ズーム 5〜10(約 42 MB)まで収める。拡大したときに細かく見える。
+    public static let esaWorldcoverZ10 = SurfaceDataset(uncheckedId: "esa-worldcover-z10")
+
+    /// 同じ地表で、ズーム 5〜11(約 127 MB)まで収める。
+    public static let esaWorldcoverZ11 = SurfaceDataset(uncheckedId: "esa-worldcover-z11")
+
+    /// 同じ地表で、ズーム 5〜12(約 390 MB)まで収める。
+    public static let esaWorldcoverZ12 = SurfaceDataset(uncheckedId: "esa-worldcover-z12")
+
+    /// 国土地理院の標高から作った地形。ズーム 6〜9(約 7 MB)。
+    public static let gsiTerrainZ9 = SurfaceDataset(uncheckedId: "gsi-terrain-z9", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜10(約 12 MB)まで収める。
+    public static let gsiTerrainZ10 = SurfaceDataset(uncheckedId: "gsi-terrain-z10", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜11(約 27 MB)まで収める。
+    public static let gsiTerrainZ11 = SurfaceDataset(uncheckedId: "gsi-terrain-z11", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜12(約 83 MB)まで収める。
+    public static let gsiTerrainZ12 = SurfaceDataset(uncheckedId: "gsi-terrain-z12", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜13(約 211 MB)まで収める。
+    public static let gsiTerrainZ13 = SurfaceDataset(uncheckedId: "gsi-terrain-z13", kind: .terrain)
+
+    /// アプリが名前を知っている種類。並びは選択画面の並び。
+    public static let allCases: [SurfaceDataset] = [
+        esaWorldcoverZ9, esaWorldcoverZ10, esaWorldcoverZ11, esaWorldcoverZ12,
+        gsiTerrainZ9, gsiTerrainZ10, gsiTerrainZ11, gsiTerrainZ12, gsiTerrainZ13,
+    ]
+
+    /// カタログのキーが `id` の種類。知っている種類ならそれを、知らない種類でもキーの形(小文字の英数字をハイフンで
+    /// つないだもの)が正しければ `kind` の種類として新しく作って返す。保存場所やファイル名に使うので、形の違うキーは nil。
+    public static func of(_ id: String?, kind: SurfaceKind = .surface) -> SurfaceDataset? {
+        guard let id, isValidId(id) else { return nil }
+        return allCases.first { $0.id == id } ?? SurfaceDataset(uncheckedId: id, kind: kind)
+    }
+
+    /// 小文字の英数字をハイフンでつないだ形か(先頭・末尾・連続のハイフンは不可)。
+    private static func isValidId(_ id: String) -> Bool {
+        let parts = id.split(separator: "-", omittingEmptySubsequences: false)
+        return parts.allSatisfy { part in
+            !part.isEmpty && part.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber) }
+        }
+    }
+
+    /// アプリが名前を知っている種類か(`allCases` にあるか)。
+    public var isKnown: Bool { Self.allCases.contains(self) }
+
+    /// 選択画面の並び。知らない種類は知っている種類のあと。
+    public var order: Int { Self.allCases.firstIndex(of: self) ?? Self.allCases.count }
 
     /// データ本体のファイル名(manifest の fileName)。
     public var fileName: String { "\(id).sqlite3" }
+
+    public var description: String { id }
+
+    /// 設定などに保存するときは、キーの文字列だけを書く(1.0.0 までの enum と同じ形)。
+    public init(from decoder: Decoder) throws {
+        let id = try decoder.singleValueContainer().decode(String.self)
+        guard let dataset = Self.of(id) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "地表データの種類の形ではありません: \(id)"))
+        }
+        self = dataset
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(id)
+    }
 }
 
 /// yamamuki-data が配る地表データの目印(manifest)。形式は yamamuki-data の formats/sqlite.md の「配布manifest」にある。
@@ -146,9 +203,6 @@ public enum SurfaceData {
     /// 山むきの SQLite コンテナの目印(PRAGMA application_id。ASCII で「YMDB」)。
     public static let containerApplicationId = 0x594D4442
 
-    /// 読める地表・地形の形式の版(datasets の formatVersion)。どちらも 1。
-    public static let surfaceFormatVersion = 1
-
     /// これより大きいデータは受け取らない。ズーム 9 までの版は約 17 MB、ズーム 10 までの版は約 42 MB。
     public static let maxSizeBytes = 500_000_000
 
@@ -202,7 +256,7 @@ public enum SurfaceData {
             throw SurfaceDataError("manifest の地表のデータセットが 1 つではありません(\(surfaces.count) 件)")
         }
         let formatVersion = PeakData.jsonInt(surface["formatVersion"])
-        guard formatVersion == surfaceFormatVersion else {
+        guard let formatVersion, dataset.kind.formatVersions.contains(formatVersion) else {
             throw SurfaceDataError("このアプリが読めない形式の地表データです(地表の形式の版 \(formatVersion.map(String.init) ?? "不明"))。アプリを更新してください。")
         }
         guard let datasetId = surface["id"] as? String, !datasetId.isEmpty else {

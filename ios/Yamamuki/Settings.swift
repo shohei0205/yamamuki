@@ -35,8 +35,16 @@ struct Settings: Codable, Equatable {
     var showSurface = false
     /// 地表の背景に、地形の起伏の陰影を重ねる。「地表を表示」がオンのときだけ働く。
     var showHillshade = false
-    /// 方位盤の背景に使う地表データの種類。山データの選択画面で選ぶ。
+    /// 方位盤の背景に使う地表データの種類。地表データのタイプ(`surfaceType`)を選んでいるときは、そのタイプが今使っている
+    /// 種類。開発用のアプリで種類を直接選んだときは、その種類。
     var surfaceDataset = SurfaceDataset.allCases[0]
+    /// 地表データの選択画面で選んだタイプ(「低精細」「標準」)。開発用のアプリで種類を直接選んだときは nil。
+    var surfaceType: SurfaceType? {
+        get { SurfaceType(rawValue: surfaceTypeId) }
+        set { surfaceTypeId = newValue?.rawValue ?? "" }
+    }
+    /// 保存する形の `surfaceType`。nil(種類を直接選んだ)は空文字にして、1.0.0 までの保存内容(この項目が無い)と見分ける。
+    private var surfaceTypeId = ""
     /// 方位盤の背景に、地表データの代わりに使う通信して取る地図。nil なら地表データ(`surfaceDataset`)を使う。
     var onlineSurface: OnlineSurface?
 
@@ -68,6 +76,13 @@ struct Settings: Codable, Equatable {
         showSurface = try c.decodeIfPresent(Bool.self, forKey: .showSurface) ?? d.showSurface
         showHillshade = try c.decodeIfPresent(Bool.self, forKey: .showHillshade) ?? d.showHillshade
         surfaceDataset = (try? c.decodeIfPresent(SurfaceDataset.self, forKey: .surfaceDataset)) ?? d.surfaceDataset
+        // 1.0.0 までは種類(z9・z10)を直接選んでいたので、タイプの記録がまだ無ければ、選んでいた種類に当たるタイプ
+        // (z9 は「低精細」、z10 は「標準」)にする。
+        if let id = try c.decodeIfPresent(String.self, forKey: .surfaceTypeId) {
+            surfaceTypeId = id
+        } else if let saved = try? c.decodeIfPresent(SurfaceDataset.self, forKey: .surfaceDataset) {
+            surfaceType = SurfaceTypes.legacy.first { $0.value == saved }?.key
+        }
         // 知らない種類なら、地表データを使う。
         onlineSurface = (try? c.decodeIfPresent(OnlineSurface.self, forKey: .onlineSurface)) ?? nil
     }

@@ -12,6 +12,7 @@ import io.github.shohei0205.yamamuki.core.PeakDataChannel
 import io.github.shohei0205.yamamuki.core.PeakDataUpdater
 import io.github.shohei0205.yamamuki.core.PeakDataset
 import io.github.shohei0205.yamamuki.core.CatalogSurfaceDataSource
+import io.github.shohei0205.yamamuki.core.CatalogSurfaceTypesSource
 import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
 import io.github.shohei0205.yamamuki.core.SurfaceDataUpdater
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
@@ -22,11 +23,13 @@ import io.github.shohei0205.yamamuki.data.RoomMountainCache
 import io.github.shohei0205.yamamuki.data.SavedAreas
 import io.github.shohei0205.yamamuki.data.SurfaceDataStores
 import io.github.shohei0205.yamamuki.data.SurfaceDatabaseValidator
+import io.github.shohei0205.yamamuki.data.SurfaceTypeRecords
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.flow.MutableSharedFlow
+import java.util.concurrent.ConcurrentHashMap
 
 class YamamukiApp : Application() {
 
@@ -90,24 +93,36 @@ class YamamukiApp : Application() {
     /** 取り込み済みの地表データの記録とファイル。地表データの種類ごとに持つ。 */
     val surfaceDataStores: SurfaceDataStores by lazy { SurfaceDataStores(this) }
 
-    private val surfaceDataUpdaters: Map<SurfaceDataset, SurfaceDataUpdater> by lazy {
-        SurfaceDataset.entries.associateWith {
-            SurfaceDataUpdater(
-                CatalogSurfaceDataSource(
-                    http, it, useDev = peakDataChannel == PeakDataChannel.DEV, userAgent = USER_AGENT, catalogCache = catalogCache,
-                ),
-                surfaceDataStores.of(it).files,
-                it,
-                validate = SurfaceDatabaseValidator::validate,
-            )
-        }
+    /**
+     * 地表データのタイプ(「低精細」「標準」)ごとに、今使っている種類の記録。1.0.0 から上げて初めて使うときに、
+     * 取得済みの z9・z10 をタイプの記録に移す(通信しない)。
+     */
+    val surfaceTypeRecords: SurfaceTypeRecords by lazy {
+        SurfaceTypeRecords(this).also { it.migrateFromLegacy(surfaceDataStores) }
     }
+
+    /** カタログから、地表データのタイプが指す種類を読む。 */
+    val surfaceTypesSource: CatalogSurfaceTypesSource by lazy {
+        CatalogSurfaceTypesSource(http, useDev = peakDataChannel == PeakDataChannel.DEV, userAgent = USER_AGENT, catalogCache = catalogCache)
+    }
+
+    /** 種類ごとの取得元。カタログのタイプが指す、アプリが名前を知らない種類も、使うときに作る。 */
+    private val surfaceDataUpdaters = ConcurrentHashMap<SurfaceDataset, SurfaceDataUpdater>()
 
     /** 方位盤の背景に描く、通信して取る地図(地理院タイル)のタイルを取る。取ったタイルはメモリにだけ覚える。 */
     val onlineSurfaceClient: OnlineSurfaceClient by lazy { OnlineSurfaceClient(http, userAgent = USER_AGENT) }
 
     /** yamamuki-data が配る [dataset] の地表データを取得して、端末に置く。どこから読むかは山データと同じ。 */
-    fun surfaceDataUpdater(dataset: SurfaceDataset): SurfaceDataUpdater = surfaceDataUpdaters.getValue(dataset)
+    fun surfaceDataUpdater(dataset: SurfaceDataset): SurfaceDataUpdater = surfaceDataUpdaters.getOrPut(dataset) {
+        SurfaceDataUpdater(
+            CatalogSurfaceDataSource(
+                http, dataset, useDev = peakDataChannel == PeakDataChannel.DEV, userAgent = USER_AGENT, catalogCache = catalogCache,
+            ),
+            surfaceDataStores.of(dataset).files,
+            dataset,
+            validate = SurfaceDatabaseValidator::validate,
+        )
+    }
 
     /** 保存している [dataset] の山データ。方位盤は [mountainRepository] を通して読み、山の検索だけは全件を直接読む。 */
     fun mountainCache(dataset: PeakDataset): RoomMountainCache = mountainCaches.getValue(dataset)

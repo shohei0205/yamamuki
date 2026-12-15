@@ -225,7 +225,7 @@ final class SurfaceTests: XCTestCase {
         rejects(manifest(fileName: "esa-worldcover-z10.sqlite3"))
         rejects(manifest(datasets: "[]"))
         rejects(manifest(datasets: #"[{"formatVersion":1,"id":"osm-peaks","kind":"points"}]"#))
-        rejects(manifest(datasets: #"[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"#))
+        rejects(manifest(datasets: #"[{"formatVersion":3,"id":"esa-worldcover-japan","kind":"surface"}]"#))
         rejects(manifest(datasets: #"[{"formatVersion":1,"kind":"surface"}]"#))
         rejects(manifest(datasets: #"[{"formatVersion":1,"id":"a","kind":"surface"},{"formatVersion":1,"id":"b","kind":"surface"}]"#))
         rejects(manifest(downloadUrl: "http://example.com/esa-worldcover-z9.sqlite3"))
@@ -245,7 +245,19 @@ final class SurfaceTests: XCTestCase {
         // 地形の種類に地表の manifest、地表の種類に地形の manifest を渡しても読まない。
         XCTAssertThrowsError(try SurfaceData.parseManifest(manifest(fileName: "gsi-terrain-z10.sqlite3"), dataset: .gsiTerrainZ10))
         XCTAssertThrowsError(try parse(manifest(datasets: terrainDatasets)))
-        XCTAssertEqual(SurfaceDataset(rawValue: "gsi-terrain-z13"), .gsiTerrainZ13)
+        XCTAssertEqual(SurfaceDataset.of("gsi-terrain-z13"), .gsiTerrainZ13)
+        XCTAssertEqual(SurfaceDataset.of("gsi-terrain-z13")?.kind, .terrain)
+        // 地形の形式の版 2 はまだ読まない。
+        let terrainV2 = #"[{"formatVersion":2,"id":"gsi-terrain-japan","kind":"terrain"}]"#
+        XCTAssertThrowsError(try SurfaceData.parseManifest(manifest(fileName: "gsi-terrain-z10.sqlite3", datasets: terrainV2), dataset: .gsiTerrainZ10))
+    }
+
+    func testSurfaceFormatVersion2IsAccepted() throws {
+        // 版 2 は標高のレイヤーが加わった形。版 1 のレイヤーの読み方は同じなので読める。
+        let m = try parse(manifest(datasets: #"[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"#))
+        XCTAssertEqual(m.datasetId, "esa-worldcover-japan")
+        XCTAssertTrue(SurfaceKind.surface.levelCountSql.hasSuffix("d.format_version IN (1, 2)"))
+        XCTAssertTrue(SurfaceKind.terrain.levelCountSql.hasSuffix("d.format_version IN (1)"))
     }
 
     func testContainerMustHoldTheSurfaceDataset() throws {
@@ -261,9 +273,25 @@ final class SurfaceTests: XCTestCase {
         XCTAssertThrowsError(try SurfaceData.requireContainer(info(levelCount: 0), manifest: m))
     }
 
-    func testDatasetIsFoundById() {
-        XCTAssertEqual(SurfaceDataset(rawValue: "esa-worldcover-z9"), .esaWorldcoverZ9)
+    func testDatasetIsFoundById() throws {
+        XCTAssertEqual(SurfaceDataset.of("esa-worldcover-z9"), .esaWorldcoverZ9)
         XCTAssertEqual(SurfaceDataset.esaWorldcoverZ9.fileName, "esa-worldcover-z9.sqlite3")
-        XCTAssertNil(SurfaceDataset(rawValue: "osm-peaks"))
+        XCTAssertTrue(SurfaceDataset.esaWorldcoverZ9.isKnown)
+        XCTAssertEqual(SurfaceDataset.esaWorldcoverZ9.order, 0)
+        // カタログのタイプが指す、アプリの知らない種類も扱う。
+        let unknown = try XCTUnwrap(SurfaceDataset.of("esa-worldcover-v2-z9"))
+        XCTAssertEqual(SurfaceDataset.of("esa-worldcover-v2-z9"), unknown)
+        XCTAssertFalse(unknown.isKnown)
+        XCTAssertEqual(unknown.order, SurfaceDataset.allCases.count)
+        XCTAssertEqual(unknown.fileName, "esa-worldcover-v2-z9.sqlite3")
+        // 保存場所やファイル名に使うので、形の違うキーは受け付けない。
+        for id in [nil, "", "../x", "Esa-Z9", "esa--z9", "-esa", "esa/z9", "esa_z9"] {
+            XCTAssertNil(SurfaceDataset.of(id), "\(id ?? "nil")")
+        }
+        // 設定に保存する形は、1.0.0 までと同じくキーの文字列だけ。
+        let encoded = try JSONEncoder().encode([SurfaceDataset.esaWorldcoverZ10])
+        XCTAssertEqual(String(decoding: encoded, as: UTF8.self), #"["esa-worldcover-z10"]"#)
+        XCTAssertEqual(try JSONDecoder().decode([SurfaceDataset].self, from: encoded), [.esaWorldcoverZ10])
+        XCTAssertThrowsError(try JSONDecoder().decode([SurfaceDataset].self, from: Data(#"["../x"]"#.utf8)))
     }
 }

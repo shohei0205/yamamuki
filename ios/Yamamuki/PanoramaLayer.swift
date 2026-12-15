@@ -412,7 +412,7 @@ struct PanoramaDriver: View {
         let dataset = model.settings.surfaceDataset
         let online = model.settings.showSurface ? model.settings.onlineSurface : nil
         let installed = model.settings.showSurface && online == nil && dataset.kind == .terrain
-            ? surface.entries.first { $0.dataset == dataset }?.installed : nil
+            ? surface.installedData[dataset] : nil
         let observer = model.observer
         return PanoramaModel.Request(
             file: installed.map { _ in surface.databaseFile(dataset) },

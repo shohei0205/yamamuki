@@ -5,7 +5,8 @@ import Foundation
 import SQLite3
 import YamamukiCore
 
-/// 取り込み済みの地表データの版を、種類ごとに端末内(UserDefaults)に覚えておく。
+/// 取り込み済みの地表データの版を、種類ごとに端末内(UserDefaults)に覚えておく。カタログのタイプが指した、アプリが
+/// 名前を知らない種類も、同じ形(キーは種類の ID)で置く。
 /// データ本体(SQLite)と取り込んだ manifest は Application Support の surface-data/<種類>/ に置く(`files`)。
 /// 取り直せるので、山データと同じくバックアップには入れない。
 struct SurfaceDataStore {
@@ -44,6 +45,68 @@ struct SurfaceDataStore {
     }
 }
 
+extension SurfaceDataStore {
+    /// 端末にデータ本体を置いてある種類(surface-data/<種類>/<種類>.sqlite3 があるもの)。カタログのタイプが指した、
+    /// アプリが名前を知らない種類も含む。削除した種類や、記録を作っただけの種類はフォルダだけがあるので、数えない。
+    static func present() -> [SurfaceDataset] {
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("surface-data", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return names
+            .compactMap { SurfaceDataset.of($0) }
+            .filter { FileManager.default.fileExists(atPath: root.appendingPathComponent($0.id).appendingPathComponent($0.fileName).path) }
+            .sorted { ($0.order, $0.id) < ($1.order, $1.id) }
+    }
+}
+
+/// 地表データのタイプ(`SurfaceType`)ごとに、今使っている種類を覚えておく。版や SHA-256 は種類ごとの記録
+/// (`SurfaceDataStore`)にだけ置き、ここには種類の ID だけを置く。
+/// 自動の確認の日時と、見つけた更新の有無(方位盤の印)もここに置く。
+struct SurfaceTypeRecords {
+    private let defaults = UserDefaults.standard
+
+    private func key(_ type: SurfaceType) -> String { "surfaceType.\(type.id)" }
+
+    /// `type` が今使っている種類。まだ取得していなければ nil。
+    func current(_ type: SurfaceType) -> SurfaceDataset? { SurfaceDataset.of(defaults.string(forKey: key(type))) }
+
+    /// タイプごとに今使っている種類。
+    func all() -> [SurfaceType: SurfaceDataset] {
+        var result: [SurfaceType: SurfaceDataset] = [:]
+        for t in SurfaceType.allCases { result[t] = current(t) }
+        return result
+    }
+
+    func set(_ type: SurfaceType, _ dataset: SurfaceDataset?) {
+        if let dataset { defaults.set(dataset.id, forKey: key(type)) } else { defaults.removeObject(forKey: key(type)) }
+    }
+
+    /// 1.0.0 から上げて初めて開いたときに、取得済みの z9・z10 をそれぞれ「低精細」「標準」の記録にする。通信はしない。
+    /// 一度移したら、もう移さない(タイプを削除したあとに、また移さないように)。
+    func migrateFromLegacy() {
+        guard !defaults.bool(forKey: Self.migratedKey) else { return }
+        for (type, dataset) in SurfaceTypes.legacy where defaults.string(forKey: key(type)) == nil {
+            if SurfaceDataStore(dataset: dataset).load() != nil { set(type, dataset) }
+        }
+        defaults.set(true, forKey: Self.migratedKey)
+    }
+
+    /// 最後に自動で更新を確かめた日時。まだなら nil。
+    var autoCheckedAt: Date? { defaults.object(forKey: Self.autoCheckedAtKey) as? Date }
+
+    func setAutoCheckedAt(_ date: Date) { defaults.set(date, forKey: Self.autoCheckedAtKey) }
+
+    /// 確かめて見つけた、取得済みのタイプの更新があるか。方位盤の地表のボタンに印を出す。
+    var updateFound: Bool {
+        get { defaults.bool(forKey: Self.updateFoundKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.updateFoundKey) }
+    }
+
+    private static let migratedKey = "surfaceTypes.migratedFromLegacy"
+    private static let autoCheckedAtKey = "surfaceTypes.autoCheckedAt"
+    private static let updateFoundKey = "surfaceTypes.updateFound"
+}
+
 /// ダウンロードした地表データの SQLite を、置き換える前に開いて確かめる。
 enum SurfaceDatabaseValidator {
     /// `file` が山むきの SQLite コンテナで、`manifest` に書かれた地表のデータセットとタイルを収録しているかを確かめる。
@@ -64,7 +127,7 @@ enum SurfaceDatabaseValidator {
         guard applicationId == SurfaceData.containerApplicationId else {
             return SurfaceContainerInfo(applicationId: applicationId, containerVersion: containerVersion, levelCount: 0)
         }
-        let arguments = [manifest.datasetId, manifest.kind.id, String(SurfaceData.surfaceFormatVersion)]
+        let arguments = [manifest.datasetId, manifest.kind.id]
         guard let levels = integer(db, manifest.kind.levelCountSql, arguments) else { return nil }
         return SurfaceContainerInfo(applicationId: applicationId, containerVersion: containerVersion, levelCount: levels)
     }

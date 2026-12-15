@@ -22,6 +22,8 @@
         <exclude domain="sharedpref" path="surface_data_gsi-terrain-z11.xml" />
         <exclude domain="sharedpref" path="surface_data_gsi-terrain-z12.xml" />
         <exclude domain="sharedpref" path="surface_data_gsi-terrain-z13.xml" />
+        <exclude domain="sharedpref" path="surface_data_others.xml" />
+        <exclude domain="sharedpref" path="surface_types.xml" />
         <exclude domain="sharedpref" path="first_launch.xml" />
     </cloud-backup>
 </data-extraction-rules>

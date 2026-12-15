@@ -14,6 +14,8 @@ import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.PeakDataset
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceType
+import io.github.shohei0205.yamamuki.core.SurfaceTypes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,8 +54,13 @@ data class Settings(
     val showSurface: Boolean = false,
     /** 地表の背景に、地形の起伏の陰影を重ねる。「地表を表示」がオンのときだけ働く。 */
     val showHillshade: Boolean = false,
-    /** 方位盤の背景に使う地表データの種類。山データの選択画面で選ぶ。 */
+    /**
+     * 方位盤の背景に使う地表データの種類。地表データのタイプ([surfaceType])を選んでいるときは、そのタイプが今使っている種類。
+     * 開発用のアプリで種類を直接選んだときは、その種類。
+     */
     val surfaceDataset: SurfaceDataset = SurfaceDataset.entries.first(),
+    /** 地表データの選択画面で選んだタイプ(「低精細」「標準」)。開発用のアプリで種類を直接選んだときは null。 */
+    val surfaceType: SurfaceType? = null,
     /** 方位盤の背景に、地表データの代わりに使う通信して取る地図。null なら地表データ([surfaceDataset])を使う。 */
     val onlineSurface: OnlineSurface? = null,
 ) {
@@ -124,6 +131,7 @@ class AppSettings(private val context: Context) {
             .putBoolean(KEY_SHOW_SURFACE, next.showSurface)
             .putBoolean(KEY_SHOW_HILLSHADE, next.showHillshade)
             .putString(KEY_SURFACE_DATASET, next.surfaceDataset.id)
+            .putString(KEY_SURFACE_TYPE, next.surfaceType?.id.orEmpty())
             .putString(KEY_ONLINE_SURFACE, next.onlineSurface?.id)
             .apply()
         firstLaunchPrefs.edit().putBoolean(KEY_PEAK_DATA_ASKED, next.peakDataAsked).apply()
@@ -139,6 +147,16 @@ class AppSettings(private val context: Context) {
         firstLaunchPrefs.edit().putBoolean(KEY_PEAK_DATA_ASKED, asked).apply()
         prefs.edit().remove(KEY_PEAK_DATA_ASKED).apply()
         return asked
+    }
+
+    /**
+     * 選んでいる地表データのタイプ。1.0.0 までは種類(z9・z10)を直接選んでいたので、タイプの記録がまだ無ければ、
+     * 選んでいた種類に当たるタイプ(z9 は「低精細」、z10 は「標準」)にする。
+     */
+    private fun loadSurfaceType(): SurfaceType? {
+        if (prefs.contains(KEY_SURFACE_TYPE)) return SurfaceType.of(prefs.getString(KEY_SURFACE_TYPE, null))
+        val dataset = SurfaceDataset.of(prefs.getString(KEY_SURFACE_DATASET, null)) ?: return null
+        return SurfaceTypes.LEGACY.entries.firstOrNull { it.value == dataset }?.key
     }
 
     /** この端末で使っていた跡がある(山データを取り込んだか、位置情報の許可に答えて許した)。 */
@@ -169,6 +187,7 @@ class AppSettings(private val context: Context) {
             showSurface = prefs.getBoolean(KEY_SHOW_SURFACE, d.showSurface),
             showHillshade = prefs.getBoolean(KEY_SHOW_HILLSHADE, d.showHillshade),
             surfaceDataset = SurfaceDataset.of(prefs.getString(KEY_SURFACE_DATASET, null)) ?: d.surfaceDataset,
+            surfaceType = loadSurfaceType(),
             onlineSurface = OnlineSurface.of(prefs.getString(KEY_ONLINE_SURFACE, null)),
         )
     }
@@ -194,6 +213,7 @@ class AppSettings(private val context: Context) {
         private const val KEY_SHOW_SURFACE = "show_surface"
         private const val KEY_SHOW_HILLSHADE = "show_hillshade"
         private const val KEY_SURFACE_DATASET = "surface_dataset"
+        private const val KEY_SURFACE_TYPE = "surface_type"
         private const val KEY_ONLINE_SURFACE = "online_surface"
     }
 }
