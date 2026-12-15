@@ -65,7 +65,8 @@ class PanoramaGrid(val rings: List<PanoramaRing>, private val heights: List<Floa
 
     /**
      * 視点から東へ [eastKm]・北へ [northKm] の地点の標高(m)。その地点を含む最も細かい段の、周りの 4 点から直線で求める。
-     * 格子の外か、周りに求められない点があれば NaN。
+     * 重みが 0 の点(格子点の上ならその点以外)は使わない。周りに求められない点があれば粗い段で求め直し、最も粗い段でも
+     * 求められなければ、求められた点だけで重みを割り直す。格子の外か、周りのどの点も求められなければ NaN。
      */
     fun heightAt(eastKm: Double, northKm: Double): Double {
         val r = max(abs(eastKm), abs(northKm))
@@ -81,9 +82,27 @@ class PanoramaGrid(val rings: List<PanoramaRing>, private val heights: List<Floa
             val fy = gy - b
             val h = heights[k]
             val i = b * n + a
-            val v = h[i] * (1 - fx) * (1 - fy) + h[i + 1] * fx * (1 - fy) + h[i + n] * (1 - fx) * fy + h[i + n + 1] * fx * fy
+            var sum = 0.0
+            var weight = 0.0
+            var missing = false
+            fun add(index: Int, w: Double) {
+                // 重みが 0 の点は、求められなくても結果に関わらない(NaN に 0 を掛けても NaN になるので外す)。
+                if (w <= 0) return
+                val v = h[index]
+                if (v.isNaN()) {
+                    missing = true
+                } else {
+                    sum += v * w
+                    weight += w
+                }
+            }
+            add(i, (1 - fx) * (1 - fy))
+            add(i + 1, fx * (1 - fy))
+            add(i + n, (1 - fx) * fy)
+            add(i + n + 1, fx * fy)
             // 細かい段の端で求められない点があれば、粗い段で求め直す。
-            if (!v.isNaN() || k == rings.size - 1) return v
+            if (!missing) return sum / weight
+            if (k == rings.size - 1) return if (weight > 0) sum / weight else Double.NaN
         }
         return Double.NaN
     }
@@ -119,6 +138,20 @@ object TerrainPanorama {
     private const val START_KM = 0.03
     private const val STEP_RATIO = 0.005
     private const val MIN_STEP_KM = 0.01
+
+    /** 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。 */
+    private const val SELF_SLOPE_RATIO = 0.03
+    private const val SELF_SLOPE_MIN_KM = 0.3
+
+    /** 山頂のすぐ手前で見ない範囲(格子の点の間隔に対する倍率と最小、km)。補間した山頂付近の斜面を除くため。 */
+    private const val SUMMIT_STEPS = 1.5
+    private const val SUMMIT_MIN_KM = 0.05
+
+    /** 山頂の手前の、山頂より高いとみなす標高の差(m)。補間の誤差の分。 */
+    private const val HIGHER_THAN_SUMMIT_M = 10.0
+
+    /** 画像の上端の仰角の上限(度)。急な斜面の山頂も入るように広げるが、画像が大きくなりすぎないようにする。 */
+    const val MAX_TOP_DEG = 45.0
 
     /** 陰影の、光の向き(北から時計回り、度)と高さ(度)。 */
     private const val LIGHT_AZIMUTH = 315.0
@@ -159,6 +192,12 @@ object TerrainPanorama {
         return out
     }
 
+    /**
+     * 格子の標高 [rawM] を、眺望の地面の高さ(m)にする。海(0 m 未満)とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
+     * 稜線の目安で同じ高さを使う。
+     */
+    fun surfaceM(rawM: Double): Double = if (rawM.isNaN() || rawM < 0) 0.0 else rawM
+
     /** 地面の高さ [groundM] に立つ人の目の高さ(m)。地面が分からなければ 0 m に立つとみなす。 */
     fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_HEIGHT_M
 
@@ -188,24 +227,30 @@ object TerrainPanorama {
             val ce = cos(bearing)
             // 描いた中で最も上の行。これより上はまだ空。
             var top = height
+            // 今までに見上げた最も高い角度と、それを更新した(地形が手前の尾根に隠れていなかった)最後の距離。
+            // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
+            var maxAngle = Double.NEGATIVE_INFINITY
             var lastVisibleKm = 0.0
             var d = START_KM
             while (d <= maxKm) {
                 val east = d * se
                 val north = d * ce
                 val raw = grid.heightAt(east, north)
-                val ground = if (raw.isNaN()) 0.0 else raw
+                val ground = surfaceM(raw)
                 val angle = GeoMath.elevationAngleDeg(eyeM, ground, d)
-                val row = floor(view.y(angle)).toInt()
-                if (row < top) {
-                    val start = max(row, 0)
-                    // 手前の尾根の上端に線を引く(奥の地面との距離が大きく離れているとき)。
-                    if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
-                        for (r in top until min(top + 2, height)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
+                if (angle >= maxAngle) {
+                    val row = floor(view.y(angle)).toInt()
+                    if (row < top) {
+                        val start = max(row, 0)
+                        // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
+                        if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
+                            for (r in top until min(top + 2, height)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
+                        }
+                        val color = palette.ground(ground, raw.isNaN() || ground <= 0, shade(grid, east, north, light), haze(d))
+                        for (r in start until top) out[r * width + x] = color
+                        top = start
                     }
-                    val color = palette.ground(ground, raw.isNaN() || ground <= 0, shade(grid, east, north, light), haze(d))
-                    for (r in start until top) out[r * width + x] = color
-                    top = start
+                    maxAngle = angle
                     lastVisibleKm = d
                     if (top == 0) break
                 }
@@ -220,8 +265,9 @@ object TerrainPanorama {
 
     /**
      * 視点(目の高さ [eyeM] m)から [distanceKm] 先・方位 [bearingDeg] の標高 [targetM] m の地点(山頂など)が、手前の地形に
-     * 隠れずに見えるか。地点のすぐ手前([distanceKm] の 3% か 0.3 km の大きい方)の地形は、その山自体の斜面なので見ない。
-     * [toleranceDeg] だけ低く隠れていても見えるとみなす(標高の補間の誤差の分)。
+     * 隠れずに見えるか。山頂までの地形の見上げる角度の最大が、山頂の角度を [toleranceDeg] より超えたら隠れているとみなす
+     * (標高の補間の誤差の分)。地点のすぐ手前([distanceKm] の 3% か 0.3 km の大きい方)は、その山自体の斜面のことが
+     * 多いので、山頂より高い地形(手前の別の尾根)だけを数える。山頂の格子の点の間隔の 1.5 倍(最小 0.05 km)までは見ない。
      */
     fun isVisible(
         grid: PanoramaGrid,
@@ -233,14 +279,17 @@ object TerrainPanorama {
     ): Boolean {
         if (distanceKm > min(MAX_DISTANCE_KM, grid.reachKm)) return false
         val target = GeoMath.elevationAngleDeg(eyeM, targetM, distanceKm)
-        val until = distanceKm - max(0.3, distanceKm * 0.03)
         val bearing = Math.toRadians(bearingDeg)
         val se = sin(bearing)
         val ce = cos(bearing)
+        val selfSlope = distanceKm - max(SELF_SLOPE_MIN_KM, distanceKm * SELF_SLOPE_RATIO)
+        val until = distanceKm - max(SUMMIT_MIN_KM, grid.stepAt(distanceKm * se, distanceKm * ce) * SUMMIT_STEPS)
         var d = START_KM
         while (d < until) {
-            val h = grid.heightAt(d * se, d * ce)
-            if (!h.isNaN() && GeoMath.elevationAngleDeg(eyeM, h, d) > target + toleranceDeg) return false
+            val h = surfaceM(grid.heightAt(d * se, d * ce))
+            if (GeoMath.elevationAngleDeg(eyeM, h, d) > target + toleranceDeg && (d < selfSlope || h > targetM + HIGHER_THAN_SUMMIT_M)) {
+                return false
+            }
             d += max(MIN_STEP_KM, d * STEP_RATIO)
         }
         return true
@@ -261,7 +310,31 @@ object TerrainPanorama {
      * 地形を見上げる角度の最大を求め、低い方から [fraction] の位置の値を返す(一部の方位の近い斜面に引っ張られないため)。
      * 画面の地平線の高さを決めるのに使う([PanoramaScreen.horizonY])。どの方位も地形が無ければ NaN。
      */
-    fun skylineDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0, fraction: Double = 0.9): Double {
+    fun skylineDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0, fraction: Double = 0.9): Double =
+        skylineDeg(skylineAngles(grid, eyeM, stepDeg), fraction)
+
+    /** [angles]([skylineAngles])の、低い方から [fraction] の位置の値。空なら NaN。 */
+    fun skylineDeg(angles: List<Double>, fraction: Double = 0.9): Double {
+        if (angles.isEmpty()) return Double.NaN
+        val sorted = angles.sorted()
+        return sorted[((sorted.size - 1) * fraction.coerceIn(0.0, 1.0)).roundToInt()]
+    }
+
+    /**
+     * 眺望の画像の範囲。[base] の上端より高い稜線([angles] の最大)があれば、その山頂が切れないように上端を広げる
+     * ([MAX_TOP_DEG] まで)。
+     */
+    fun fitView(angles: List<Double>, base: PanoramaView = PanoramaView()): PanoramaView {
+        val highest = angles.maxOrNull() ?: return base
+        val top = kotlin.math.ceil(highest + 1).coerceIn(base.topDeg, max(base.topDeg, MAX_TOP_DEG))
+        return if (top == base.topDeg) base else base.copy(topDeg = top)
+    }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、遠くへ向かって地形を見上げる角度の最大(稜線の見上げる角度)。
+     * 地形データがまったく無い方位は除く。
+     */
+    fun skylineAngles(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0): List<Double> {
         val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
         val angles = ArrayList<Double>()
         var bearingDeg = 0.0
@@ -271,17 +344,18 @@ object TerrainPanorama {
             val ce = cos(bearing)
             var best = Double.NEGATIVE_INFINITY
             var d = START_KM
+            var found = false
             while (d <= maxKm) {
-                val h = grid.heightAt(d * se, d * ce)
-                if (!h.isNaN()) best = max(best, GeoMath.elevationAngleDeg(eyeM, h, d))
+                val raw = grid.heightAt(d * se, d * ce)
+                if (!raw.isNaN()) found = true
+                best = max(best, GeoMath.elevationAngleDeg(eyeM, surfaceM(raw), d))
                 d += max(MIN_STEP_KM, d * STEP_RATIO)
             }
-            if (best.isFinite()) angles += best
+            // 地形データがまったく無い方位は数えない(海やデータの外は 0 m とみなすが、どこにも無ければ目安にならない)。
+            if (found) angles += best
             bearingDeg += stepDeg
         }
-        if (angles.isEmpty()) return Double.NaN
-        angles.sort()
-        return angles[((angles.size - 1) * fraction.coerceIn(0.0, 1.0)).roundToInt()]
+        return angles
     }
 
     /** 眺望を作り直すほど視点が動いたか(km)。 */

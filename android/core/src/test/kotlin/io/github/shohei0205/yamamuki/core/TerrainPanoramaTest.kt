@@ -66,6 +66,69 @@ class TerrainPanoramaTest {
         assertFalse(TerrainPanorama.isVisible(grid, eye, 30.0, 90.0, 500.0), "格子の外")
     }
 
+    /** 一辺 [halfKm] km・[samples] 点の 1 段だけの格子。標高は [height](東・北の km から m)。 */
+    private fun singleRing(halfKm: Double, samples: Int, height: (Double, Double) -> Double): PanoramaGrid {
+        val ring = PanoramaRing(halfKm, samples)
+        return PanoramaGrid(listOf(ring), listOf(FloatArray(samples * samples) {
+            val a = it % samples
+            val b = it / samples
+            height(a * ring.stepKm - halfKm, halfKm - b * ring.stepKm).toFloat()
+        }))
+    }
+
+    @Test
+    fun missingNeighbourDoesNotLoseTheHeightOnAGridPoint() {
+        // 中心の東隣の 1 点だけが求められない。中心の標高は、重みが 0 の東隣に関わらず求まる。
+        val ring = PanoramaRing(1.0, 21)
+        val center = 10 * 21 + 10
+        val heights = FloatArray(21 * 21) { 100f }.also { it[center + 1] = Float.NaN }
+        val single = PanoramaGrid(listOf(ring), listOf(heights))
+        assertEquals(100.0, single.heightAt(0.0, 0.0), 1e-9)
+        assertEquals(101.6, TerrainPanorama.eyeAltitude(single.heightAt(0.0, 0.0)), 1e-9)
+        // 点の間で求められない点があれば、求められた点だけで重みを割り直す。
+        assertEquals(100.0, single.heightAt(0.05, 0.02), 1e-6)
+        // 細かい段で求められない点があれば、粗い段で求め直す。
+        val coarse = PanoramaRing(2.0, 21)
+        val twoRings = PanoramaGrid(listOf(ring, coarse), listOf(heights, FloatArray(21 * 21) { 200f }))
+        assertEquals(200.0, twoRings.heightAt(0.05, 0.02), 1e-6)
+        assertEquals(100.0, twoRings.heightAt(0.0, 0.0), 1e-9)
+    }
+
+    @Test
+    fun ridgeInFrontOfThePeakHidesIt() {
+        // 標高 100 m の平地で、北へ 0.8 km に標高 200 m の尾根(東西に延びる)、1 km に標高 120 m の山頂がある。
+        val ridge = singleRing(2.0, 161) { _, north -> if (abs(north - 0.8) <= 0.03) 200.0 else 100.0 }
+        val eyeM = TerrainPanorama.eyeAltitude(100.0)
+        assertFalse(TerrainPanorama.isVisible(ridge, eyeM, 1.0, 0.0, 120.0), "手前の高い尾根に隠れる")
+        // 山頂より低い自分の斜面は、山頂のすぐ手前で見上げる角度が高くても隠さない。
+        val slope = singleRing(2.0, 161) { _, north -> if (north in 0.9..1.0) 100 + 20 * (north - 0.9) / 0.1 else 100.0 }
+        assertTrue(TerrainPanorama.isVisible(slope, eyeM, 1.0, 0.0, 120.0), "山頂の手前の自分の斜面")
+    }
+
+    @Test
+    fun flatGroundHasOnlyTheSkylineLine() {
+        // 標高 100 m の平地では、空との境の 2 画素だけに線を引き、その下に余分な線を引かない。
+        val flat = singleRing(20.0, 401) { _, _ -> 100.0 }
+        val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000,
+            skyZenith = 0x000000, shadeStrength = 0.0)
+        val view = PanoramaView(degPerPx = 0.06, topDeg = 1.0, bottomDeg = -3.0)
+        val image = IntArray(view.width * view.height)
+        val eyeM = TerrainPanorama.eyeAltitude(100.0)
+        TerrainPanorama.render(flat, eyeM, view, white, image, 0, 1)
+        val column = (0 until view.height).map { image[it * view.width] and 0xFFFFFF }
+        val top = column.indexOfFirst { it != 0 }
+        val darkened = column.withIndex().filter { (y, c) -> y >= top && c != 0xFFFFFF }.map { it.index }
+        assertEquals(listOf(top, top + 1), darkened)
+    }
+
+    @Test
+    fun viewGrowsForSteepPeaks() {
+        assertEquals(PanoramaView(), TerrainPanorama.fitView(listOf(5.0, 12.0)))
+        assertEquals(28.0, TerrainPanorama.fitView(listOf(5.0, 26.6)).topDeg)
+        assertEquals(TerrainPanorama.MAX_TOP_DEG, TerrainPanorama.fitView(listOf(70.0)).topDeg)
+        assertEquals(PanoramaView(), TerrainPanorama.fitView(emptyList()))
+    }
+
     @Test
     fun choosesLevelPerRing() {
         val levels = (9..13).map { TerrainLevel(it.toLong(), it, 1.0, 1.0, TerrainSlopeMode.LOCAL_HERMITE) }

@@ -81,7 +81,9 @@ actor PanoramaBuilder {
         if Task.isCancelled { return nil }
         let grid = PanoramaGrid(rings: rings, heights: heights)
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
-        let view = PanoramaView()
+        // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
+        let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
+        let view = TerrainPanorama.fitView(skyline)
         let width = view.width
         let height = view.height
         var pixels = [UInt32](repeating: 0, count: width * height)
@@ -106,7 +108,7 @@ actor PanoramaBuilder {
             chunks.append(image)
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
-                             skylineDeg: TerrainPanorama.skylineDeg(grid, eyeM: eyeM))
+                             skylineDeg: TerrainPanorama.skylineDeg(skyline))
     }
 
     /// 透明なところの無い 0xAARRGGBB の画素を CGImage にする。

@@ -64,7 +64,8 @@ public final class PanoramaGrid: @unchecked Sendable {
     public var reachKm: Double { rings[rings.count - 1].halfKm }
 
     /// 視点から東へ `eastKm`・北へ `northKm` の地点の標高(m)。その地点を含む最も細かい段の、周りの 4 点から直線で求める。
-    /// 格子の外か、周りに求められない点があれば NaN。
+    /// 重みが 0 の点(格子点の上ならその点以外)は使わない。周りに求められない点があれば粗い段で求め直し、最も粗い段でも
+    /// 求められなければ、求められた点だけで重みを割り直す。格子の外か、周りのどの点も求められなければ NaN。
     public func heightAt(_ eastKm: Double, _ northKm: Double) -> Double {
         let r = max(abs(eastKm), abs(northKm))
         for k in rings.indices {
@@ -78,12 +79,26 @@ public final class PanoramaGrid: @unchecked Sendable {
             let fx = gx - Double(a)
             let fy = gy - Double(b)
             let i = b * n + a
-            let v = heights[k].withUnsafeBufferPointer { h -> Double in
-                Double(h[i]) * (1 - fx) * (1 - fy) + Double(h[i + 1]) * fx * (1 - fy)
-                    + Double(h[i + n]) * (1 - fx) * fy + Double(h[i + n + 1]) * fx * fy
+            let (sum, weight, missing) = heights[k].withUnsafeBufferPointer { h -> (Double, Double, Bool) in
+                var sum = 0.0
+                var weight = 0.0
+                var missing = false
+                for (index, w) in [(i, (1 - fx) * (1 - fy)), (i + 1, fx * (1 - fy)), (i + n, (1 - fx) * fy), (i + n + 1, fx * fy)] {
+                    // 重みが 0 の点は、求められなくても結果に関わらない(NaN に 0 を掛けても NaN になるので外す)。
+                    if w <= 0 { continue }
+                    let v = Double(h[index])
+                    if v.isNaN {
+                        missing = true
+                    } else {
+                        sum += v * w
+                        weight += w
+                    }
+                }
+                return (sum, weight, missing)
             }
             // 細かい段の端で求められない点があれば、粗い段で求め直す。
-            if !v.isNaN || k == rings.count - 1 { return v }
+            if !missing { return sum / weight }
+            if k == rings.count - 1 { return weight > 0 ? sum / weight : .nan }
         }
         return .nan
     }
@@ -122,6 +137,20 @@ public enum TerrainPanorama {
     private static let stepRatio = 0.005
     private static let minStepKm = 0.01
 
+    /// 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。
+    private static let selfSlopeRatio = 0.03
+    private static let selfSlopeMinKm = 0.3
+
+    /// 山頂のすぐ手前で見ない範囲(格子の点の間隔に対する倍率と最小、km)。補間した山頂付近の斜面を除くため。
+    private static let summitSteps = 1.5
+    private static let summitMinKm = 0.05
+
+    /// 山頂の手前の、山頂より高いとみなす標高の差(m)。補間の誤差の分。
+    private static let higherThanSummitM = 10.0
+
+    /// 画像の上端の仰角の上限(度)。急な斜面の山頂も入るように広げるが、画像が大きくなりすぎないようにする。
+    public static let maxTopDeg = 45.0
+
     /// 陰影の、光の向き(北から時計回り、度)と高さ(度)。
     private static let lightAzimuth = 315.0
     private static let lightAltitude = 45.0
@@ -156,6 +185,10 @@ public enum TerrainPanorama {
         }
         return out
     }
+
+    /// 格子の標高 `rawM` を、眺望の地面の高さ(m)にする。海(0 m 未満)とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
+    /// 稜線の目安で同じ高さを使う。
+    public static func surfaceM(_ rawM: Double) -> Double { rawM.isNaN || rawM < 0 ? 0 : rawM }
 
     /// 地面の高さ `groundM` に立つ人の目の高さ(m)。地面が分からなければ 0 m に立つとみなす。
     public static func eyeAltitude(_ groundM: Double?) -> Double {
@@ -194,26 +227,32 @@ public enum TerrainPanorama {
             let ce = cos(bearing)
             // 描いた中で最も上の行。これより上はまだ空。
             var top = height
+            // 今までに見上げた最も高い角度と、それを更新した(地形が手前の尾根に隠れていなかった)最後の距離。
+            // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
+            var maxAngle = -Double.infinity
             var lastVisibleKm = 0.0
             var d = startKm
             while d <= maxKm {
                 let east = d * se
                 let north = d * ce
                 let raw = grid.heightAt(east, north)
-                let ground = raw.isNaN ? 0 : raw
+                let ground = surfaceM(raw)
                 let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: ground, distanceKm: d)
-                let row = Int(view.y(angle).rounded(.down))
-                if row < top {
-                    let start = max(row, 0)
-                    // 手前の尾根の上端に線を引く(奥の地面との距離が大きく離れているとき)。
-                    if top < height && d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio) {
-                        for r in top..<min(top + 2, height) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
+                if angle >= maxAngle {
+                    let row = Int(view.y(angle).rounded(.down))
+                    if row < top {
+                        let start = max(row, 0)
+                        // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
+                        if top < height && d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio) {
+                            for r in top..<min(top + 2, height) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
+                        }
+                        let color = palette.ground(
+                            ground, sea: raw.isNaN || ground <= 0, shade: shade(grid, east, north, light), haze: haze(d)
+                        )
+                        for r in start..<top { out[r * width + x] = color }
+                        top = start
                     }
-                    let color = palette.ground(
-                        ground, sea: raw.isNaN || ground <= 0, shade: shade(grid, east, north, light), haze: haze(d)
-                    )
-                    for r in start..<top { out[r * width + x] = color }
-                    top = start
+                    maxAngle = angle
                     lastVisibleKm = d
                     if top == 0 { break }
                 }
@@ -227,8 +266,9 @@ public enum TerrainPanorama {
     }
 
     /// 視点(目の高さ `eyeM` m)から `distanceKm` 先・方位 `bearingDeg` の標高 `targetM` m の地点(山頂など)が、手前の地形に
-    /// 隠れずに見えるか。地点のすぐ手前(`distanceKm` の 3% か 0.3 km の大きい方)の地形は、その山自体の斜面なので見ない。
-    /// `toleranceDeg` だけ低く隠れていても見えるとみなす(標高の補間の誤差の分)。
+    /// 隠れずに見えるか。山頂までの地形の見上げる角度の最大が、山頂の角度を `toleranceDeg` より超えたら隠れているとみなす
+    /// (標高の補間の誤差の分)。地点のすぐ手前(`distanceKm` の 3% か 0.3 km の大きい方)は、その山自体の斜面のことが
+    /// 多いので、山頂より高い地形(手前の別の尾根)だけを数える。山頂の格子の点の間隔の 1.5 倍(最小 0.05 km)までは見ない。
     public static func isVisible(
         _ grid: PanoramaGrid,
         eyeM: Double,
@@ -239,14 +279,16 @@ public enum TerrainPanorama {
     ) -> Bool {
         if distanceKm > min(maxDistanceKm, grid.reachKm) { return false }
         let target = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: targetM, distanceKm: distanceKm)
-        let until = distanceKm - max(0.3, distanceKm * 0.03)
         let bearing = bearingDeg * .pi / 180
         let se = sin(bearing)
         let ce = cos(bearing)
+        let selfSlope = distanceKm - max(selfSlopeMinKm, distanceKm * selfSlopeRatio)
+        let until = distanceKm - max(summitMinKm, grid.stepAt(distanceKm * se, distanceKm * ce) * summitSteps)
         var d = startKm
         while d < until {
-            let h = grid.heightAt(d * se, d * ce)
-            if !h.isNaN && GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d) > target + toleranceDeg {
+            let h = surfaceM(grid.heightAt(d * se, d * ce))
+            if GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d) > target + toleranceDeg
+                && (d < selfSlope || h > targetM + higherThanSummitM) {
                 return false
             }
             d += max(minStepKm, d * stepRatio)
@@ -271,6 +313,27 @@ public enum TerrainPanorama {
     /// 地形を見上げる角度の最大を求め、低い方から `fraction` の位置の値を返す(一部の方位の近い斜面に引っ張られないため)。
     /// 画面の地平線の高さを決めるのに使う(`PanoramaScreen.horizonY`)。どの方位も地形が無ければ NaN。Android と同じ。
     public static func skylineDeg(_ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1, fraction: Double = 0.9) -> Double {
+        skylineDeg(skylineAngles(grid, eyeM: eyeM, stepDeg: stepDeg), fraction: fraction)
+    }
+
+    /// `angles`(`skylineAngles`)の、低い方から `fraction` の位置の値。空なら NaN。
+    public static func skylineDeg(_ angles: [Double], fraction: Double = 0.9) -> Double {
+        guard !angles.isEmpty else { return .nan }
+        let sorted = angles.sorted()
+        return sorted[Int((Double(sorted.count - 1) * min(max(fraction, 0), 1)).rounded())]
+    }
+
+    /// 眺望の画像の範囲。`base` の上端より高い稜線(`angles` の最大)があれば、その山頂が切れないように上端を広げる
+    /// (`maxTopDeg` まで)。
+    public static func fitView(_ angles: [Double], base: PanoramaView = PanoramaView()) -> PanoramaView {
+        guard let highest = angles.max() else { return base }
+        let top = min(max((highest + 1).rounded(.up), base.topDeg), max(base.topDeg, maxTopDeg))
+        return top == base.topDeg ? base : PanoramaView(degPerPx: base.degPerPx, topDeg: top, bottomDeg: base.bottomDeg)
+    }
+
+    /// 視点(目の高さ `eyeM` m)から方位 `stepDeg` 度ごとに、遠くへ向かって地形を見上げる角度の最大(稜線の見上げる角度)。
+    /// 地形データがまったく無い方位は除く。
+    public static func skylineAngles(_ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1) -> [Double] {
         let maxKm = min(maxDistanceKm, grid.reachKm)
         var angles: [Double] = []
         var bearingDeg = 0.0
@@ -279,20 +342,19 @@ public enum TerrainPanorama {
             let se = sin(bearing)
             let ce = cos(bearing)
             var best = -Double.infinity
+            var found = false
             var d = startKm
             while d <= maxKm {
-                let h = grid.heightAt(d * se, d * ce)
-                if !h.isNaN {
-                    best = max(best, GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d))
-                }
+                let raw = grid.heightAt(d * se, d * ce)
+                if !raw.isNaN { found = true }
+                best = max(best, GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: surfaceM(raw), distanceKm: d))
                 d += max(minStepKm, d * stepRatio)
             }
-            if best.isFinite { angles.append(best) }
+            // 地形データがまったく無い方位は数えない(海やデータの外は 0 m とみなすが、どこにも無ければ目安にならない)。
+            if found { angles.append(best) }
             bearingDeg += stepDeg
         }
-        guard !angles.isEmpty else { return .nan }
-        angles.sort()
-        return angles[Int((Double(angles.count - 1) * min(max(fraction, 0), 1)).rounded())]
+        return angles
     }
 
     /// 眺望を作り直すほど視点が動いたか(km)。

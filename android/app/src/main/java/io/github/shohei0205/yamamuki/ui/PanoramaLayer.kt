@@ -138,7 +138,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String) {
         }
         val grid = PanoramaGrid(rings, heights)
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
-        val view = PanoramaView()
+        // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
+        val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
+        val view = TerrainPanorama.fitView(skyline)
         val width = view.width
         val height = view.height
         val pixels = IntArray(width * height)
@@ -155,7 +157,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String) {
         val chunks = (0 until width step CHUNK_WIDTH).map { x ->
             Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
-        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(grid, eyeM))
+        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline))
     }
 
     suspend fun close() = mutex.withLock {
