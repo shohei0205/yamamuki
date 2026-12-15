@@ -16,7 +16,7 @@
 
     <!-- 方位盤 -->
     <string name="dial_heading_accuracy_low">方位が不安定です。端末を8の字に動かしてください</string>
-    <string name="dial_location_approximate">正確な位置がオフのため、山の方向がずれることがあります</string>
+    <string name="dial_location_approximate">正確な位置情報がオフのため、山の方向がずれることがあります</string>
     <string name="dial_location_precise_enable">正確な位置情報を許可</string>
     <string name="dial_area_download">山データの事前ダウンロード</string>
     <string name="dial_others">ほか%1$d山</string>
@@ -183,7 +183,7 @@
     <string name="area_section_choose">地域を選択</string>
     <string name="area_confirm_download_title">%1$sをダウンロードしますか？</string>
     <string name="area_confirm_refresh_title">%1$sをもう一度ダウンロードしますか？</string>
-    <string name="area_confirm_message">%1$d区画の山データをOpenStreetMap（Overpass API）からダウンロードします。サーバーの混雑状況によって数分かかることがあり、途中で中断できます。アプリを終了すると一時停止し、次回の起動時に再開します。</string>
+    <string name="area_confirm_message">%1$d区画の山データをOpenStreetMap（Overpass API）からダウンロードします。サーバーの混雑状況によって数分かかることがあり、途中で中断できます。画面を閉じてもダウンロードは続きます。アプリを終了すると一時停止し、次回の起動時に再開します。</string>
     <string name="area_download">ダウンロード</string>
     <string name="area_refresh">再ダウンロード</string>
     <string name="area_delete_title">%1$sを削除しますか？</string>
