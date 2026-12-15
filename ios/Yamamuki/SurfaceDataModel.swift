@@ -109,6 +109,7 @@ final class SurfaceDataModel: ObservableObject {
     private var checkTask: Task<Void, Never>?
     private var autoCheckTask: Task<Void, Never>?
     private var installTask: Task<Void, Never>?
+    private var terrainTask: Task<Void, Never>?
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "SurfaceDataModel")
 
     init(useDev: Bool, userAgent: String, catalogCache: PeakCatalogCache,
@@ -404,7 +405,8 @@ final class SurfaceDataModel: ObservableObject {
     }
 
     /// 選択画面の「眺望（3D）」のスイッチを変えた。オンにしたときは、選んでいるタイプの地形を取得済みなら眺望を出し、
-    /// まだなら大きさを見せてダウンロードするかを聞く(取り込めたら眺望を出す)。
+    /// まだなら大きさを見せてダウンロードするかを聞く(取り込めたら眺望を出す)。まだ確かめていなければ確かめてから聞き、
+    /// 通信できない・取得できる地形が無いときは、その理由を知らせる(スイッチはオフのまま)。
     func setPanorama(_ show: Bool) {
         guard updating == nil else { return }
         guard show else {
@@ -416,8 +418,43 @@ final class SurfaceDataModel: ObservableObject {
             updateSettings { $0.showPanorama = true }
             return
         }
-        guard let found = terrainOffers[t] else { return }
-        offer = SurfaceOffer(type: t, dataset: found.dataset, manifest: found.offer.manifest, terrain: true)
+        if let found = terrainOffers[t] {
+            offer = SurfaceOffer(type: t, dataset: found.dataset, manifest: found.offer.manifest, terrain: true)
+            return
+        }
+        // まだ確かめていない(選択画面を開いた直後・圏外だった)ときは、ここで確かめる。確かめられなければ理由を知らせる。
+        guard terrainTask == nil else { return }
+        let known = terrainTargets?[t]
+        let needsCatalog = terrainTargets == nil
+        terrainTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.terrainTask = nil }
+            do {
+                var target = known
+                if needsCatalog {
+                    let catalog = try await self.typesSource.fetch(role: SurfaceTypes.roleTerrain)
+                    self.terrainTargets = catalog
+                    target = catalog[t]
+                }
+                guard let target else {
+                    self.errorMessage = Strings.text("panorama_terrain_unavailable")
+                    return
+                }
+                let targetUpdater = self.updater(target)
+                guard case .available(let found) = try await targetUpdater.check(installed: nil) else {
+                    self.errorMessage = Strings.text("panorama_terrain_unavailable")
+                    return
+                }
+                self.terrainOffers[t] = (target, found)
+                self.refresh()
+                if self.updating == nil && self.settings().surfaceType == t {
+                    self.offer = SurfaceOffer(type: t, dataset: target, manifest: found.manifest, terrain: true)
+                }
+            } catch {
+                self.logger.warning("地表データのタイプ(\(t.id, privacy: .public))の地形の確認に失敗: \(String(describing: error), privacy: .public)")
+                self.errorMessage = Strings.text("surface_data_error_network")
+            }
+        }
     }
 
     /// 種類 `d` の新しい版(または、まだ取得していない版)の大きさを見せて、ダウンロードするかを聞く。

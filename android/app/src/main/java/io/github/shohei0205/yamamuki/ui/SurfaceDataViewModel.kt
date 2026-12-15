@@ -151,6 +151,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     private var checkJob: Job? = null
     private var autoCheckJob: Job? = null
     private var installJob: Job? = null
+    private var terrainJob: Job? = null
 
     private fun store(dataset: SurfaceDataset) = app.surfaceDataStores.of(dataset)
 
@@ -398,7 +399,8 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
 
     /**
      * 選択画面の「眺望（3D）」のスイッチを変えた。オンにしたときは、選んでいるタイプの地形を取得済みなら眺望を出し、
-     * まだなら大きさを見せてダウンロードするかを聞く(取り込めたら眺望を出す)。
+     * まだなら大きさを見せてダウンロードするかを聞く(取り込めたら眺望を出す)。まだ確かめていなければ確かめてから聞き、
+     * 通信できない・取得できる地形が無いときは、その理由を知らせる(スイッチはオフのまま)。
      */
     fun setPanorama(show: Boolean) {
         if (_state.value.busy) return
@@ -411,8 +413,35 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             app.settings.update { it.copy(showPanorama = true) }
             return
         }
-        val (d, offer) = terrainOffers[t] ?: return
-        _state.update { it.copy(offer = SurfaceOffer(t, d, offer.manifest, terrain = true)) }
+        terrainOffers[t]?.let { (d, offer) ->
+            _state.update { it.copy(offer = SurfaceOffer(t, d, offer.manifest, terrain = true)) }
+            return
+        }
+        // まだ確かめていない(選択画面を開いた直後・圏外だった)ときは、ここで確かめる。確かめられなければ理由を知らせる。
+        if (terrainJob?.isActive == true) return
+        terrainJob = viewModelScope.launch {
+            val message = try {
+                val target = terrainTargets?.get(t)
+                    ?: app.surfaceTypesSource.fetch(SurfaceTypes.ROLE_TERRAIN).also { terrainTargets = it }[t]
+                val check = target?.let { app.surfaceDataUpdater(it).check(null) }
+                if (target != null && check is SurfaceDataUpdater.Check.Available) {
+                    terrainOffers[t] = target to check.offer
+                    refresh()
+                    if (!_state.value.busy && app.settings.settings.value.surfaceType == t) {
+                        _state.update { it.copy(offer = SurfaceOffer(t, target, check.offer.manifest, terrain = true)) }
+                    }
+                    null
+                } else {
+                    app.getString(R.string.panorama_terrain_unavailable)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "地表データのタイプ(${t.id})の地形の確認に失敗\n${e.stackTraceToString()}")
+                app.getString(R.string.surface_data_error_network)
+            }
+            message?.let { m -> _state.update { it.copy(errorMessage = m) } }
+        }
     }
 
     /** 種類 [d] の新しい版(または、まだ取得していない版)の大きさを見せて、ダウンロードするかを聞く。 */

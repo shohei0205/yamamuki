@@ -1322,6 +1322,17 @@
         }
       }
     },
+    "panorama_terrain_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタイプの地形データは、今は取得できません。"
+          }
+        }
+      }
+    },
     "peak_data_delete_message": {
       "extractionState": "manual",
       "localizations": {
