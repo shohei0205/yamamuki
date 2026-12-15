@@ -744,7 +744,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "正確な位置をオン"
+            "value": "正確な位置情報を許可"
           }
         }
       }
