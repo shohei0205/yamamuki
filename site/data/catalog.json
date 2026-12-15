@@ -80,11 +80,19 @@
     "low": {
       "stable": {
         "surface": "esa-worldcover-z9"
+      },
+      "dev": {
+        "surface": "esa-worldcover-z9",
+        "terrain": "gsi-terrain-z9"
       }
     },
     "standard": {
       "stable": {
         "surface": "esa-worldcover-z10"
+      },
+      "dev": {
+        "surface": "esa-worldcover-z10",
+        "terrain": "gsi-terrain-z10"
       }
     }
   }

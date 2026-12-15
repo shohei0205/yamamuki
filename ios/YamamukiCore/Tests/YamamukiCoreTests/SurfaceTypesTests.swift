@@ -49,6 +49,32 @@ final class SurfaceTypesTests: XCTestCase {
         XCTAssertEqual(try SurfaceTypes.parse(body, useDev: true), [.low: .esaWorldcoverZ11, .standard: z10])
     }
 
+    func testTerrainRoleIsParsedFromTheSameChannel() throws {
+        let body = catalog("""
+            {"low":{"stable":{"surface":"esa-worldcover-z9"},"dev":{"surface":"esa-worldcover-z9","terrain":"gsi-terrain-z9"}},
+             "standard":{"stable":{"surface":"esa-worldcover-z10"},"dev":{"surface":"esa-worldcover-z10","terrain":"gsi-terrain-v2-z10"}}}
+            """)
+        // 配布用のアプリが読む stable には地形が無い。
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false, role: SurfaceTypes.roleTerrain), [:])
+        let terrain = try SurfaceTypes.parse(body, useDev: true, role: SurfaceTypes.roleTerrain)
+        XCTAssertEqual(terrain[.low], .gsiTerrainZ9)
+        XCTAssertEqual(terrain[.low]?.kind, .terrain)
+        // 名前を知らない種類は、役割から地形として扱う。
+        let unknown = try XCTUnwrap(terrain[.standard])
+        XCTAssertEqual(unknown.id, "gsi-terrain-v2-z10")
+        XCTAssertEqual(unknown.kind, .terrain)
+        XCTAssertFalse(unknown.isKnown)
+        // 地表の役割は今までどおり。
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: true), [.low: z9, .standard: z10])
+    }
+
+    func testRolePointingToTheWrongKindIsSkipped() throws {
+        let body = catalog(#"{"low":{"stable":{"surface":"gsi-terrain-z9","terrain":"esa-worldcover-z9"}}}"#)
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false), [:])
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false, role: SurfaceTypes.roleTerrain), [:])
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false, role: "photo"), [:])
+    }
+
     func testTypesMayPointToDatasetsThisAppDoesNotKnow() throws {
         let types = try SurfaceTypes.parse(catalog(#"{"low":{"stable":{"surface":"esa-worldcover-v2-z9"}}}"#), useDev: false)
         let dataset = try XCTUnwrap(types[.low])
@@ -181,6 +207,8 @@ final class SurfaceTypesTests: XCTestCase {
         let source = CatalogSurfaceTypesSource(session: session, useDev: false, catalogCache: PeakCatalogCache())
         let low = try await source.fetch()[.low]
         let standard = try await source.fetch()[.standard]
+        let terrain = try await source.fetch(role: SurfaceTypes.roleTerrain)
+        XCTAssertEqual(terrain, [:])
         XCTAssertEqual(low, z9)
         XCTAssertEqual(standard, z10)
         XCTAssertEqual(TypesStubProtocol.requests, [PeakData.catalogUrl])

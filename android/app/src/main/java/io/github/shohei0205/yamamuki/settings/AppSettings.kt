@@ -63,6 +63,11 @@ data class Settings(
     val surfaceType: SurfaceType? = null,
     /** 方位盤の背景に、地表データの代わりに使う通信して取る地図。null なら地表データ([surfaceDataset])を使う。 */
     val onlineSurface: OnlineSurface? = null,
+    /**
+     * 地表データのタイプ([surfaceType])を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
+     * 役割)で眺望(3D)を出す。地形データを取得していないあいだは出さない(試作)。
+     */
+    val showPanorama: Boolean = false,
 ) {
     companion object {
         val TEXT_SCALES = listOf(0.85f, 1.0f, 1.2f, 1.4f)
@@ -133,6 +138,7 @@ class AppSettings(private val context: Context) {
             .putString(KEY_SURFACE_DATASET, next.surfaceDataset.id)
             .putString(KEY_SURFACE_TYPE, next.surfaceType?.id.orEmpty())
             .putString(KEY_ONLINE_SURFACE, next.onlineSurface?.id)
+            .putBoolean(KEY_SHOW_PANORAMA, next.showPanorama)
             .apply()
         firstLaunchPrefs.edit().putBoolean(KEY_PEAK_DATA_ASKED, next.peakDataAsked).apply()
     }
@@ -189,6 +195,7 @@ class AppSettings(private val context: Context) {
             surfaceDataset = SurfaceDataset.of(prefs.getString(KEY_SURFACE_DATASET, null)) ?: d.surfaceDataset,
             surfaceType = loadSurfaceType(),
             onlineSurface = OnlineSurface.of(prefs.getString(KEY_ONLINE_SURFACE, null)),
+            showPanorama = prefs.getBoolean(KEY_SHOW_PANORAMA, d.showPanorama),
         )
     }
 
@@ -215,5 +222,6 @@ class AppSettings(private val context: Context) {
         private const val KEY_SURFACE_DATASET = "surface_dataset"
         private const val KEY_SURFACE_TYPE = "surface_type"
         private const val KEY_ONLINE_SURFACE = "online_surface"
+        private const val KEY_SHOW_PANORAMA = "show_panorama"
     }
 }

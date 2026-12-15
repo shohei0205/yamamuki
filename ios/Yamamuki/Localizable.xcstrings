@@ -2323,6 +2323,39 @@
         }
       }
     },
+    "settings_show_panorama": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望（3D）"
+          }
+        }
+      }
+    },
+    "settings_show_panorama_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方位盤の代わりに、選んだタイプの地形データで、見える地形と山名を表示します（試作）。"
+          }
+        }
+      }
+    },
+    "settings_show_panorama_download": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形データ（約 %1$@）をダウンロードして、方位盤の代わりに、見える地形と山名を表示します（試作）。"
+          }
+        }
+      }
+    },
     "settings_text_size": {
       "extractionState": "manual",
       "localizations": {
@@ -2781,6 +2814,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "標準"
+          }
+        }
+      }
+    },
+    "surface_type_terrain": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@・地形"
           }
         }
       }

@@ -58,6 +58,16 @@ object SurfaceTypes {
     /** タイプの中の、方位盤の背景に使う地表データの役割。 */
     const val ROLE_SURFACE = "surface"
 
+    /** タイプの中の、眺望(3D)に使う地形データの役割。 */
+    const val ROLE_TERRAIN = "terrain"
+
+    /** 役割 [role] が指すデータの中身。知らない役割なら null。 */
+    fun kindOf(role: String): SurfaceKind? = when (role) {
+        ROLE_SURFACE -> SurfaceKind.SURFACE
+        ROLE_TERRAIN -> SurfaceKind.TERRAIN
+        else -> null
+    }
+
     /**
      * 1.0.0 で「低精細」「標準」として選べた種類。1.0.0 から上げたときに、取得済みのデータをタイプに移すのに使う。
      * 通信せずに移すので、カタログは読まない。
@@ -68,11 +78,13 @@ object SurfaceTypes {
     )
 
     /**
-     * カタログ([body])の surfaceTypes を読み、タイプごとに方位盤の背景(surface)に使う種類を返す。
-     * [useDev] なら dev を(無ければ stable を)読む。カタログに無いタイプ、知らないタイプ・役割、形の違う値は読み飛ばす。
+     * カタログ([body])の surfaceTypes を読み、タイプごとに役割 [role] に使う種類を返す。既定は方位盤の背景(surface)、
+     * 眺望に使う地形は [ROLE_TERRAIN]。[useDev] なら dev を(無ければ stable を)読む。カタログに無いタイプ、
+     * 知らないタイプ・役割、形の違う値、役割と中身の合わない種類(地形の役割に地表の種類など)は読み飛ばす。
      * カタログそのものを読めないときは [SurfaceDataException] を投げる。
      */
-    fun parse(body: String, useDev: Boolean): Map<SurfaceType, SurfaceDataset> {
+    fun parse(body: String, useDev: Boolean, role: String = ROLE_SURFACE): Map<SurfaceType, SurfaceDataset> {
+        val kind = kindOf(role) ?: return emptyMap()
         val root = try {
             PeakData.catalogRoot(body)
         } catch (e: PeakDataException) {
@@ -82,7 +94,8 @@ object SurfaceTypes {
         return SurfaceType.entries.mapNotNull { type ->
             val channels = types[type.id] as? Map<*, *> ?: return@mapNotNull null
             val roles = (if (useDev) channels["dev"] as? Map<*, *> else null) ?: channels["stable"] as? Map<*, *>
-            val dataset = SurfaceDataset.of(roles?.get(ROLE_SURFACE) as? String) ?: return@mapNotNull null
+            // アプリが名前を知らない種類は、役割から中身を決める。
+            val dataset = SurfaceDataset.of(roles?.get(role) as? String, kind)?.takeIf { it.kind == kind } ?: return@mapNotNull null
             type to dataset
         }.toMap()
     }
@@ -127,10 +140,10 @@ class CatalogSurfaceTypesSource(
     private val userAgent: String = "yamamuki-android",
     private val catalogCache: PeakCatalogCache? = null,
 ) {
-    /** タイプごとに方位盤の背景(surface)に使う種類。通信できなければ例外を投げる。 */
-    suspend fun fetch(): Map<SurfaceType, SurfaceDataset> {
+    /** タイプごとに役割 [role] に使う種類(既定は方位盤の背景)。通信できなければ例外を投げる。 */
+    suspend fun fetch(role: String = SurfaceTypes.ROLE_SURFACE): Map<SurfaceType, SurfaceDataset> {
         val body = catalogCache?.get(catalogUrl) { get() } ?: get()
-        return SurfaceTypes.parse(body, useDev)
+        return SurfaceTypes.parse(body, useDev, role)
     }
 
     private suspend fun get(): String = try {

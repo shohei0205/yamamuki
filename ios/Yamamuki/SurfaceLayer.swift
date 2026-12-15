@@ -254,7 +254,8 @@ struct SurfaceLayerDriver: View {
             centerLon: model.location?.longitude,
             rangeKm: model.rangeKm,
             hillshade: model.settings.showHillshade,
-            terrain: dataset.kind == .terrain
+            // 眺望を出しているあいだは、方位盤の画像は作らず、地形データの出典を添える。
+            terrain: dataset.kind == .terrain || model.panorama
         )
     }
 }

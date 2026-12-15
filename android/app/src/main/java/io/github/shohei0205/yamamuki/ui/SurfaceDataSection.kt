@@ -125,6 +125,7 @@ fun SurfaceDataSection(
     onChoose: (SurfaceDataset) -> Unit,
     onChooseOnline: (OnlineSurface) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
+    onPanoramaChange: (Boolean) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
     onCancelDownload: () -> Unit,
@@ -200,6 +201,19 @@ fun SurfaceDataSection(
             checked = settings.showHillshade,
             onChange = onHillshadeChange,
         )
+        // 選んでいるタイプに、カタログで地形(terrain の役割)があれば、その地形で眺望(3D)を出すスイッチを出す(試作)。
+        val panoramaType = (choice as? SurfaceChoice.Type)?.let { c -> state.types.firstOrNull { it.type == c.type } }
+        if (panoramaType != null && panoramaType.terrainOffered) {
+            HorizontalDivider()
+            val download = panoramaType.terrainAvailable?.takeIf { panoramaType.terrainInstalled == null }
+            SwitchRow(
+                title = stringResource(R.string.settings_show_panorama),
+                description = download?.let { stringResource(R.string.settings_show_panorama_download, byteSizeText(it.sizeBytes)) }
+                    ?: stringResource(R.string.settings_show_panorama_description),
+                checked = settings.showPanorama && panoramaType.terrainInstalled != null,
+                onChange = { if (enabled) onPanoramaChange(it) },
+            )
+        }
 
         SectionHeading(stringResource(R.string.online_surface_section_title), stringResource(R.string.online_surface_section_description))
         OnlineSurface.entries.forEach { surface ->
@@ -212,7 +226,9 @@ fun SurfaceDataSection(
         val size = byteSizeText(offer.manifest.sizeBytes)
         val detail = offer.manifest.releaseDate?.let { stringResource(R.string.peak_data_offer_detail, it, size) }
             ?: stringResource(R.string.peak_data_offer_size, size)
-        val label = offer.type?.let { stringResource(it.label) } ?: offer.dataset.labelText()
+        val label = offer.type?.let { t ->
+            if (offer.terrain) stringResource(R.string.surface_type_terrain, stringResource(t.label)) else stringResource(t.label)
+        } ?: offer.dataset.labelText()
         AlertDialog(
             onDismissRequest = { onAnswerOffer(false) },
             title = { Text(stringResource(R.string.surface_data_offer_title)) },

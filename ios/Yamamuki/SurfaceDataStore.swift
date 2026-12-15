@@ -81,6 +81,24 @@ struct SurfaceTypeRecords {
         if let dataset { defaults.set(dataset.id, forKey: key(type)) } else { defaults.removeObject(forKey: key(type)) }
     }
 
+    private func terrainKey(_ type: SurfaceType) -> String { "surfaceType.\(type.id).terrain" }
+
+    /// `type` の眺望に使っている地形の種類(カタログの terrain の役割)。まだ取得していなければ nil。
+    func terrain(_ type: SurfaceType) -> SurfaceDataset? {
+        SurfaceDataset.of(defaults.string(forKey: terrainKey(type)), kind: .terrain).flatMap { $0.kind == .terrain ? $0 : nil }
+    }
+
+    /// タイプごとに眺望に使っている地形の種類。
+    func allTerrain() -> [SurfaceType: SurfaceDataset] {
+        var result: [SurfaceType: SurfaceDataset] = [:]
+        for t in SurfaceType.allCases { result[t] = terrain(t) }
+        return result
+    }
+
+    func setTerrain(_ type: SurfaceType, _ dataset: SurfaceDataset?) {
+        if let dataset { defaults.set(dataset.id, forKey: terrainKey(type)) } else { defaults.removeObject(forKey: terrainKey(type)) }
+    }
+
     /// 1.0.0 から上げて初めて開いたときに、取得済みの z9・z10 をそれぞれ「低精細」「標準」の記録にする。通信はしない。
     /// 一度移したら、もう移さない(タイプを削除したあとに、また移さないように)。
     func migrateFromLegacy() {

@@ -40,6 +40,35 @@ class SurfaceTypesTest {
     }
 
     @Test
+    fun terrainRoleIsParsedFromTheSameChannel() {
+        val body = catalog(
+            """{"low":{"stable":{"surface":"esa-worldcover-z9"},"dev":{"surface":"esa-worldcover-z9","terrain":"gsi-terrain-z9"}},
+               "standard":{"stable":{"surface":"esa-worldcover-z10"},"dev":{"surface":"esa-worldcover-z10","terrain":"gsi-terrain-v2-z10"}}}""",
+        )
+        // 配布用のアプリが読む stable には地形が無い。
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false, role = SurfaceTypes.ROLE_TERRAIN))
+        val terrain = SurfaceTypes.parse(body, useDev = true, role = SurfaceTypes.ROLE_TERRAIN)
+        assertSame(SurfaceDataset.GSI_TERRAIN_Z9, terrain[SurfaceType.LOW])
+        // 名前を知らない種類は、役割から地形として扱う。
+        val unknown = terrain.getValue(SurfaceType.STANDARD)
+        assertEquals("gsi-terrain-v2-z10", unknown.id)
+        assertEquals(SurfaceKind.TERRAIN, unknown.kind)
+        assertFalse(unknown.known)
+        // 地表の役割は今までどおり。
+        assertEquals(mapOf(SurfaceType.LOW to z9, SurfaceType.STANDARD to z10), SurfaceTypes.parse(body, useDev = true))
+    }
+
+    @Test
+    fun rolePointingToTheWrongKindIsSkipped() {
+        val body = catalog(
+            """{"low":{"stable":{"surface":"gsi-terrain-z9","terrain":"esa-worldcover-z9"}}}""",
+        )
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false))
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false, role = SurfaceTypes.ROLE_TERRAIN))
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false, role = "photo"))
+    }
+
+    @Test
     fun typesMayPointToDatasetsThisAppDoesNotKnow() {
         val types = SurfaceTypes.parse(catalog("""{"low":{"stable":{"surface":"esa-worldcover-v2-z9"}}}"""), useDev = false)
         val dataset = types.getValue(SurfaceType.LOW)
@@ -176,6 +205,7 @@ class SurfaceTypesTest {
         val source = CatalogSurfaceTypesSource(client, useDev = false, catalogCache = cache)
         assertEquals(z9, source.fetch()[SurfaceType.LOW])
         assertEquals(z10, source.fetch()[SurfaceType.STANDARD])
+        assertEquals(emptyMap(), source.fetch(SurfaceTypes.ROLE_TERRAIN))
         assertEquals(1, requests)
         val failing = CatalogSurfaceTypesSource(HttpClient(MockEngine { respond("", HttpStatusCode.NotFound) }), useDev = false)
         assertFailsWith<SurfaceDataException> { failing.fetch() }

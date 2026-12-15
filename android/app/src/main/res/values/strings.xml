@@ -258,6 +258,10 @@
     <string name="surface_data_error_network">通信に失敗しました。通信できる場所で再度お試しください。</string>
     <string name="settings_show_hillshade">陰影を表示</string>
     <string name="settings_show_hillshade_description">オフラインデータに、地形の起伏の陰影を重ねます。</string>
+    <string name="settings_show_panorama">眺望（3D）</string>
+    <string name="settings_show_panorama_description">方位盤の代わりに、選んだタイプの地形データで、見える地形と山名を表示します（試作）。</string>
+    <string name="settings_show_panorama_download">地形データ（約 %1$s）をダウンロードして、方位盤の代わりに、見える地形と山名を表示します（試作）。</string>
+    <string name="surface_type_terrain">%1$s・地形</string>
     <string name="credits_section_surface">地表データ</string>
     <string name="credits_section_online_surface">背景の地図</string>
     <string name="surface_attribution">© ESA WorldCover project 2021・地理院タイルを加工</string>

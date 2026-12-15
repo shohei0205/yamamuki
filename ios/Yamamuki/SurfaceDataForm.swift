@@ -82,6 +82,26 @@ struct SurfaceDataForm: View {
 
     private var choice: SurfaceChoice { SurfaceChoice.of(settings, surface: surface) }
 
+    /// 選んでいるタイプの行。カタログでそのタイプに地形があるときだけ(眺望のスイッチを出す)。
+    private var panoramaType: SurfaceTypeEntry? {
+        guard case .type(let t) = choice else { return nil }
+        return surface.types.first { $0.type == t && $0.terrainOffered }
+    }
+
+    /// ダウンロードするかを聞くときの名前。タイプの地形なら「低精細・地形」のように出す。
+    private func offerLabel(_ offer: SurfaceOffer) -> String {
+        guard let t = offer.type else { return offer.dataset.label }
+        return offer.terrain ? Strings.format("surface_type_terrain", t.label) : t.label
+    }
+
+    /// 眺望のスイッチの説明。地形をまだ取得していなければ、ダウンロードする大きさも出す。
+    private func panoramaDescription(_ entry: SurfaceTypeEntry) -> String {
+        if entry.terrainInstalled == nil, let available = entry.terrainAvailable {
+            return Strings.format("settings_show_panorama_download", byteSizeText(Int64(available.sizeBytes)))
+        }
+        return Strings.text("settings_show_panorama_description")
+    }
+
     /// 取得済みか、カタログで取得できるタイプだけを並べる。
     private var types: [SurfaceTypeEntry] { surface.types.filter { $0.installed != nil || $0.available != nil } }
 
@@ -130,6 +150,19 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_show_hillshade"))
                         Text(Strings.text("settings_show_hillshade_description")).font(.footnote).foregroundStyle(.secondary)
                     }
+                }
+                // 選んでいるタイプに、カタログで地形(terrain の役割)があれば、その地形で眺望(3D)を出すスイッチを出す(試作)。
+                if let entry = panoramaType {
+                    Toggle(isOn: Binding(
+                        get: { settings.showPanorama && entry.terrainInstalled != nil },
+                        set: { surface.setPanorama($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(Strings.text("settings_show_panorama"))
+                            Text(panoramaDescription(entry)).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(surface.updating != nil)
                 }
             } header: {
                 // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
@@ -187,7 +220,7 @@ struct SurfaceDataForm: View {
             Button(Strings.text("peak_data_offer_download")) { surface.answerOffer(download: true) }
             Button(Strings.text("peak_data_offer_later"), role: .cancel) { surface.answerOffer(download: false) }
         } message: { offer in
-            Text(Strings.format("surface_data_offer_message", offer.type?.label ?? offer.dataset.label, offerDetail(offer.manifest)))
+            Text(Strings.format("surface_data_offer_message", offerLabel(offer), offerDetail(offer.manifest)))
         }
         .alert(
             Strings.text("surface_data_error_title"),

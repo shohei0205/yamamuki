@@ -47,6 +47,9 @@ struct Settings: Codable, Equatable {
     private var surfaceTypeId = ""
     /// 方位盤の背景に、地表データの代わりに使う通信して取る地図。nil なら地表データ(`surfaceDataset`)を使う。
     var onlineSurface: OnlineSurface?
+    /// 地表データのタイプ(`surfaceType`)を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
+    /// 役割)で眺望(3D)を出す。地形データを取得していないあいだは出さない(試作)。
+    var showPanorama = false
 
     static let textScales = [0.85, 1.0, 1.2, 1.4]
     static let initialRangesKm = [5, 10, 15, 20, 30, 50]
@@ -85,6 +88,7 @@ struct Settings: Codable, Equatable {
         }
         // 知らない種類なら、地表データを使う。
         onlineSurface = (try? c.decodeIfPresent(OnlineSurface.self, forKey: .onlineSurface)) ?? nil
+        showPanorama = try c.decodeIfPresent(Bool.self, forKey: .showPanorama) ?? d.showPanorama
     }
 }
 

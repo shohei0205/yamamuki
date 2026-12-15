@@ -112,6 +112,7 @@ import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
 import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.GeoMath
+import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
@@ -299,11 +300,25 @@ fun DialScreen(
     val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
         ?.takeIf { state.settings.showSurface && onlineSurface == null }
     val app = context.applicationContext as YamamukiApp
-    // 地形データ(gsi-terrain)を選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える地形と山名(眺望)を出す。
-    val panorama = surfaceInstalled != null && surfaceDataset.kind == SurfaceKind.TERRAIN
+    // 選んでいるタイプで「眺望（3D）」をオンにしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
+    // 開発用のアプリで地形データ(gsi-terrain)を直接選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える
+    // 地形と山名(眺望)を出す。
+    val panoramaDataset: SurfaceDataset? = when {
+        !state.settings.showSurface || onlineSurface != null -> null
+        state.settings.surfaceType != null ->
+            surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }?.terrain?.takeIf { state.settings.showPanorama }
+        surfaceDataset.kind == SurfaceKind.TERRAIN -> surfaceDataset
+        else -> null
+    }
+    val panoramaInstalled = panoramaDataset?.let { surfaceState?.installed?.get(it) }
+    val panorama = panoramaDataset != null && panoramaInstalled != null
     LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
-    val panoramaBuilder = remember(panorama, surfaceInstalled?.version, surfaceInstalled?.datasetId) {
-        if (panorama && surfaceInstalled != null) PanoramaBuilder(app.surfaceDataStores.of(surfaceDataset).files.database, surfaceInstalled.datasetId) else null
+    val panoramaBuilder = remember(panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId) {
+        if (panoramaDataset != null && panoramaInstalled != null) {
+            PanoramaBuilder(app.surfaceDataStores.of(panoramaDataset).files.database, panoramaInstalled.datasetId)
+        } else {
+            null
+        }
     }
     LaunchedEffect(panoramaBuilder) {
         try {
@@ -439,7 +454,7 @@ fun DialScreen(
             },
     ) {
         val hillshade = state.settings.showHillshade
-        val surfaceRenderer: SurfaceRenderer? = remember(onlineSurface, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
+        val surfaceRenderer: SurfaceRenderer? = remember(onlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             when {
                 onlineSurface != null -> OnlineSurfaceRenderer(app.onlineSurfaceClient, onlineSurface)
                 // 地形データは眺望に使う([PanoramaBuilder])ので、方位盤の画像は作らない。
@@ -510,9 +525,10 @@ fun DialScreen(
             // 地表を表示しているあいだは、地表データの出典も添える。
             if (onlineSurface != null) {
                 Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall)
+            } else if (panorama) {
+                Text(stringResource(R.string.terrain_attribution), style = MaterialTheme.typography.labelSmall)
             } else if (surfaceInstalled != null) {
-                val attribution = if (surfaceDataset.kind == SurfaceKind.TERRAIN) R.string.terrain_attribution else R.string.surface_attribution
-                Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall)
             }
             Text(stringResource(state.settings.peakDataset.attribution), style = MaterialTheme.typography.labelSmall)
         }

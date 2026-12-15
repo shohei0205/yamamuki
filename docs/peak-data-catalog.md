@@ -53,9 +53,9 @@ yamamuki-data は 2026-11 から、生成した版を下書き（Draft）→ 試
 
 - タイプは `low`（低精細）と `standard`（標準）。表示名はアプリの文字列リソースに置き、カタログには書かない。
 - `low`・`standard` の両方を置く。タイプごとに `stable`（必須）と `dev`（省略可）を置き、それぞれに「役割 → `datasets` のキー」を書く。manifest の URL と SHA-256 は `datasets` の側にだけ書く。
-  - 役割は使い道で決める。`surface` は方位盤の背景（地表データ）で、`stable`・`dev` とも必ず書く。`terrain` は 3D の眺望（地形データ。PR #242 で試作中）で、`surface` に付け足す。1.1.0 は `surface` だけを読み、知らないタイプ・役割は読み飛ばす。
+  - 役割は使い道で決める。`surface` は方位盤の背景（地表データ）で、`stable`・`dev` とも必ず書く。`terrain` は 3D の眺望（地形データ。PR #242 で試作中）で、`surface` に付け足す。1.1.0 は `surface` だけを読み、知らないタイプ・役割は読み飛ばす。眺望の試作は `terrain` も読み、役割と中身の合わない種類（`terrain` が地表の種類を指すなど）は読み飛ばす。
   - タイプが指す種類は、1.1.0 のアプリが名前を知らない新しいキーでもよい（キーからファイル名 `<キー>.sqlite3` と manifest の置き場所を決める）。
-  - 今は両方のタイプとも `stable` の `surface` だけで、`low` が `esa-worldcover-z9`、`standard` が `esa-worldcover-z10` を指す（配布用の 1.0.0 が直接読む種類と同じ）。`dev` は、`stable` と違う組み合わせを開発用のアプリで試すときだけ置く（無ければ開発用のアプリも `stable` を読む）。`terrain` は、十分に試してから `dev` に書き、配布版の `stable` にはそのあと入れる。
+  - `stable` は両方のタイプとも `surface` だけで、`low` が `esa-worldcover-z9`、`standard` が `esa-worldcover-z10` を指す（配布用の 1.0.0 が直接読む種類と同じ）。`dev` は、`stable` と違う組み合わせを開発用のアプリで試すときだけ置く（無ければ開発用のアプリも `stable` を読む）。`terrain` は `dev` だけに書き（`low` が `gsi-terrain-z9`、`standard` が `gsi-terrain-z10`。PR #242）、配布版の `stable` には十分に試してから入れる。
 - 1.0.0 は `surfaceTypes` を読まず、`datasets` の地表の種類を直接読む（配布用の 1.0.0 は `esa-worldcover-z9`・`z10`、開発用は `z11`・`z12` も）。そのため次を守る。
   - カタログの `schemaVersion` は 1 のままにする（上げると 1.0.0 は山データも読めなくなる）。
   - `esa-worldcover-z9`・`z10` の `stable` は消さない（配布用の 1.0.0 が取り直せなくなる）。1.0.0 が読める形（manifest 版 6、コンテナ版 1、地表の形式の版 1）のデータだけを置く。1.0.0 が読めない形のデータは新しい種類として `datasets` に入れ、タイプだけをそちらに向ける。

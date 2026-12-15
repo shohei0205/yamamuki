@@ -54,6 +54,18 @@ public enum SurfaceTypes {
     /// タイプの中の、方位盤の背景に使う地表データの役割。
     public static let roleSurface = "surface"
 
+    /// タイプの中の、眺望(3D)に使う地形データの役割。
+    public static let roleTerrain = "terrain"
+
+    /// 役割 `role` が指すデータの中身。知らない役割なら nil。
+    public static func kind(ofRole role: String) -> SurfaceKind? {
+        switch role {
+        case roleSurface: return .surface
+        case roleTerrain: return .terrain
+        default: return nil
+        }
+    }
+
     /// 1.0.0 で「低精細」「標準」として選べた種類。1.0.0 から上げたときに、取得済みのデータをタイプに移すのに使う。
     /// 通信せずに移すので、カタログは読まない。
     public static let legacy: [SurfaceType: SurfaceDataset] = [
@@ -61,10 +73,11 @@ public enum SurfaceTypes {
         .standard: .esaWorldcoverZ10,
     ]
 
-    /// カタログ(`body`)の surfaceTypes を読み、タイプごとに方位盤の背景(surface)に使う種類を返す。
-    /// `useDev` なら dev を(無ければ stable を)読む。カタログに無いタイプ、知らないタイプ・役割、形の違う値は読み飛ばす。
+    /// カタログ(`body`)の surfaceTypes を読み、タイプごとに役割 `role` に使う種類を返す。既定は方位盤の背景(surface)、
+    /// 眺望に使う地形は `roleTerrain`。`useDev` なら dev を(無ければ stable を)読む。カタログに無いタイプ、
+    /// 知らないタイプ・役割、形の違う値、役割と中身の合わない種類(地形の役割に地表の種類など)は読み飛ばす。
     /// カタログそのものを読めないときは `SurfaceDataError` を投げる。
-    public static func parse(_ body: Data, useDev: Bool) throws -> [SurfaceType: SurfaceDataset] {
+    public static func parse(_ body: Data, useDev: Bool, role: String = roleSurface) throws -> [SurfaceType: SurfaceDataset] {
         let root: [String: Any]
         do {
             root = try PeakData.catalogRoot(body)
@@ -76,7 +89,10 @@ public enum SurfaceTypes {
         for type in SurfaceType.allCases {
             guard let channels = types[type.id] as? [String: Any] else { continue }
             let roles = (useDev ? channels["dev"] as? [String: Any] : nil) ?? channels["stable"] as? [String: Any]
-            guard let dataset = SurfaceDataset.of(roles?[roleSurface] as? String) else { continue }
+            // アプリが名前を知らない種類は、役割から中身を決める。
+            guard let kind = kind(ofRole: role),
+                  let dataset = SurfaceDataset.of(roles?[role] as? String, kind: kind), dataset.kind == kind
+            else { continue }
             result[type] = dataset
         }
         return result
@@ -132,8 +148,8 @@ public struct CatalogSurfaceTypesSource: Sendable {
         self.catalogCache = catalogCache
     }
 
-    /// タイプごとに方位盤の背景(surface)に使う種類。通信できなければ例外を投げる。
-    public func fetch() async throws -> [SurfaceType: SurfaceDataset] {
+    /// タイプごとに役割 `role` に使う種類(既定は方位盤の背景)。通信できなければ例外を投げる。
+    public func fetch(role: String = SurfaceTypes.roleSurface) async throws -> [SurfaceType: SurfaceDataset] {
         let body: Data
         do {
             if let catalogCache {
@@ -144,7 +160,7 @@ public struct CatalogSurfaceTypesSource: Sendable {
         } catch let error as PeakDataError {
             throw SurfaceDataError(error.message)
         }
-        return try SurfaceTypes.parse(body, useDev: useDev)
+        return try SurfaceTypes.parse(body, useDev: useDev, role: role)
     }
 
     private func get() async throws -> Data {

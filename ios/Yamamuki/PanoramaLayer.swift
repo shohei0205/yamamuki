@@ -405,17 +405,26 @@ struct PanoramaDriver: View {
             }
     }
 
-    /// 地形データを選んでいて、取得済み。
+    /// 眺望に使う地形データを取得済み。
     private var active: Bool { request.file != nil }
 
+    /// 眺望に使う地形データ。選んでいるタイプで「眺望（3D）」をオンにしていればそのタイプの地形(カタログの terrain の
+    /// 役割)、開発用のアプリで地形データ(gsi-terrain)を直接選んでいればその種類。
+    private var dataset: SurfaceDataset? {
+        let settings = model.settings
+        guard settings.showSurface, settings.onlineSurface == nil else { return nil }
+        if let type = settings.surfaceType {
+            return settings.showPanorama ? surface.types.first { $0.type == type }?.terrain : nil
+        }
+        return settings.surfaceDataset.kind == .terrain ? settings.surfaceDataset : nil
+    }
+
     private var request: PanoramaModel.Request {
-        let dataset = model.settings.surfaceDataset
-        let online = model.settings.showSurface ? model.settings.onlineSurface : nil
-        let installed = model.settings.showSurface && online == nil && dataset.kind == .terrain
-            ? surface.installedData[dataset] : nil
+        let dataset = self.dataset
+        let installed = dataset.flatMap { surface.installedData[$0] }
         let observer = model.observer
         return PanoramaModel.Request(
-            file: installed.map { _ in surface.databaseFile(dataset) },
+            file: dataset.flatMap { d in installed.map { _ in surface.databaseFile(d) } },
             datasetId: installed?.datasetId,
             version: installed?.version,
             latitude: observer?.latitude,
