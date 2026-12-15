@@ -17,7 +17,7 @@
     <!-- 方位盤 -->
     <string name="dial_heading_accuracy_low">方位が不安定です。端末を8の字に動かしてください</string>
     <string name="dial_location_approximate">正確な位置がオフのため、山の方向がずれることがあります</string>
-    <string name="dial_location_precise_enable">正確な位置をオンにする</string>
+    <string name="dial_location_precise_enable">正確な位置をオン</string>
     <string name="dial_area_download">山データの事前ダウンロード</string>
     <string name="dial_others">ほか%1$d山</string>
     <string name="dial_heading_loading">方位を確認しています…</string>
@@ -29,7 +29,7 @@
     <string name="dial_status_no_data_here">この付近に山データがありません</string>
     <string name="dial_status_partial_data">周辺の山データの一部がありません</string>
     <string name="dial_permission_message_with_hint">周辺の山の表示には、位置情報の許可が必要です。\n許可の画面が出ない場合は、端末の設定アプリで許可してください。</string>
-    <string name="dial_permission_allow">許可する</string>
+    <string name="dial_permission_allow">許可</string>
     <string name="map_mode_manual">手動位置モード</string>
     <string name="map_mode_heading_up">ヘディングアップモード</string>
     <string name="map_mode_to_heading_up">現在地へ戻ります（進行方向が上になります）</string>
@@ -85,7 +85,7 @@
     <string name="peak_data_offer_download">ダウンロード</string>
     <string name="peak_data_offer_later">あとで</string>
     <string name="peak_data_error_title">山データをダウンロードできませんでした</string>
-    <string name="peak_data_error_retry">再試行する</string>
+    <string name="peak_data_error_retry">再試行</string>
     <string name="peak_data_updated">山データを更新しました</string>
     <string name="peak_data_up_to_date">すでに最新です</string>
     <string name="peak_data_error_invalid">山データを取り込めませんでした。\n%1$s</string>
@@ -100,7 +100,7 @@
     <string name="settings_peak_groups_more">%1$s ほか %2$d</string>
     <string name="settings_peak_groups_description">選択したグループの山を方位盤に表示します。何も選択していない場合は、すべての山を表示します。</string>
     <string name="settings_peak_group_count">%1$d山</string>
-    <string name="settings_peak_groups_clear">選択をすべて解除する</string>
+    <string name="settings_peak_groups_clear">選択をすべて解除</string>
     <string name="settings_min_elevation_all">すべて表示</string>
     <string name="settings_min_elevation_value">標高 %1$,dm以上を表示</string>
     <string name="settings_min_elevation_description">0mですべての山を表示します。絞り込み時は標高不明の山を除きます。</string>
