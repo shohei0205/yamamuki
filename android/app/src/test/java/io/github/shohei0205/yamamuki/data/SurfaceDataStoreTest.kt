@@ -9,6 +9,7 @@ import io.github.shohei0205.yamamuki.core.InstalledSurfaceData
 import io.github.shohei0205.yamamuki.core.SurfaceDataException
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
+import io.github.shohei0205.yamamuki.core.SurfaceType
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,5 +110,43 @@ class SurfaceDataStoreTest {
         // データ本体だけが戻っても、記録が無ければ取得していない。
         store.files.database.writeText("data")
         assertNull(store.load())
+    }
+
+    @Test
+    fun unknownDatasetsShareOneRecordFileWithoutMixing() = runBlocking {
+        val a = SurfaceDataStore(context, SurfaceDataset.of("esa-worldcover-v2-z9")!!)
+        val b = SurfaceDataStore(context, SurfaceDataset.of("esa-worldcover-v2-z10")!!)
+        for (store in listOf(a, b)) {
+            store.files.directory.mkdirs()
+            store.files.database.writeText("data")
+        }
+        a.save(installed)
+        b.save(installed.copy(version = "other"))
+        assertEquals(installed, a.load())
+        assertEquals("other", b.load()?.version)
+        a.clear()
+        assertNull(a.load())
+        // 同じ記録のファイルにある、ほかの種類の記録は残す。
+        assertEquals("other", b.load()?.version)
+        assertEquals(listOf("esa-worldcover-v2-z10"), SurfaceDataStores(context).present().map { it.id })
+        b.clear()
+    }
+
+    @Test
+    fun legacyDatasetsBecomeTypesOnce() = runBlocking {
+        val stores = SurfaceDataStores(context)
+        val z10 = stores.of(SurfaceDataset.ESA_WORLDCOVER_Z10)
+        z10.files.directory.mkdirs()
+        z10.files.database.writeText("data")
+        z10.save(installed)
+        val records = SurfaceTypeRecords(context)
+        records.migrateFromLegacy(stores)
+        // 1.0.0 で取得済みの z10 だけを「標準」にする。z9 は取得していないので「低精細」は空のまま。
+        assertEquals(mapOf(SurfaceType.STANDARD to SurfaceDataset.ESA_WORLDCOVER_Z10), records.all())
+        // 一度移したら、タイプを外したあとでも、もう移さない。
+        records.set(SurfaceType.STANDARD, null)
+        records.migrateFromLegacy(stores)
+        assertEquals(emptyMap<SurfaceType, SurfaceDataset>(), records.all())
+        z10.clear()
     }
 }

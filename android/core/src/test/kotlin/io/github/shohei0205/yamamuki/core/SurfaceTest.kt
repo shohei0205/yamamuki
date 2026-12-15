@@ -7,7 +7,9 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class SurfaceTest {
@@ -272,10 +274,18 @@ class SurfaceTest {
 
     @Test
     fun datasetIsFoundById() {
-        assertEquals(SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.of("esa-worldcover-z9"))
+        assertSame(SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.of("esa-worldcover-z9"))
         assertEquals("esa-worldcover-z9.sqlite3", SurfaceDataset.ESA_WORLDCOVER_Z9.fileName)
-        assertNull(SurfaceDataset.of("osm-peaks"))
-        assertNull(SurfaceDataset.of(null))
+        assertTrue(SurfaceDataset.ESA_WORLDCOVER_Z9.known)
+        assertEquals(0, SurfaceDataset.ESA_WORLDCOVER_Z9.order)
+        // カタログのタイプが指す、アプリの知らない種類も扱う。
+        val unknown = SurfaceDataset.of("esa-worldcover-v2-z9")!!
+        assertEquals(SurfaceDataset.of("esa-worldcover-v2-z9"), unknown)
+        assertFalse(unknown.known)
+        assertEquals(SurfaceDataset.entries.size, unknown.order)
+        assertEquals("esa-worldcover-v2-z9.sqlite3", unknown.fileName)
+        // 保存場所やファイル名に使うので、形の違うキーは受け付けない。
+        for (id in listOf(null, "", "../x", "Esa-Z9", "esa--z9", "-esa", "esa/z9", "esa_z9")) assertNull(SurfaceDataset.of(id), "$id")
     }
 
     // endregion

@@ -2,17 +2,28 @@
 
 方位盤の背景に描く地表（森林・水域）のデータ。[yamamuki-data](https://github.com/shohei0205/yamamuki-data) が配る SQLite を端末に置いて使う（Android・iOS）。
 
-配布用のビルドでも出す（`Features.SURFACE` / `Features.surface`）。選べる種類は、配布用のビルドが yamamuki-data が正式に公開した `z9`（低精細）・`z10`（標準）だけ、開発用のビルド（Android の debug、iOS の Debug）は試用版だけの `z11`（高精細）・`z12`（超高精細）も（`Features.SURFACE_DATASETS` / `Features.surfaceDatasets`）。方位盤の左下の地表データのボタン（設定の歯車の上）から開く選択画面で、方位盤の背景に描くものを選ぶ。
+配布用のビルドでも出す（`Features.SURFACE` / `Features.surface`）。方位盤の左下の地表データのボタン（設定の歯車の上）から開く選択画面で、方位盤の背景に描くものを選ぶ。
+
+オフラインデータは「低精細」「標準」のタイプで選ぶ（core の `SurfaceType`、1.1.0 から）。タイプがどの種類を指すかはカタログの `surfaceTypes` で決まり（[山データのカタログ](peak-data-catalog.md)の「地表データのタイプ」）、今は低精細が `z9`、標準が `z10`。開発用のビルド（Android の debug、iOS の Debug）は、タイプとは別に種類を直接選ぶ「個別のデータ」の一覧も出し、試用版だけの `z11`（高精細）・`z12`（超高精細）や、カタログに足した新しい種類を試せる（`Features.SURFACE_DATASET_LIST` / `Features.surfaceDatasetList`）。
 
 - データは ESA WorldCover 2021 から作った森林・水域と、国土地理院の標高タイルから作った陰影。Web メルカトルのタイル画像を収めた SQLite で、全国が 1 ファイル。アプリが読む種類は core の `SurfaceDataset`。収録するズームの違うファイルに分けて配り、`esa-worldcover-z9`（ズーム 5〜9、約 17 MB）、`z10`（5〜10、約 42 MB）、`z11`（5〜11、約 127 MB）、`z12`（5〜12、約 390 MB）がある。ズームが大きいほど、近くを拡大したときに細かく見える。受け取れる大きさの上限は 500 MB。
-- 読む manifest は、山データと同じカタログ `catalog.json` の、その種類の `stable`（開発用のビルドは `dev`、無ければ `stable`）で決める。カタログにその種類が無いあいだは、選択画面に「利用できる地表データはありません。」と出す。
-- 地表データの選択画面（山データの選択画面とは別）では、「表示しない」、オフラインデータ（yamamuki-data の地表データ）、オンラインデータ（地理院タイル。下の「地図（国土地理院）」）から 1 つを選ぶ。選んだものに「使用中」の印を付ける。冒頭の説明に、表示するとバッテリー消費が増える場合があることを書く。ダウンロード中の行には「中止」のボタンを出し、中止すると途中まで受け取ったファイルを消す（前の版は残り、知らせは出さない）。設定の `showSurface`・`surfaceDataset`・`onlineSurface` に覚え、設定画面には地表の項目を置かない。
-- 「オフラインデータ」の見出しには、開発用のビルドだけ「試験版」の印を付ける（試用版の `z11`・`z12` も選べるため。`Features.SURFACE_EXPERIMENTAL_BADGE` / `Features.surfaceExperimentalBadge`）。配布用のビルドは正式版の `z9`・`z10` だけなので付けない。節には取得済みの種類とカタログにある種類を並べる。行には名前、「試験版」「使用中」「更新あり」の印、リリース日・取得日・大きさを出す。節の最後に「陰影を表示」のスイッチを置く。
-  - 取得していない種類を選ぶと、リリース日と大きさを見せてダウンロードするかを聞く。取り込めたら、その種類を表示する。
-  - 新しい版があるときは「更新」、取得済みなら「削除」のボタンを出す。表示している種類を削除すると、「表示しない」に戻す。
+- 読む manifest は、山データと同じカタログ `catalog.json` の、その種類の `stable`（開発用のビルドは `dev`、無ければ `stable`）で決める。タイプが指す種類も同じカタログの `surfaceTypes` の `stable`（開発用のビルドは `dev`、無ければ `stable`）で決める。取得できるタイプも種類も無いあいだは、選択画面に「利用できる地表データはありません。」と出す。
+- アプリが名前を知らない種類（カタログのタイプが新しく指した種類）も、キーの形（小文字の英数字をハイフンでつないだもの）が正しければ扱う。保存場所・ファイル名（`<キー>.sqlite3`）・manifest の置き場所はキーから決め、選択画面の名前はキーをそのまま出す。
+- 地表データの選択画面（山データの選択画面とは別）では、「表示しない」、オフラインデータ（yamamuki-data の地表データ）、オンラインデータ（地理院タイル。下の「地図（国土地理院）」）から 1 つを選ぶ。選んだものに「使用中」の印を付ける。冒頭の説明に、表示するとバッテリー消費が増える場合があることを書く。ダウンロード中の行には「中止」のボタンを出し、中止すると途中まで受け取ったファイルを消す（前の版は残り、知らせは出さない）。設定の `showSurface`・`surfaceType`（選んだタイプ。種類を直接選んだときは空）・`surfaceDataset`（表示する種類）・`onlineSurface` に覚え、設定画面には地表の項目を置かない。
+- 「オフラインデータ」の見出しには、開発用のビルドだけ「試験版」の印を付ける（試用版の `z11`・`z12` も選べるため。`Features.SURFACE_EXPERIMENTAL_BADGE` / `Features.surfaceExperimentalBadge`）。節には取得済みのタイプと、カタログで取得できるタイプを並べる。行には名前、「試験版」「使用中」「更新あり」の印、リリース日・取得日・大きさを出す。節の最後に「陰影を表示」のスイッチを置く。開発用のビルドの「個別のデータ」の節には、取得済みの種類とカタログにある種類を同じ形の行で並べる。
+  - 取得していないタイプ（種類）を選ぶと、リリース日と大きさを見せてダウンロードするかを聞く。初めて取り込めたら、そのタイプ（種類）を表示する。
+  - 新しいデータがあるときは「更新」、取得済みなら「削除」のボタンを出す。表示しているタイプ（種類）を削除すると、「表示しない」に戻す。
   - ダウンロード中は進み具合（%）を出す。
+- タイプの更新は、タイプが今使っている種類（端末の記録）と、カタログでタイプが指す種類を比べて決める（core の `SurfaceTypes.check`）。
+  - 指す種類が同じなら、その種類の manifest の SHA-256 と版を今までどおり比べ、新しい版があれば「更新あり」。
+  - 指す種類が変わったら、新しい種類をダウンロードして「更新あり」にする。新しい種類を取得済みで最新なら（開発用のビルドで直接取ったときなど）、ダウンロードせずにタイプを切り替える。
+  - カタログにタイプが無いとき・カタログを読めないときは、取得済みのデータをそのまま使う。
+  - 切り替えたら、前の種類がどのタイプにも使われず、直接選んで表示してもいなければ消す。タイプを削除したときも同じ。
+  - タイプごとの記録は種類のキーだけ（Android は SharedPreferences `surface_types`、iOS は UserDefaults `surfaceType.<タイプ>`）。版や SHA-256 は種類ごとの記録にだけ置く。
+- 1.0.0 から上げて初めて使うときに、取得済みの `z9` を低精細、`z10` を標準の記録にする（通信しない、一度だけ）。設定の `surfaceDataset` が `z9`・`z10` なら、選んだタイプをそれぞれ低精細・標準にする。
+- 更新の自動確認: 山データの「更新を自動で確認」をオンにしていると、アプリが前面に出たときに、前回から 30 日たっていれば取得済みのタイプに更新があるかを確かめる（ダウンロードはしない）。更新があれば方位盤の地表データのボタンの右上に赤い丸の印を出す。選択画面を開いたときの確認でも、結果で印を出し直す。
 - データ本体はメモリに載せず、ファイルへ流しながら受け取る。別名で保存し、サイズと SHA-256、SQLite の中身（`PRAGMA application_id` と `user_version`、manifest に書かれた地表のデータセットとズームの段があるか）を確かめてから置き換える。途中で失敗しても前の版はそのまま残る。
-- 置き場所は、Android が `noBackupFilesDir/surface-data/<種類>/`、iOS が Application Support の `surface-data/<種類>/`（バックアップから除外）。取り込んだ manifest も残し、出典の表示に使う。山データの DB（Room）には入れない。
+- 置き場所は、Android が `noBackupFilesDir/surface-data/<種類>/`、iOS が Application Support の `surface-data/<種類>/`（バックアップから除外）。Android の記録は種類ごとの SharedPreferences `surface_data_<種類>` で、アプリが名前を知らない種類は `surface_data_others` にまとめて置く（自動バックアップから外す記録を前もって決めておくため）。取り込んだ manifest も残し、出典の表示に使う。山データの DB（Room）には入れない。
 - 既定は「表示しない」。
 - 方位盤には、表示している場所を中心にした北が上の画像（一辺 1280 画素）を 1 枚作り、端末の向きの分だけ回して地面に貼る。
   - タイルは Web メルカトル、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。画像の中の位置を山と同じ計算（中心からの距離と方位）で決めて並べ直すので、山とずれない。
@@ -24,7 +35,7 @@
   - 画像を作るのは画面を描くスレッドとは別のところで、SQLite は最初に作るときに読み取り専用で開く。
 - 地表を表示しているあいだは、距離の帯の色分けを消して同心円の線だけにし、右下の出典に「© ESA WorldCover project 2021・地理院タイルを加工」を添える。
 - 「データの出典とライセンス」の画面には、取得済みの地表データのリリース日と出典（manifest の `metadata.sources`）を「地表データ」の見出しの下に出す。
-- 確認と取得は `android/core/.../SurfaceData.kt`・`SurfaceDataUpdater.kt` と `ios/YamamukiCore/.../SurfaceData.swift`・`SurfaceDataUpdater.swift`、タイルの座標と合成は `SurfaceTiles`・`SurfaceCompositor`、方位盤用の画像作りは `SurfaceRaster`、SQLite からのタイルの読み出しは `SurfaceTileSource.kt` / `SurfaceTileSource.swift`、画像の持ち方は `SurfaceLayer.kt` / `SurfaceLayer.swift`、保存と SQLite の確認は `SurfaceDataStore.kt` / `SurfaceDataStore.swift` にある。
+- 確認と取得は `android/core/.../SurfaceData.kt`・`SurfaceDataUpdater.kt` と `ios/YamamukiCore/.../SurfaceData.swift`・`SurfaceDataUpdater.swift`、タイプの読み込みと更新の判定は `SurfaceTypes.kt` / `SurfaceTypes.swift`、タイルの座標と合成は `SurfaceTiles`・`SurfaceCompositor`、方位盤用の画像作りは `SurfaceRaster`、SQLite からのタイルの読み出しは `SurfaceTileSource.kt` / `SurfaceTileSource.swift`、画像の持ち方は `SurfaceLayer.kt` / `SurfaceLayer.swift`、保存と SQLite の確認は `SurfaceDataStore.kt` / `SurfaceDataStore.swift` にある。
 
 ## 地図（国土地理院）
 

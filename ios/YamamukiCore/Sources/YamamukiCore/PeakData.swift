@@ -188,9 +188,8 @@ public enum PeakData {
         return pointer
     }
 
-    /// カタログを読み、種類 `id` の読む manifest の場所を返す。山データ以外(地表データ)の種類にも使う。
-    /// カタログにその種類が無ければ nil。manifest は `manifestUrlPrefix` の下に置いたものだけを読む。
-    static func catalogPointer(_ body: Data, id: String, manifestUrlPrefix prefix: String, useDev: Bool) throws -> PeakDataPointer? {
+    /// カタログ全体。形式の版がこのアプリの読める版でなければ `PeakDataError` を投げる。
+    static func catalogRoot(_ body: Data) throws -> [String: Any] {
         guard let root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
             throw PeakDataError("山データのカタログを読めません")
         }
@@ -198,6 +197,13 @@ public enum PeakData {
         guard schemaVersion == catalogSchemaVersion else {
             throw PeakDataError("このアプリが読めない形式の山データのカタログです(形式の版 \(schemaVersion.map(String.init) ?? "不明"))。アプリを更新してください。")
         }
+        return root
+    }
+
+    /// カタログを読み、種類 `id` の読む manifest の場所を返す。山データ以外(地表データ)の種類にも使う。
+    /// カタログにその種類が無ければ nil。manifest は `manifestUrlPrefix` の下に置いたものだけを読む。
+    static func catalogPointer(_ body: Data, id: String, manifestUrlPrefix prefix: String, useDev: Bool) throws -> PeakDataPointer? {
+        let root = try catalogRoot(body)
         guard let datasets = root["datasets"] as? [String: Any] else {
             throw PeakDataError("山データのカタログに datasets がありません")
         }

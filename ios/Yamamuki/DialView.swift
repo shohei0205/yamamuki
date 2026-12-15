@@ -255,9 +255,17 @@ struct DialView: View {
                 }
             }
         }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            autoCheckSurface()
+        }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { model.start() } else { model.stop() }
+            if phase == .active {
+                model.start()
+                autoCheckSurface()
+            } else {
+                model.stop()
+            }
         }
         // 屋外で山を見比べている間に画面が消えないようにする(設定で選んだときだけ)。
         // @Published は購読した時点の値も流すので、起動時の設定もここで反映される。
@@ -349,14 +357,17 @@ struct DialView: View {
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字に、半透明の白い下地を敷く。
     private var mapShown: Bool { surfaceLayer.online && surfaceLayer.image != nil }
 
+    /// 山データと同じ時機に、取得済みの地表データのタイプ(「低精細」「標準」)に更新があるかを確かめる(同じく 30 日おき)。
+    @MainActor private func autoCheckSurface() {
+        if Features.surface { model.surface.autoCheck() }
+    }
+
     /// 左下: 設定と事前ダウンロード。右下のモード切替ボタンと同じ見た目にする。
     private var bottomButtons: some View {
         VStack(alignment: .leading, spacing: 12) {
             // 地表データ(方位盤の背景)の選択画面を、設定の上のボタンから開く。
             if Features.surface {
-                RoundButton(label: Strings.text("surface_data_section_title"), iconColor: settingsButtonIconColor) {
-                    Image(systemName: "square.3.layers.3d")
-                } action: {
+                SurfaceDataButton(surface: model.surface, autoCheck: model.settings.autoCheckPeakData) {
                     showSurfaceData = true
                 }
             }
@@ -511,6 +522,38 @@ private struct RoundButton<Content: View>: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+/// 地表データの選択画面を開くボタン。取得済みのタイプに更新が見つかったら、右上に印を出す(設定で自動の確認を
+/// オフにしたときは出さない)。
+private struct SurfaceDataButton: View {
+    @ObservedObject var surface: SurfaceDataModel
+    let autoCheck: Bool
+    let action: () -> Void
+
+    private var badge: Bool { autoCheck && surface.updateFound }
+
+    var body: some View {
+        RoundButton(
+            label: Strings.text(badge ? "surface_data_button_update_found" : "surface_data_section_title"),
+            iconColor: settingsButtonIconColor
+        ) {
+            Image(systemName: "square.3.layers.3d")
+        } action: {
+            action()
+        }
+        .overlay(alignment: .topTrailing) {
+            if badge {
+                // 更新ありの印。ボタンの右上に小さな丸を重ねる。
+                Circle()
+                    .fill(Color(red: 229.0 / 255, green: 57.0 / 255, blue: 53.0 / 255))
+                    .frame(width: 10, height: 10)
+                    .padding(2)
+                    .background(Circle().fill(Color.white))
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 

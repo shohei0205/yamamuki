@@ -32,7 +32,9 @@ class BackupRulesTest {
 
     @Test
     fun 地表データの種類ごとの記録を外している() {
-        val names = SurfaceDataset.entries.map { "surface_data_${it.id}.xml" }
+        // 知らない種類(カタログのタイプが指す新しい種類)の記録と、タイプの記録も外す。
+        val names = SurfaceDataset.entries.map { SurfaceDataStore.prefsName(it) + ".xml" } +
+            listOf(SurfaceDataStore.prefsName(SurfaceDataset.of("esa-worldcover-v2-z9")!!) + ".xml", SurfaceTypeRecords.PREFS_NAME + ".xml")
         rulesFiles.forEach { file ->
             val excluded = excludedPrefs(file)
             names.forEach { assertTrue("$file に $it が無い", it in excluded) }

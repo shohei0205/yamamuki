@@ -166,7 +166,7 @@ final class DialModel: ObservableObject {
     /// 方位盤の背景に描く、通信して取る地図(地理院タイル)のタイルを取る。取ったタイルはメモリにだけ覚える。
     let onlineSurfaceClient: OnlineSurfaceClient
 
-    /// 地表データ(方位盤の背景)の確認・ダウンロード・削除。設定画面を開くまでは作らない。
+    /// 地表データ(方位盤の背景)の確認・ダウンロード・削除。使うとき(方位盤の背景・更新の自動確認・選択画面)に作る。
     @MainActor private(set) lazy var surface = SurfaceDataModel(
         useDev: Self.peakDataChannel == .dev,
         userAgent: surfaceUserAgent,

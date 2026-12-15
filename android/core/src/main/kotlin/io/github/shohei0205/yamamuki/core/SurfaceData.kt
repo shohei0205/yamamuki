@@ -4,29 +4,53 @@
 package io.github.shohei0205.yamamuki.core
 
 /**
- * このアプリが読める地表データの種類(カタログの datasets のキー)。yamamuki-data は同じ地表を収録ズームの違う
- * ファイルに分けて配るので、配布ファイルごとに種類を分ける。並びは選択画面の並び。
+ * 地表データの種類(カタログの datasets のキー)。yamamuki-data は同じ地表を収録ズームの違うファイルに分けて配るので、
+ * 配布ファイルごとに種類を分ける。アプリが名前を知っている種類は [entries] に並べる(並びは選択画面の並び)。
+ * カタログの地表データのタイプ([SurfaceType])は、アプリが知らない種類も指せるので、キーの形が正しければ
+ * 知らない種類も扱う(保存場所・ファイル名・manifest の置き場所はキーから決まる)。
  */
-enum class SurfaceDataset(val id: String) {
-    /** ESA WorldCover 2021 の森林・水域と、国土地理院の標高タイルから作った陰影。ズーム 5〜9(約 17 MB)。 */
-    ESA_WORLDCOVER_Z9("esa-worldcover-z9"),
-
-    /** [ESA_WORLDCOVER_Z9] と同じ地表で、ズーム 5〜10(約 42 MB)まで収める。拡大したときに細かく見える。 */
-    ESA_WORLDCOVER_Z10("esa-worldcover-z10"),
-
-    /** 同じ地表で、ズーム 5〜11(約 127 MB)まで収める。 */
-    ESA_WORLDCOVER_Z11("esa-worldcover-z11"),
-
-    /** 同じ地表で、ズーム 5〜12(約 390 MB)まで収める。 */
-    ESA_WORLDCOVER_Z12("esa-worldcover-z12"),
-    ;
-
+class SurfaceDataset private constructor(val id: String) {
     /** データ本体のファイル名(manifest の fileName)。 */
     val fileName: String get() = "$id.sqlite3"
 
+    /** アプリが名前を知っている種類か([entries] にあるか)。 */
+    val known: Boolean get() = this in entries
+
+    /** 選択画面の並び。知らない種類は知っている種類のあと。 */
+    val order: Int get() = entries.indexOf(this).takeIf { it >= 0 } ?: entries.size
+
+    override fun equals(other: Any?): Boolean = other is SurfaceDataset && other.id == id
+
+    override fun hashCode(): Int = id.hashCode()
+
+    override fun toString(): String = id
+
     companion object {
-        /** [id] の種類。知らない ID なら null。 */
-        fun of(id: String?): SurfaceDataset? = entries.firstOrNull { it.id == id }
+        /** ESA WorldCover 2021 の森林・水域と、国土地理院の標高タイルから作った陰影。ズーム 5〜9(約 17 MB)。 */
+        val ESA_WORLDCOVER_Z9 = SurfaceDataset("esa-worldcover-z9")
+
+        /** [ESA_WORLDCOVER_Z9] と同じ地表で、ズーム 5〜10(約 42 MB)まで収める。拡大したときに細かく見える。 */
+        val ESA_WORLDCOVER_Z10 = SurfaceDataset("esa-worldcover-z10")
+
+        /** 同じ地表で、ズーム 5〜11(約 127 MB)まで収める。 */
+        val ESA_WORLDCOVER_Z11 = SurfaceDataset("esa-worldcover-z11")
+
+        /** 同じ地表で、ズーム 5〜12(約 390 MB)まで収める。 */
+        val ESA_WORLDCOVER_Z12 = SurfaceDataset("esa-worldcover-z12")
+
+        /** アプリが名前を知っている種類。並びは選択画面の並び。 */
+        val entries: List<SurfaceDataset> = listOf(ESA_WORLDCOVER_Z9, ESA_WORLDCOVER_Z10, ESA_WORLDCOVER_Z11, ESA_WORLDCOVER_Z12)
+
+        /**
+         * カタログのキーが [id] の種類。知っている種類ならそれを、知らない種類でもキーの形(小文字の英数字をハイフンで
+         * つないだもの)が正しければ新しく作って返す。保存場所やファイル名に使うので、形の違うキーは null。
+         */
+        fun of(id: String?): SurfaceDataset? {
+            if (id == null || !ID.matches(id)) return null
+            return entries.firstOrNull { it.id == id } ?: SurfaceDataset(id)
+        }
+
+        private val ID = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     }
 }
 

@@ -2345,6 +2345,17 @@
         }
       }
     },
+    "surface_data_button_update_found": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地表データ（更新あり）"
+          }
+        }
+      }
+    },
     "surface_data_cancel": {
       "extractionState": "manual",
       "localizations": {
@@ -2576,6 +2587,28 @@
         }
       }
     },
+    "surface_datasets_section_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開発版だけの一覧です。カタログにある地表データを 1 つずつ選べます。"
+          }
+        }
+      }
+    },
+    "surface_datasets_section_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個別のデータ"
+          }
+        }
+      }
+    },
     "surface_none": {
       "extractionState": "manual",
       "localizations": {
@@ -2605,6 +2638,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "オフラインデータ"
+          }
+        }
+      }
+    },
+    "surface_type_low": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低精細"
+          }
+        }
+      }
+    },
+    "surface_type_standard": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "標準"
           }
         }
       }

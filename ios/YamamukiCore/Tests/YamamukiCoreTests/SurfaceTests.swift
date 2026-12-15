@@ -247,9 +247,25 @@ final class SurfaceTests: XCTestCase {
         XCTAssertThrowsError(try SurfaceData.requireContainer(info(levelCount: 0), manifest: m))
     }
 
-    func testDatasetIsFoundById() {
-        XCTAssertEqual(SurfaceDataset(rawValue: "esa-worldcover-z9"), .esaWorldcoverZ9)
+    func testDatasetIsFoundById() throws {
+        XCTAssertEqual(SurfaceDataset.of("esa-worldcover-z9"), .esaWorldcoverZ9)
         XCTAssertEqual(SurfaceDataset.esaWorldcoverZ9.fileName, "esa-worldcover-z9.sqlite3")
-        XCTAssertNil(SurfaceDataset(rawValue: "osm-peaks"))
+        XCTAssertTrue(SurfaceDataset.esaWorldcoverZ9.isKnown)
+        XCTAssertEqual(SurfaceDataset.esaWorldcoverZ9.order, 0)
+        // カタログのタイプが指す、アプリの知らない種類も扱う。
+        let unknown = try XCTUnwrap(SurfaceDataset.of("esa-worldcover-v2-z9"))
+        XCTAssertEqual(SurfaceDataset.of("esa-worldcover-v2-z9"), unknown)
+        XCTAssertFalse(unknown.isKnown)
+        XCTAssertEqual(unknown.order, SurfaceDataset.allCases.count)
+        XCTAssertEqual(unknown.fileName, "esa-worldcover-v2-z9.sqlite3")
+        // 保存場所やファイル名に使うので、形の違うキーは受け付けない。
+        for id in [nil, "", "../x", "Esa-Z9", "esa--z9", "-esa", "esa/z9", "esa_z9"] {
+            XCTAssertNil(SurfaceDataset.of(id), "\(id ?? "nil")")
+        }
+        // 設定に保存する形は、1.0.0 までと同じくキーの文字列だけ。
+        let encoded = try JSONEncoder().encode([SurfaceDataset.esaWorldcoverZ10])
+        XCTAssertEqual(String(decoding: encoded, as: UTF8.self), #"["esa-worldcover-z10"]"#)
+        XCTAssertEqual(try JSONDecoder().decode([SurfaceDataset].self, from: encoded), [.esaWorldcoverZ10])
+        XCTAssertThrowsError(try JSONDecoder().decode([SurfaceDataset].self, from: Data(#"["../x"]"#.utf8)))
     }
 }

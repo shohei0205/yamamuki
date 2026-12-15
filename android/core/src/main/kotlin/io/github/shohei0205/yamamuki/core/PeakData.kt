@@ -190,7 +190,11 @@ object PeakData {
     }
 
     /** カタログの datasets。 */
-    private fun catalogDatasets(body: String): Map<*, *> {
+    private fun catalogDatasets(body: String): Map<*, *> =
+        catalogRoot(body)["datasets"] as? Map<*, *> ?: throw PeakDataException("山データのカタログに datasets がありません")
+
+    /** カタログ全体。形式の版がこのアプリの読める版でなければ [PeakDataException] を投げる。 */
+    internal fun catalogRoot(body: String): Map<*, *> {
         val root = try {
             SimpleJson.parse(body)
         } catch (e: IllegalArgumentException) {
@@ -200,7 +204,7 @@ object PeakData {
         if (schemaVersion != CATALOG_SCHEMA_VERSION.toLong()) {
             throw PeakDataException("このアプリが読めない形式の山データのカタログです(形式の版 ${schemaVersion ?: "不明"})。アプリを更新してください。")
         }
-        return root["datasets"] as? Map<*, *> ?: throw PeakDataException("山データのカタログに datasets がありません")
+        return root
     }
 
     /** カタログの 1 つの種類([entries])から、読む manifest の場所を選ぶ。 */
