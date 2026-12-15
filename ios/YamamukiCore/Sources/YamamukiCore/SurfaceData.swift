@@ -138,17 +138,18 @@ public enum SurfaceData {
     /// 地表のデータセットの種類(datasets の kind)。
     public static let datasetKind = "surface"
 
-    /// 読める地表の形式の版(datasets の formatVersion)。
-    public static let surfaceFormatVersion = 1
+    /// 読める地表の形式の版(datasets の formatVersion)。版 2 は標高(elevation)のレイヤーが加わった形で、知らない
+    /// レイヤーは読み飛ばすので、版 1 と同じく読める。
+    public static let surfaceFormatVersions: Set<Int> = [1, 2]
 
     /// これより大きいデータは受け取らない。ズーム 9 までの版は約 17 MB、ズーム 10 までの版は約 42 MB。
     public static let maxSizeBytes = 500_000_000
 
-    /// `requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`datasetKind`)・
-    /// 地表の形式の版(`surfaceFormatVersion`)。
+    /// `requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`datasetKind`)。
+    /// 地表の形式の版は、読める版(`surfaceFormatVersions`)のどれかであるものだけを数える。
     public static let levelCountSql =
         "SELECT COUNT(*) FROM surface_levels AS l JOIN datasets AS d USING(dataset_key) "
-        + "WHERE d.id = ? AND d.kind = ? AND d.format_version = ?"
+        + "WHERE d.id = ? AND d.kind = ? AND d.format_version IN (\(surfaceFormatVersions.sorted().map(String.init).joined(separator: ", ")))"
 
     /// 受け取った SQLite から読んだ値で、`manifest` の地表データを収録した山むきの SQLite コンテナかを確かめる。
     /// SQLite を開いて値を読むのはアプリ側で、SQLite として読めなかったときは `container` に nil を渡す。
@@ -200,7 +201,7 @@ public enum SurfaceData {
             throw SurfaceDataError("manifest の地表のデータセットが 1 つではありません(\(surfaces.count) 件)")
         }
         let formatVersion = PeakData.jsonInt(surface["formatVersion"])
-        guard formatVersion == surfaceFormatVersion else {
+        guard let formatVersion, surfaceFormatVersions.contains(formatVersion) else {
             throw SurfaceDataError("このアプリが読めない形式の地表データです(地表の形式の版 \(formatVersion.map(String.init) ?? "不明"))。アプリを更新してください。")
         }
         guard let datasetId = surface["id"] as? String, !datasetId.isEmpty else {

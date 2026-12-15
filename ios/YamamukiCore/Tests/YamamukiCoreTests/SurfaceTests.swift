@@ -225,13 +225,20 @@ final class SurfaceTests: XCTestCase {
         rejects(manifest(fileName: "esa-worldcover-z10.sqlite3"))
         rejects(manifest(datasets: "[]"))
         rejects(manifest(datasets: #"[{"formatVersion":1,"id":"osm-peaks","kind":"points"}]"#))
-        rejects(manifest(datasets: #"[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"#))
+        rejects(manifest(datasets: #"[{"formatVersion":3,"id":"esa-worldcover-japan","kind":"surface"}]"#))
         rejects(manifest(datasets: #"[{"formatVersion":1,"kind":"surface"}]"#))
         rejects(manifest(datasets: #"[{"formatVersion":1,"id":"a","kind":"surface"},{"formatVersion":1,"id":"b","kind":"surface"}]"#))
         rejects(manifest(downloadUrl: "http://example.com/esa-worldcover-z9.sqlite3"))
         rejects(manifest(sha256: "457d"))
         rejects(manifest(sizeBytes: 0))
         rejects(manifest(sizeBytes: SurfaceData.maxSizeBytes + 1))
+    }
+
+    func testSurfaceFormatVersion2IsAccepted() throws {
+        // 版 2 は標高のレイヤーが加わった形。版 1 のレイヤーの読み方は同じなので読める。
+        let m = try parse(manifest(datasets: #"[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"#))
+        XCTAssertEqual(m.datasetId, "esa-worldcover-japan")
+        XCTAssertTrue(SurfaceData.levelCountSql.hasSuffix("d.format_version IN (1, 2)"))
     }
 
     func testContainerMustHoldTheSurfaceDataset() throws {
