@@ -2587,6 +2587,28 @@
         }
       }
     },
+    "surface_datasets_collapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一覧を非表示"
+          }
+        }
+      }
+    },
+    "surface_datasets_expand": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一覧を表示"
+          }
+        }
+      }
+    },
     "surface_datasets_section_description": {
       "extractionState": "manual",
       "localizations": {

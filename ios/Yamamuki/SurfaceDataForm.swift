@@ -74,8 +74,16 @@ struct SurfaceDataForm: View {
     let settings: Settings
     @State private var deleting: SurfaceDataset?
     @State private var deletingType: SurfaceType?
+    /// 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える。
+    @State private var datasetsExpanded = false
 
     private var choice: SurfaceChoice { SurfaceChoice.of(settings, surface: surface) }
+
+    /// 個別のデータのどれかを使っているか、ダウンロードしている。そのあいだは「個別のデータ」を閉じられないようにする。
+    private var datasetInUse: Bool {
+        if case .offline = choice { return true }
+        return surface.updating != nil && surface.updatingType == nil
+    }
 
     /// 取得済みか、カタログで取得できるタイプだけを並べる。
     private var types: [SurfaceTypeEntry] { surface.types.filter { $0.installed != nil || $0.available != nil } }
@@ -138,25 +146,45 @@ struct SurfaceDataForm: View {
                 Text(Strings.text("surface_offline_section_description"))
             }
             if Features.surfaceDatasetList && !surface.entries.isEmpty {
+                // 個別のデータは、使っているときかダウンロードしているときだけ開いて出し、それ以外は見出しだけにする(見出しで開け閉めできる)。
                 Section {
-                    ForEach(surface.entries, id: \.dataset) { entry in
-                        SurfaceDataRow(
-                            label: entry.dataset.label,
-                            installed: entry.installed,
-                            available: entry.available,
-                            experimental: entry.experimental,
-                            updateFound: entry.updateFound,
-                            selected: choice == .offline(entry.dataset),
-                            enabled: surface.updating == nil,
-                            progress: surface.updating == entry.dataset && surface.updatingType == nil ? surface.progress : nil,
-                            onChoose: { surface.choose(entry.dataset) },
-                            onUpdate: { surface.offerDownload(entry.dataset) },
-                            onDelete: { deleting = entry.dataset },
-                            onCancel: { surface.cancelDownload() }
-                        )
+                    if datasetsExpanded || datasetInUse {
+                        ForEach(surface.entries, id: \.dataset) { entry in
+                            SurfaceDataRow(
+                                label: entry.dataset.label,
+                                installed: entry.installed,
+                                available: entry.available,
+                                experimental: entry.experimental,
+                                updateFound: entry.updateFound,
+                                selected: choice == .offline(entry.dataset),
+                                enabled: surface.updating == nil,
+                                progress: surface.updating == entry.dataset && surface.updatingType == nil ? surface.progress : nil,
+                                onChoose: { surface.choose(entry.dataset) },
+                                onUpdate: { surface.offerDownload(entry.dataset) },
+                                onDelete: { deleting = entry.dataset },
+                                onCancel: { surface.cancelDownload() }
+                            )
+                        }
                     }
                 } header: {
-                    Text(Strings.text("surface_datasets_section_title"))
+                    // 使っているあいだは閉じられないので、ボタンにせず見出しの文字だけを出す(ボタンを押せなくすると色が薄くなるため)。
+                    if datasetInUse {
+                        Text(Strings.text("surface_datasets_section_title"))
+                    } else {
+                        Button {
+                            datasetsExpanded.toggle()
+                        } label: {
+                            HStack {
+                                Text(Strings.text("surface_datasets_section_title"))
+                                Spacer()
+                                Image(systemName: datasetsExpanded ? "chevron.up" : "chevron.down")
+                            }
+                            // 見出しの右側の空いたところを押しても開け閉めできるようにする。
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(Strings.text(datasetsExpanded ? "surface_datasets_collapse" : "surface_datasets_expand"))
+                    }
                 } footer: {
                     Text(Strings.text("surface_datasets_section_description"))
                 }
@@ -173,7 +201,14 @@ struct SurfaceDataForm: View {
                 Text(Strings.text("online_surface_section_description"))
             }
         }
-        .onAppear { surface.open() }
+        .onAppear {
+            surface.open()
+            if datasetInUse { datasetsExpanded = true }
+        }
+        // 使っているあいだは開いたことにしておき、タイプを選んだり削除したりして使うのをやめても、一覧が急に閉じないようにする。
+        .onChange(of: datasetInUse) { inUse in
+            if inUse { datasetsExpanded = true }
+        }
         .alert(
             Strings.text("surface_data_offer_title"),
             isPresented: Binding(get: { surface.offer != nil }, set: { if !$0 { surface.answerOffer(download: false) } }),
