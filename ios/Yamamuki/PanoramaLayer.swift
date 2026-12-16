@@ -36,6 +36,7 @@ actor PanoramaBuilder {
     static let chunkWidth = 1024
     /// 格子の標高を並行に計算する数の上限。
     private static let maxWorkers = 4
+    private static let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaBuilder")
 
     init(file: URL, datasetId: String, surfaceFile: URL? = nil, surfaceDatasetId: String? = nil) {
         self.file = file
@@ -47,7 +48,22 @@ actor PanoramaBuilder {
     /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
     /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い・使えるレベルが無い・取り消されたら nil。
     /// `progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
-    func build(lat: Double, lon: Double, groundM: Double?, progress: @escaping @Sendable (Double) -> Void) -> PanoramaImage? {
+    /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
+    /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
+    /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
+    func build(lat: Double, lon: Double, groundM: Double?, progress: @escaping @Sendable (Double) -> Void) async -> PanoramaImage? {
+        // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
+        let stop = StopFlag()
+        return await withTaskCancellationHandler {
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, stop: stop, progress: progress)
+        } onCancel: {
+            stop.set()
+        }
+    }
+
+    private func buildNow(
+        lat: Double, lon: Double, groundM: Double?, stop: StopFlag, progress: @escaping @Sendable (Double) -> Void
+    ) -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
         let rings = TerrainPanorama.rings
@@ -62,7 +78,7 @@ actor PanoramaBuilder {
         let counter = ProgressCounter()
         var heights: [[Float]] = []
         for (k, ring) in rings.enumerated() {
-            if Task.isCancelled { return nil }
+            if stop.isSet { return nil }
             let n = ring.samples
             let points = TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring)
             var out = [Float](repeating: .nan, count: n * n)
@@ -73,23 +89,38 @@ actor PanoramaBuilder {
                 DispatchQueue.concurrentPerform(iterations: workers) { worker in
                     // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点は共有する)。
                     let elevation = TerrainElevation(store: store, level: level)
-                    for b in (worker * rowsPerWorker)..<min(n, (worker + 1) * rowsPerWorker) {
+                    var b = worker * rowsPerWorker
+                    while b < min(n, (worker + 1) * rowsPerWorker) {
+                        // 取り消されたか、ほかのスレッドがタイルを読めなかったら、残りの行を計算しない。
+                        if stop.isSet { return }
                         for a in 0..<n {
                             let i = b * n + a
-                            if let h = try? elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
+                            do {
+                                if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
+                            } catch {
+                                // 壊れたタイルは読み直しても読めないので、最初のエラーで打ち切って失敗にする(Android と同じ)。
+                                Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
+                                stop.set()
+                                return
+                            }
                         }
                         progress(0.8 * Double(counter.increment()) / totalRows)
+                        b += 1
                     }
                 }
             }
             heights.append(out)
         }
-        if Task.isCancelled { return nil }
+        if stop.isSet { return nil }
         let grid = PanoramaGrid(rings: rings, heights: heights)
+        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        guard TerrainPanorama.hasTerrain(grid) else { return nil }
         let cover = readCover(lat: lat, lon: lon)
+        if stop.isSet { return nil }
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
+        if stop.isSet { return nil }
         let view = TerrainPanorama.fitView(skyline)
         let width = view.width
         let height = view.height
@@ -99,11 +130,15 @@ actor PanoramaBuilder {
         pixels.withUnsafeMutableBufferPointer { buffer in
             let out = buffer
             DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                let from = worker * columnsPerWorker
+                let until = min(width, (worker + 1) * columnsPerWorker)
+                if stop.isSet || from >= until { return }
                 TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                    fromX: worker * columnsPerWorker, untilX: min(width, (worker + 1) * columnsPerWorker), cover: cover)
+                    fromX: from, untilX: until, cover: cover)
                 progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
             }
         }
+        if stop.isSet { return nil }
         var chunks: [CGImage] = []
         for x in stride(from: 0, to: width, by: Self.chunkWidth) {
             let w = min(Self.chunkWidth, width - x)
@@ -155,6 +190,24 @@ actor PanoramaBuilder {
 private let panoramaMinLabelDistanceKm = 0.3
 
 /// 並行に計算している数を数える。
+/// 眺望を作るのをやめる旗。取り消されたときと、タイルを読めなかったときに立てる。
+private final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func set() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+}
+
 private final class ProgressCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -180,6 +233,8 @@ final class PanoramaModel: ObservableObject {
     @Published private(set) var visible: [PanoramaPeak] = []
     /// 画像を作り直すたびに変わる番号。見えている山を選び直すきっかけにする。
     @Published private(set) var imageId = 0
+    /// 地表データ(森林・水域)で地面を塗り分けている。出典に地表データも添える。
+    @Published private(set) var withSurface = false
 
     /// 眺望を作るのに要る、今の画面の状態。
     struct Request: Equatable {
@@ -228,6 +283,7 @@ final class PanoramaModel: ObservableObject {
             visible = []
             failed = false
             lastTrigger = []
+            withSurface = request.file != nil && request.surfaceFile != nil
             if let file = request.file, let datasetId = request.datasetId {
                 builder = PanoramaBuilder(file: file, datasetId: datasetId, surfaceFile: request.surfaceFile,
                                           surfaceDatasetId: request.surfaceDatasetId)
@@ -268,11 +324,17 @@ final class PanoramaModel: ObservableObject {
             visible = []
             return
         }
-        let result = await Task.detached(priority: .userInitiated) {
+        // 画面を描くスレッドとは別のところで計算する。山の一覧が変わって呼び直されたら、前の計算を途中でやめる。
+        let task = Task.detached(priority: .userInitiated) {
             let seen = mountains.map { $0.seen(fromLatitude: image.latitude, longitude: image.longitude) }
                 .filter { $0.distanceKm >= panoramaMinLabelDistanceKm && $0.distanceKm <= TerrainPanorama.maxDistanceKm }
-            return TerrainPanorama.visiblePeaks(image.grid, eyeM: image.eyeM, peaks: seen)
-        }.value
+            return TerrainPanorama.visiblePeaks(image.grid, eyeM: image.eyeM, peaks: seen) { Task.isCancelled }
+        }
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         if !Task.isCancelled { visible = result }
     }
 }
@@ -350,7 +412,12 @@ struct PanoramaSceneView: View {
                 height: Double(s.height + Self.padY * 2)
             )
         }
-        return PanoramaLabels.place(candidates, widthPx: Double(size.width), maxCount: maxPeaks).map { placed in
+        // 札は上の方位の目盛りと、下のボタンに重ねない。
+        let placedLabels = PanoramaLabels.place(
+            candidates, widthPx: Double(size.width), maxCount: maxPeaks,
+            minTop: DialGeometry.chartTop, maxBottom: Double(size.height) - DialGeometry.originBottom
+        )
+        return placedLabels.map { placed in
             let c = candidates[placed.index]
             let p = shown[placed.index]
             let bottom = c.bottom - Double(placed.level) * (c.height + 4)

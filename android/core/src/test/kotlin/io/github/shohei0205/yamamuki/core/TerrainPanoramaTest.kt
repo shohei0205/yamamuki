@@ -218,6 +218,26 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun needsTerrainAroundViewer() {
+        assertTrue(TerrainPanorama.hasTerrain(grid))
+        // 一番内側の段がすべてデータの外(海外など)なら、眺望を作らない。
+        val ring = PanoramaRing(2.0, 11)
+        fun withKnown(count: Int) = PanoramaGrid(listOf(ring), listOf(FloatArray(121) { if (it < count) 100f else Float.NaN }))
+        assertFalse(TerrainPanorama.hasTerrain(withKnown(0)))
+        // 海岸のように 2 割以上に標高があれば作る。
+        assertFalse(TerrainPanorama.hasTerrain(withKnown(24)))
+        assertTrue(TerrainPanorama.hasTerrain(withKnown(25)))
+        assertEquals(25.0 / 121, withKnown(25).knownFraction(0), 1e-12)
+    }
+
+    @Test
+    fun stopsCheckingPeaksWhenCancelled() {
+        val peaks = listOf(NearbyMountain(Mountain("cone", "cone", 0.0, 0.0, 1100.0), 10.0, 0.0))
+        assertEquals(1, TerrainPanorama.visiblePeaks(grid, eye, peaks).size)
+        assertEquals(emptyList(), TerrainPanorama.visiblePeaks(grid, eye, peaks) { true })
+    }
+
+    @Test
     fun cyclesExaggeration() {
         assertEquals(1.0, PanoramaScreen.nextExaggeration(3.0))
         assertEquals(2.0, PanoramaScreen.nextExaggeration(1.0))
@@ -247,5 +267,16 @@ class TerrainPanoramaTest {
             placed,
         )
         assertEquals(2, PanoramaLabels.place(listOf(c(100.0), c(120.0), c(400.0)), 600.0, maxCount = 2).size)
+        // 上の目盛りにかかる段は使わず、下のボタンにかかる札は上の段へずらす。どの段も収まらない札は出さず、数にも入れない。
+        // 0 段目は 180〜200、1 段目は 156〜176、2 段目は 132〜152(上の目盛り 150 にかかるので使わない)。
+        val bounded = PanoramaLabels.place(
+            listOf(c(100.0), c(120.0), c(140.0), c(500.0)), 600.0, maxCount = 3, minTop = 150.0, maxBottom = 210.0,
+        )
+        assertEquals(listOf(PanoramaLabels.Placed(0, 0), PanoramaLabels.Placed(1, 1), PanoramaLabels.Placed(3, 0)), bounded)
+        // 下端 230 の札は、0 段目(210〜230)が下のボタン 210 にかかるので 1 段目(186〜206)に置く。
+        val shifted = PanoramaLabels.place(
+            listOf(PanoramaLabels.Candidate(300.0, 230.0, 80.0, 20.0)), 600.0, 5, minTop = 150.0, maxBottom = 210.0,
+        )
+        assertEquals(listOf(PanoramaLabels.Placed(0, 1)), shifted)
     }
 }

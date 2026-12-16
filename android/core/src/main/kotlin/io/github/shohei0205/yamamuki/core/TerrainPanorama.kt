@@ -107,6 +107,12 @@ class PanoramaGrid(val rings: List<PanoramaRing>, private val heights: List<Floa
         return Double.NaN
     }
 
+    /** [ring] 段目の点のうち、標高が求められた点の割合(0〜1)。 */
+    fun knownFraction(ring: Int): Double {
+        val h = heights[ring]
+        return h.count { !it.isNaN() }.toDouble() / h.size
+    }
+
     /** [eastKm]・[northKm] を含む最も細かい段の点の間隔(km)。格子の外なら最も粗い段の間隔。 */
     fun stepAt(eastKm: Double, northKm: Double): Double {
         val r = max(abs(eastKm), abs(northKm))
@@ -133,6 +139,9 @@ object TerrainPanorama {
 
     /** 地面に立つ人の目の高さ(m)。 */
     const val EYE_HEIGHT_M = 1.6
+
+    /** 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。 */
+    const val MIN_TERRAIN_FRACTION = 0.2
 
     /** たどり始める距離(km)と、距離に対する 1 歩の割合。 */
     private const val START_KM = 0.03
@@ -201,6 +210,13 @@ object TerrainPanorama {
      * 稜線の目安で同じ高さを使う。
      */
     fun surfaceM(rawM: Double): Double = if (rawM.isNaN() || rawM < 0) 0.0 else rawM
+
+    /**
+     * [grid] で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が [MIN_TERRAIN_FRACTION] 以上なら作れる。
+     * データの外(海外、収録の無い島など)は 0 m の海とみなして描くので、そのまま作ると海の上に山の札が並んでしまう。
+     * 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
+     */
+    fun hasTerrain(grid: PanoramaGrid): Boolean = grid.knownFraction(0) >= MIN_TERRAIN_FRACTION
 
     /** 地面の高さ [groundM] に立つ人の目の高さ(m)。地面が分からなければ 0 m に立つとみなす。 */
     fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_HEIGHT_M
@@ -309,12 +325,23 @@ object TerrainPanorama {
     /**
      * [peaks] のうち、視点(目の高さ [eyeM] m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
      * 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順([PanoramaPeak.priority] の高い順)に並べる。
+     * 山ごとに [isCancelled] を確かめ、取り消されたら残りの山を調べずに空の一覧を返す(山が多いと時間がかかるため)。
      */
-    fun visiblePeaks(grid: PanoramaGrid, eyeM: Double, peaks: List<NearbyMountain>): List<PanoramaPeak> = peaks.mapNotNull { p ->
-        val elevation = p.mountain.elevationM ?: return@mapNotNull null
-        if (p.distanceKm < 0.05 || !isVisible(grid, eyeM, p.distanceKm, p.bearingDeg, elevation)) return@mapNotNull null
-        PanoramaPeak(p, GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm))
-    }.sortedByDescending { it.priority }
+    fun visiblePeaks(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        peaks: List<NearbyMountain>,
+        isCancelled: () -> Boolean = { false },
+    ): List<PanoramaPeak> {
+        val out = ArrayList<PanoramaPeak>()
+        for (p in peaks) {
+            if (isCancelled()) return emptyList()
+            val elevation = p.mountain.elevationM ?: continue
+            if (p.distanceKm < 0.05 || !isVisible(grid, eyeM, p.distanceKm, p.bearingDeg, elevation)) continue
+            out += PanoramaPeak(p, GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm))
+        }
+        return out.sortedByDescending { it.priority }
+    }
 
     /**
      * 視点(目の高さ [eyeM] m)から見た、空との境(稜線)の見上げる角度の目安(°)。方位 [stepDeg] 度ごとに、遠くへ向かって
@@ -607,9 +634,17 @@ object PanoramaLabels {
 
     /**
      * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
-     * はみ出す札は出さない。
+     * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収まる段だけを使う。
      */
-    fun place(candidates: List<Candidate>, widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4.0): List<Placed> {
+    fun place(
+        candidates: List<Candidate>,
+        widthPx: Double,
+        maxCount: Int,
+        levels: Int = 3,
+        gap: Double = 4.0,
+        minTop: Double = Double.NEGATIVE_INFINITY,
+        maxBottom: Double = Double.POSITIVE_INFINITY,
+    ): List<Placed> {
         val boxes = ArrayList<DoubleArray>()
         val out = ArrayList<Placed>()
         for ((index, c) in candidates.withIndex()) {
@@ -620,6 +655,7 @@ object PanoramaLabels {
             for (level in 0 until levels) {
                 val bottom = c.bottom - level * (c.height + gap)
                 val box = doubleArrayOf(left, bottom - c.height, right, bottom)
+                if (box[1] < minTop || box[3] > maxBottom) continue
                 val overlaps = boxes.any { it[0] < box[2] + gap && box[0] - gap < it[2] && it[1] < box[3] + gap && box[1] - gap < it[3] }
                 if (!overlaps) {
                     boxes += box

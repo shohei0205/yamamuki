@@ -203,6 +203,27 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.skylineDeg(empty, eyeM: eye).isNaN)
     }
 
+    func testNeedsTerrainAroundViewer() {
+        XCTAssertTrue(TerrainPanorama.hasTerrain(grid))
+        // 一番内側の段がすべてデータの外(海外など)なら、眺望を作らない。
+        let ring = PanoramaRing(halfKm: 2, samples: 11)
+        func withKnown(_ count: Int) -> PanoramaGrid {
+            PanoramaGrid(rings: [ring], heights: [(0..<121).map { $0 < count ? 100 : .nan }])
+        }
+        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(0)))
+        // 海岸のように 2 割以上に標高があれば作る。
+        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(24)))
+        XCTAssertTrue(TerrainPanorama.hasTerrain(withKnown(25)))
+        XCTAssertEqual(withKnown(25).knownFraction(0), 25.0 / 121, accuracy: 1e-12)
+    }
+
+    func testStopsCheckingPeaksWhenCancelled() {
+        let peaks = [NearbyMountain(mountain: Mountain(id: "cone", name: "cone", latitude: 0, longitude: 0, elevationM: 1100),
+                                    distanceKm: 10, bearingDeg: 0)]
+        XCTAssertEqual(TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks).count, 1)
+        XCTAssertEqual(TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks) { true }, [])
+    }
+
     func testCyclesExaggeration() {
         XCTAssertEqual(PanoramaScreen.nextExaggeration(3), 1)
         XCTAssertEqual(PanoramaScreen.nextExaggeration(1), 2)
@@ -230,5 +251,15 @@ final class TerrainPanoramaTests: XCTestCase {
             PanoramaLabels.Placed(index: 2, level: 2), PanoramaLabels.Placed(index: 4, level: 0),
         ])
         XCTAssertEqual(PanoramaLabels.place([c(100), c(120), c(400)], widthPx: 600, maxCount: 2).count, 2)
+        // 0 段目は 180〜200、1 段目は 156〜176、2 段目は 132〜152(上の目盛り 150 にかかるので使わない)。
+        let bounded = PanoramaLabels.place([c(100), c(120), c(140), c(500)], widthPx: 600, maxCount: 3, minTop: 150, maxBottom: 210)
+        XCTAssertEqual(bounded, [
+            PanoramaLabels.Placed(index: 0, level: 0), PanoramaLabels.Placed(index: 1, level: 1),
+            PanoramaLabels.Placed(index: 3, level: 0),
+        ])
+        // 下端 230 の札は、0 段目(210〜230)が下のボタン 210 にかかるので 1 段目(186〜206)に置く。
+        let shifted = PanoramaLabels.place([PanoramaLabels.Candidate(x: 300, bottom: 230, width: 80, height: 20)],
+                                           widthPx: 600, maxCount: 5, minTop: 150, maxBottom: 210)
+        XCTAssertEqual(shifted, [PanoramaLabels.Placed(index: 0, level: 1)])
     }
 }

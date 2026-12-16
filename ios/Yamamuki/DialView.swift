@@ -300,7 +300,10 @@ struct DialView: View {
                                     if surfaceLayer.online {
                                         Text(Strings.text("online_surface_attribution"))
                                     } else if surfaceLayer.shown {
-                                        Text(Strings.text(surfaceLayer.terrain ? "terrain_attribution" : "surface_attribution"))
+                                        // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
+                                        // (地表の出典に地理院タイルの加工も入っている)。
+                                        Text(Strings.text(surfaceLayer.terrain && !panorama.withSurface
+                                            ? "terrain_attribution" : "surface_attribution"))
                                     }
                                     Text(model.dataset.attribution)
                                 }

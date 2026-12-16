@@ -59,6 +59,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,7 +147,11 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             out
         }
         val grid = PanoramaGrid(rings, heights)
+        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        if (!TerrainPanorama.hasTerrain(grid)) return@coroutineScope null
+        ensureActive()
         val cover = readCover(lat, lon)
+        ensureActive()
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
@@ -240,7 +245,8 @@ fun PanoramaScene(
         visible = withContext(Dispatchers.Default) {
             val seen = peaks.map { it.seenFrom(img.latitude, img.longitude) }
                 .filter { it.distanceKm in MIN_LABEL_DISTANCE_KM..TerrainPanorama.MAX_DISTANCE_KM }
-            TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen)
+            // 山の一覧が変わって計算し直すときは、前の計算を途中でやめる。
+            TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen) { !isActive }
         }
     }
     val measurer = rememberTextMeasurer()
@@ -317,7 +323,12 @@ fun PanoramaScene(
                 height = text.size.height + padY * 2.0,
             )
         }
-        val placed = PanoramaLabels.place(candidates, size.width.toDouble(), maxPeaks)
+        // 札は上の方位の目盛りと、下のボタンに重ねない。
+        val placed = PanoramaLabels.place(
+            candidates, size.width.toDouble(), maxPeaks,
+            minTop = DialGeometry.CHART_TOP_DP.dp.toPx().toDouble(),
+            maxBottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx().toDouble(),
+        )
         val hits = ArrayList<Pair<Rect, Mountain>>()
         for (p in placed) {
             val c = candidates[p.index]

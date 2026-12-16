@@ -96,6 +96,19 @@ struct CreditsView: View {
                     }
                 }
             }
+            // アプリに入れたライブラリのうち、ライセンスの全文を添える必要があるもの。
+            ForEach([BundledLicenses.zstd, BundledLicenses.delaunator], id: \.name) { library in
+                Section {
+                    Text(library.name).font(.headline)
+                    CreditsItems(items: [
+                        CreditsItem(Strings.text("credits_license"), library.license),
+                        CreditsItem(Strings.text("credits_source_url"), library.url),
+                    ])
+                    Text(library.text).font(.caption2).foregroundStyle(.secondary)
+                } header: {
+                    if library == BundledLicenses.zstd { Text(Strings.text("credits_section_libraries")) }
+                }
+            }
         }
         .navigationTitle(Strings.text("settings_credits"))
         .navigationBarTitleDisplayMode(.inline)

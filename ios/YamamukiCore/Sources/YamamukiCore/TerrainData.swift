@@ -607,7 +607,10 @@ public final class TerrainControlStore {
     public func points(_ key: TerrainTileKey) throws -> [Int32]? {
         lock.lock()
         defer { lock.unlock() }
-        if let cached = cache[key] { return cached }
+        if let cached = cache[key] {
+            touchRecent(key, in: &order)
+            return cached
+        }
         var tiles: [TerrainTileKey: TerrainControlTile] = [:]
         var deps = Set<TerrainTileKey>()
         guard try collect(key, depth: 0, tiles: &tiles, deps: &deps) else { return nil }
@@ -639,7 +642,10 @@ public final class TerrainControlStore {
     }
 
     private func restore(_ key: TerrainTileKey, _ tiles: [TerrainTileKey: TerrainControlTile]) throws -> [Int32] {
-        if let cached = cache[key] { return cached }
+        if let cached = cache[key] {
+            touchRecent(key, in: &order)
+            return cached
+        }
         guard let tile = tiles[key] else { throw TerrainDataError("地形タイル \(key) がありません") }
         let parents = try tile.parents.map { try restore($0, tiles) }
         let points = try TerrainData.decodePoints(tile, parents: parents)
@@ -1176,6 +1182,7 @@ public final class TerrainElevation {
         let surface: TerrainSurface?
         if let known = surfaces[key] {
             surface = known
+            touchRecent(key, in: &order)
         } else {
             surface = try store.points(key).map { try TerrainSurface(points: $0, slopeMode: level.slopeMode) }
             surfaces[key] = .some(surface)
@@ -1184,4 +1191,12 @@ public final class TerrainElevation {
         }
         return surface?.elevationAt(x: TerrainData.worldX(lon: lon), y: TerrainData.worldY(lat: lat))
     }
+}
+
+/// キャッシュの `order`(古い順)で、使った `key` をいちばん新しくする。最近使っていない順に捨てる(Android の
+/// LinkedHashMap のアクセス順と同じ)。
+fileprivate func touchRecent(_ key: TerrainTileKey, in order: inout [TerrainTileKey]) {
+    guard let i = order.lastIndex(of: key), i != order.count - 1 else { return }
+    order.remove(at: i)
+    order.append(key)
 }

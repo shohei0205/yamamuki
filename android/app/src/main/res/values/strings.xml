@@ -267,6 +267,7 @@
     <string name="panorama_terrain_unavailable">このタイプの地形データは、今はダウンロードできません。</string>
     <string name="credits_section_surface">地表データ</string>
     <string name="credits_section_online_surface">背景の地図</string>
+    <string name="credits_section_libraries">ライブラリ</string>
     <string name="surface_attribution">© ESA WorldCover project 2021・地理院タイルを加工</string>
     <string name="terrain_attribution">地理院タイルを加工</string>
     <string name="surface_none">表示しない</string>

@@ -485,6 +485,17 @@
         }
       }
     },
+    "credits_section_libraries": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライブラリ"
+          }
+        }
+      }
+    },
     "credits_section_online_surface": {
       "extractionState": "manual",
       "localizations": {

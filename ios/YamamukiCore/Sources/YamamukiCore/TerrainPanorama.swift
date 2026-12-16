@@ -108,6 +108,12 @@ public final class PanoramaGrid: @unchecked Sendable {
         return .nan
     }
 
+    /// `ring` 段目の点のうち、標高が求められた点の割合(0〜1)。
+    public func knownFraction(_ ring: Int) -> Double {
+        let h = heights[ring]
+        return Double(h.reduce(0) { $1.isNaN ? $0 : $0 + 1 }) / Double(h.count)
+    }
+
     /// `eastKm`・`northKm` を含む最も細かい段の点の間隔(km)。格子の外なら最も粗い段の間隔。
     public func stepAt(_ eastKm: Double, _ northKm: Double) -> Double {
         let r = max(abs(eastKm), abs(northKm))
@@ -136,6 +142,9 @@ public enum TerrainPanorama {
 
     /// 地面に立つ人の目の高さ(m)。
     public static let eyeHeightM = 1.6
+
+    /// 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。
+    public static let minTerrainFraction = 0.2
 
     /// たどり始める距離(km)と、距離に対する 1 歩の割合。
     private static let startKm = 0.03
@@ -199,6 +208,11 @@ public enum TerrainPanorama {
     /// 稜線の目安で同じ高さを使う。
     public static func surfaceM(_ rawM: Double) -> Double { rawM.isNaN || rawM < 0 ? 0 : rawM }
 
+    /// `grid` で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が `minTerrainFraction` 以上なら作れる。
+    /// データの外(海外、収録の無い島など)は 0 m の海とみなして描くので、そのまま作ると海の上に山の札が並んでしまう。
+    /// 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
+    public static func hasTerrain(_ grid: PanoramaGrid) -> Bool { grid.knownFraction(0) >= minTerrainFraction }
+
     /// 地面の高さ `groundM` に立つ人の目の高さ(m)。地面が分からなければ 0 m に立つとみなす。
     public static func eyeAltitude(_ groundM: Double?) -> Double {
         if let groundM, groundM.isFinite { return groundM + eyeHeightM }
@@ -233,7 +247,8 @@ public enum TerrainPanorama {
         let maxKm = min(maxDistanceKm, grid.reachKm)
         let light = lightVector()
         let sky = (0..<height).map { palette.sky(view.topDeg - (Double($0) + 0.5) * view.degPerPx) }
-        for x in fromX..<(untilX ?? width) {
+        // 範囲が空(fromX が untilX 以上)なら何も描かない(Android の until と同じ)。
+        for x in fromX..<max(fromX, untilX ?? width) {
             for y in 0..<height { out[y * width + x] = sky[y] }
             let bearing = (Double(x) + 0.5) * view.degPerPx * .pi / 180
             let se = sin(bearing)
@@ -314,15 +329,21 @@ public enum TerrainPanorama {
 
     /// `peaks` のうち、視点(目の高さ `eyeM` m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
     /// 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順(`PanoramaPeak.priority` の高い順)に並べる。
-    public static func visiblePeaks(_ grid: PanoramaGrid, eyeM: Double, peaks: [NearbyMountain]) -> [PanoramaPeak] {
-        peaks.compactMap { p -> PanoramaPeak? in
+    /// 山ごとに `isCancelled` を確かめ、取り消されたら残りの山を調べずに空の一覧を返す(山が多いと時間がかかるため)。
+    public static func visiblePeaks(
+        _ grid: PanoramaGrid, eyeM: Double, peaks: [NearbyMountain], isCancelled: () -> Bool = { false }
+    ) -> [PanoramaPeak] {
+        var out: [PanoramaPeak] = []
+        for p in peaks {
+            if isCancelled() { return [] }
             guard let elevation = p.mountain.elevationM, p.distanceKm >= 0.05,
-                  isVisible(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation) else { return nil }
-            return PanoramaPeak(
+                  isVisible(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation) else { continue }
+            out.append(PanoramaPeak(
                 peak: p,
                 angleDeg: GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
-            )
-        }.sorted { $0.priority > $1.priority }
+            ))
+        }
+        return out.sorted { $0.priority > $1.priority }
     }
 
     /// 視点(目の高さ `eyeM` m)から見た、空との境(稜線)の見上げる角度の目安(°)。方位 `stepDeg` 度ごとに、遠くへ向かって
@@ -616,9 +637,10 @@ public enum PanoramaLabels {
     }
 
     /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
-    /// はみ出す札は出さない。
+    /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収まる段だけを使う。
     public static func place(
-        _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4
+        _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4,
+        minTop: Double = -.infinity, maxBottom: Double = .infinity
     ) -> [Placed] {
         var boxes: [(Double, Double, Double, Double)] = []
         var out: [Placed] = []
@@ -627,9 +649,10 @@ public enum PanoramaLabels {
             let left = c.x - c.width / 2
             let right = c.x + c.width / 2
             if left < 0 || right > widthPx { continue }
-            for level in 0..<levels {
+            for level in 0..<max(levels, 0) {
                 let bottom = c.bottom - Double(level) * (c.height + gap)
                 let box = (left, bottom - c.height, right, bottom)
+                if box.1 < minTop || box.3 > maxBottom { continue }
                 let overlaps = boxes.contains { b in
                     b.0 < box.2 + gap && box.0 - gap < b.2 && b.1 < box.3 + gap && box.1 - gap < b.3
                 }

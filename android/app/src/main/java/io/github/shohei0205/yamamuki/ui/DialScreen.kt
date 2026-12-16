@@ -542,7 +542,9 @@ fun DialScreen(
             if (onlineSurface != null) {
                 Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall)
             } else if (panorama) {
-                Text(stringResource(R.string.terrain_attribution), style = MaterialTheme.typography.labelSmall)
+                // 地表データで地面を塗り分けているときは、ESA WorldCover の出典も出す(地表の出典に地理院タイルの加工も入っている)。
+                val attribution = if (coverInstalled != null) R.string.surface_attribution else R.string.terrain_attribution
+                Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall)
             } else if (surfaceInstalled != null) {
                 Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall)
             }
@@ -644,6 +646,7 @@ fun DialScreen(
                 longitude = panoramaOrigin.longitude,
                 current = state.gpsLocation,
                 exaggeration = panoramaExaggeration,
+                textScale = state.settings.textScale,
                 onClick = { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MAP_BUTTONS_BOTTOM_DP.dp),
             )
@@ -1005,6 +1008,7 @@ private fun coordinateLabel(latitude: Double, longitude: Double, separator: Stri
 /**
  * 眺望を作った地点(緯度 [latitude]・経度 [longitude])と、今の現在地 [current] からの距離。現在地が分からなければ距離は出さない。
  * 歩いて眺望の地点から離れたことが分かるように出す。今の縦の強調の倍率 [exaggeration] も添え、タップ([onClick])で切り替える(試作)。
+ * 文字は設定の文字の大きさ [textScale] に合わせる(iOS と同じ)。
  */
 @Composable
 private fun PanoramaOriginLabel(
@@ -1012,9 +1016,12 @@ private fun PanoramaOriginLabel(
     longitude: Double,
     current: GeoPoint?,
     exaggeration: Double,
+    textScale: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val base = MaterialTheme.typography.labelSmall
+    val style = base.copy(fontSize = base.fontSize * textScale)
     val distance = current?.let { GeoMath.distanceKm(it.latitude, it.longitude, latitude, longitude) }
     Column(
         modifier
@@ -1027,11 +1034,11 @@ private fun PanoramaOriginLabel(
         Text(
             if (distance == null) stringResource(R.string.panorama_origin)
             else stringResource(R.string.panorama_origin_distance, distanceText(distance)),
-            style = MaterialTheme.typography.labelSmall,
+            style = style,
         )
         // 緯度と経度は、詳細表示の 2 行(coordinateLabel)を 1 行に並べる。
-        Text(coordinateLabel(latitude, longitude, separator = "  "), style = MaterialTheme.typography.labelSmall)
-        Text(stringResource(R.string.panorama_exaggeration, exaggeration.roundToInt()), style = MaterialTheme.typography.labelSmall)
+        Text(coordinateLabel(latitude, longitude, separator = "  "), style = style)
+        Text(stringResource(R.string.panorama_exaggeration, exaggeration.roundToInt()), style = style)
     }
 }
 
