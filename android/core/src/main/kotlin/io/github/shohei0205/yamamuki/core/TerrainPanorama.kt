@@ -162,6 +162,9 @@ object TerrainPanorama {
     /** 画像の上端の仰角の上限(度)。急な斜面の山頂も入るように広げるが、画像が大きくなりすぎないようにする。 */
     const val MAX_TOP_DEG = 45.0
 
+    /** 画像の下端の仰角の下限(度)。山頂から見下ろす斜面も入るように広げるが、画像が大きくなりすぎないようにする。 */
+    const val MIN_BOTTOM_DEG = -60.0
+
     /** 陰影の、光の向き(北から時計回り、度)と高さ(度)。 */
     private const val LIGHT_AZIMUTH = 315.0
     private const val LIGHT_ALTITUDE = 45.0
@@ -360,12 +363,34 @@ object TerrainPanorama {
 
     /**
      * 眺望の画像の範囲。[base] の上端より高い稜線([angles] の最大)があれば、その山頂が切れないように上端を広げる
-     * ([MAX_TOP_DEG] まで)。
+     * ([MAX_TOP_DEG] まで)。足もとの地面を見下ろす角度 [lowestDeg]([lowestGroundDeg])が [base] の下端より深ければ、
+     * 山頂から見下ろす斜面が切れないように下端を広げる([MIN_BOTTOM_DEG] まで)。
      */
-    fun fitView(angles: List<Double>, base: PanoramaView = PanoramaView()): PanoramaView {
-        val highest = angles.maxOrNull() ?: return base
-        val top = kotlin.math.ceil(highest + 1).coerceIn(base.topDeg, max(base.topDeg, MAX_TOP_DEG))
-        return if (top == base.topDeg) base else base.copy(topDeg = top)
+    fun fitView(angles: List<Double>, base: PanoramaView = PanoramaView(), lowestDeg: Double = Double.NaN): PanoramaView {
+        val highest = angles.maxOrNull()
+        val top = if (highest == null) base.topDeg else kotlin.math.ceil(highest + 1).coerceIn(base.topDeg, max(base.topDeg, MAX_TOP_DEG))
+        val bottom = if (lowestDeg.isNaN()) base.bottomDeg else floor(lowestDeg - 1).coerceIn(min(base.bottomDeg, MIN_BOTTOM_DEG), base.bottomDeg)
+        return if (top == base.topDeg && bottom == base.bottomDeg) base else base.copy(topDeg = top, bottomDeg = bottom)
+    }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、いちばん近い地面(たどり始める距離)を見る角度のうち、最も深い角度(°)。
+     * 眺望で地面を描くのはこの角度より上だけなので、画像の下端をここまで広げれば足もとの斜面が切れない([fitView])。
+     * 地形データがまったく無ければ NaN。
+     */
+    fun lowestGroundDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0): Double {
+        var lowest = Double.NaN
+        var bearingDeg = 0.0
+        while (bearingDeg < 360.0) {
+            val bearing = Math.toRadians(bearingDeg)
+            val raw = grid.heightAt(START_KM * sin(bearing), START_KM * cos(bearing))
+            if (!raw.isNaN()) {
+                val angle = GeoMath.elevationAngleDeg(eyeM, surfaceM(raw), START_KM)
+                if (lowest.isNaN() || angle < lowest) lowest = angle
+            }
+            bearingDeg += stepDeg
+        }
+        return lowest
     }
 
     /**
@@ -394,6 +419,27 @@ object TerrainPanorama {
             bearingDeg += stepDeg
         }
         return angles
+    }
+
+    /**
+     * 眺望の画像 [pixels](一辺 [PanoramaView.width] × [PanoramaView.height]、0xAARRGGBB)の、いちばん下の行の平均の色。
+     * 画面の下が画像の下端より下まであるとき、その部分を足もとの地面として一様に塗るのに使う(1 行を縦に引き伸ばすと、
+     * 列ごとの色の違いが縦縞になるため)。
+     */
+    fun footColor(pixels: IntArray, view: PanoramaView): Int {
+        val width = view.width
+        val row = (view.height - 1) * width
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (x in 0 until width) {
+            val c = pixels[row + x]
+            r += c shr 16 and 0xFF
+            g += c shr 8 and 0xFF
+            b += c and 0xFF
+        }
+        fun avg(sum: Long) = ((sum + width / 2) / width).toInt()
+        return (0xFF shl 24) or (avg(r) shl 16) or (avg(g) shl 8) or avg(b)
     }
 
     /** 眺望を作り直すほど視点が動いたか(km)。 */

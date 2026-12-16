@@ -18,6 +18,8 @@ struct PanoramaImage {
     let longitude: Double
     /// 稜線の見上げる角度の目安(`TerrainPanorama.skylineDeg`)。画面の地平線の高さを決めるのに使う。
     let skylineDeg: Double
+    /// 画像のいちばん下の行の平均の色(`TerrainPanorama.footColor`)。画像より下の足もとを塗るのに使う。
+    let footColor: UInt32
 }
 
 /// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
@@ -121,7 +123,8 @@ actor PanoramaBuilder {
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
         if stop.isSet { return nil }
-        let view = TerrainPanorama.fitView(skyline)
+        // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
+        let view = TerrainPanorama.fitView(skyline, lowestDeg: TerrainPanorama.lowestGroundDeg(grid, eyeM: eyeM))
         let width = view.width
         let height = view.height
         var pixels = [UInt32](repeating: 0, count: width * height)
@@ -150,7 +153,7 @@ actor PanoramaBuilder {
             chunks.append(image)
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
-                             skylineDeg: TerrainPanorama.skylineDeg(skyline))
+                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view))
     }
 
     /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
@@ -357,6 +360,8 @@ struct PanoramaSceneView: View {
 
     private static let labelText = Color(hex: 0x2E3A40)
     private static let leader: CGFloat = 10
+    /// 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。
+    private static let footFade: CGFloat = 48
     private static let padX: CGFloat = 6
     private static let padY: CGFloat = 3
 
@@ -451,13 +456,27 @@ struct PanoramaSceneView: View {
                 if right < 0 || left > Double(size.width) { continue }
                 let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
                 context.draw(resolved, in: rect)
-                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする。
+                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
                 if bottom < size.height, let row = chunk.cropping(to: CGRect(x: 0, y: chunk.height - 1, width: chunk.width, height: 1)) {
                     let floor = context.resolve(Image(decorative: row, scale: 1).resizable().interpolation(.low))
                     context.draw(floor, in: CGRect(x: left, y: bottom, width: right - left, height: size.height - bottom + 1))
                 }
             }
             chunkStart += chunk.width
+        }
+        // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
+        // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。
+        if bottom < size.height {
+            let foot = Color(hex: image.footColor & 0xFFFFFF)
+            let fadeEnd = bottom + Self.footFade
+            context.fill(
+                Path(CGRect(x: 0, y: bottom, width: size.width, height: Self.footFade)),
+                with: .linearGradient(Gradient(colors: [foot.opacity(0), foot]),
+                                      startPoint: CGPoint(x: 0, y: bottom), endPoint: CGPoint(x: 0, y: fadeEnd))
+            )
+            if fadeEnd < size.height {
+                context.fill(Path(CGRect(x: 0, y: fadeEnd, width: size.width, height: size.height - fadeEnd)), with: .color(foot))
+            }
         }
         for label in labels {
             var leader = Path()

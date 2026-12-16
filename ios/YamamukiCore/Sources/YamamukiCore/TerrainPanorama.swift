@@ -165,6 +165,9 @@ public enum TerrainPanorama {
     /// 画像の上端の仰角の上限(度)。急な斜面の山頂も入るように広げるが、画像が大きくなりすぎないようにする。
     public static let maxTopDeg = 45.0
 
+    /// 画像の下端の仰角の下限(度)。山頂から見下ろす斜面も入るように広げるが、画像が大きくなりすぎないようにする。
+    public static let minBottomDeg = -60.0
+
     /// 陰影の、光の向き(北から時計回り、度)と高さ(度)。
     private static let lightAzimuth = 315.0
     private static let lightAltitude = 45.0
@@ -361,11 +364,52 @@ public enum TerrainPanorama {
     }
 
     /// 眺望の画像の範囲。`base` の上端より高い稜線(`angles` の最大)があれば、その山頂が切れないように上端を広げる
-    /// (`maxTopDeg` まで)。
-    public static func fitView(_ angles: [Double], base: PanoramaView = PanoramaView()) -> PanoramaView {
-        guard let highest = angles.max() else { return base }
-        let top = min(max((highest + 1).rounded(.up), base.topDeg), max(base.topDeg, maxTopDeg))
-        return top == base.topDeg ? base : PanoramaView(degPerPx: base.degPerPx, topDeg: top, bottomDeg: base.bottomDeg)
+    /// (`maxTopDeg` まで)。足もとの地面を見下ろす角度 `lowestDeg`(`lowestGroundDeg`)が `base` の下端より深ければ、
+    /// 山頂から見下ろす斜面が切れないように下端を広げる(`minBottomDeg` まで)。
+    public static func fitView(_ angles: [Double], base: PanoramaView = PanoramaView(), lowestDeg: Double = .nan) -> PanoramaView {
+        let top = angles.max().map { min(max(($0 + 1).rounded(.up), base.topDeg), max(base.topDeg, maxTopDeg)) } ?? base.topDeg
+        let bottom = lowestDeg.isNaN
+            ? base.bottomDeg
+            : min(max((lowestDeg - 1).rounded(.down), min(base.bottomDeg, minBottomDeg)), base.bottomDeg)
+        if top == base.topDeg && bottom == base.bottomDeg { return base }
+        return PanoramaView(degPerPx: base.degPerPx, topDeg: top, bottomDeg: bottom)
+    }
+
+    /// 視点(目の高さ `eyeM` m)から方位 `stepDeg` 度ごとに、いちばん近い地面(たどり始める距離)を見る角度のうち、最も深い角度(°)。
+    /// 眺望で地面を描くのはこの角度より上だけなので、画像の下端をここまで広げれば足もとの斜面が切れない(`fitView`)。
+    /// 地形データがまったく無ければ NaN。
+    public static func lowestGroundDeg(_ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1) -> Double {
+        var lowest = Double.nan
+        var bearingDeg = 0.0
+        while bearingDeg < 360 {
+            let bearing = bearingDeg * .pi / 180
+            let raw = grid.heightAt(startKm * sin(bearing), startKm * cos(bearing))
+            if !raw.isNaN {
+                let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: surfaceM(raw), distanceKm: startKm)
+                if lowest.isNaN || angle < lowest { lowest = angle }
+            }
+            bearingDeg += stepDeg
+        }
+        return lowest
+    }
+
+    /// 眺望の画像 `pixels`(一辺 `view.width` × `view.height`、0xAARRGGBB)の、いちばん下の行の平均の色。
+    /// 画面の下が画像の下端より下まであるとき、その部分を足もとの地面として一様に塗るのに使う(1 行を縦に引き伸ばすと、
+    /// 列ごとの色の違いが縦縞になるため)。
+    public static func footColor(_ pixels: [UInt32], view: PanoramaView) -> UInt32 {
+        let width = view.width
+        let row = (view.height - 1) * width
+        var r = 0
+        var g = 0
+        var b = 0
+        for x in 0..<width {
+            let c = pixels[row + x]
+            r += Int(c >> 16 & 0xFF)
+            g += Int(c >> 8 & 0xFF)
+            b += Int(c & 0xFF)
+        }
+        func avg(_ sum: Int) -> UInt32 { UInt32((sum + width / 2) / width) }
+        return 0xFF00_0000 | avg(r) << 16 | avg(g) << 8 | avg(b)
     }
 
     /// 視点(目の高さ `eyeM` m)から方位 `stepDeg` 度ごとに、遠くへ向かって地形を見上げる角度の最大(稜線の見上げる角度)。

@@ -130,6 +130,36 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun viewGrowsDownForSteepSlopesUnderfoot() {
+        // 1 km 下ると 1,000 m 下がる円錐の山頂では、足もとの斜面を 45° より深く見下ろすので、画像の下端を広げる。
+        val cone = singleRing(2.0, 201) { e, n -> 1000 - 1000 * hypot(e, n) }
+        val lowest = TerrainPanorama.lowestGroundDeg(cone, TerrainPanorama.eyeAltitude(1000.0))
+        assertTrue(lowest < -45 && lowest > -50, "lowest=$lowest")
+        val view = TerrainPanorama.fitView(listOf(5.0), lowestDeg = lowest)
+        assertEquals(kotlin.math.floor(lowest - 1), view.bottomDeg)
+        assertEquals(PanoramaView().topDeg, view.topDeg)
+        // 平地では足もとが浅いので広げない。崖は下限で止める。
+        val flat = singleRing(2.0, 41) { _, _ -> 100.0 }
+        val flatLowest = TerrainPanorama.lowestGroundDeg(flat, TerrainPanorama.eyeAltitude(100.0))
+        assertEquals(PanoramaView(), TerrainPanorama.fitView(listOf(5.0), lowestDeg = flatLowest))
+        assertEquals(TerrainPanorama.MIN_BOTTOM_DEG, TerrainPanorama.fitView(listOf(5.0), lowestDeg = -80.0).bottomDeg)
+        val empty = PanoramaGrid(listOf(PanoramaRing(2.0, 3)), listOf(FloatArray(9) { Float.NaN }))
+        assertTrue(TerrainPanorama.lowestGroundDeg(empty, 100.0).isNaN())
+    }
+
+    @Test
+    fun footColorAveragesTheBottomRow() {
+        val view = PanoramaView(degPerPx = 90.0, topDeg = 0.0, bottomDeg = -180.0)
+        val pixels = IntArray(view.width * view.height) { 0xFF000000.toInt() }
+        val row = (view.height - 1) * view.width
+        pixels[row] = 0xFF204060.toInt()
+        pixels[row + 1] = 0xFF4060A0.toInt()
+        pixels[row + 2] = 0xFF204060.toInt()
+        pixels[row + 3] = 0xFF4060A0.toInt()
+        assertEquals(0xFF305080.toInt(), TerrainPanorama.footColor(pixels, view))
+    }
+
+    @Test
     fun choosesLevelPerRing() {
         val levels = (9..13).map { TerrainLevel(it.toLong(), it, 1.0, 1.0, TerrainSlopeMode.LOCAL_HERMITE) }
         // 緯度 35° の制御点の間隔は z13 で約 62 m、z12 で 125 m、z11 で 250 m、z10 で 501 m、z9 で 1,002 m。

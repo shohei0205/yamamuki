@@ -115,6 +115,34 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(TerrainPanorama.fitView([]), PanoramaView())
     }
 
+    func testViewGrowsDownForSteepSlopesUnderfoot() {
+        // 1 km 下ると 1,000 m 下がる円錐の山頂では、足もとの斜面を 45° より深く見下ろすので、画像の下端を広げる。
+        let cone = singleRing(2, 201) { e, n in 1000 - 1000 * hypot(e, n) }
+        let lowest = TerrainPanorama.lowestGroundDeg(cone, eyeM: TerrainPanorama.eyeAltitude(1000))
+        XCTAssertTrue(lowest < -45 && lowest > -50, "lowest=\(lowest)")
+        let view = TerrainPanorama.fitView([5], lowestDeg: lowest)
+        XCTAssertEqual(view.bottomDeg, (lowest - 1).rounded(.down))
+        XCTAssertEqual(view.topDeg, PanoramaView().topDeg)
+        // 平地では足もとが浅いので広げない。崖は下限で止める。
+        let flat = singleRing(2, 41) { _, _ in 100 }
+        let flatLowest = TerrainPanorama.lowestGroundDeg(flat, eyeM: TerrainPanorama.eyeAltitude(100))
+        XCTAssertEqual(TerrainPanorama.fitView([5], lowestDeg: flatLowest), PanoramaView())
+        XCTAssertEqual(TerrainPanorama.fitView([5], lowestDeg: -80).bottomDeg, TerrainPanorama.minBottomDeg)
+        let empty = PanoramaGrid(rings: [PanoramaRing(halfKm: 2, samples: 3)], heights: [[Float](repeating: .nan, count: 9)])
+        XCTAssertTrue(TerrainPanorama.lowestGroundDeg(empty, eyeM: 100).isNaN)
+    }
+
+    func testFootColorAveragesTheBottomRow() {
+        let view = PanoramaView(degPerPx: 90, topDeg: 0, bottomDeg: -180)
+        var pixels = [UInt32](repeating: 0xFF00_0000, count: view.width * view.height)
+        let row = (view.height - 1) * view.width
+        pixels[row] = 0xFF20_4060
+        pixels[row + 1] = 0xFF40_60A0
+        pixels[row + 2] = 0xFF20_4060
+        pixels[row + 3] = 0xFF40_60A0
+        XCTAssertEqual(TerrainPanorama.footColor(pixels, view: view), 0xFF30_5080)
+    }
+
     func testChoosesLevelPerRing() {
         let levels = (9...13).map { TerrainLevel(levelKey: $0, z: $0, errorUpMetres: 1, errorDownMetres: 1, slopeMode: .localHermite) }
         // 緯度 35° の制御点の間隔は z13 で約 62 m、z12 で 125 m、z11 で 250 m、z10 で 501 m、z9 で 1,002 m。

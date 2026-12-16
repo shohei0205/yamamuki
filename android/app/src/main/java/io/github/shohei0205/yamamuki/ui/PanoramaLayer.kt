@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -75,6 +76,7 @@ import kotlin.math.roundToInt
  * 視点から見た 360° の眺望の画像。端末の GPU が一度に扱える幅を超えないよう、横に [CHUNK_WIDTH] 画素ずつに分けて持つ。
  * 山が見えるかを確かめるため、作るのに使った格子([grid])と目の高さ([eyeM])、視点の位置も残す。
  * [skylineDeg] は稜線の見上げる角度の目安([TerrainPanorama.skylineDeg])で、画面の地平線の高さを決めるのに使う。
+ * [footColor] は画像のいちばん下の行の平均の色([TerrainPanorama.footColor])で、画像より下の足もとを塗るのに使う。
  */
 class PanoramaImage(
     val chunks: List<ImageBitmap>,
@@ -84,6 +86,7 @@ class PanoramaImage(
     val latitude: Double,
     val longitude: Double,
     val skylineDeg: Double,
+    val footColor: Int,
 )
 
 /** 眺望の地面を塗り分けるのに使う地表データ(esa-worldcover)の SQLite と、その中のデータセットの ID。 */
@@ -155,7 +158,8 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
-        val view = TerrainPanorama.fitView(skyline)
+        // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
+        val view = TerrainPanorama.fitView(skyline, lowestDeg = TerrainPanorama.lowestGroundDeg(grid, eyeM))
         val width = view.width
         val height = view.height
         val pixels = IntArray(width * height)
@@ -172,7 +176,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val chunks = (0 until width step CHUNK_WIDTH).map { x ->
             Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
-        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline))
+        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view))
     }
 
     /**
@@ -212,6 +216,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
 
 /** 眺望の格子の標高を並行に計算する数の上限。 */
 private const val MAX_PANORAMA_WORKERS = 4
+
+/** 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。 */
+private val FOOT_FADE = 48.dp
 
 /** 山頂から山名の札までの線の長さ。 */
 private val LABEL_LEADER = 10.dp
@@ -296,13 +303,26 @@ fun PanoramaScene(
                 val t = top.roundToInt()
                 val b = bottom.roundToInt()
                 drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), filterQuality = FilterQuality.Low)
-                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする。
+                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
                 if (b < size.height) {
                     drawImage(chunk, srcOffset = IntOffset(0, chunk.height - 1), srcSize = IntSize(chunk.width, 1),
                         dstOffset = IntOffset(l, b), dstSize = IntSize(r - l, size.height.roundToInt() - b + 1), filterQuality = FilterQuality.Low)
                 }
             }
             chunkStart += chunk.width
+        }
+        // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
+        // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。
+        if (bottom < size.height) {
+            val foot = Color(image.footColor)
+            val fade = FOOT_FADE.toPx()
+            val start = bottom.toFloat()
+            drawRect(
+                Brush.verticalGradient(listOf(foot.copy(alpha = 0f), foot), startY = start, endY = start + fade),
+                topLeft = Offset(0f, start),
+                size = Size(size.width, fade),
+            )
+            if (start + fade < size.height) drawRect(foot, topLeft = Offset(0f, start + fade), size = Size(size.width, size.height - start - fade))
         }
 
         // 山名の札。画面に入る山だけを、出す順に測って並べる。
