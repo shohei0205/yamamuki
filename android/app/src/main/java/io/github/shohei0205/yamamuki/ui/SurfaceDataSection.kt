@@ -27,9 +27,11 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,8 +135,8 @@ fun SurfaceDataSection(
 ) {
     var deleting by remember { mutableStateOf<SurfaceDataset?>(null) }
     var deletingType by remember { mutableStateOf<SurfaceType?>(null) }
-    // 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える。
-    var datasetsExpanded by remember { mutableStateOf(false) }
+    // 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える(画面を回しても残す)。
+    var datasetsExpanded by rememberSaveable { mutableStateOf(false) }
     val choice = SurfaceChoice.of(settings, state)
     val enabled = !state.busy
     // 取得済みか、カタログで取得できるタイプだけを並べる。
@@ -178,6 +180,10 @@ fun SurfaceDataSection(
         // 個別のデータは、使っているときかダウンロードしているときだけ開いて出し、それ以外は見出しだけにする(見出しで開け閉めできる)。
         val datasetInUse = choice is SurfaceChoice.Offline || (state.updating != null && state.updatingType == null)
         val datasetsShown = datasetsExpanded || datasetInUse
+        // 使っているあいだは開いたことにしておき、タイプを選んだり削除したりして使うのをやめても、一覧が急に閉じないようにする。
+        LaunchedEffect(datasetInUse) {
+            if (datasetInUse) datasetsExpanded = true
+        }
         if (Features.SURFACE_DATASET_LIST && state.entries.isNotEmpty()) {
             CollapsibleHeading(
                 title = stringResource(R.string.surface_datasets_section_title),
@@ -373,6 +379,8 @@ private fun CollapsibleHeading(title: String, description: String, expanded: Boo
         Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClickLabel = action, role = Role.Button, onClick = onToggle),
+        // ほかの節の見出しと同じく、見出しと説明のあいだを 8dp あける。
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             Modifier.padding(top = 16.dp),

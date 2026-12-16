@@ -167,20 +167,24 @@ struct SurfaceDataForm: View {
                         }
                     }
                 } header: {
-                    Button {
-                        datasetsExpanded.toggle()
-                    } label: {
-                        HStack {
-                            Text(Strings.text("surface_datasets_section_title"))
-                            Spacer()
-                            if !datasetInUse {
+                    // 使っているあいだは閉じられないので、ボタンにせず見出しの文字だけを出す(ボタンを押せなくすると色が薄くなるため)。
+                    if datasetInUse {
+                        Text(Strings.text("surface_datasets_section_title"))
+                    } else {
+                        Button {
+                            datasetsExpanded.toggle()
+                        } label: {
+                            HStack {
+                                Text(Strings.text("surface_datasets_section_title"))
+                                Spacer()
                                 Image(systemName: datasetsExpanded ? "chevron.up" : "chevron.down")
                             }
+                            // 見出しの右側の空いたところを押しても開け閉めできるようにする。
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(Strings.text(datasetsExpanded ? "surface_datasets_collapse" : "surface_datasets_expand"))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(datasetInUse)
-                    .accessibilityHint(Strings.text(datasetsExpanded || datasetInUse ? "surface_datasets_collapse" : "surface_datasets_expand"))
                 } footer: {
                     Text(Strings.text("surface_datasets_section_description"))
                 }
@@ -197,7 +201,14 @@ struct SurfaceDataForm: View {
                 Text(Strings.text("online_surface_section_description"))
             }
         }
-        .onAppear { surface.open() }
+        .onAppear {
+            surface.open()
+            if datasetInUse { datasetsExpanded = true }
+        }
+        // 使っているあいだは開いたことにしておき、タイプを選んだり削除したりして使うのをやめても、一覧が急に閉じないようにする。
+        .onChange(of: datasetInUse) { inUse in
+            if inUse { datasetsExpanded = true }
+        }
         .alert(
             Strings.text("surface_data_offer_title"),
             isPresented: Binding(get: { surface.offer != nil }, set: { if !$0 { surface.answerOffer(download: false) } }),
