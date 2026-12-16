@@ -23,19 +23,25 @@ struct PanoramaImage {
 /// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
 /// 視点の周りの格子の標高を計算し(`TerrainPanorama.ringPoints`)、列ごとに見上げる角度をたどって描く。
 /// どちらも重いので、画面を描くスレッドとは別のところで、行・列のまとまりごとに並行に計算する。Android 版の PanoramaBuilder と同じ。
+/// 地表データ(`surfaceFile`・`surfaceDatasetId`)があれば、格子の点の森林と水域の濃さも読み(`PanoramaCover`)、地面を塗り分ける。
 actor PanoramaBuilder {
     private let file: URL
     private let datasetId: String
+    private let surfaceFile: URL?
+    private let surfaceDatasetId: String?
     private var source: TerrainTileSource?
+    private var surfaceSource: SurfaceTileSource?
 
     /// 眺望の画像を分ける幅(画素)。
     static let chunkWidth = 1024
     /// 格子の標高を並行に計算する数の上限。
     private static let maxWorkers = 4
 
-    init(file: URL, datasetId: String) {
+    init(file: URL, datasetId: String, surfaceFile: URL? = nil, surfaceDatasetId: String? = nil) {
         self.file = file
         self.datasetId = datasetId
+        self.surfaceFile = surfaceFile
+        self.surfaceDatasetId = surfaceDatasetId
     }
 
     /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
@@ -80,6 +86,7 @@ actor PanoramaBuilder {
         }
         if Task.isCancelled { return nil }
         let grid = PanoramaGrid(rings: rings, heights: heights)
+        let cover = readCover(lat: lat, lon: lon)
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
@@ -93,7 +100,7 @@ actor PanoramaBuilder {
             let out = buffer
             DispatchQueue.concurrentPerform(iterations: workers) { worker in
                 TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                    fromX: worker * columnsPerWorker, untilX: min(width, (worker + 1) * columnsPerWorker))
+                    fromX: worker * columnsPerWorker, untilX: min(width, (worker + 1) * columnsPerWorker), cover: cover)
                 progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
             }
         }
@@ -109,6 +116,25 @@ actor PanoramaBuilder {
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
                              skylineDeg: TerrainPanorama.skylineDeg(skyline))
+    }
+
+    /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
+    /// 読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
+    private func readCover(lat: Double, lon: Double) -> PanoramaCover? {
+        guard let surfaceFile, let surfaceDatasetId else { return nil }
+        if surfaceSource == nil { surfaceSource = SurfaceTileSource(file: surfaceFile, datasetId: surfaceDatasetId) }
+        guard let surfaceSource else { return nil }
+        let rings = TerrainPanorama.rings
+        var forest: [[UInt8]] = []
+        var water: [[UInt8]] = []
+        for ring in rings {
+            guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
+            let points = TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring)
+            let sampled = PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
+            forest.append(sampled.forest)
+            water.append(sampled.water)
+        }
+        return PanoramaCover(rings: rings, forest: forest, water: water)
     }
 
     /// 透明なところの無い 0xAARRGGBB の画素を CGImage にする。
@@ -161,6 +187,10 @@ final class PanoramaModel: ObservableObject {
         var file: URL?
         var datasetId: String?
         var version: String?
+        /// 地面を森林・水域で塗り分ける地表データのファイルと、データセットの ID、版。無ければ nil(標高だけで塗る)。
+        var surfaceFile: URL?
+        var surfaceDatasetId: String?
+        var surfaceVersion: String?
         /// 視点。検索した山から見るときはその山頂。
         var latitude: Double?
         var longitude: Double?
@@ -173,7 +203,8 @@ final class PanoramaModel: ObservableObject {
 
         /// 作り直すきっかけ。歩いて位置が変わっただけでは作り直さないよう、位置そのものは入れない。
         fileprivate var trigger: [String?] {
-            [file?.path, datasetId, version, viewpointId, String(refresh), latitude == nil ? nil : "located"]
+            [file?.path, datasetId, version, surfaceFile?.path, surfaceDatasetId, surfaceVersion, viewpointId, String(refresh),
+             latitude == nil ? nil : "located"]
         }
 
         /// きっかけが同じなら同じとみなす(位置が変わるたびに、作っている途中の眺望を取り消さない)。
@@ -188,7 +219,8 @@ final class PanoramaModel: ObservableObject {
 
     /// 画面の状態が変わるたびに呼ぶ。作り直すきっかけが変わったときだけ作る。呼び出し元のタスクが取り消されたらやめる。
     func update(_ request: Request) async {
-        let key = [request.file?.path, request.datasetId, request.version]
+        let key = [request.file?.path, request.datasetId, request.version, request.surfaceFile?.path, request.surfaceDatasetId,
+                   request.surfaceVersion]
         if key != builderKey {
             builderKey = key
             image = nil
@@ -197,7 +229,8 @@ final class PanoramaModel: ObservableObject {
             failed = false
             lastTrigger = []
             if let file = request.file, let datasetId = request.datasetId {
-                builder = PanoramaBuilder(file: file, datasetId: datasetId)
+                builder = PanoramaBuilder(file: file, datasetId: datasetId, surfaceFile: request.surfaceFile,
+                                          surfaceDatasetId: request.surfaceDatasetId)
             } else {
                 builder = nil
             }
@@ -421,14 +454,32 @@ struct PanoramaDriver: View {
         return settings.surfaceDataset.kind == .terrain ? settings.surfaceDataset : nil
     }
 
+    /// 眺望の地面を森林・水域で塗り分ける地表データ。タイプを選んでいればそのタイプの地表、地形を直接選んでいれば
+    /// 取得済みのタイプの地表(細かい方)。無ければ標高だけで塗る。
+    private var coverDataset: SurfaceDataset? {
+        guard dataset != nil else { return nil }
+        let current: SurfaceDataset?
+        if let type = model.settings.surfaceType {
+            current = surface.types.first { $0.type == type }?.current
+        } else {
+            current = surface.types.last { $0.current != nil }?.current
+        }
+        return current?.kind == .surface ? current : nil
+    }
+
     private var request: PanoramaModel.Request {
         let dataset = self.dataset
         let installed = dataset.flatMap { surface.installedData[$0] }
+        let cover = coverDataset
+        let coverInstalled = cover.flatMap { surface.installedData[$0] }
         let observer = model.observer
         return PanoramaModel.Request(
             file: dataset.flatMap { d in installed.map { _ in surface.databaseFile(d) } },
             datasetId: installed?.datasetId,
             version: installed?.version,
+            surfaceFile: cover.flatMap { d in coverInstalled.map { _ in surface.databaseFile(d) } },
+            surfaceDatasetId: coverInstalled?.datasetId,
+            surfaceVersion: coverInstalled?.version,
             latitude: observer?.latitude,
             longitude: observer?.longitude,
             groundM: model.viewpoint?.elevationM,

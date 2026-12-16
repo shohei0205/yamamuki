@@ -163,6 +163,10 @@ public enum TerrainPanorama {
     /// 遠くがかすむ距離の目安(km)。この距離で約 63% 空の色に近づく。
     private static let hazeKm = 45.0
 
+    /// 水面に映る空の割合の最大と、その割合が約 37% に減る見下ろす角度(°)。
+    private static let maxReflection = 0.5
+    private static let reflectionDeg = 2.0
+
     /// 稜線とみなす、手前の尾根と奥の地面の距離の差(km、距離に対する割合と最小)。
     private static let ridgeRatio = 0.03
     private static let ridgeMinKm = 0.15
@@ -202,14 +206,17 @@ public enum TerrainPanorama {
     }
 
     /// 眺望の画像全体(一辺 `view.width` × `view.height`、0xAARRGGBB)。
-    public static func render(_ grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette) -> [UInt32] {
+    public static func render(
+        _ grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil
+    ) -> [UInt32] {
         var out = [UInt32](repeating: 0, count: view.width * view.height)
-        out.withUnsafeMutableBufferPointer { render(grid, eyeM: eyeM, view: view, palette: palette, into: $0) }
+        out.withUnsafeMutableBufferPointer { render(grid, eyeM: eyeM, view: view, palette: palette, into: $0, cover: cover) }
         return out
     }
 
     /// 眺望の画像のうち、列 `fromX`〜`untilX`(含まない)を `out`(一辺 `view.width` × `view.height`、0xAARRGGBB)に描く。
     /// 視点の目の高さは `eyeM`(m)。列ごとに分けて並行に描ける。
+    /// `cover` があれば、地面を森林・水域で塗り分ける(無ければ標高だけで塗る)。
     public static func render(
         _ grid: PanoramaGrid,
         eyeM: Double,
@@ -217,7 +224,8 @@ public enum TerrainPanorama {
         palette: PanoramaPalette,
         into out: UnsafeMutableBufferPointer<UInt32>,
         fromX: Int = 0,
-        untilX: Int? = nil
+        untilX: Int? = nil,
+        cover: PanoramaCover? = nil
     ) {
         let width = view.width
         let height = view.height
@@ -252,7 +260,10 @@ public enum TerrainPanorama {
                             for r in top..<min(top + 2, height) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
                         }
                         let color = palette.ground(
-                            ground, sea: raw.isNaN || ground <= 0, shade: shade(grid, east, north, light), haze: haze(d)
+                            ground, sea: raw.isNaN || ground <= 0, shade: shade(grid, east, north, light), haze: haze(d),
+                            forest: cover?.forestAt(east, north) ?? .nan,
+                            water: cover?.waterAt(east, north) ?? 0,
+                            reflection: reflection(angle)
                         )
                         for r in start..<top { out[r * width + x] = color }
                         top = start
@@ -383,6 +394,10 @@ public enum TerrainPanorama {
 
     private static func haze(_ distanceKm: Double) -> Double { 1 - exp(-distanceKm / hazeKm) }
 
+    /// 水面に映る空の割合(0〜`maxReflection`)。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
+    /// `angleDeg` は水面を見る角度(見下ろすと負)。
+    private static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
+
     private static func darken(_ color: UInt32, _ factor: Double) -> UInt32 {
         func c(_ shift: UInt32) -> UInt32 { UInt32(min(max((Double(color >> shift & 0xFF) * factor).rounded(), 0), 255)) }
         return (color & 0xFF00_0000) | c(16) << 16 | c(8) << 8 | c(0)
@@ -390,10 +405,13 @@ public enum TerrainPanorama {
 }
 
 /// 眺望の色。地面は標高の段彩(`stops`、標高(m)と 0xRRGGBB の組を低い順)に陰影を掛け、遠いほど `haze` に近づける。
-/// 空は地平線の `skyHorizon` から上の `skyZenith` へ変える。海(標高 0 m 以下・データの外)は `sea`。
+/// 地表データがあるときは、森林でない地面を `openStops`、森林を `forestStops` の段彩で塗り、森林の割合で混ぜる。
+/// 空は地平線の `skyHorizon` から上の `skyZenith` へ変える。海(標高 0 m 以下・データの外)と水域は `sea`。
 /// Android の PanoramaPalette と同じ。
 public struct PanoramaPalette: Sendable {
     private let stops: [(elevation: Double, rgb: UInt32)]
+    private let openStops: [(elevation: Double, rgb: UInt32)]
+    private let forestStops: [(elevation: Double, rgb: UInt32)]
     private let sea: UInt32
     private let hazeColor: UInt32
     private let skyHorizon: UInt32
@@ -405,10 +423,15 @@ public struct PanoramaPalette: Sendable {
 
     public init(
         _ stops: [(Double, UInt32)], sea: UInt32, haze: UInt32, skyHorizon: UInt32, skyZenith: UInt32,
-        shadeStrength: Double = 0.55, ridgeShade: Double = 0.55
+        shadeStrength: Double = 0.55, ridgeShade: Double = 0.55,
+        openStops: [(Double, UInt32)]? = nil, forestStops: [(Double, UInt32)]? = nil
     ) {
-        precondition(!stops.isEmpty && zip(stops, stops.dropFirst()).allSatisfy { $0.0 < $1.0 }, "段彩の標高は低い順に並べる")
+        for s in [stops, openStops ?? stops, forestStops ?? stops] {
+            precondition(!s.isEmpty && zip(s, s.dropFirst()).allSatisfy { $0.0 < $1.0 }, "段彩の標高は低い順に並べる")
+        }
         self.stops = stops.map { (elevation: $0.0, rgb: $0.1) }
+        self.openStops = (openStops ?? stops).map { (elevation: $0.0, rgb: $0.1) }
+        self.forestStops = (forestStops ?? stops).map { (elevation: $0.0, rgb: $0.1) }
         self.sea = sea
         hazeColor = haze
         self.skyHorizon = skyHorizon
@@ -423,18 +446,28 @@ public struct PanoramaPalette: Sendable {
     }
 
     /// 標高 `elevationM` の地面の色。`sea` なら海の色。`shade` は明るさ(平らで 1)、`haze` はかすみの割合(0〜1)。
-    public func ground(_ elevationM: Double, sea isSea: Bool, shade: Double, haze: Double) -> UInt32 {
-        let base = isSea ? sea : elevationColor(elevationM)
-        let brightness = isSea ? 1 : 1 + (shade - 1) * shadeStrength
-        return Self.blend(Self.scale(base, brightness), hazeColor, haze)
+    /// `forest` は森林の割合(0〜1、地表データが無ければ NaN で標高だけで塗る)、`water` は水面として塗る割合(0〜1)。
+    /// 水面(海を含む)には陰影を掛けず、`reflection`(0〜1)の割合で地平線の空の色を映す。
+    public func ground(
+        _ elevationM: Double, sea isSea: Bool, shade: Double, haze: Double,
+        forest: Double = .nan, water: Double = 0, reflection: Double = 0
+    ) -> UInt32 {
+        let waterColor = Self.blend(sea, skyHorizon, min(max(reflection, 0), 1))
+        if isSea { return Self.blend(waterColor, hazeColor, haze) }
+        let base = forest.isNaN
+            ? Self.elevationColor(stops, elevationM)
+            : Self.blend(Self.elevationColor(openStops, elevationM), Self.elevationColor(forestStops, elevationM), min(max(forest, 0), 1))
+        let lit = Self.scale(base, 1 + (shade - 1) * shadeStrength)
+        let surface = water > 0 ? Self.blend(lit, waterColor, min(water, 1)) : lit
+        return Self.blend(surface, hazeColor, haze)
     }
 
-    private func elevationColor(_ elevationM: Double) -> UInt32 {
+    private static func elevationColor(_ stops: [(elevation: Double, rgb: UInt32)], _ elevationM: Double) -> UInt32 {
         if elevationM <= stops[0].elevation { return stops[0].rgb }
         for i in 1..<stops.count where elevationM <= stops[i].elevation {
             let lower = stops[i - 1]
             let upper = stops[i]
-            return Self.blend(lower.rgb, upper.rgb, (elevationM - lower.elevation) / (upper.elevation - lower.elevation))
+            return blend(lower.rgb, upper.rgb, (elevationM - lower.elevation) / (upper.elevation - lower.elevation))
         }
         return stops[stops.count - 1].rgb
     }
@@ -453,9 +486,14 @@ public struct PanoramaPalette: Sendable {
     }
 
     /// 方位盤の眺望の色。低い山は緑、2,000 m を超えると岩の茶、3,000 m を超えると雪の白に近づく。
+    /// 地表データがあるときの、森林でない地面は、低い所は畑や草地の黄緑、森林限界(2,500 m 付近)より上は岩の灰褐色から
+    /// 明るい灰色(雪は季節で変わるので塗らない)。森林は、低い所は広葉樹の緑、高い所は針葉樹の濃い緑、森林限界の近くは
+    /// ハイマツの暗い緑。
     public static let view = PanoramaPalette(
         [(0, 0x7A9A6A), (800, 0x6E8F60), (1600, 0x7D8A64), (2300, 0x8C7F6E), (2800, 0xA59C96), (3300, 0xEDEDF0)],
-        sea: 0x9FB8C8, haze: 0xB4C6DA, skyHorizon: 0xD8E6F2, skyZenith: 0x8DB6E2
+        sea: 0x7FA3BE, haze: 0xB4C6DA, skyHorizon: 0xD8E6F2, skyZenith: 0x8DB6E2,
+        openStops: [(0, 0xA7AE7C), (1000, 0x9CA673), (1900, 0x97986F), (2500, 0x938A7B), (3000, 0xA19C95), (3700, 0xC4C1BC)],
+        forestStops: [(0, 0x62844C), (1000, 0x587C46), (1800, 0x4A6C40), (2500, 0x566A47)]
     )
 }
 

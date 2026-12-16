@@ -3,7 +3,9 @@
 
 package io.github.shohei0205.yamamuki.ui
 
+import android.database.sqlite.SQLiteException
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
@@ -40,6 +42,7 @@ import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
+import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
 import io.github.shohei0205.yamamuki.core.PanoramaLabels
 import io.github.shohei0205.yamamuki.core.PanoramaPalette
@@ -49,6 +52,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.seenFrom
+import io.github.shohei0205.yamamuki.data.SurfaceTileSource
 import io.github.shohei0205.yamamuki.data.TerrainTileSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -81,14 +85,19 @@ class PanoramaImage(
     val skylineDeg: Double,
 )
 
+/** 眺望の地面を塗り分けるのに使う地表データ(esa-worldcover)の SQLite と、その中のデータセットの ID。 */
+data class PanoramaSurface(val file: File, val datasetId: String)
+
 /**
  * 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
  * 視点の周りの格子の標高を計算し([TerrainPanorama.ringPoints])、列ごとに見上げる角度をたどって描く。
  * どちらも重いので、画面を描くスレッドとは別のところで、行・列のまとまりごとに並行に計算する。
+ * [surface] があれば、格子の点の森林と水域の濃さも読み([PanoramaCover])、地面を塗り分ける。
  */
-class PanoramaBuilder(private val file: File, private val datasetId: String) {
+class PanoramaBuilder(private val file: File, private val datasetId: String, private val surface: PanoramaSurface? = null) {
     private val mutex = Mutex()
     private var source: TerrainTileSource? = null
+    private var surfaceSource: SurfaceTileSource? = null
     private val _progress = MutableStateFlow<Float?>(null)
 
     /** 作っている途中の進み具合(0〜1)。作っていなければ null。 */
@@ -137,6 +146,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String) {
             out
         }
         val grid = PanoramaGrid(rings, heights)
+        val cover = readCover(lat, lon)
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
@@ -150,7 +160,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String) {
             async {
                 ensureActive()
                 TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels,
-                    worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker))
+                    worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker), cover)
                 _progress.value = 0.8f + 0.2f * doneWorkers.incrementAndGet() / workers
             }
         }.awaitAll()
@@ -160,12 +170,36 @@ class PanoramaBuilder(private val file: File, private val datasetId: String) {
         PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline))
     }
 
+    /**
+     * 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは null(標高だけで塗る)。
+     * 読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
+     */
+    private fun readCover(lat: Double, lon: Double): PanoramaCover? {
+        val surface = surface ?: return null
+        val source = surfaceSource ?: try {
+            SurfaceTileSource(surface.file, surface.datasetId).also { surfaceSource = it }
+        } catch (e: SQLiteException) {
+            Log.w(TAG, "地表データを開けないので、眺望を標高だけで塗る\n${e.stackTraceToString()}")
+            return null
+        }
+        val rings = TerrainPanorama.RINGS
+        val samples = rings.map { ring ->
+            val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
+            PanoramaCover.sample(TerrainPanorama.ringPoints(lat, lon, ring), level) { tile -> source.tile(tile, level, hillshade = false) }
+        }
+        return PanoramaCover(rings, samples.map { it.first }, samples.map { it.second })
+    }
+
     suspend fun close() = mutex.withLock {
         source?.close()
         source = null
+        surfaceSource?.close()
+        surfaceSource = null
     }
 
     companion object {
+        private const val TAG = "PanoramaBuilder"
+
         /** 眺望の画像を分ける幅(画素)。古い端末でも 1 枚の画像として描ける大きさにする。 */
         const val CHUNK_WIDTH = 1024
     }

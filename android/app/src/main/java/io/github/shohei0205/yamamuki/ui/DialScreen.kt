@@ -312,10 +312,26 @@ fun DialScreen(
     }
     val panoramaInstalled = panoramaDataset?.let { surfaceState?.installed?.get(it) }
     val panorama = panoramaDataset != null && panoramaInstalled != null
+    // 眺望の地面を森林・水域で塗り分ける地表データ。タイプを選んでいればそのタイプの地表、地形を直接選んでいれば
+    // 取得済みのタイプの地表(細かい方)。無ければ標高だけで塗る。
+    val coverDataset: SurfaceDataset? = when {
+        !panorama -> null
+        state.settings.surfaceType != null -> surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }?.current
+        else -> surfaceState?.types?.lastOrNull { it.current != null }?.current
+    }?.takeIf { it.kind == SurfaceKind.SURFACE }
+    val coverInstalled = coverDataset?.let { surfaceState?.installed?.get(it) }
     LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
-    val panoramaBuilder = remember(panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId) {
+    val panoramaBuilder = remember(
+        panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
+        coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId,
+    ) {
         if (panoramaDataset != null && panoramaInstalled != null) {
-            PanoramaBuilder(app.surfaceDataStores.of(panoramaDataset).files.database, panoramaInstalled.datasetId)
+            val cover = if (coverDataset != null && coverInstalled != null) {
+                PanoramaSurface(app.surfaceDataStores.of(coverDataset).files.database, coverInstalled.datasetId)
+            } else {
+                null
+            }
+            PanoramaBuilder(app.surfaceDataStores.of(panoramaDataset).files.database, panoramaInstalled.datasetId, cover)
         } else {
             null
         }

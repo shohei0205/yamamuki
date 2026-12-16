@@ -120,7 +120,7 @@ class PanoramaGrid(val rings: List<PanoramaRing>, private val heights: List<Floa
  * 1. 視点のまわりの標高を、近いほど細かい格子([RINGS])で求めておく([ringPoints] の地点の標高を [PanoramaGrid] にする)。
  * 2. 方位 1 列ごとに、視点から遠くへ向かって格子の標高をたどり、見上げる角度(地球の丸みと大気の屈折を考える)が
  *    今までより高くなった所だけを塗る。手前の山に隠れる所は描かれない。
- * 3. 色は標高の段彩と、北西から光を当てた陰影。遠いほど空の色にかすませる。手前の尾根の上端と稜線には線を引く。
+ * 3. 色は標高の段彩(地表データがあれば森林・水域で塗り分ける)と、北西から光を当てた陰影。遠いほど空の色にかすませる。手前の尾根の上端と稜線には線を引く。
  *
  * 端末の向きを変えても描き直さず、画像を送って見せる前提。山が見えているかは [isVisible] で確かめる。
  */
@@ -159,6 +159,10 @@ object TerrainPanorama {
 
     /** 遠くがかすむ距離の目安(km)。この距離で約 63% 空の色に近づく。 */
     private const val HAZE_KM = 45.0
+
+    /** 水面に映る空の割合の最大と、その割合が約 37% に減る見下ろす角度(°)。 */
+    private const val MAX_REFLECTION = 0.5
+    private const val REFLECTION_DEG = 2.0
 
     /** 稜線とみなす、手前の尾根と奥の地面の距離の差(km、距離に対する割合と最小)。 */
     private const val RIDGE_RATIO = 0.03
@@ -204,6 +208,7 @@ object TerrainPanorama {
     /**
      * 眺望の画像のうち、列 [fromX]〜[untilX](含まない)を [out](一辺 [PanoramaView.width] × [PanoramaView.height]、
      * 0xAARRGGBB)に描く。視点の目の高さは [eyeM](m)。列ごとに分けて並行に描ける。
+     * [cover] があれば、地面を森林・水域で塗り分ける(無ければ標高だけで塗る)。
      */
     fun render(
         grid: PanoramaGrid,
@@ -213,6 +218,7 @@ object TerrainPanorama {
         out: IntArray,
         fromX: Int = 0,
         untilX: Int = view.width,
+        cover: PanoramaCover? = null,
     ) {
         val width = view.width
         val height = view.height
@@ -246,7 +252,12 @@ object TerrainPanorama {
                         if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
                             for (r in top until min(top + 2, height)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
                         }
-                        val color = palette.ground(ground, raw.isNaN() || ground <= 0, shade(grid, east, north, light), haze(d))
+                        val color = palette.ground(
+                            ground, raw.isNaN() || ground <= 0, shade(grid, east, north, light), haze(d),
+                            forest = cover?.forestAt(east, north) ?: Double.NaN,
+                            water = cover?.waterAt(east, north) ?: 0.0,
+                            reflection = reflection(angle),
+                        )
                         for (r in start until top) out[r * width + x] = color
                         top = start
                     }
@@ -379,6 +390,12 @@ object TerrainPanorama {
 
     private fun haze(distanceKm: Double): Double = 1 - exp(-distanceKm / HAZE_KM)
 
+    /**
+     * 水面に映る空の割合(0〜[MAX_REFLECTION])。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
+     * [angleDeg] は水面を見る角度(見下ろすと負)。
+     */
+    private fun reflection(angleDeg: Double): Double = MAX_REFLECTION * exp(-max(0.0, -angleDeg) / REFLECTION_DEG)
+
     private fun darken(color: Int, factor: Double): Int {
         fun c(shift: Int) = ((color shr shift and 0xFF) * factor).roundToInt().coerceIn(0, 255)
         return (color and 0xFF000000.toInt()) or (c(16) shl 16) or (c(8) shl 8) or c(0)
@@ -387,7 +404,8 @@ object TerrainPanorama {
 
 /**
  * 眺望の色。地面は標高の段彩([stops]、標高(m)と 0xRRGGBB の組を低い順)に陰影を掛け、遠いほど [haze] に近づける。
- * 空は地平線の [skyHorizon] から上の [skyZenith] へ変える。海(標高 0 m 以下・データの外)は [sea]。
+ * 地表データがあるときは、森林でない地面を [openStops]、森林を [forestStops] の段彩で塗り、森林の割合で混ぜる。
+ * 空は地平線の [skyHorizon] から上の [skyZenith] へ変える。海(標高 0 m 以下・データの外)と水域は [sea]。
  */
 class PanoramaPalette(
     private val stops: List<Pair<Double, Int>>,
@@ -399,23 +417,45 @@ class PanoramaPalette(
     private val shadeStrength: Double = 0.55,
     /** 稜線の線の濃さ(色に掛ける倍率)。 */
     val ridgeShade: Double = 0.55,
+    private val openStops: List<Pair<Double, Int>> = stops,
+    private val forestStops: List<Pair<Double, Int>> = stops,
 ) {
     init {
-        require(stops.isNotEmpty() && stops.zipWithNext().all { (a, b) -> a.first < b.first }) { "段彩の標高は低い順に並べる" }
+        for (s in listOf(stops, openStops, forestStops)) {
+            require(s.isNotEmpty() && s.zipWithNext().all { (a, b) -> a.first < b.first }) { "段彩の標高は低い順に並べる" }
+        }
     }
 
     /** 仰角 [elevationDeg] の空の色。 */
     fun sky(elevationDeg: Double): Int = blend(skyHorizon, skyZenith, (elevationDeg / 25.0).coerceIn(0.0, 1.0))
 
-    /** 標高 [elevationM] の地面の色。[sea] なら海の色。[shade] は明るさ(平らで 1)、[haze] はかすみの割合(0〜1)。 */
-    fun ground(elevationM: Double, sea: Boolean, shade: Double, haze: Double): Int {
-        val base = if (sea) this.sea else elevationColor(elevationM)
-        val brightness = if (sea) 1.0 else 1 + (shade - 1) * shadeStrength
-        val lit = scale(base, brightness)
-        return blend(lit, this.haze, haze)
+    /**
+     * 標高 [elevationM] の地面の色。[sea] なら海の色。[shade] は明るさ(平らで 1)、[haze] はかすみの割合(0〜1)。
+     * [forest] は森林の割合(0〜1、地表データが無ければ NaN で標高だけで塗る)、[water] は水面として塗る割合(0〜1)。
+     * 水面(海を含む)には陰影を掛けず、[reflection](0〜1)の割合で地平線の空の色を映す。
+     */
+    fun ground(
+        elevationM: Double,
+        sea: Boolean,
+        shade: Double,
+        haze: Double,
+        forest: Double = Double.NaN,
+        water: Double = 0.0,
+        reflection: Double = 0.0,
+    ): Int {
+        val waterColor = blend(this.sea, skyHorizon, reflection.coerceIn(0.0, 1.0))
+        if (sea) return blend(waterColor, this.haze, haze)
+        val base = if (forest.isNaN()) {
+            elevationColor(stops, elevationM)
+        } else {
+            blend(elevationColor(openStops, elevationM), elevationColor(forestStops, elevationM), forest.coerceIn(0.0, 1.0))
+        }
+        val lit = scale(base, 1 + (shade - 1) * shadeStrength)
+        val surface = if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
+        return blend(surface, this.haze, haze)
     }
 
-    private fun elevationColor(elevationM: Double): Int {
+    private fun elevationColor(stops: List<Pair<Double, Int>>, elevationM: Double): Int {
         if (elevationM <= stops.first().first) return stops.first().second
         for (i in 1 until stops.size) {
             val (h1, c1) = stops[i]
@@ -448,10 +488,27 @@ class PanoramaPalette(
                 2800.0 to 0xA59C96,
                 3300.0 to 0xEDEDF0,
             ),
-            sea = 0x9FB8C8,
+            sea = 0x7FA3BE,
             haze = 0xB4C6DA,
             skyHorizon = 0xD8E6F2,
             skyZenith = 0x8DB6E2,
+            // 森林でない地面: 低い所は畑や草地の黄緑、森林限界(2,500 m 付近)より上は岩の灰褐色から明るい灰色。
+            // 雪は季節で変わるので塗らない。
+            openStops = listOf(
+                0.0 to 0xA7AE7C,
+                1000.0 to 0x9CA673,
+                1900.0 to 0x97986F,
+                2500.0 to 0x938A7B,
+                3000.0 to 0xA19C95,
+                3700.0 to 0xC4C1BC,
+            ),
+            // 森林: 低い所は広葉樹の緑、高い所は針葉樹の濃い緑、森林限界の近くはハイマツの暗い緑。
+            forestStops = listOf(
+                0.0 to 0x62844C,
+                1000.0 to 0x587C46,
+                1800.0 to 0x4A6C40,
+                2500.0 to 0x566A47,
+            ),
         )
     }
 }

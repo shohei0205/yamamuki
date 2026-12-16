@@ -1,0 +1,94 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+import XCTest
+@testable import YamamukiCore
+
+/// Android の PanoramaCoverTest と同じ確認。
+final class PanoramaCoverTests: XCTestCase {
+    private let ring = PanoramaRing(halfKm: 2, samples: 5)
+
+    private func cover(forest: UInt8, water: UInt8) -> PanoramaCover {
+        PanoramaCover(rings: [ring], forest: [[UInt8](repeating: forest, count: 25)], water: [[UInt8](repeating: water, count: 25)])
+    }
+
+    func testSamplesTilePixels() {
+        // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
+        let level = SurfaceLevel(z: 2, tilePixels: 4)
+        var calls: [SurfaceTile] = []
+        let layers = SurfaceRaster.TileLayers(
+            forest: (0..<16).map { UInt8(($0 % 4) * 60) },
+            hillshade: nil,
+            water: (0..<16).map { UInt8(($0 / 4) * 80) }
+        )
+        // 世界全体の画素(16 × 16)の中心の緯度経度。
+        func point(_ px: Int, _ py: Int) -> [Double] {
+            [SurfaceTiles.latitude((Double(py) + 0.5) / 16), SurfaceTiles.longitude((Double(px) + 0.5) / 16)]
+        }
+        let points = point(9, 6) + point(10, 7) + point(1, 1)
+        let (forest, water) = PanoramaCover.sample(points, level: level) { t in
+            calls.append(t)
+            return t == SurfaceTile(z: 2, x: 2, y: 1) ? layers : nil
+        }
+        XCTAssertEqual(forest, [60, 120, 0])
+        XCTAssertEqual(water, [160, 240, 0])
+        // 同じタイルは 1 回だけ読む。
+        XCTAssertEqual(Set(calls).count, calls.count)
+    }
+
+    func testChoosesLevelPerRing() {
+        let levels = [SurfaceLevel(z: 9, tilePixels: 512), SurfaceLevel(z: 10, tilePixels: 384),
+                      SurfaceLevel(z: 8, tilePixels: 512), SurfaceLevel(z: 6, tilePixels: 512)]
+        // 緯度 35° の画素の間隔は z10 で約 83 m、z9 で 125 m、z8 で 250 m、z6 で 1,002 m。
+        // 段の点の間隔は 25 m・100 m・300 m・1,000 m。どの段も粗い 25 m は、最も細かい z10。
+        let z = TerrainPanorama.rings.map { PanoramaCover.level(levels, ring: $0, lat: 35)?.z }
+        XCTAssertEqual(z, [10, 10, 8, 8])
+        XCTAssertNil(PanoramaCover.level([], ring: ring, lat: 35))
+    }
+
+    func testReadsCoverAtPoints() {
+        let c = cover(forest: 255, water: 0)
+        XCTAssertEqual(c.forestAt(0.3, -0.7), 1, accuracy: 1e-9)
+        XCTAssertEqual(c.waterAt(0.3, -0.7), 0, accuracy: 1e-9)
+        XCTAssertTrue(c.forestAt(3, 0).isNaN, "格子の外")
+        XCTAssertEqual(c.waterAt(3, 0), 0, accuracy: 1e-9)
+        // 水域の濃さは、薄い所(川の細い筋)を塗らず、濃い所を塗り切る。
+        XCTAssertEqual(cover(forest: 0, water: 25).waterAt(0, 0), 0, accuracy: 1e-9)
+        XCTAssertEqual(cover(forest: 0, water: 77).waterAt(0, 0), 0.5, accuracy: 0.02)
+        XCTAssertEqual(cover(forest: 0, water: 130).waterAt(0, 0), 1, accuracy: 1e-9)
+    }
+
+    func testPaletteMixesForestAndWater() {
+        let p = PanoramaPalette(
+            [(0, 0x808080)], sea: 0x0000FF, haze: 0xFFFFFF, skyHorizon: 0xFF0000, skyZenith: 0xFFFFFF,
+            shadeStrength: 0, openStops: [(0, 0x000000)], forestStops: [(0, 0xC8C8C8)]
+        )
+        // 地表データが無ければ標高の段彩だけで塗る。
+        XCTAssertEqual(p.ground(500, sea: false, shade: 1, haze: 0), 0xFF80_8080)
+        XCTAssertEqual(p.ground(500, sea: false, shade: 1, haze: 0, forest: 0.5), 0xFF64_6464)
+        XCTAssertEqual(p.ground(500, sea: false, shade: 1, haze: 0, forest: 0.5, water: 1), 0xFF00_00FF)
+        // 水面は空を映す。
+        XCTAssertEqual(p.ground(500, sea: false, shade: 1, haze: 0, forest: 0, water: 1, reflection: 1), 0xFFFF_0000)
+        XCTAssertEqual(p.ground(0, sea: true, shade: 1, haze: 0, reflection: 0.5), 0xFF80_0080)
+    }
+
+    func testRendersWaterFromCover() {
+        let flat = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 25)])
+        let p = PanoramaPalette(
+            [(0, 0xFFFFFF)], sea: 0x0000FF, haze: 0x0000FF, skyHorizon: 0x0000FF, skyZenith: 0x000000,
+            shadeStrength: 0, openStops: [(0, 0xFFFFFF)], forestStops: [(0, 0xFFFFFF)]
+        )
+        let view = PanoramaView(degPerPx: 0.5, topDeg: 1, bottomDeg: -30)
+        let eyeM = TerrainPanorama.eyeAltitude(100)
+        func bottom(_ c: PanoramaCover?) -> UInt32 {
+            var image = [UInt32](repeating: 0, count: view.width * view.height)
+            image.withUnsafeMutableBufferPointer {
+                TerrainPanorama.render(flat, eyeM: eyeM, view: view, palette: p, into: $0, fromX: 0, untilX: 1, cover: c)
+            }
+            return image[(view.height - 1) * view.width] & 0xFF_FFFF
+        }
+        XCTAssertEqual(bottom(nil), 0xFF_FFFF)
+        XCTAssertEqual(bottom(cover(forest: 0, water: 0)), 0xFF_FFFF)
+        XCTAssertEqual(bottom(cover(forest: 0, water: 255)), 0x00_00FF)
+    }
+}
