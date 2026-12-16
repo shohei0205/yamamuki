@@ -4,6 +4,7 @@
 package io.github.shohei0205.yamamuki.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,9 +14,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -128,6 +133,8 @@ fun SurfaceDataSection(
 ) {
     var deleting by remember { mutableStateOf<SurfaceDataset?>(null) }
     var deletingType by remember { mutableStateOf<SurfaceType?>(null) }
+    // 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える。
+    var datasetsExpanded by remember { mutableStateOf(false) }
     val choice = SurfaceChoice.of(settings, state)
     val enabled = !state.busy
     // 取得済みか、カタログで取得できるタイプだけを並べる。
@@ -168,10 +175,20 @@ fun SurfaceDataSection(
                 onCancel = onCancelDownload,
             )
         }
+        // 個別のデータは、使っているときかダウンロードしているときだけ開いて出し、それ以外は見出しだけにする(見出しで開け閉めできる)。
+        val datasetInUse = choice is SurfaceChoice.Offline || (state.updating != null && state.updatingType == null)
+        val datasetsShown = datasetsExpanded || datasetInUse
         if (Features.SURFACE_DATASET_LIST && state.entries.isNotEmpty()) {
-            SectionHeading(stringResource(R.string.surface_datasets_section_title), stringResource(R.string.surface_datasets_section_description))
+            CollapsibleHeading(
+                title = stringResource(R.string.surface_datasets_section_title),
+                description = stringResource(R.string.surface_datasets_section_description),
+                expanded = datasetsShown,
+                // 使っているあいだは閉じられないようにする(使っている行が隠れないように)。
+                enabled = !datasetInUse,
+                onToggle = { datasetsExpanded = !datasetsExpanded },
+            )
         }
-        state.entries.forEach { entry ->
+        if (datasetsShown) state.entries.forEach { entry ->
             HorizontalDivider()
             SurfaceDataRow(
                 label = entry.dataset.labelText(),
@@ -344,6 +361,35 @@ private fun SectionHeading(title: String, description: String, badge: String? = 
         if (badge != null) Badge(badge)
     }
     Text(description, style = MaterialTheme.typography.bodySmall)
+}
+
+/**
+ * 開け閉めできる節の見出し。タップすると [onToggle] を呼ぶ。[enabled] が false なら開いたままにし、矢印を出さない。
+ */
+@Composable
+private fun CollapsibleHeading(title: String, description: String, expanded: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    val action = stringResource(if (expanded) R.string.surface_datasets_collapse else R.string.surface_datasets_expand)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClickLabel = action, role = Role.Button, onClick = onToggle),
+    ) {
+        Row(
+            Modifier.padding(top = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (enabled) {
+                Icon(
+                    if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Text(description, style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 /** 名前だけの選択肢の行。選んでいれば「使用中」の印を付ける。 */

@@ -74,8 +74,16 @@ struct SurfaceDataForm: View {
     let settings: Settings
     @State private var deleting: SurfaceDataset?
     @State private var deletingType: SurfaceType?
+    /// 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える。
+    @State private var datasetsExpanded = false
 
     private var choice: SurfaceChoice { SurfaceChoice.of(settings, surface: surface) }
+
+    /// 個別のデータのどれかを使っているか、ダウンロードしている。そのあいだは「個別のデータ」を閉じられないようにする。
+    private var datasetInUse: Bool {
+        if case .offline = choice { return true }
+        return surface.updating != nil && surface.updatingType == nil
+    }
 
     /// 取得済みか、カタログで取得できるタイプだけを並べる。
     private var types: [SurfaceTypeEntry] { surface.types.filter { $0.installed != nil || $0.available != nil } }
@@ -138,25 +146,41 @@ struct SurfaceDataForm: View {
                 Text(Strings.text("surface_offline_section_description"))
             }
             if Features.surfaceDatasetList && !surface.entries.isEmpty {
+                // 個別のデータは、使っているときかダウンロードしているときだけ開いて出し、それ以外は見出しだけにする(見出しで開け閉めできる)。
                 Section {
-                    ForEach(surface.entries, id: \.dataset) { entry in
-                        SurfaceDataRow(
-                            label: entry.dataset.label,
-                            installed: entry.installed,
-                            available: entry.available,
-                            experimental: entry.experimental,
-                            updateFound: entry.updateFound,
-                            selected: choice == .offline(entry.dataset),
-                            enabled: surface.updating == nil,
-                            progress: surface.updating == entry.dataset && surface.updatingType == nil ? surface.progress : nil,
-                            onChoose: { surface.choose(entry.dataset) },
-                            onUpdate: { surface.offerDownload(entry.dataset) },
-                            onDelete: { deleting = entry.dataset },
-                            onCancel: { surface.cancelDownload() }
-                        )
+                    if datasetsExpanded || datasetInUse {
+                        ForEach(surface.entries, id: \.dataset) { entry in
+                            SurfaceDataRow(
+                                label: entry.dataset.label,
+                                installed: entry.installed,
+                                available: entry.available,
+                                experimental: entry.experimental,
+                                updateFound: entry.updateFound,
+                                selected: choice == .offline(entry.dataset),
+                                enabled: surface.updating == nil,
+                                progress: surface.updating == entry.dataset && surface.updatingType == nil ? surface.progress : nil,
+                                onChoose: { surface.choose(entry.dataset) },
+                                onUpdate: { surface.offerDownload(entry.dataset) },
+                                onDelete: { deleting = entry.dataset },
+                                onCancel: { surface.cancelDownload() }
+                            )
+                        }
                     }
                 } header: {
-                    Text(Strings.text("surface_datasets_section_title"))
+                    Button {
+                        datasetsExpanded.toggle()
+                    } label: {
+                        HStack {
+                            Text(Strings.text("surface_datasets_section_title"))
+                            Spacer()
+                            if !datasetInUse {
+                                Image(systemName: datasetsExpanded ? "chevron.up" : "chevron.down")
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(datasetInUse)
+                    .accessibilityHint(Strings.text(datasetsExpanded || datasetInUse ? "surface_datasets_collapse" : "surface_datasets_expand"))
                 } footer: {
                     Text(Strings.text("surface_datasets_section_description"))
                 }
