@@ -29,7 +29,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$ld区画の山データをOpenStreetMap（Overpass API）から取得します。サーバーの混雑状況によっては数分かかることがあります。途中で中断できます。画面を閉じてもダウンロードは継続されます。アプリを終了すると一時停止し、次回起動時に再開します。"
+            "value": "%1$ld区画の山データをOpenStreetMap（Overpass API）からダウンロードします。サーバーの混雑状況によって数分かかることがあり、途中で中断できます。画面を閉じてもダウンロードは続きます。アプリを終了すると一時停止し、次回の起動時に再開します。"
           }
         }
       }
@@ -40,7 +40,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@を再取得しますか？"
+            "value": "%1$@をもう一度ダウンロードしますか？"
           }
         }
       }
@@ -95,7 +95,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@のダウンロードを中断しました（%2$ld / %3$ld 区画保存済み）。"
+            "value": "%1$@のダウンロードを中断しました（%2$ld / %3$ld区画保存済み）。"
           }
         }
       }
@@ -117,7 +117,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@の取得に失敗しました。サーバーの混雑または通信状況が原因の可能性があります。"
+            "value": "%1$@をダウンロードできませんでした。サーバーの混雑か通信状況が原因の可能性があります。"
           }
         }
       }
@@ -128,7 +128,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@の取得に失敗しました（%2$ld / %3$ld区画保存済み）。サーバーの混雑または通信状況が原因の可能性があります。"
+            "value": "%1$@をダウンロードできませんでした（%2$ld / %3$ld区画保存済み）。サーバーの混雑か通信状況が原因の可能性があります。"
           }
         }
       }
@@ -161,7 +161,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "再取得"
+            "value": "再ダウンロード"
           }
         }
       }
@@ -183,7 +183,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@をダウンロード中（%2$ld / %3$ld 区画）"
+            "value": "%1$@をダウンロードしています（%2$ld / %3$ld区画）"
           }
         }
       }
@@ -205,7 +205,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@ 取得・山 %2$@ 件"
+            "value": "保存：%1$@・山%2$@件"
           }
         }
       }
@@ -238,7 +238,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "サーバー応答待ち（%1$ld 秒）"
+            "value": "サーバーの応答を待っています（%1$ld秒）"
           }
         }
       }
@@ -249,7 +249,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "サーバー応答待ち（%1$ld 秒・再試行 %2$ld 回目）"
+            "value": "サーバーの応答を待っています（%1$ld秒・再試行%2$ld回目）"
           }
         }
       }
@@ -260,7 +260,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$ld 区画"
+            "value": "%1$ld区画"
           }
         }
       }
@@ -282,7 +282,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "再取得"
+            "value": "再ダウンロード"
           }
         }
       }
@@ -425,7 +425,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "出典情報を取得できませんでした"
+            "value": "出典情報を読み込めませんでした"
           }
         }
       }
@@ -447,7 +447,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山データ未取得"
+            "value": "山データをダウンロードしていません"
           }
         }
       }
@@ -722,7 +722,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "方位を確認中…"
+            "value": "方位を確認しています…"
           }
         }
       }
@@ -733,7 +733,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "正確な位置がオフのため、山の方向がずれることがあります"
+            "value": "正確な位置情報がオフのため、方向がずれることがあります"
           }
         }
       }
@@ -744,7 +744,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "正確な位置をオンにする"
+            "value": "正確な位置情報を許可"
           }
         }
       }
@@ -755,7 +755,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ほか %1$ld 山"
+            "value": "ほか%1$ld山"
           }
         }
       }
@@ -788,7 +788,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "許可する"
+            "value": "許可"
           }
         }
       }
@@ -832,7 +832,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山データを取得中…"
+            "value": "山データをダウンロードしています…"
           }
         }
       }
@@ -843,7 +843,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山データを読み込み中…"
+            "value": "山データを読み込んでいます…"
           }
         }
       }
@@ -854,7 +854,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "現在地を確認中…"
+            "value": "現在地を確認しています…"
           }
         }
       }
@@ -887,7 +887,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "方位を確認中…"
+            "value": "方位を確認しています…"
           }
         }
       }
@@ -1228,7 +1228,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "地理院タイルを方位盤の背景に表示します。通信できるときに、表示している周りの地図を取得します。端末には保存しないので、圏外では表示されません。"
+            "value": "地理院タイルを方位盤の背景に表示します。通信できるときに表示範囲の地図を読み込みます。端末には保存しないため、圏外では表示されません。"
           }
         }
       }
@@ -1405,7 +1405,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "再試行する"
+            "value": "再試行"
           }
         }
       }
@@ -1438,7 +1438,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山 %1$@ 件・リリース：%2$@・約 %3$@"
+            "value": "山%1$@件・リリース：%2$@・約 %3$@"
           }
         }
       }
@@ -1449,7 +1449,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山 %1$@ 件・約 %2$@"
+            "value": "山%1$@件・約 %2$@"
           }
         }
       }
@@ -1691,7 +1691,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山データを読み込み中…"
+            "value": "山データを読み込んでいます…"
           }
         }
       }
@@ -1702,7 +1702,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山データがありません。設定の「山データを更新」で取得してください。"
+            "value": "山データがありません。設定の「山データを更新」でダウンロードしてください。"
           }
         }
       }
@@ -1977,7 +1977,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "0 m ですべての山を表示します。絞り込み時は標高不明の山を除きます。"
+            "value": "0mですべての山を表示します。絞り込み時は標高不明の山を除きます。"
           }
         }
       }
@@ -1988,7 +1988,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "標高 %1$@ m 以上を表示"
+            "value": "標高 %1$@m以上を表示"
           }
         }
       }
@@ -2087,7 +2087,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "取得中…"
+            "value": "ダウンロードしています…"
           }
         }
       }
@@ -2098,7 +2098,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "未取得"
+            "value": "ダウンロードしていません"
           }
         }
       }
@@ -2109,7 +2109,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山 %1$@ 件・リリース：%2$@・取得日 %3$@"
+            "value": "山%1$@件・リリース：%2$@・保存：%3$@"
           }
         }
       }
@@ -2120,7 +2120,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "山 %1$@ 件・取得日 %2$@"
+            "value": "山%1$@件・保存：%2$@"
           }
         }
       }
@@ -2131,7 +2131,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "取得した山データ"
+            "value": "ダウンロードした山データ"
           }
         }
       }
@@ -2142,7 +2142,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$ld 山"
+            "value": "%1$ld山"
           }
         }
       }
@@ -2164,7 +2164,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "選択をすべて解除する"
+            "value": "選択をすべて解除"
           }
         }
       }
@@ -2549,7 +2549,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "取得中… %1$ld％"
+            "value": "ダウンロードしています… %1$ld％"
           }
         }
       }
@@ -2626,7 +2626,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "リリース：%1$@・取得日 %2$@・約 %3$@"
+            "value": "リリース：%1$@・保存：%2$@・約 %3$@"
           }
         }
       }
@@ -2637,7 +2637,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "取得日 %1$@・約 %2$@"
+            "value": "保存：%1$@・約 %2$@"
           }
         }
       }
@@ -2758,7 +2758,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "開発版だけの一覧です。カタログにある地表データを 1 つずつ選べます。"
+            "value": "開発版だけの一覧です。カタログにある地表データを1つずつ選べます。"
           }
         }
       }

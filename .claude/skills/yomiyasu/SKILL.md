@@ -5,7 +5,7 @@ description: AIが生成した不自然な日本語を、人間が読みやす�
 
 # 日本語の文章を推敲する（yomiyasu）
 
-手順の本体は Codex と共通で、[.agents/skills/yomiyasu/SKILL.md](../../../.agents/skills/yomiyasu/SKILL.md) にある。そのファイルを読み、書かれた手順に従う。手順の中の「スキル配置ディレクトリ」は `.agents/skills/yomiyasu` と読み替える。
+手順の本体は Codex と共通で、[.agents/skills/yomiyasu/SKILL.md](../../../.agents/skills/yomiyasu/SKILL.md) にある。そのファイルを読み、書かれた手順に従う。手順の中の `${CLAUDE_SKILL_DIR}`（スキルのフォルダ）は、このファイルのフォルダではなく `.agents/skills/yomiyasu` と読み替える。
 
 このリポジトリの書き方（英単語の前後の半角空白、箇条書き）は AGENTS.md の「言葉づかい」を優先する。
 

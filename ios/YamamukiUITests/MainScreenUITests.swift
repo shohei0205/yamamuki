@@ -69,7 +69,7 @@ final class MainScreenUITests: XCTestCase {
         if peakData.waitForExistence(timeout: 5) {
             peakData.buttons["あとで"].tap()
         }
-        let allow = app.buttons["許可する"]
+        let allow = app.buttons["許可"]
         if allow.waitForExistence(timeout: 2) {
             allow.tap()
             // 位置情報の許可は OS のダイアログなので、ホーム画面のアプリから探す。文言は OS の版と言語で変わる。

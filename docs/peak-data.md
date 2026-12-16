@@ -10,7 +10,7 @@
   - 見つかったことは端末に覚え、取り込むか、確認で新しい版が無くなるまで、アプリを開き直してもラベルを出す。設定をオフにするとラベルも消える。
   - 山データをまだ取得していないとき、「山データの更新が必要です」のラベルが出ているときは確かめない。利用者が頼んだ通信ではないので、失敗しても知らせず、次の機会に確かめ直す。
   - 確かめる時期の判定(`PeakData.autoCheckDue`)は core にある。
-- ダウンロードに失敗したときの「再試行する」は、確認を聞き直さずに同じ版を取り直す。確認の段階で失敗したときは、確認からやり直す。
+- ダウンロードに失敗したときの「再試行」は、確認を聞き直さずに同じ版を取り直す。確認の段階で失敗したときは、確認からやり直す。
 - 読む manifest は yamamuki の Pages に置いたカタログ `catalog.json`（https://shohei0205.github.io/yamamuki/data/catalog.json ）の、設定の「山データ」で選んだ種類（`osm-peaks` か `gsi-peaks`）で決める（0.8.0 から。0.7.0 までは `osm-peaks/current.json` を読んでいた）。URL は core の `PeakData` にある。
   - アプリが知っているデータの種類は、core の `PeakDataset`（`osm-peaks`・`gsi-peaks`）だけ。カタログにほかの種類があっても読まない。manifest の版 5 以降では、`fileName` が種類と合わない（`osm-peaks` なら `osm-peaks.json.gz`、`gsi-peaks` なら `gsi-peaks.json.gz` でない）manifest は読まない。種類を取り違えて、保存済みの山を別の種類で置き換えないため。`gsi-peaks` は manifest の版 6 以降だけを読む。
   - 配布用のビルド(Android の release、iOS の Release)は、カタログのその種類の `stable` が指す manifest を読む。
@@ -18,7 +18,7 @@
     - 2026-11 まで、開発用のビルドには yamamuki-data の dev が公開する `points/osm-peaks-dev/manifest.json` を直接読む取得先（Android の `peakDataSource=dev`、iOS の `PEAK_DATA_SOURCE=dev`）もあった。yamamuki-data が dev ブランチをやめ、このファイルが更新されなくなったので廃止した（#206）。
   - 配布用と開発用のビルドを入れ替えたときは、前の読み先の版と違えば取り直し、保存している山データを入れ替える。
 - カタログは確かめるたびに取り直す(1 KB ほど)。ただし、選択画面を開いたときのように種類ごとに続けて確かめるときは、1 分以内に取ったカタログを使い回す。指す manifest の SHA-256 が前回と同じなら、manifest は取り直さない。違えば manifest を取り、SHA-256 がカタログと合うかを確かめる。カタログが yamamuki の `<データの種類>/manifests/` 以外を指しているときは読まない。0.7.0 の `current.json` と同じく manifest の SHA-256 で比べるので、同じ manifest を指している間は、0.7.0 から上げても取り直さない。
-- 版が新しいときだけデータ本体(manifest の `downloadUrl`)を取得し、サイズと SHA-256 を確かめてからキャッシュに取り込む。失敗したときは保存済みのデータをそのまま使い、画面中央で知らせる(「再試行する」で取り直せる)。
+- 版が新しいときだけデータ本体(manifest の `downloadUrl`)を取得し、サイズと SHA-256 を確かめてからキャッシュに取り込む。失敗したときは保存済みのデータをそのまま使い、画面中央で知らせる(「再試行」で取り直せる)。
 - 取得先のカタログと参照先ファイル（`site/data/`）の形と、差し替えの手順は [山データのカタログと差し替え](peak-data-catalog.md) にある。
 - 対応する manifest の形式は schemaVersion 5・6。データ本体の版(`dataSchemaVersion`)が 5 か 6 のときだけ取り込む。知らない版や、データ本体の版が書かれていないときは取り込まず、アプリの更新を促す。
   - 版 4（0.5.0 まで配っていた `peaks/manifest.json` の形）は、0.10.0 の次の版から読まない。yamamuki-data は 2026-10 に版 4 の公開を終え、カタログにも版 4 の manifest は無いため。端末に版 4 の manifest が残っていても、保存データの作り直し（読み込み処理の版が上がったとき）には使わず、次の確認でカタログの版を取り直す。
