@@ -1262,7 +1262,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "眺望を作成中"
+            "value": "眺望を作成しています"
           }
         }
       }
@@ -1273,7 +1273,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "縦の強調 %1$ld 倍（タップで切り替え）"
+            "value": "縦の強調%1$ld倍（タップで切り替え）"
           }
         }
       }
@@ -1284,7 +1284,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この場所の地形データなし"
+            "value": "この場所の地形データがありません"
           }
         }
       }
@@ -1317,7 +1317,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "眺望を作り直す"
+            "value": "眺望を更新"
           }
         }
       }
@@ -1328,7 +1328,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このタイプの地形データは、今は取得できません。"
+            "value": "このタイプの地形データは、今はダウンロードできません。"
           }
         }
       }
