@@ -137,6 +137,16 @@ public enum TerrainPanorama {
         PanoramaRing(halfKm: 48, samples: 321), PanoramaRing(halfKm: 144, samples: 289),
     ]
 
+    /// 下書き(作るのに時間のかかる端末で、先に出す粗い眺望)を、本番より何倍粗くするか。格子の点の間隔と画像の 1 画素の角度に掛ける。
+    /// 4 倍なら、PC での計算時間は本番の 2 割ほど(タイルを読む時間は点の数によらないので、1/16 にはならない)。
+    public static let previewCoarseness = 4
+
+    /// 下書きの格子の段。`rings` と同じ広さで、点の間隔を `previewCoarseness` 倍にする。
+    public static let previewRings = rings.map { PanoramaRing(halfKm: $0.halfKm, samples: ($0.samples - 1) / previewCoarseness + 1) }
+
+    /// 下書きの画像の範囲のもと。1 画素の角度を `previewCoarseness` 倍にする。
+    public static let previewView = PanoramaView(degPerPx: PanoramaView().degPerPx * Double(previewCoarseness))
+
     /// 眺望を描く最も遠い距離(km)。
     public static let maxDistanceKm = 140.0
 

@@ -20,6 +20,8 @@ struct PanoramaImage {
     let skylineDeg: Double
     /// 画像のいちばん下の行の平均の色(`TerrainPanorama.footColor`)。画像より下の足もとを塗るのに使う。
     let footColor: UInt32
+    /// 本番の眺望ができるまで先に見せる、粗い下書きか。
+    var preview = false
 }
 
 /// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
@@ -48,27 +50,27 @@ actor PanoramaBuilder {
     }
 
     /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
-    /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い・使えるレベルが無い・取り消されたら nil。
-    /// `progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
-    /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
     /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
     /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
-    func build(lat: Double, lon: Double, groundM: Double?, progress: @escaping @Sendable (Double) -> Void) async -> PanoramaImage? {
+    /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRings`・`previewView`)を作る。
+    func build(
+        lat: Double, lon: Double, groundM: Double?, preview: Bool = false, progress: @escaping @Sendable (Double) -> Void
+    ) async -> PanoramaImage? {
         // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
         let stop = StopFlag()
         return await withTaskCancellationHandler {
-            await self.buildNow(lat: lat, lon: lon, groundM: groundM, stop: stop, progress: progress)
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, stop: stop, progress: progress)
         } onCancel: {
             stop.set()
         }
     }
 
     private func buildNow(
-        lat: Double, lon: Double, groundM: Double?, stop: StopFlag, progress: @escaping @Sendable (Double) -> Void
+        lat: Double, lon: Double, groundM: Double?, preview: Bool, stop: StopFlag, progress: @escaping @Sendable (Double) -> Void
     ) -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
-        let rings = TerrainPanorama.rings
+        let rings = preview ? TerrainPanorama.previewRings : TerrainPanorama.rings
         var levels: [TerrainLevel] = []
         for ring in rings {
             guard let level = TerrainPanorama.ringLevel(source.levels, ring: ring, lat: lat) else { return nil }
@@ -117,14 +119,15 @@ actor PanoramaBuilder {
         let grid = PanoramaGrid(rings: rings, heights: heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(grid) else { return nil }
-        let cover = readCover(lat: lat, lon: lon)
+        let cover = readCover(lat: lat, lon: lon, rings: rings)
         if stop.isSet { return nil }
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
         if stop.isSet { return nil }
         // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
-        let view = TerrainPanorama.fitView(skyline, lowestDeg: TerrainPanorama.lowestGroundDeg(grid, eyeM: eyeM))
+        let view = TerrainPanorama.fitView(skyline, base: preview ? TerrainPanorama.previewView : PanoramaView(),
+                                           lowestDeg: TerrainPanorama.lowestGroundDeg(grid, eyeM: eyeM))
         let width = view.width
         let height = view.height
         var pixels = [UInt32](repeating: 0, count: width * height)
@@ -153,16 +156,15 @@ actor PanoramaBuilder {
             chunks.append(image)
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
-                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view))
+                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view), preview: preview)
     }
 
     /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
     /// 読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
-    private func readCover(lat: Double, lon: Double) -> PanoramaCover? {
+    private func readCover(lat: Double, lon: Double, rings: [PanoramaRing]) -> PanoramaCover? {
         guard let surfaceFile, let surfaceDatasetId else { return nil }
         if surfaceSource == nil { surfaceSource = SurfaceTileSource(file: surfaceFile, datasetId: surfaceDatasetId) }
         guard let surfaceSource else { return nil }
-        let rings = TerrainPanorama.rings
         var forest: [[UInt8]] = []
         var water: [[UInt8]] = []
         for ring in rings {
@@ -299,12 +301,26 @@ final class PanoramaModel: ObservableObject {
         generation += 1
         let current = generation
         progress = 0
-        let built = await builder.build(lat: lat, lon: lon, groundM: request.groundM) { value in
+        // 時間のかかる端末でも早めに見られるよう、粗い下書きを先に作って出し、本番ができたら差し替える。
+        // 進み具合は、下書きに 15 % を当てる(PC で測った計算時間の比の目安)。Android と同じ。
+        let previewShare = 0.15
+        var built = await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true) { value in
             Task { @MainActor [weak self] in
-                if self?.generation == current, self?.progress != nil { self?.progress = value }
+                if self?.generation == current, self?.progress != nil { self?.progress = previewShare * value }
             }
         }
         guard current == generation else { return }
+        if let preview = built, !Task.isCancelled {
+            image = preview
+            imageId += 1
+            failed = false
+            built = await builder.build(lat: lat, lon: lon, groundM: request.groundM) { value in
+                Task { @MainActor [weak self] in
+                    if self?.generation == current, self?.progress != nil { self?.progress = previewShare + (1 - previewShare) * value }
+                }
+            }
+            guard current == generation else { return }
+        }
         progress = nil
         if Task.isCancelled {
             // 途中でやめたときは、次に呼ばれたときに作り直す。

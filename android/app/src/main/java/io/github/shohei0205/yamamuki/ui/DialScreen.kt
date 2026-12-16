@@ -360,7 +360,11 @@ fun DialScreen(
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
         try {
-            val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM)
+            // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
+            val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM) { preview ->
+                panoramaFailed = false
+                panoramaImage = preview
+            }
             panoramaFailed = built == null
             if (built != null) panoramaImage = built
         } catch (e: CancellationException) {
@@ -571,7 +575,8 @@ fun DialScreen(
                     PeakDataLabel(stringResource(R.string.dial_location_precise_enable), icon = Icons.Filled.LocationOn, onClick = requestPreciseLocation)
                 }
                 StatusLine(message = statusMessage(state, headingAvailable = compassHeading != null), labeled = mapShown || panorama, mapShown = mapShown)
-                if (panorama && panoramaProgress != null && panoramaImage == null) {
+                // 下書きを出している間も、本番を作っていることを知らせる。
+                if (panorama && panoramaProgress != null && (panoramaImage == null || panoramaImage?.preview == true)) {
                     StatusLine(message = stringResource(R.string.panorama_building), labeled = true)
                 } else if (panorama && panoramaFailed && panoramaProgress == null) {
                     StatusLine(message = stringResource(R.string.panorama_no_terrain), labeled = true)

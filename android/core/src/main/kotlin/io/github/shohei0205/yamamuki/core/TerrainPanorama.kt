@@ -134,6 +134,18 @@ object TerrainPanorama {
     /** 標高を求める格子の段。半径 4 km を約 25 m、16 km を 100 m、48 km を 300 m、144 km を 1 km おき。 */
     val RINGS = listOf(PanoramaRing(4.0, 321), PanoramaRing(16.0, 321), PanoramaRing(48.0, 321), PanoramaRing(144.0, 289))
 
+    /**
+     * 下書き(作るのに時間のかかる端末で、先に出す粗い眺望)を、本番より何倍粗くするか。格子の点の間隔と画像の 1 画素の角度に掛ける。
+     * 4 倍なら、PC での計算時間は本番の 2 割ほど(タイルを読む時間は点の数によらないので、1/16 にはならない)。
+     */
+    const val PREVIEW_COARSENESS = 4
+
+    /** 下書きの格子の段。[RINGS] と同じ広さで、点の間隔を [PREVIEW_COARSENESS] 倍にする。 */
+    val PREVIEW_RINGS = RINGS.map { PanoramaRing(it.halfKm, (it.samples - 1) / PREVIEW_COARSENESS + 1) }
+
+    /** 下書きの画像の範囲のもと。1 画素の角度を [PREVIEW_COARSENESS] 倍にする。 */
+    val PREVIEW_VIEW = PanoramaView(degPerPx = PanoramaView().degPerPx * PREVIEW_COARSENESS)
+
     /** 眺望を描く最も遠い距離(km)。 */
     const val MAX_DISTANCE_KM = 140.0
 

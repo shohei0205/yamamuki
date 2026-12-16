@@ -48,6 +48,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaGrid
 import io.github.shohei0205.yamamuki.core.PanoramaLabels
 import io.github.shohei0205.yamamuki.core.PanoramaPalette
 import io.github.shohei0205.yamamuki.core.PanoramaPeak
+import io.github.shohei0205.yamamuki.core.PanoramaRing
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
@@ -77,6 +78,7 @@ import kotlin.math.roundToInt
  * 山が見えるかを確かめるため、作るのに使った格子([grid])と目の高さ([eyeM])、視点の位置も残す。
  * [skylineDeg] は稜線の見上げる角度の目安([TerrainPanorama.skylineDeg])で、画面の地平線の高さを決めるのに使う。
  * [footColor] は画像のいちばん下の行の平均の色([TerrainPanorama.footColor])で、画像より下の足もとを塗るのに使う。
+ * [preview] は、本番の眺望ができるまで先に見せる粗い下書きか。
  */
 class PanoramaImage(
     val chunks: List<ImageBitmap>,
@@ -87,6 +89,7 @@ class PanoramaImage(
     val longitude: Double,
     val skylineDeg: Double,
     val footColor: Int,
+    val preview: Boolean = false,
 )
 
 /** 眺望の地面を塗り分けるのに使う地表データ(esa-worldcover)の SQLite と、その中のデータセットの ID。 */
@@ -110,21 +113,41 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     /**
      * 緯度 [lat]・経度 [lon] の眺望を作る。目の高さは、地面の標高 [groundM](山頂から見るときはその標高)に人の背丈を足す。
      * [groundM] が null なら格子の地面の高さを使う。地形データが無い・使えるレベルが無ければ null。
+     * 作るのに時間がかかる端末でも早めに見られるよう、先に粗い下書き([TerrainPanorama.PREVIEW_RINGS])を作って
+     * [onPreview] に渡し、そのあと本番の眺望を作って返す。
      */
-    suspend fun build(lat: Double, lon: Double, groundM: Double?): PanoramaImage? = mutex.withLock {
+    suspend fun build(lat: Double, lon: Double, groundM: Double?, onPreview: (PanoramaImage) -> Unit = {}): PanoramaImage? = mutex.withLock {
         try {
             _progress.value = 0f
-            withContext(Dispatchers.Default) { buildLocked(lat, lon, groundM) }
+            withContext(Dispatchers.Default) {
+                val preview = buildLocked(lat, lon, groundM, TerrainPanorama.PREVIEW_RINGS, TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE, preview = true)
+                    ?: return@withContext null
+                withContext(Dispatchers.Main) { onPreview(preview) }
+                buildLocked(lat, lon, groundM, TerrainPanorama.RINGS, PanoramaView(), PREVIEW_SHARE, 1f, preview = false)
+            }
         } finally {
             _progress.value = null
         }
     }
 
-    private suspend fun buildLocked(lat: Double, lon: Double, groundM: Double?): PanoramaImage? = coroutineScope {
+    /**
+     * 段 [rings] の格子から、[base] の細かさの眺望を作る。進み具合は [progressFrom] から [progressTo] まで進める。
+     * [preview] なら、できた眺望を下書き([PanoramaImage.preview])とする。
+     */
+    private suspend fun buildLocked(
+        lat: Double,
+        lon: Double,
+        groundM: Double?,
+        rings: List<PanoramaRing>,
+        base: PanoramaView,
+        progressFrom: Float,
+        progressTo: Float,
+        preview: Boolean,
+    ): PanoramaImage? = coroutineScope {
         val source = source ?: TerrainTileSource(file, datasetId).also { source = it }
-        val rings = TerrainPanorama.RINGS
         val levels = rings.map { TerrainPanorama.ringLevel(source.levels, it, lat) ?: return@coroutineScope null }
         val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_PANORAMA_WORKERS)
+        val span = progressTo - progressFrom
         // 進み具合は、格子の行を 8 割、描く列を 2 割とみなす。
         val totalRows = rings.sumOf { it.samples }
         val doneRows = AtomicInteger()
@@ -143,7 +166,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                             val i = b * n + a
                             out[i] = elevation.elevationM(points[i * 2], points[i * 2 + 1])?.toFloat() ?: Float.NaN
                         }
-                        _progress.value = 0.8f * doneRows.incrementAndGet() / totalRows
+                        _progress.value = progressFrom + span * 0.8f * doneRows.incrementAndGet() / totalRows
                     }
                 }
             }.awaitAll()
@@ -153,13 +176,13 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         if (!TerrainPanorama.hasTerrain(grid)) return@coroutineScope null
         ensureActive()
-        val cover = readCover(lat, lon)
+        val cover = readCover(lat, lon, rings)
         ensureActive()
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
         // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
-        val view = TerrainPanorama.fitView(skyline, lowestDeg = TerrainPanorama.lowestGroundDeg(grid, eyeM))
+        val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.lowestGroundDeg(grid, eyeM))
         val width = view.width
         val height = view.height
         val pixels = IntArray(width * height)
@@ -170,20 +193,21 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 ensureActive()
                 TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels,
                     worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker), cover)
-                _progress.value = 0.8f + 0.2f * doneWorkers.incrementAndGet() / workers
+                _progress.value = progressFrom + span * (0.8f + 0.2f * doneWorkers.incrementAndGet() / workers)
             }
         }.awaitAll()
         val chunks = (0 until width step CHUNK_WIDTH).map { x ->
             Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
-        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view))
+        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
+            preview)
     }
 
     /**
      * 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは null(標高だけで塗る)。
      * 読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
      */
-    private fun readCover(lat: Double, lon: Double): PanoramaCover? {
+    private fun readCover(lat: Double, lon: Double, rings: List<PanoramaRing>): PanoramaCover? {
         val surface = surface ?: return null
         val source = surfaceSource ?: try {
             SurfaceTileSource(surface.file, surface.datasetId).also { surfaceSource = it }
@@ -191,7 +215,6 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             Log.w(TAG, "地表データを開けないので、眺望を標高だけで塗る\n${e.stackTraceToString()}")
             return null
         }
-        val rings = TerrainPanorama.RINGS
         val samples = rings.map { ring ->
             val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
             PanoramaCover.sample(TerrainPanorama.ringPoints(lat, lon, ring), level) { tile -> source.tile(tile, level, hillshade = false) }
@@ -208,6 +231,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
 
     companion object {
         private const val TAG = "PanoramaBuilder"
+
+        /** 進み具合のうち、下書きに当てる割合(PC で測った計算時間の比の目安)。 */
+        private const val PREVIEW_SHARE = 0.15f
 
         /** 眺望の画像を分ける幅(画素)。古い端末でも 1 枚の画像として描ける大きさにする。 */
         const val CHUNK_WIDTH = 1024

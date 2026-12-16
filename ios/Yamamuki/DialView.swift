@@ -160,7 +160,8 @@ struct DialView: View {
                             }
                         }
                         StatusLine(message: statusMessage, labeled: mapShown || model.panorama, mapShown: mapShown)
-                        if model.panorama && panorama.progress != nil && panorama.image == nil {
+                        // 下書きを出している間も、本番を作っていることを知らせる。
+                        if model.panorama && panorama.progress != nil && (panorama.image == nil || panorama.image?.preview == true) {
                             StatusLine(message: Strings.text("panorama_building"), labeled: true, mapShown: false)
                         } else if model.panorama && panorama.failed && panorama.progress == nil {
                             StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)

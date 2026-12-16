@@ -132,6 +132,16 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.lowestGroundDeg(empty, eyeM: 100).isNaN)
     }
 
+    func testPreviewIsCoarserOverTheSameArea() {
+        let k = Double(TerrainPanorama.previewCoarseness)
+        for (full, preview) in zip(TerrainPanorama.rings, TerrainPanorama.previewRings) {
+            XCTAssertEqual(preview.halfKm, full.halfKm)
+            XCTAssertEqual(preview.stepKm, full.stepKm * k, accuracy: 1e-9)
+        }
+        XCTAssertEqual(TerrainPanorama.previewView.degPerPx, PanoramaView().degPerPx * k, accuracy: 1e-12)
+        XCTAssertEqual(TerrainPanorama.previewView.width, PanoramaView().width / TerrainPanorama.previewCoarseness)
+    }
+
     func testFootColorAveragesTheBottomRow() {
         let view = PanoramaView(degPerPx: 90, topDeg: 0, bottomDeg: -180)
         var pixels = [UInt32](repeating: 0xFF00_0000, count: view.width * view.height)

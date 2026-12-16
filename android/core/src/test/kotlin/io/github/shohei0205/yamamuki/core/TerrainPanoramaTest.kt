@@ -148,6 +148,17 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun previewIsCoarserOverTheSameArea() {
+        val k = TerrainPanorama.PREVIEW_COARSENESS.toDouble()
+        TerrainPanorama.RINGS.zip(TerrainPanorama.PREVIEW_RINGS).forEach { (full, preview) ->
+            assertEquals(full.halfKm, preview.halfKm)
+            assertEquals(full.stepKm * k, preview.stepKm, 1e-9)
+        }
+        assertEquals(PanoramaView().degPerPx * k, TerrainPanorama.PREVIEW_VIEW.degPerPx, 1e-12)
+        assertEquals(PanoramaView().width / TerrainPanorama.PREVIEW_COARSENESS, TerrainPanorama.PREVIEW_VIEW.width)
+    }
+
+    @Test
     fun footColorAveragesTheBottomRow() {
         val view = PanoramaView(degPerPx = 90.0, topDeg = 0.0, bottomDeg = -180.0)
         val pixels = IntArray(view.width * view.height) { 0xFF000000.toInt() }
