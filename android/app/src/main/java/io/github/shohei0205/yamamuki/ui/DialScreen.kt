@@ -141,7 +141,6 @@ import io.github.shohei0205.yamamuki.sensor.locationUpdates
 import io.github.shohei0205.yamamuki.sensor.magneticHeadingUpdates
 import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import android.util.Log
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import kotlinx.coroutines.CancellationException
@@ -166,6 +165,12 @@ private val ATTRIBUTION_GAP = 12.dp
 
 /** 地表データのボタンに付ける、更新ありの印の色(赤)。 */
 private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
+
+/** 前回作った眺望を使い回す、作った地点からの距離(m)。3D→2D→3D と切り替えたときに作り直さない。 */
+private const val PANORAMA_REUSE_M = 30.0
+
+/** 最後に作った本番の眺望。[key] は地形・地表の版、[viewpointId] は検索した山(現在地から見たなら null)。 */
+private class CachedPanorama(val key: String, val viewpointId: String?, val image: PanoramaImage)
 
 /** 下部中央の 2D/3D の切り替えの高さ。眺望の地点の印・標識は、この上に置く。 */
 private val VIEW_MODE_HEIGHT = 36.dp
@@ -358,6 +363,13 @@ fun DialScreen(
     LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel?.checkTerrainOffered() }
     val viewModeShown = viewModeType?.terrainOffered == true
     LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
+    // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
+    val panoramaCacheKey = listOf(
+        panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
+        coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId,
+    ).joinToString("|")
+    val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
+    val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
     val panoramaBuilder = remember(
         panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
         coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId,
@@ -388,8 +400,8 @@ fun DialScreen(
     var panoramaCancel by remember(panoramaBuilder) { mutableStateOf<(() -> Unit)?>(null) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
     var panoramaFov by rememberSaveable { mutableStateOf(PanoramaScreen.DEFAULT_FOV_DEG) }
-    // 縦の強調の倍率。写真と見比べるため、眺望の山名の札の外をタップすると 1・2・3 倍を切り替える(試作)。
-    var panoramaExaggeration by rememberSaveable { mutableStateOf(PanoramaScreen.VERTICAL_EXAGGERATION) }
+    // 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
+    val panoramaExaggeration = PanoramaScreen.VERTICAL_EXAGGERATION
     // 眺望は、入ったとき・検索した山を選んだとき(と山から現在地へ戻ったとき)・最初に現在地が分かったとき・「更新」を押したときに作る。
     // 歩いて現在地が変わっても、自動では作り直さない。
     val panoramaObserverKnown = state.observer != null
@@ -398,6 +410,20 @@ fun DialScreen(
     LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest) {
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
+        // 「更新」を押したのでなく、前回と同じ視点(検索した山)・同じデータで、前回作った地点から 30m 以内なら、
+        // 作り直さずに前回の眺望を出す。
+        val cached = panoramaCache.value
+        if (panoramaRequest == 0 && cached != null && cached.key == currentPanoramaCacheKey &&
+            cached.viewpointId == currentViewpoint?.id &&
+            GeoMath.distanceKm(cached.image.latitude, cached.image.longitude, observer.latitude, observer.longitude) * 1000 <=
+            PANORAMA_REUSE_M
+        ) {
+            panoramaImage = cached.image
+            panoramaFailed = false
+            return@LaunchedEffect
+        }
+        val viewpointId = currentViewpoint?.id
+        val cacheKey = currentPanoramaCacheKey
         var previewShown = false
         var cancelled = false
         val job = launch {
@@ -410,8 +436,10 @@ fun DialScreen(
                 }
                 // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
                 // 「地形データがありません」は出さない。
-                if (built != null) panoramaImage = built
-                else if (previewShown) Log.w("DialScreen", "本番の眺望を作れなかったので、下書きを残します")
+                if (built != null) {
+                    panoramaImage = built
+                    panoramaCache.value = CachedPanorama(cacheKey, viewpointId, built)
+                } else if (previewShown) Log.w("DialScreen", "本番の眺望を作れなかったので、下書きを残します")
                 panoramaFailed = built == null && !previewShown
             } catch (e: CancellationException) {
                 throw e
@@ -582,7 +610,6 @@ fun DialScreen(
             textScale = state.settings.textScale,
             onMountainTap = { selectedId = it.id },
             // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
-            onBackgroundTap = { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) },
             bottomBleed = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             modifier = Modifier.fillMaxSize(),
         ) else DialCanvas(
@@ -756,15 +783,6 @@ fun DialScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // 縦の強調の倍率を、地点の印・標識の上に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
-                Text(
-                    stringResource(R.string.panorama_exaggeration, panoramaExaggeration.roundToInt()),
-                    style = MaterialTheme.typography.labelMedium.let { it.copy(fontSize = it.fontSize * state.settings.textScale) },
-                    color = TapeInk,
-                    modifier = Modifier
-                        .background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
                 if (panoramaViewpoint != null) {
                     // 左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする(ボタンとの間は 4dp)。
                     val labelWidth = minOf(260.dp, LocalConfiguration.current.screenWidthDp.dp - 152.dp)
@@ -993,7 +1011,7 @@ fun DialScreen(
         PanoramaOriginDialog(
             latitude = origin.latitude,
             longitude = origin.longitude,
-            elevationM = origin.eyeM - TerrainPanorama.EYE_HEIGHT_M,
+            elevationM = origin.eyeM - TerrainPanorama.EYE_ABOVE_GROUND_M,
             current = state.gpsLocation,
             onDismiss = { showPanoramaOrigin = false },
         )

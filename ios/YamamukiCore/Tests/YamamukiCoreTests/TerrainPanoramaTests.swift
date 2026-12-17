@@ -72,7 +72,7 @@ final class TerrainPanoramaTests: XCTestCase {
         heights[center + 1] = .nan
         let single = PanoramaGrid(rings: [ring], heights: [heights])
         XCTAssertEqual(single.heightAt(0, 0), 100, accuracy: 1e-9)
-        XCTAssertEqual(TerrainPanorama.eyeAltitude(single.heightAt(0, 0)), 101.6, accuracy: 1e-9)
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(single.heightAt(0, 0)), 100 + TerrainPanorama.eyeAboveGroundM, accuracy: 1e-9)
         // 点の間で求められない点があれば、求められた点だけで重みを割り直す。
         XCTAssertEqual(single.heightAt(0.05, 0.02), 100, accuracy: 1e-6)
         // 細かい段で求められない点があれば、粗い段で求め直す。

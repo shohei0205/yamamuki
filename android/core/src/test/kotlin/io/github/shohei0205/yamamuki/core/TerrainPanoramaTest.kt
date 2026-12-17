@@ -84,7 +84,7 @@ class TerrainPanoramaTest {
         val heights = FloatArray(21 * 21) { 100f }.also { it[center + 1] = Float.NaN }
         val single = PanoramaGrid(listOf(ring), listOf(heights))
         assertEquals(100.0, single.heightAt(0.0, 0.0), 1e-9)
-        assertEquals(101.6, TerrainPanorama.eyeAltitude(single.heightAt(0.0, 0.0)), 1e-9)
+        assertEquals(100.0 + TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(single.heightAt(0.0, 0.0)), 1e-9)
         // 点の間で求められない点があれば、求められた点だけで重みを割り直す。
         assertEquals(100.0, single.heightAt(0.05, 0.02), 1e-6)
         // 細かい段で求められない点があれば、粗い段で求め直す。

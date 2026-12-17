@@ -19,8 +19,8 @@ struct DialView: View {
     @State private var panoramaRefresh = 0
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。
     @State private var panoramaFov = PanoramaScreen.defaultFovDeg
-    /// 縦の強調の倍率。写真と見比べるため、眺望の山名の札の外をタップすると 1・2・3 倍を切り替える(試作)。
-    @State private var panoramaExaggeration = PanoramaScreen.verticalExaggeration
+    /// 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
+    private let panoramaExaggeration = PanoramaScreen.verticalExaggeration
     /// ピンチを始めたときの方位の幅。
     @State private var pinchStartFov: Double?
     /// 選んだ山は ID で持ち、表示中の一覧から引く。歩いて現在地が変わると距離も更新される。
@@ -76,9 +76,7 @@ struct DialView: View {
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id
-                        },
-                        // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
-                        onBackgroundTap: { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) }
+                        }
                     )
                     .simultaneousGesture(MagnificationGesture()
                         .onChanged { scale in
@@ -269,12 +267,6 @@ struct DialView: View {
                         VStack(spacing: 0) {
                             if model.panorama, panorama.image != nil {
                                 VStack(spacing: 6) {
-                                    Text(Strings.format("panorama_exaggeration", Int(panoramaExaggeration.rounded())))
-                                        .font(.system(size: 12 * model.settings.textScale, weight: .medium))
-                                        .foregroundStyle(tapeInk)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapPanelOpacity)))
                                     if let viewpoint = model.viewpoint {
                                         // 左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
                                         ViewpointLabel(mountain: viewpoint, headingDeg: nil, textScale: model.settings.textScale,
@@ -440,7 +432,7 @@ struct DialView: View {
         .sheet(isPresented: $showPanoramaOrigin) {
             if let image = panorama.image {
                 PanoramaOriginDetailView(latitude: image.latitude, longitude: image.longitude,
-                                         elevationM: image.eyeM - TerrainPanorama.eyeHeightM, current: model.gpsLocation)
+                                         elevationM: image.eyeM - TerrainPanorama.eyeAboveGroundM, current: model.gpsLocation)
                     .peakDataAlerts(model)
             }
         }

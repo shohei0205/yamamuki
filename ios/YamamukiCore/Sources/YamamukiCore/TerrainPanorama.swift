@@ -153,6 +153,13 @@ public enum TerrainPanorama {
     /// 地面に立つ人の目の高さ(m)。
     public static let eyeHeightM = 1.6
 
+    /// 視点を目の高さより上げる高さ(m)。地形データは平滑化と補間で山頂や尾根が実際より低くなりやすく、目の高さちょうどだと
+    /// 足もとの地面が手前の景色を隠しすぎるので、少し高い所から見たように描く。
+    public static let eyeLiftM = 2.0
+
+    /// 視点の、地面からの高さ(m)。目の高さに `eyeLiftM` を足したもの。
+    public static let eyeAboveGroundM = eyeHeightM + eyeLiftM
+
     /// 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。
     public static let minTerrainFraction = 0.2
 
@@ -226,10 +233,10 @@ public enum TerrainPanorama {
     /// 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
     public static func hasTerrain(_ grid: PanoramaGrid) -> Bool { grid.knownFraction(0) >= minTerrainFraction }
 
-    /// 地面の高さ `groundM` に立つ人の目の高さ(m)。地面が分からなければ 0 m に立つとみなす。
+    /// 地面の高さ `groundM` に立つ人の視点の高さ(m、`eyeAboveGroundM` を足す)。地面が分からなければ 0 m に立つとみなす。
     public static func eyeAltitude(_ groundM: Double?) -> Double {
-        if let groundM, groundM.isFinite { return groundM + eyeHeightM }
-        return eyeHeightM
+        if let groundM, groundM.isFinite { return groundM + eyeAboveGroundM }
+        return eyeAboveGroundM
     }
 
     /// 眺望の画像全体(一辺 `view.width` × `view.height`、0xAARRGGBB)。
@@ -618,8 +625,8 @@ public struct PanoramaScreen: Equatable, Sendable {
     public static let horizonRatio = 0.6
 
     /// 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
-    /// 山の眺望図と同じように縦だけ伸ばす。
-    public static let verticalExaggeration = 3.0
+    /// 山の眺望図と同じように縦だけ伸ばす。画面のタップで切り替えると誤作動しやすいので、今は 1 倍(強調しない)に固定する。
+    public static let verticalExaggeration = 1.0
 
     /// 試しに切り替えられる縦の強調の倍率(試作)。山岳帯では近くの山が大きく見えるので、写真と見比べて倍率を決めるために使う。
     public static let exaggerationChoices: [Double] = [1, 2, 3]

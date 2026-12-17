@@ -152,6 +152,15 @@ object TerrainPanorama {
     /** 地面に立つ人の目の高さ(m)。 */
     const val EYE_HEIGHT_M = 1.6
 
+    /**
+     * 視点を目の高さより上げる高さ(m)。地形データは平滑化と補間で山頂や尾根が実際より低くなりやすく、目の高さちょうどだと
+     * 足もとの地面が手前の景色を隠しすぎるので、少し高い所から見たように描く。
+     */
+    const val EYE_LIFT_M = 2.0
+
+    /** 視点の、地面からの高さ(m)。目の高さに [EYE_LIFT_M] を足したもの。 */
+    const val EYE_ABOVE_GROUND_M = EYE_HEIGHT_M + EYE_LIFT_M
+
     /** 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。 */
     const val MIN_TERRAIN_FRACTION = 0.2
 
@@ -233,8 +242,8 @@ object TerrainPanorama {
      */
     fun hasTerrain(grid: PanoramaGrid): Boolean = grid.knownFraction(0) >= MIN_TERRAIN_FRACTION
 
-    /** 地面の高さ [groundM] に立つ人の目の高さ(m)。地面が分からなければ 0 m に立つとみなす。 */
-    fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_HEIGHT_M
+    /** 地面の高さ [groundM] に立つ人の視点の高さ(m、[EYE_ABOVE_GROUND_M] を足す)。地面が分からなければ 0 m に立つとみなす。 */
+    fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
 
     /**
      * 眺望の画像のうち、列 [fromX]〜[untilX](含まない)を [out](一辺 [PanoramaView.width] × [PanoramaView.height]、
@@ -636,9 +645,9 @@ data class PanoramaScreen(
 
         /**
          * 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
-         * 山の眺望図と同じように縦だけ伸ばす。
+         * 山の眺望図と同じように縦だけ伸ばす。画面のタップで切り替えると誤作動しやすいので、今は 1 倍(強調しない)に固定する。
          */
-        const val VERTICAL_EXAGGERATION = 3.0
+        const val VERTICAL_EXAGGERATION = 1.0
 
         /**
          * 試しに切り替えられる縦の強調の倍率(試作)。山岳帯では近くの山が大きく見えるので、写真と見比べて倍率を決めるために使う。

@@ -276,6 +276,11 @@ final class PanoramaModel: ObservableObject {
     private var buildTask: Task<PanoramaImage?, Never>?
     /// 右下のボタンで、作るのをやめた。
     private var userCancelled = false
+    /// 最後に作り終えた眺望と、そのときの地形・地表データ、検索した山、「更新」の回数。
+    /// 2D と 3D を行き来したとき、近くなら作り直さずに使う。
+    private var cached: (key: [String?], viewpointId: String?, refresh: Int, image: PanoramaImage)?
+    /// 前の眺望をそのまま使う、視点のずれの上限(m)。Android と同じ。
+    private static let reuseM = 30.0
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaLayer")
 
     /// 作っている眺望を取り消す(時間のかかる端末向け)。下書きができていればそれで確定し、まだなら何も描かない
@@ -319,6 +324,17 @@ final class PanoramaModel: ObservableObject {
         }
         guard let builder, let lat = request.latitude, let lon = request.longitude, request.trigger != lastTrigger else { return }
         lastTrigger = request.trigger
+        // 2D から戻ったときなど、同じデータ・同じ山で「更新」も押しておらず、前に作った地点から 30m 以内なら、
+        // 前の眺望をそのまま出す。
+        if let cached, cached.key == key, cached.viewpointId == request.viewpointId, cached.refresh == request.refresh,
+           GeoMath.distanceKm(cached.image.latitude, cached.image.longitude, lat, lon) * 1000 <= Self.reuseM {
+            generation += 1
+            progress = nil
+            image = cached.image
+            imageId += 1
+            failed = false
+            return
+        }
         generation += 1
         let current = generation
         userCancelled = false
@@ -371,6 +387,7 @@ final class PanoramaModel: ObservableObject {
             image = built
             imageId += 1
             failed = false
+            cached = (key, request.viewpointId, request.refresh, built)
         } else if previewShown {
             // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
             // 「地形データがありません」は出さない。Android と同じ。
