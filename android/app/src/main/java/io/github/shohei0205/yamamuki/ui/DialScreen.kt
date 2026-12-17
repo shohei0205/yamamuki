@@ -165,8 +165,7 @@ private val ATTRIBUTION_GAP = 12.dp
 /** 地表データのボタンに付ける、更新ありの印の色(赤)。 */
 private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
 
-/** 右上の 2D/3D の切り替えの上端(方位目盛りの下)と高さ。 */
-private val VIEW_MODE_TOP = DialGeometry.CHART_TOP_DP.dp + 8.dp
+/** 下部中央の 2D/3D の切り替えの高さ。眺望の地点の印・標識は、この上に置く。 */
 private val VIEW_MODE_HEIGHT = 36.dp
 
 private const val MIN_HEADING_CHANGE_DEG = 0.1
@@ -319,7 +318,7 @@ fun DialScreen(
     val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
         ?.takeIf { state.settings.showSurface && onlineSurface == null }
     val app = context.applicationContext as YamamukiApp
-    // タイプを選んでいて右上の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
+    // タイプを選んでいて下部中央の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
     // 開発用のアプリで地形データ(gsi-terrain)を直接選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える
     // 地形と山名(眺望)を出す。
     val panoramaDataset: SurfaceDataset? = when {
@@ -339,7 +338,7 @@ fun DialScreen(
         else -> surfaceState?.types?.lastOrNull { it.current != null }?.current
     }?.takeIf { it.kind == SurfaceKind.SURFACE }
     val coverInstalled = coverDataset?.let { surfaceState?.installed?.get(it) }
-    // オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形があれば、右上に 2D/3D の切り替えを出す。
+    // オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形があれば、下部中央に 2D/3D の切り替えを出す。
     val viewModeType = surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }
         ?.takeIf { state.settings.showSurface && onlineSurface == null }
     LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel?.checkTerrainOffered() }
@@ -603,15 +602,11 @@ fun DialScreen(
             )
         } else {
             // 検索した山の札(左上)を出しているときは、案内がその下に隠れないよう、札の下から並べる(2D・眺望とも)。
-            // 右上の 2D/3D の切り替えを出しているときは、案内が重ならないよう、その下から並べる。
-            val statusTop = maxOf(
-                if (viewpointLabelShown && viewpointLabelHeightPx > 0) {
-                    maxOf(DialGeometry.CHART_TOP_DP.dp, viewpointLabelTop + with(LocalDensity.current) { viewpointLabelHeightPx.toDp() } + 8.dp)
-                } else {
-                    DialGeometry.CHART_TOP_DP.dp
-                },
-                if (viewModeShown) VIEW_MODE_TOP + VIEW_MODE_HEIGHT else 0.dp,
-            )
+            val statusTop = if (viewpointLabelShown && viewpointLabelHeightPx > 0) {
+                maxOf(DialGeometry.CHART_TOP_DP.dp, viewpointLabelTop + with(LocalDensity.current) { viewpointLabelHeightPx.toDp() } + 8.dp)
+            } else {
+                DialGeometry.CHART_TOP_DP.dp
+            }
             Column(Modifier.align(Alignment.TopCenter).padding(top = statusTop, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 // 方位センサーの精度が低いときは、上部の情報ラベルの下に案内を出す。
                 StatusLine(
@@ -688,7 +683,7 @@ fun DialScreen(
             )
         }
 
-        // 方位盤(2D)と眺望(3D)の切り替え。右上の方位目盛りの下に置く(手動位置モードのコンパスより下)。
+        // 方位盤(2D)と眺望(3D)の切り替え。下部中央(双眼鏡・眺望の地点の印の下)に、左右の下の段のボタンと下端をそろえて置く。
         // 3D にするときに地形がまだ無ければ、大きさを見せてダウンロードするかを聞く(取り込めたら 3D にする)。
         if (viewModeShown && viewModeType != null && surfaceViewModel != null) {
             val terrainDownloading = surfaceState != null && surfaceState.updatingType == viewModeType.type &&
@@ -698,7 +693,7 @@ fun DialScreen(
                 progress = surfaceState?.progress?.takeIf { terrainDownloading },
                 enabled = surfaceState?.busy != true,
                 onClick = { surfaceViewModel.setPanorama(!panorama) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = VIEW_MODE_TOP, end = 12.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
             )
         }
 
@@ -708,7 +703,8 @@ fun DialScreen(
         val panoramaViewpoint = state.viewpoint
         if (panorama && panoramaOrigin != null) {
             Column(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
+                // 2D/3D の切り替えを出しているときは、その上に置く(印の中心が方位盤の双眼鏡の位置のあたりに来る)。
+                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT else 0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {

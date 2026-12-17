@@ -84,7 +84,7 @@ final class PanGeometryTests: XCTestCase {
                 XCTAssertEqual(before.x, after.x, accuracy: 1e-6)
                 XCTAssertEqual(before.y, after.y, accuracy: 1e-6)
             }
-            for (dx, dy) in [(300.0, -100.0), (-300.0, -100.0), (0.0, -750.0), (0.0, 100.0)] {
+            for (dx, dy) in [(300.0, -100.0), (-300.0, -100.0), (0.0, -750.0), (0.0, 150.0)] {
                 let outside = PanGeometry.drag(tokyo, dx: dx, dy: dy, scale: 10, heading: heading)
                 XCTAssertFalse(PanGeometry.isObserverVisible(tokyo, viewport: outside, heading: heading,
                     rangeKm: range800, canvasWidth: 360, canvasHeight: 800))

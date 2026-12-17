@@ -40,8 +40,6 @@ struct DialView: View {
     @State private var viewpointCanvasHeight = 0.0
     /// 左上の検索した山の札の高さ。案内(状態表示)を札の下から並べるのに使う。
     @State private var viewpointLabelHeight: CGFloat = 0
-    /// 右上の 2D/3D の切り替えの高さ。出していなければ 0。案内(状態表示)をその下から並べるのに使う。
-    @State private var viewModeHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
@@ -250,25 +248,6 @@ struct DialView: View {
                 .animation(modeAnimation, value: manualChrome)
                 .onPreferenceChange(ViewpointLabelHeightKey.self) { viewpointLabelHeight = $0 }
 
-                // 方位盤(2D)と眺望(3D)の切り替え。右上の方位目盛りの下に置く(手動位置モードのコンパスより下)。
-                if Features.surface {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            ViewModeControl(
-                                surface: model.surface,
-                                settings: model.settings,
-                                panorama: model.panorama,
-                                alertsEnabled: !sheetShown
-                            )
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, CGFloat(DialGeometry.chartTop) + 8)
-                    .padding(.trailing, 12)
-                    .onPreferenceChange(ViewModeHeightKey.self) { viewModeHeight = $0 }
-                }
-
                 VStack(spacing: 0) {
                     Spacer()
                     HStack(alignment: .bottom) {
@@ -280,29 +259,41 @@ struct DialView: View {
                         // 検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
                         // 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
                         // 縦の強調の倍率を、その上に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
-                        if model.panorama, panorama.image != nil {
-                            VStack(spacing: 6) {
-                                Text(Strings.format("panorama_exaggeration", Int(panoramaExaggeration.rounded())))
-                                    .font(.system(size: 12 * model.settings.textScale, weight: .medium))
-                                    .foregroundStyle(tapeInk)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapPanelOpacity)))
-                                if let viewpoint = model.viewpoint {
-                                    // 左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
-                                    ViewpointLabel(mountain: viewpoint, headingDeg: nil, textScale: model.settings.textScale,
-                                                   width: min(260, geometry.size.width - 160), showHeading: false)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture { showViewpointDetail = true }
-                                        .accessibilityAddTraits(.isButton)
-                                } else {
-                                    PanoramaOriginMarker(style: model.settings.observerStyle) {
-                                        showPanoramaOrigin = true
+                        // その下に、方位盤(2D)と眺望(3D)の切り替えを、左右の下の段のボタンと下端をそろえて置く
+                        // (印の中心が方位盤の双眼鏡の位置のあたりに来る)。
+                        VStack(spacing: 0) {
+                            if model.panorama, panorama.image != nil {
+                                VStack(spacing: 6) {
+                                    Text(Strings.format("panorama_exaggeration", Int(panoramaExaggeration.rounded())))
+                                        .font(.system(size: 12 * model.settings.textScale, weight: .medium))
+                                        .foregroundStyle(tapeInk)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapPanelOpacity)))
+                                    if let viewpoint = model.viewpoint {
+                                        // 左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
+                                        ViewpointLabel(mountain: viewpoint, headingDeg: nil, textScale: model.settings.textScale,
+                                                       width: min(260, geometry.size.width - 160), showHeading: false)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture { showViewpointDetail = true }
+                                            .accessibilityAddTraits(.isButton)
+                                    } else {
+                                        PanoramaOriginMarker(style: model.settings.observerStyle) {
+                                            showPanoramaOrigin = true
+                                        }
                                     }
                                 }
                             }
-                            Spacer()
+                            if Features.surface {
+                                ViewModeControl(
+                                    surface: model.surface,
+                                    settings: model.settings,
+                                    panorama: model.panorama,
+                                    alertsEnabled: !sheetShown
+                                )
+                            }
                         }
+                        Spacer()
                         VStack(alignment: .trailing, spacing: 12) {
                             // 山の検索。どちらのモードからでも使える。
                             RoundButton(label: Strings.text("search_open"), iconColor: searchButtonIconColor) {
@@ -558,10 +549,8 @@ struct DialView: View {
     private var statusTop: CGFloat {
         // 眺望では、検索した山の標識は下部中央に出すので、上部の案内は動かさない。
         let labelShown = model.viewpoint != nil && manualChrome
-        // 右上の 2D/3D の切り替えを出しているときは、案内が重ならないよう、その下から並べる。
-        let below = viewModeHeight > 0 ? CGFloat(DialGeometry.chartTop) + 8 + viewModeHeight : 0
-        guard labelShown, viewpointLabelHeight > 0 else { return max(CGFloat(DialGeometry.chartTop), below) }
-        return max(CGFloat(DialGeometry.chartTop), viewpointLabelTop + viewpointLabelHeight + 8, below)
+        guard labelShown, viewpointLabelHeight > 0 else { return CGFloat(DialGeometry.chartTop) }
+        return max(CGFloat(DialGeometry.chartTop), viewpointLabelTop + viewpointLabelHeight + 8)
     }
 
     /// 右下の出典 2 行分の高さ。出典が 1 行でも 2 行でもボタンの高さが変わらないようにする。
@@ -808,7 +797,7 @@ private struct ProgressStatusLine: View {
     }
 }
 
-/// 方位盤(2D)と眺望(3D)を切り替えるボタン。オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形が
+/// 方位盤(2D)と眺望(3D)を切り替えるボタン。下部中央に置く。オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形が
 /// あるときだけ出す。「2D」「3D」を並べ、今の表示を青地に白い字で示し、どこを押しても切り替わる。3D にするときに地形が
 /// まだ無ければ、大きさを見せてダウンロードするかを聞き(取り込めたら 3D にする)、ダウンロード中は「3D」の代わりに
 /// 進み具合を輪で出す。Android と同じ。
@@ -858,9 +847,6 @@ private struct ViewModeControl: View {
                 .disabled(surface.updating != nil)
                 .accessibilityLabel(Strings.text(panorama ? "view_mode_to_dial" : "view_mode_to_panorama"))
                 .accessibilityValue(Strings.text(panorama ? "view_mode_3d" : "view_mode_2d"))
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: ViewModeHeightKey.self, value: proxy.size.height)
-                })
             }
         }
         .task(id: settings.surfaceType) {
@@ -901,12 +887,6 @@ private struct ViewModeControl: View {
             .frame(width: 40, height: 30)
             .background(Capsule().fill(selected ? accent : Color.clear))
     }
-}
-
-/// 右上の 2D/3D の切り替えの高さ。
-private struct ViewModeHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// 山データの取り直しが要ることや、新しい山データがあることを知らせるラベル。タップで更新を確かめる。
