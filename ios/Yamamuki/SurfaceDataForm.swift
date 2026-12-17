@@ -139,6 +139,12 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_show_hillshade_description")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Strings.text("settings_hardware_acceleration"))
+                        Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             } header: {
                 // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
                 HStack(spacing: 8) {

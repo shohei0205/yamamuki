@@ -77,11 +77,6 @@ struct SettingsView: View {
                         // 6 つ並ぶと「10km」が収まらないので、単位は見出しに出す。
                         label: { "\($0)" }
                     ) { v in model.updateSettings { $0.initialRangeKm = v } }
-                    SwitchRow(
-                        title: Strings.text("settings_hardware_acceleration"),
-                        description: Strings.text("settings_hardware_acceleration_description"),
-                        isOn: settings.hardwareAcceleration
-                    ) { v in model.updateSettings { $0.hardwareAcceleration = v } }
                 }
 
                 Section(Strings.text("settings_section_battery")) {
