@@ -39,6 +39,10 @@
     <string name="panorama_refresh">眺望を更新</string>
     <string name="panorama_origin">眺望の地点</string>
     <string name="panorama_exaggeration">縦の強調%1$d倍</string>
+    <string name="view_mode_2d">2D</string>
+    <string name="view_mode_3d">3D</string>
+    <string name="view_mode_to_dial">方位盤（2D）を表示</string>
+    <string name="view_mode_to_panorama">眺望（3D）を表示</string>
     <string name="map_mode_search">検索位置モード</string>
     <string name="compass_face_device">端末の向きに合わせる</string>
     <string name="compass_face_north">北を上にする</string>
@@ -259,9 +263,6 @@
     <string name="surface_data_error_network">通信に失敗しました。通信できる場所で再度お試しください。</string>
     <string name="settings_show_hillshade">陰影を表示</string>
     <string name="settings_show_hillshade_description">オフラインデータに、地形の起伏の陰影を重ねます。</string>
-    <string name="settings_show_panorama">眺望（3D）</string>
-    <string name="settings_show_panorama_description">方位盤の代わりに、選んだタイプの地形データで、見える地形と山名を表示します（試作）。</string>
-    <string name="settings_show_panorama_download">地形データ（約 %1$s）をダウンロードして、方位盤の代わりに、見える地形と山名を表示します（試作）。</string>
     <string name="surface_type_terrain">%1$s・地形</string>
     <string name="panorama_terrain_unavailable">このタイプの地形データは、今はダウンロードできません。</string>
     <string name="credits_section_surface">地表データ</string>

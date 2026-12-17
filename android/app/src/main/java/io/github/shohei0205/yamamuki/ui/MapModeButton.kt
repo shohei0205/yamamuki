@@ -4,14 +4,20 @@
 package io.github.shohei0205.yamamuki.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.R
 
@@ -64,7 +71,7 @@ val DOWNLOAD_BUTTON_ICON_COLOR = Color(0xFFFB8C00)
 val SEARCH_BUTTON_ICON_COLOR = Color(0xFF8E24AA)
 
 /** モード切替ボタンのアイコンの色(青)。 */
-private val MODE_BUTTON_ICON_COLOR = Color(0xFF1A73E8)
+internal val MODE_BUTTON_ICON_COLOR = Color(0xFF1A73E8)
 
 /** 現在地・方位への追従と手動操作を切り替える。[searching] は検索位置モード(手動位置モードの一種で、押すと現在地のヘディングアップに戻る)。 */
 @Composable
@@ -135,5 +142,62 @@ fun PanoramaRefreshButton(progress: Float?, enabled: Boolean, onClick: () -> Uni
                 modifier = Modifier.size(28.dp),
             )
         }
+    }
+}
+
+/**
+ * 方位盤(2D)と眺望(3D)を切り替えるボタン。方位盤の右上に置く。「2D」「3D」を並べ、今の表示を青地に白い字で示し、
+ * どこを押しても切り替わる。地形をダウンロードしているあいだは、「3D」の代わりに進み具合([progress]、0〜1)を輪で出す。
+ */
+@Composable
+fun ViewModeToggle(panorama: Boolean, progress: Float?, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val state = stringResource(if (panorama) R.string.view_mode_3d else R.string.view_mode_2d)
+    val action = stringResource(if (panorama) R.string.view_mode_to_dial else R.string.view_mode_to_panorama)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(50),
+        color = Color.White,
+        shadowElevation = 6.dp,
+        modifier = modifier.semantics {
+            stateDescription = state
+            contentDescription = action
+        },
+    ) {
+        Row(Modifier.padding(3.dp)) {
+            ViewModeSegment(stringResource(R.string.view_mode_2d), selected = !panorama, enabled = enabled)
+            if (progress != null) {
+                Box(Modifier.size(width = 40.dp, height = 30.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.size(18.dp),
+                        color = MODE_BUTTON_ICON_COLOR,
+                        strokeWidth = 2.dp,
+                        trackColor = MODE_BUTTON_ICON_COLOR.copy(alpha = 0.25f),
+                    )
+                }
+            } else {
+                ViewModeSegment(stringResource(R.string.view_mode_3d), selected = panorama, enabled = enabled)
+            }
+        }
+    }
+}
+
+/** 2D/3D の切り替えの片方。選んでいる方は青地に白い字にする。 */
+@Composable
+private fun ViewModeSegment(text: String, selected: Boolean, enabled: Boolean) {
+    val accent = if (enabled) MODE_BUTTON_ICON_COLOR else Color.LightGray
+    Box(
+        Modifier
+            .size(width = 40.dp, height = 30.dp)
+            .then(if (selected) Modifier.background(accent, RoundedCornerShape(50)) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) Color.White else MAP_BUTTON_ICON_COLOR,
+        )
     }
 }

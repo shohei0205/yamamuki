@@ -165,6 +165,10 @@ private val ATTRIBUTION_GAP = 12.dp
 /** 地表データのボタンに付ける、更新ありの印の色(赤)。 */
 private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
 
+/** 右上の 2D/3D の切り替えの上端(方位目盛りの下)と高さ。 */
+private val VIEW_MODE_TOP = DialGeometry.CHART_TOP_DP.dp + 8.dp
+private val VIEW_MODE_HEIGHT = 36.dp
+
 private const val MIN_HEADING_CHANGE_DEG = 0.1
 
 /** ヘディングアップと手動位置モードを切り替えるときの、方位目盛り・コンパス・視野の扇の動きの長さ。 */
@@ -315,7 +319,7 @@ fun DialScreen(
     val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
         ?.takeIf { state.settings.showSurface && onlineSurface == null }
     val app = context.applicationContext as YamamukiApp
-    // 選んでいるタイプで「眺望（3D）」をオンにしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
+    // タイプを選んでいて右上の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
     // 開発用のアプリで地形データ(gsi-terrain)を直接選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える
     // 地形と山名(眺望)を出す。
     val panoramaDataset: SurfaceDataset? = when {
@@ -335,6 +339,11 @@ fun DialScreen(
         else -> surfaceState?.types?.lastOrNull { it.current != null }?.current
     }?.takeIf { it.kind == SurfaceKind.SURFACE }
     val coverInstalled = coverDataset?.let { surfaceState?.installed?.get(it) }
+    // オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形があれば、右上に 2D/3D の切り替えを出す。
+    val viewModeType = surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }
+        ?.takeIf { state.settings.showSurface && onlineSurface == null }
+    LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel?.checkTerrainOffered() }
+    val viewModeShown = viewModeType?.terrainOffered == true
     LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
     val panoramaBuilder = remember(
         panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
@@ -594,11 +603,15 @@ fun DialScreen(
             )
         } else {
             // 検索した山の札(左上)を出しているときは、案内がその下に隠れないよう、札の下から並べる(2D・眺望とも)。
-            val statusTop = if (viewpointLabelShown && viewpointLabelHeightPx > 0) {
-                maxOf(DialGeometry.CHART_TOP_DP.dp, viewpointLabelTop + with(LocalDensity.current) { viewpointLabelHeightPx.toDp() } + 8.dp)
-            } else {
-                DialGeometry.CHART_TOP_DP.dp
-            }
+            // 右上の 2D/3D の切り替えを出しているときは、案内が重ならないよう、その下から並べる。
+            val statusTop = maxOf(
+                if (viewpointLabelShown && viewpointLabelHeightPx > 0) {
+                    maxOf(DialGeometry.CHART_TOP_DP.dp, viewpointLabelTop + with(LocalDensity.current) { viewpointLabelHeightPx.toDp() } + 8.dp)
+                } else {
+                    DialGeometry.CHART_TOP_DP.dp
+                },
+                if (viewModeShown) VIEW_MODE_TOP + VIEW_MODE_HEIGHT else 0.dp,
+            )
             Column(Modifier.align(Alignment.TopCenter).padding(top = statusTop, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 // 方位センサーの精度が低いときは、上部の情報ラベルの下に案内を出す。
                 StatusLine(
@@ -613,9 +626,9 @@ fun DialScreen(
                     PeakDataLabel(stringResource(R.string.dial_location_precise_enable), icon = Icons.Filled.LocationOn, onClick = requestPreciseLocation)
                 }
                 StatusLine(message = statusMessage(state, headingAvailable = compassHeading != null), labeled = mapShown || panorama, mapShown = mapShown)
-                // 下書きを出している間も、本番を作っていることを知らせる。
+                // 下書きを出している間も、本番を作っていることを知らせる。山名の札(白)と見分けられるよう、青地に白い字で進み具合も出す。
                 if (panorama && panoramaProgress != null && (panoramaImage == null || panoramaImage?.preview == true)) {
-                    StatusLine(message = stringResource(R.string.panorama_building), labeled = true)
+                    ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = panoramaProgress)
                 } else if (panorama && panoramaFailed && panoramaProgress == null) {
                     StatusLine(message = stringResource(R.string.panorama_no_terrain), labeled = true)
                 }
@@ -675,40 +688,49 @@ fun DialScreen(
             )
         }
 
+        // 方位盤(2D)と眺望(3D)の切り替え。右上の方位目盛りの下に置く(手動位置モードのコンパスより下)。
+        // 3D にするときに地形がまだ無ければ、大きさを見せてダウンロードするかを聞く(取り込めたら 3D にする)。
+        if (viewModeShown && viewModeType != null && surfaceViewModel != null) {
+            val terrainDownloading = surfaceState != null && surfaceState.updatingType == viewModeType.type &&
+                surfaceState.updating?.kind == SurfaceKind.TERRAIN
+            ViewModeToggle(
+                panorama = panorama,
+                progress = surfaceState?.progress?.takeIf { terrainDownloading },
+                enabled = surfaceState?.busy != true,
+                onClick = { surfaceViewModel.setPanorama(!panorama) },
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = VIEW_MODE_TOP, end = 12.dp),
+            )
+        }
+
         // 眺望を作った地点を、下部の左右のボタンの間に出す。検索した山から見ているときはその山の標識(タップで山の詳細)、
         // 現在地から見ているときは方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。
         val panoramaOrigin = panoramaImage
         val panoramaViewpoint = state.viewpoint
-        if (panorama && panoramaOrigin != null && panoramaViewpoint != null) {
-            // 左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする(ボタンとの間は 4dp)。
-            val labelWidth = minOf(260.dp, LocalConfiguration.current.screenWidthDp.dp - 152.dp)
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = buttonsBottom)
-                    .clickable(role = Role.Button) { showViewpointDetail = true },
-            ) {
-                ViewpointLabel(panoramaViewpoint, headingDeg = null, textScale = state.settings.textScale, width = labelWidth, showHeading = false)
-            }
-        } else if (panorama && panoramaOrigin != null) {
-            PanoramaOriginMarker(
-                style = state.settings.observerStyle,
-                onClick = { showPanoramaOrigin = true },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
-            )
-        }
-        // 縦の強調の倍率を、右上(方位目盛りの下)に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
         if (panorama && panoramaOrigin != null) {
-            Text(
-                stringResource(R.string.panorama_exaggeration, panoramaExaggeration.roundToInt()),
-                style = MaterialTheme.typography.labelMedium.let { it.copy(fontSize = it.fontSize * state.settings.textScale) },
-                color = TapeInk,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = DialGeometry.CHART_TOP_DP.dp + 8.dp, end = 12.dp)
-                    .background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+            Column(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // 縦の強調の倍率を、地点の印・標識の上に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
+                Text(
+                    stringResource(R.string.panorama_exaggeration, panoramaExaggeration.roundToInt()),
+                    style = MaterialTheme.typography.labelMedium.let { it.copy(fontSize = it.fontSize * state.settings.textScale) },
+                    color = TapeInk,
+                    modifier = Modifier
+                        .background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                if (panoramaViewpoint != null) {
+                    // 左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする(ボタンとの間は 4dp)。
+                    val labelWidth = minOf(260.dp, LocalConfiguration.current.screenWidthDp.dp - 152.dp)
+                    Box(Modifier.clickable(role = Role.Button) { showViewpointDetail = true }) {
+                        ViewpointLabel(panoramaViewpoint, headingDeg = null, textScale = state.settings.textScale, width = labelWidth, showHeading = false)
+                    }
+                } else {
+                    PanoramaOriginMarker(style = state.settings.observerStyle, onClick = { showPanoramaOrigin = true })
+                }
+            }
         }
 
         // 右下: 山の検索と、モードの切り替え。検索はどちらのモードからでも使える。
@@ -930,6 +952,11 @@ fun DialScreen(
     }
     if (showObserver && location != null && !overlay) {
         ObserverDetailDialog(location, onDismiss = { showObserver = false })
+    }
+    // 2D/3D の切り替えから地形をダウンロードするかを聞く。選択画面を開いているあいだは、その画面が聞く。
+    if (surfaceViewModel != null && surfaceState != null && !overlay) {
+        surfaceState.offer?.let { offer -> SurfaceOfferDialog(offer, surfaceViewModel::answerOffer) }
+        surfaceState.errorMessage?.let { message -> SurfaceErrorDialog(message, surfaceViewModel::dismissError) }
     }
 }
 
@@ -1322,6 +1349,28 @@ private fun StatusLine(
             },
         ),
     )
+}
+
+/** 時間のかかる処理(眺望の作成)をしていることを、山名の札と見分けられるよう青地に白い字で出し、進み具合を輪で添える。 */
+@Composable
+private fun ProgressStatusLine(message: String, progress: Float) {
+    Row(
+        Modifier
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(MODE_BUTTON_ICON_COLOR, RoundedCornerShape(50))
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CircularProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.size(14.dp),
+            color = Color.White,
+            strokeWidth = 2.dp,
+            trackColor = Color.White.copy(alpha = 0.35f),
+        )
+        Text(message, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = Color.White)
+    }
 }
 
 /**

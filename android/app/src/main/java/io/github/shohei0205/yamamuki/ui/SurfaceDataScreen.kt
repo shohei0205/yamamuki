@@ -68,7 +68,6 @@ fun SurfaceDataScreen(
                 onChoose = surface::choose,
                 onChooseOnline = surface::chooseOnline,
                 onHillshadeChange = surface::setHillshade,
-                onPanoramaChange = surface::setPanorama,
                 onUpdate = surface::offerDownload,
                 onDelete = surface::delete,
                 onCancelDownload = surface::cancelDownload,

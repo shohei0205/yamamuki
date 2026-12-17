@@ -17,7 +17,7 @@
 | データの出典とライセンス | 使っている山データの出典を見る画面（[データの出典とライセンスの画面](credits-screen.md)） | — |
 | 著作権と開発者 | 「このアプリについて」のバージョンの下に、著作権表示（© 2026 The yamamuki Authors）と開発者の名前（Developers: Shohei.S, Hiroyuki.H）を出す。名前は [AUTHORS.md](../AUTHORS.md) と合わせる | — |
 
-地表データの選択画面の設定（地表の表示・陰影・タイプ・眺望（3D）の `showPanorama` など）は、[地表データ](surface-data.md) に書く。
+地表データの選択画面の設定（地表の表示・陰影・タイプ・方位盤の 2D/3D の切り替えで覚える `showPanorama` など）は、[地表データ](surface-data.md) に書く。
 
 設定は端末内（Android は SharedPreferences、iOS は UserDefaults）に保存する。
 

@@ -84,26 +84,6 @@ struct SurfaceDataForm: View {
 
     private var choice: SurfaceChoice { SurfaceChoice.of(settings, surface: surface) }
 
-    /// 選んでいるタイプの行。カタログでそのタイプに地形があるときだけ(眺望のスイッチを出す)。
-    private var panoramaType: SurfaceTypeEntry? {
-        guard case .type(let t) = choice else { return nil }
-        return surface.types.first { $0.type == t && $0.terrainOffered }
-    }
-
-    /// ダウンロードするかを聞くときの名前。タイプの地形なら「低精細・地形」のように出す。
-    private func offerLabel(_ offer: SurfaceOffer) -> String {
-        guard let t = offer.type else { return offer.dataset.label }
-        return offer.terrain ? Strings.format("surface_type_terrain", t.label) : t.label
-    }
-
-    /// 眺望のスイッチの説明。地形をまだ取得していなければ、ダウンロードする大きさも出す。
-    private func panoramaDescription(_ entry: SurfaceTypeEntry) -> String {
-        if entry.terrainInstalled == nil, let available = entry.terrainAvailable {
-            return Strings.format("settings_show_panorama_download", byteSizeText(Int64(available.sizeBytes)))
-        }
-        return Strings.text("settings_show_panorama_description")
-    }
-
     /// 個別のデータのどれかを使っているか、ダウンロードしている。そのあいだは「個別のデータ」を閉じられないようにする。
     private var datasetInUse: Bool {
         if case .offline = choice { return true }
@@ -158,19 +138,6 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_show_hillshade"))
                         Text(Strings.text("settings_show_hillshade_description")).font(.footnote).foregroundStyle(.secondary)
                     }
-                }
-                // 選んでいるタイプに、カタログで地形(terrain の役割)があれば、その地形で眺望(3D)を出すスイッチを出す(試作)。
-                if let entry = panoramaType {
-                    Toggle(isOn: Binding(
-                        get: { settings.showPanorama && entry.terrainInstalled != nil },
-                        set: { surface.setPanorama($0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(Strings.text("settings_show_panorama"))
-                            Text(panoramaDescription(entry)).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled(surface.updating != nil)
                 }
             } header: {
                 // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
@@ -255,7 +222,7 @@ struct SurfaceDataForm: View {
             Button(Strings.text("peak_data_offer_download")) { surface.answerOffer(download: true) }
             Button(Strings.text("peak_data_offer_later"), role: .cancel) { surface.answerOffer(download: false) }
         } message: { offer in
-            Text(Strings.format("surface_data_offer_message", offerLabel(offer), offerDetail(offer.manifest)))
+            Text(surfaceOfferMessage(offer))
         }
         .alert(
             Strings.text("surface_data_error_title"),
@@ -286,13 +253,21 @@ struct SurfaceDataForm: View {
             Text(Strings.text("surface_data_delete_message"))
         }
     }
+}
 
-    /// データを作った日が版の文字列から読めなければ、大きさだけを出す。
-    private func offerDetail(_ manifest: SurfaceManifest) -> String {
-        let size = byteSizeText(Int64(manifest.sizeBytes))
-        if let date = manifest.releaseDate { return Strings.format("peak_data_offer_detail", date, size) }
-        return Strings.format("peak_data_offer_size", size)
+/// 地表データ(タイプの地形を含む)をダウンロードするかを聞く文。タイプの地形なら「低精細・地形」のように名前を出す。
+/// データを作った日が版の文字列から読めなければ、大きさだけを出す。方位盤の 2D/3D の切り替えからも使う。
+func surfaceOfferMessage(_ offer: SurfaceOffer) -> String {
+    let label: String
+    if let t = offer.type {
+        label = offer.terrain ? Strings.format("surface_type_terrain", t.label) : t.label
+    } else {
+        label = offer.dataset.label
     }
+    let size = byteSizeText(Int64(offer.manifest.sizeBytes))
+    let detail = offer.manifest.releaseDate.map { Strings.format("peak_data_offer_detail", $0, size) }
+        ?? Strings.format("peak_data_offer_size", size)
+    return Strings.format("surface_data_offer_message", label, detail)
 }
 
 /// タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日・取得日・大きさ、ダウンロード中は進み具合を出す。

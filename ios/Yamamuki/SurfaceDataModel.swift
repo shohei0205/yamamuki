@@ -21,7 +21,7 @@ struct SurfaceTypeEntry: Equatable {
     var terrainInstalled: InstalledSurfaceData?
     /// カタログにある、地形のまだ取り込んでいない版。
     var terrainAvailable: SurfaceManifest?
-    /// カタログでこのタイプに地形がある(眺望のスイッチを出す)。
+    /// カタログでこのタイプに地形がある(方位盤に 2D/3D の切り替えを出す)。
     var terrainOffered = false
 
     /// 取得済みで、新しいデータがある(地表か地形)。
@@ -59,7 +59,7 @@ struct SurfaceOffer: Equatable {
 /// 指す先が変わったら新しい種類をダウンロードして差し替え、使わなくなった種類を消す。開発用のアプリは、種類を直接選ぶ
 /// こともできる。
 ///
-/// カタログでタイプに地形(terrain の役割)があれば、選択画面の「眺望（3D）」のスイッチでその地形を取得し、方位盤の代わりに
+/// カタログでタイプに地形(terrain の役割)があれば、方位盤の 2D/3D の切り替えでその地形を取得し、方位盤の代わりに
 /// 眺望を出す(試作)。地形も地表と同じく、指す先の変化と新しい版を確かめて差し替える。
 @MainActor
 final class SurfaceDataModel: ObservableObject {
@@ -404,9 +404,26 @@ final class SurfaceDataModel: ObservableObject {
         offer = SurfaceOffer(type: t, dataset: found.dataset, manifest: found.offer.manifest, terrain: true)
     }
 
-    /// 選択画面の「眺望（3D）」のスイッチを変えた。オンにしたときは、選んでいるタイプの地形を取得済みなら眺望を出し、
+    /// 方位盤の 2D/3D の切り替えを出すかを決めるため、選んでいるタイプの地形がカタログにあるかを、まだ分からなければ
+    /// 一度だけ確かめる(地形を取得済みなら確かめない)。利用者が頼んだ通信ではないので、確かめられなくても知らせない。
+    func checkTerrainOffered() {
+        guard terrainTargets == nil, !checking, terrainTask == nil else { return }
+        guard let t = settings().surfaceType, records.terrain(t).flatMap({ store($0).load() }) == nil else { return }
+        terrainTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.terrainTask = nil }
+            do {
+                self.terrainTargets = try await self.typesSource.fetch(role: SurfaceTypes.roleTerrain)
+                self.refresh()
+            } catch {
+                self.logger.warning("地表データのタイプの地形の確認に失敗: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    /// 方位盤の 2D/3D の切り替えを押した。3D にしたときは、選んでいるタイプの地形を取得済みなら眺望を出し、
     /// まだなら大きさを見せてダウンロードするかを聞く(取り込めたら眺望を出す)。まだ確かめていなければ確かめてから聞き、
-    /// 通信できない・取得できる地形が無いときは、その理由を知らせる(スイッチはオフのまま)。
+    /// 通信できない・取得できる地形が無いときは、その理由を知らせる(2D のまま)。
     func setPanorama(_ show: Bool) {
         guard updating == nil else { return }
         guard show else {
