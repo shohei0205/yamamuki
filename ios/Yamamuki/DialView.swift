@@ -288,6 +288,8 @@ struct DialView: View {
                                         }
                                     }
                                 }
+                                // 2D/3D の切り替えとの間をあけ、押し間違えにくくする。
+                                .padding(.bottom, viewModeHeight > 0 ? 14 : 0)
                             }
                             if Features.surface {
                                 ViewModeControl(
@@ -567,7 +569,7 @@ struct DialView: View {
     /// 出していなければ左右の下の段のボタンの少し上に置く(Android と同じ)。眺望の地点の印も同じ高さに来る。
     private var originBottom: CGFloat {
         guard buttonsBottomInset > 0 else { return CGFloat(DialGeometry.originBottom) }
-        return buttonsBottomInset + (viewModeHeight > 0 ? viewModeHeight + 30 : 16)
+        return buttonsBottomInset + (viewModeHeight > 0 ? viewModeHeight + 42 : 16)
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。

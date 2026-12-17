@@ -170,8 +170,14 @@ private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
 /** 下部中央の 2D/3D の切り替えの高さ。眺望の地点の印・標識は、この上に置く。 */
 private val VIEW_MODE_HEIGHT = 36.dp
 
-/** 双眼鏡(描画原点)の、2D/3D の切り替えの上端からの高さ。双眼鏡の白い丸(半径 23dp と影)が切り替えに重ならない。 */
-private val ORIGIN_ABOVE_VIEW_MODE = 30.dp
+/**
+ * 双眼鏡(描画原点)の、2D/3D の切り替えの上端からの高さ。双眼鏡の白い丸(半径 23dp と影)と切り替えの間を
+ * 12dp ほどあけ、押し間違えにくくする。
+ */
+private val ORIGIN_ABOVE_VIEW_MODE = 42.dp
+
+/** 眺望の地点の印・標識と、2D/3D の切り替えの間。 */
+private val VIEW_MODE_GAP = 14.dp
 
 /** 切り替えを出さないときの、双眼鏡の左右の下の段のボタンの下端からの高さ(下の段の中心より少し下)。 */
 private val ORIGIN_ABOVE_BUTTONS = 16.dp
@@ -411,7 +417,8 @@ fun DialScreen(
                 throw e
             } catch (e: Exception) {
                 Log.w("DialScreen", "眺望を作れませんでした\n${e.stackTraceToString()}")
-                panoramaFailed = true
+                // 下書きを出したあとなら、下書きを残し「地形データがありません」は出さない(タイルが壊れているなど)。
+                panoramaFailed = !previewShown
             }
         }
         panoramaCancel = {
@@ -745,7 +752,7 @@ fun DialScreen(
         if (panorama && panoramaOrigin != null) {
             Column(
                 // 2D/3D の切り替えを出しているときは、その上に置く(印の中心が方位盤の双眼鏡の位置のあたりに来る)。
-                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + 2.dp else 0.dp),
+                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + VIEW_MODE_GAP else 0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
