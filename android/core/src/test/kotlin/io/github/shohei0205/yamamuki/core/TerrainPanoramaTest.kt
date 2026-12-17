@@ -8,7 +8,9 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -189,6 +191,18 @@ class TerrainPanoramaTest {
         assertEquals(138.0, p[9], 1e-9)
         assertEquals(hypot(10.0, 10.0), GeoMath.distanceKm(35.0, 138.0, p[0], p[1]), 1e-6)
         assertEquals(315.0, GeoMath.bearingDeg(35.0, 138.0, p[0], p[1]), 0.1)
+    }
+
+    @Test
+    fun ringPointsByRows() {
+        val ring = PanoramaRing(16.0, 9)
+        val whole = TerrainPanorama.ringPoints(36.3, 137.6, ring)
+        // 行を分けて別々に書いても、まとめて求めたものと同じになる。
+        val out = DoubleArray(whole.size)
+        TerrainPanorama.ringPoints(36.3, 137.6, ring, out, 5, 9)
+        TerrainPanorama.ringPoints(36.3, 137.6, ring, out, 0, 5)
+        assertContentEquals(whole, out)
+        assertFailsWith<IllegalArgumentException> { TerrainPanorama.ringPoints(36.3, 137.6, ring, out, 3, 10) }
     }
 
     @Test

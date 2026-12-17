@@ -185,6 +185,34 @@ final class TerrainDataTests: XCTestCase {
         XCTAssertNil(try elevation.elevationM(lat: 43.0, lon: 141.0), "タイルが無い場所は nil")
     }
 
+    func testSharedSurfacesGiveTheSameElevations() throws {
+        let fujiKey = self.fujiKey
+        let fujiTile = self.fujiTile
+        let level = TerrainLevel(levelKey: 9, z: 9, errorUpMetres: 156.25, errorDownMetres: 156.25, slopeMode: .localHermite)
+        let store = TerrainControlStore { $0 == fujiKey ? fujiTile : nil }
+        let alone = TerrainElevation(store: store, level: level)
+        let shared = TerrainSurfaceCache()
+        // 富士山のまわりの格子の点を、4 つのスレッドで分けて求める。
+        let points = (0..<40).flatMap { i in (0..<40).map { j in (35.30 + Double(i) * 0.003, 138.66 + Double(j) * 0.003) } }
+        let expected = try points.map { try alone.elevationM(lat: $0.0, lon: $0.1) }
+        var results = [Double?](repeating: nil, count: points.count)
+        results.withUnsafeMutableBufferPointer { out in
+            let out = out
+            DispatchQueue.concurrentPerform(iterations: 4) { w in
+                let elevation = TerrainElevation(store: store, level: level, shared: shared)
+                for k in stride(from: w, to: points.count, by: 4) {
+                    out[k] = try? elevation.elevationM(lat: points[k].0, lon: points[k].1)
+                }
+            }
+        }
+        XCTAssertEqual(results, expected, "準備を共有しても、同じ標高になる")
+        XCTAssertEqual(shared.builds, 1, "同じタイルの準備は 1 回だけ作る")
+        // 別のスレッド用に作業領域だけを分けたものも、同じ値を返す。
+        let surface = try TerrainSurface(points: fujiPoints(), slopeMode: .localHermite)
+        let copy = surface.copyForAnotherThread()
+        for (x, y, _, _) in fujiExpected { XCTAssertEqual(surface.elevationAt(x: x, y: y), copy.elevationAt(x: x, y: y)) }
+    }
+
     // MARK: - SQLite の値の確認
 
     /// Pre-release(gsi-terrain-20261204T232102Z-47445993359-1)の terrain_levels の z9 の設定。

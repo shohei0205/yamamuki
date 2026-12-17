@@ -203,11 +203,19 @@ object TerrainPanorama {
 
     /**
      * 段 [ring] の点の緯度経度。北西の角から行ごとに並べ、点ごとに緯度・経度の順に入れる(長さは点の数の 2 乗の 2 倍)。
+     * [out] を渡すと、その [fromRow] 行目から [untilRow] 行目(含まない)だけを書く(行ごとに分けて並行に計算できる)。
      */
-    fun ringPoints(lat: Double, lon: Double, ring: PanoramaRing): DoubleArray {
+    fun ringPoints(
+        lat: Double,
+        lon: Double,
+        ring: PanoramaRing,
+        out: DoubleArray = DoubleArray(ring.samples * ring.samples * 2),
+        fromRow: Int = 0,
+        untilRow: Int = ring.samples,
+    ): DoubleArray {
         val n = ring.samples
-        val out = DoubleArray(n * n * 2)
-        for (b in 0 until n) {
+        require(out.size == n * n * 2 && fromRow in 0..untilRow && untilRow <= n) { "点の配列の大きさか行の範囲が正しくない" }
+        for (b in fromRow until untilRow) {
             for (a in 0 until n) {
                 val east = a * ring.stepKm - ring.halfKm
                 val north = ring.halfKm - b * ring.stepKm

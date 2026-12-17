@@ -35,6 +35,9 @@ actor PanoramaBuilder {
     private let surfaceDatasetId: String?
     private var source: TerrainTileSource?
     private var surfaceSource: SurfaceTileSource?
+    /// 地形タイルの補間の準備(三角形分割など)。下書きと本番・並行に計算する処理・段のあいだで共有し、
+    /// 作り終えたら `finish()` で捨てる(眺望を出しているあいだ、メモリに残さない)。
+    private var meshes: TerrainSurfaceCache?
 
     /// 眺望の画像を分ける幅(画素)。
     static let chunkWidth = 1024
@@ -70,6 +73,9 @@ actor PanoramaBuilder {
     ) -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
+        // 下書きから作り始めるときは、前の場所の準備を捨てて作り直す。
+        if preview || meshes == nil { meshes = TerrainSurfaceCache() }
+        guard let meshes else { return nil }
         let rings = preview ? TerrainPanorama.previewRings : TerrainPanorama.rings
         var levels: [TerrainLevel] = []
         for ring in rings {
@@ -81,45 +87,56 @@ actor PanoramaBuilder {
         let totalRows = Double(rings.reduce(0) { $0 + $1.samples })
         let counter = ProgressCounter()
         var heights: [[Float]] = []
+        // 段ごとの点の緯度経度。地表データの濃さを読むときにも使う。
+        var ringPoints: [[Double]] = []
         for (k, ring) in rings.enumerated() {
             if stop.isSet { return nil }
             let n = ring.samples
-            let points = TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring)
+            var points = [Double](repeating: 0, count: n * n * 2)
             var out = [Float](repeating: .nan, count: n * n)
             let rowsPerWorker = (n + workers - 1) / workers
             let level = levels[k]
-            out.withUnsafeMutableBufferPointer { buffer in
-                let out = buffer
-                DispatchQueue.concurrentPerform(iterations: workers) { worker in
-                    // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点は共有する)。
-                    let elevation = TerrainElevation(store: store, level: level)
-                    var b = worker * rowsPerWorker
-                    while b < min(n, (worker + 1) * rowsPerWorker) {
-                        // 取り消されたか、ほかのスレッドがタイルを読めなかったら、残りの行を計算しない。
-                        if stop.isSet { return }
-                        for a in 0..<n {
-                            let i = b * n + a
-                            do {
-                                if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
-                            } catch {
-                                // 壊れたタイルは読み直しても読めないので、最初のエラーで打ち切って失敗にする(Android と同じ)。
-                                Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
-                                stop.set()
-                                return
+            points.withUnsafeMutableBufferPointer { pointBuffer in
+                out.withUnsafeMutableBufferPointer { buffer in
+                    let points = pointBuffer
+                    let out = buffer
+                    DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                        let from = worker * rowsPerWorker
+                        let until = min(n, (worker + 1) * rowsPerWorker)
+                        if from >= until { return }
+                        // 点の緯度経度も、受け持つ行の分だけ並行に計算する。
+                        TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring, into: points, fromRow: from, untilRow: until)
+                        // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点と補間の準備は共有する)。
+                        let elevation = TerrainElevation(store: store, level: level, shared: meshes)
+                        var b = from
+                        while b < until {
+                            // 取り消されたか、ほかのスレッドがタイルを読めなかったら、残りの行を計算しない。
+                            if stop.isSet { return }
+                            for a in 0..<n {
+                                let i = b * n + a
+                                do {
+                                    if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
+                                } catch {
+                                    // 壊れたタイルは読み直しても読めないので、最初のエラーで打ち切って失敗にする(Android と同じ)。
+                                    Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
+                                    stop.set()
+                                    return
+                                }
                             }
+                            progress(0.8 * Double(counter.increment()) / totalRows)
+                            b += 1
                         }
-                        progress(0.8 * Double(counter.increment()) / totalRows)
-                        b += 1
                     }
                 }
             }
             heights.append(out)
+            ringPoints.append(points)
         }
         if stop.isSet { return nil }
         let grid = PanoramaGrid(rings: rings, heights: heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(grid) else { return nil }
-        let cover = readCover(lat: lat, lon: lon, rings: rings)
+        let cover = readCover(lat: lat, rings: rings, ringPoints: ringPoints)
         if stop.isSet { return nil }
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -159,18 +176,22 @@ actor PanoramaBuilder {
                              skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view), preview: preview)
     }
 
+    /// 作り終えた(本番まで作った・途中でやめた)ら呼ぶ。補間の準備を捨てる。
+    func finish() {
+        meshes = nil
+    }
+
     /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
-    /// 読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
-    private func readCover(lat: Double, lon: Double, rings: [PanoramaRing]) -> PanoramaCover? {
+    /// `ringPoints` は段ごとの点の緯度経度(`TerrainPanorama.ringPoints`)。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
+    private func readCover(lat: Double, rings: [PanoramaRing], ringPoints: [[Double]]) -> PanoramaCover? {
         guard let surfaceFile, let surfaceDatasetId else { return nil }
         if surfaceSource == nil { surfaceSource = SurfaceTileSource(file: surfaceFile, datasetId: surfaceDatasetId) }
         guard let surfaceSource else { return nil }
         var forest: [[UInt8]] = []
         var water: [[UInt8]] = []
-        for ring in rings {
+        for (k, ring) in rings.enumerated() {
             guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
-            let points = TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring)
-            let sampled = PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
+            let sampled = PanoramaCover.sample(ringPoints[k], level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
             forest.append(sampled.forest)
             water.append(sampled.water)
         }
@@ -351,6 +372,8 @@ final class PanoramaModel: ObservableObject {
             }
             guard current == generation else { return }
         }
+        // 補間の準備は、眺望を出しているあいだメモリに残さない。
+        await builder.finish()
         progress = nil
         if userCancelled {
             // 右下のボタンで取り消したときは、下書きができていればそれで確定し、まだなら何も描かない。

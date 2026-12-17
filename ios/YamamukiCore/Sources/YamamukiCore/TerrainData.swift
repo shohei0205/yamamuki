@@ -671,13 +671,13 @@ public final class TerrainControlStore {
 /// 勾配は、Delaunay の隣から、距離の二乗の逆数を重みにした最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。
 /// Voronoi 領域の辺の長さが 0 の隣(同じ円の上の 4 点の対角)は使わない。
 ///
-/// 作業領域を使い回すので、1 つの `TerrainSurface` を同時に複数のスレッドから使わない。
+/// 作業領域を使い回すので、1 つの `TerrainSurface` を同時に複数のスレッドから使わない。ほかのスレッドでは
+/// `copyForAnotherThread()` で作業領域だけを別にしたものを使う(点から作る準備は共有する)。
 /// Android 版の core の TerrainSurface と同じ処理。
 public final class TerrainSurface {
+    private let mesh: TerrainMesh
     private let slopeMode: TerrainSlopeMode
     private let count: Int
-
-    // 座標は、いちばん小さい x・y を原点にした m 単位(整数の 1/16 なので、引き算に誤差は出ない)。
     private let originX: Double
     private let originY: Double
     private let xs: [Double]
@@ -685,21 +685,16 @@ public final class TerrainSurface {
     private let zs: [Double]
     private let spanX: Double
     private let spanY: Double
-
     private let triangles: [Int]
     private let halfedges: [Int]
     private let faces: Int
     private let circleX: [Double]
     private let circleY: [Double]
     private let circleR2: [Double]
-
-    /// 点ごとの Delaunay の隣(`neighbourStart` から次の点の始まりまで)と、その辺を勾配に使うか。
     private let neighbourStart: [Int]
     private let neighbourList: [Int]
     private let neighbourStable: [Bool]
-
-    /// 点ごとの勾配(x・y の順)。求めていない点は NaN。
-    private var gradients: [Double]
+    private let gradients: [Double]
 
     // 作業領域
     private var hint = 0
@@ -715,122 +710,37 @@ public final class TerrainSurface {
     private var poly = Polygon()
     private var temporary = Polygon()
 
-    public init(points: [Int32], slopeMode: TerrainSlopeMode = .sibson) throws {
-        let count = points.count / 3
-        guard count >= 3, points.count % 3 == 0 else { throw TerrainDataError("制御点が少なすぎます") }
-        var minUx = Int32.max
-        var minUy = Int32.max
-        for i in 0..<count {
-            minUx = min(minUx, points[i * 3])
-            minUy = min(minUy, points[i * 3 + 1])
-        }
-        let xs = (0..<count).map { Double(Int64(points[$0 * 3]) - Int64(minUx)) / TerrainData.xyUnitsPerMetre }
-        let ys = (0..<count).map { Double(Int64(points[$0 * 3 + 1]) - Int64(minUy)) / TerrainData.xyUnitsPerMetre }
-        self.count = count
-        self.slopeMode = slopeMode
-        originX = Double(minUx) / TerrainData.xyUnitsPerMetre
-        originY = Double(minUy) / TerrainData.xyUnitsPerMetre
-        self.xs = xs
-        self.ys = ys
-        zs = (0..<count).map { Double(points[$0 * 3 + 2]) / TerrainData.zUnitsPerMetre }
-        spanX = xs.max()!
-        spanY = ys.max()!
-
-        let delaunay = TerrainDelaunay(xs: xs, ys: ys)
-        let triangles = delaunay.triangles
-        let halfedges = delaunay.halfedges
-        let faces = triangles.count / 3
-        var circleX = [Double](repeating: 0, count: faces)
-        var circleY = [Double](repeating: 0, count: faces)
-        var circleR2 = [Double](repeating: 0, count: faces)
-        for f in 0..<faces {
-            let p = triangles[f * 3]
-            let ax = xs[triangles[f * 3 + 1]] - xs[p]
-            let ay = ys[triangles[f * 3 + 1]] - ys[p]
-            let bx = xs[triangles[f * 3 + 2]] - xs[p]
-            let by = ys[triangles[f * 3 + 2]] - ys[p]
-            let det = 2 * (ax * by - ay * bx)
-            let u = ax * ax + ay * ay
-            let v = bx * bx + by * by
-            let dx = (u * by - v * ay) / det
-            let dy = (ax * v - bx * u) / det
-            if det != 0, dx.isFinite, dy.isFinite {
-                circleX[f] = xs[p] + dx
-                circleY[f] = ys[p] + dy
-                circleR2[f] = dx * dx + dy * dy
-            } else {
-                // 面積 0 の三角形(通常はできない)。常に自然近傍の探索に含める。
-                circleX[f] = xs[p]
-                circleY[f] = ys[p]
-                circleR2[f] = .infinity
-            }
-        }
-
-        // 辺ごとに 1 回だけ、両端の点の隣として登録する。
-        func next(_ e: Int) -> Int { e / 3 * 3 + (e + 1) % 3 }
-        var start = [Int](repeating: 0, count: count + 1)
-        for e in 0..<halfedges.count {
-            let h = halfedges[e]
-            if h == -1 || e < h {
-                start[triangles[e] + 1] += 1
-                start[triangles[next(e)] + 1] += 1
-            }
-        }
-        for i in 0..<count { start[i + 1] += start[i] }
-        var list = [Int](repeating: 0, count: start[count])
-        var stable = [Bool](repeating: false, count: start[count])
-        var fill = Array(start[0..<count])
-        for e in 0..<halfedges.count {
-            let h = halfedges[e]
-            if h == -1 || e < h {
-                let a = triangles[e]
-                let b = triangles[next(e)]
-                // 辺の両側の三角形の外接円の中心(Voronoi 領域の辺の両端)が重なるなら、同じ円の上の 4 点の対角で、
-                // 選び方が一意でないので勾配に使わない。凸包の辺は使う。
-                var keep = true
-                if h != -1 {
-                    let r2 = (xs[a] - xs[b]) * (xs[a] - xs[b]) + (ys[a] - ys[b]) * (ys[a] - ys[b])
-                    let dx = circleX[e / 3] - circleX[h / 3]
-                    let dy = circleY[e / 3] - circleY[h / 3]
-                    keep = !(dx * dx + dy * dy <= 1e-14 * max(r2, 1))
-                }
-                list[fill[a]] = b
-                stable[fill[a]] = keep
-                fill[a] += 1
-                list[fill[b]] = a
-                stable[fill[b]] = keep
-                fill[b] += 1
-            }
-        }
-        // 番号の順に並べる(足し合わせる順を参照実装とそろえる)。
-        for i in 0..<count where start[i] + 1 < start[i + 1] {
-            for k in (start[i] + 1)..<start[i + 1] {
-                let id = list[k]
-                let keep = stable[k]
-                var j = k - 1
-                while j >= start[i] && list[j] > id {
-                    list[j + 1] = list[j]
-                    stable[j + 1] = stable[j]
-                    j -= 1
-                }
-                list[j + 1] = id
-                stable[j + 1] = keep
-            }
-        }
-
-        self.triangles = triangles
-        self.halfedges = halfedges
-        self.faces = faces
-        self.circleX = circleX
-        self.circleY = circleY
-        self.circleR2 = circleR2
-        neighbourStart = start
-        neighbourList = list
-        neighbourStable = stable
-        gradients = [Double](repeating: .nan, count: count * 2)
-        seenFace = [Int](repeating: 0, count: faces)
-        seenVertex = [Int](repeating: 0, count: count)
+    init(mesh: TerrainMesh) {
+        self.mesh = mesh
+        slopeMode = mesh.slopeMode
+        count = mesh.count
+        originX = mesh.originX
+        originY = mesh.originY
+        xs = mesh.xs
+        ys = mesh.ys
+        zs = mesh.zs
+        spanX = mesh.spanX
+        spanY = mesh.spanY
+        triangles = mesh.triangles
+        halfedges = mesh.halfedges
+        faces = mesh.faces
+        circleX = mesh.circleX
+        circleY = mesh.circleY
+        circleR2 = mesh.circleR2
+        neighbourStart = mesh.neighbourStart
+        neighbourList = mesh.neighbourList
+        neighbourStable = mesh.neighbourStable
+        gradients = mesh.gradients
+        seenFace = [Int](repeating: 0, count: mesh.faces)
+        seenVertex = [Int](repeating: 0, count: mesh.count)
     }
+
+    public convenience init(points: [Int32], slopeMode: TerrainSlopeMode = .sibson) throws {
+        self.init(mesh: try TerrainMesh(points: points, slopeMode: slopeMode))
+    }
+
+    /// 同じ準備(三角形分割など)を共有し、作業領域だけを別に持つ `TerrainSurface`。別のスレッドで同時に使える。
+    public func copyForAnotherThread() -> TerrainSurface { TerrainSurface(mesh: mesh) }
 
     /// 地形の座標(`TerrainData.worldX` / `worldY`、m)での標高(m)。点の外側なら nil。
     public func elevationAt(x: Double, y: Double) -> Double? {
@@ -1022,7 +932,6 @@ public final class TerrainSurface {
             if r2 < 1e-16 { return zs[i] }
             let r = r2.squareRoot()
             let inverse = w / r
-            gradient(i)
             original += w * (zs[i] - base)
             den += inverse
             tangent += inverse * (zs[i] - base - gradients[i * 2] * dx - gradients[i * 2 + 1] * dy)
@@ -1033,49 +942,6 @@ public final class TerrainSurface {
         alpha /= den
         let h = base + (alpha * original + beta * tangent / den) / (alpha + beta)
         return h.isFinite ? h : nil
-    }
-
-    /// 点 `i` の勾配を求めて `gradients` に入れる。
-    private func gradient(_ i: Int) {
-        guard gradients[i * 2].isNaN else { return }
-        var xx = 0.0
-        var xy = 0.0
-        var yy = 0.0
-        var xz = 0.0
-        var yz = 0.0
-        var positive = false
-        var negative = false
-        for m in neighbourStart[i]..<neighbourStart[i + 1] where neighbourStable[m] {
-            let j = neighbourList[m]
-            let x = xs[j] - xs[i]
-            let y = ys[j] - ys[i]
-            let z = zs[j] - zs[i]
-            let r2 = x * x + y * y
-            if r2 <= 0 { continue }
-            let w = 1 / r2
-            xx += w * x * x
-            xy += w * x * y
-            yy += w * y * y
-            xz += w * x * z
-            yz += w * y * z
-            positive = positive || z > 1e-8
-            negative = negative || z < -1e-8
-        }
-        var gx = 0.0
-        var gy = 0.0
-        // 山頂・窪地には傾きを与えない(尖らせない)。ほかは正規化した 2×2 の最小二乗。
-        if positive && negative {
-            let ridge = (xx + yy) * 1e-12
-            xx += ridge
-            yy += ridge
-            let d = xx * yy - xy * xy
-            if d > 1e-20 {
-                gx = (yy * xz - xy * yz) / d
-                gy = (xx * yz - xy * xz) / d
-            }
-        }
-        gradients[i * 2] = gx
-        gradients[i * 2 + 1] = gy
     }
 
     /// `source` を a·p ≦ c の側に切った多角形を作業領域に書いて返す(Sutherland–Hodgman)。`source` は次の作業領域になる。
@@ -1157,21 +1023,224 @@ public final class TerrainSurface {
     private static let walkTolerance = 1e-12
 }
 
+/// `TerrainSurface` の、点から作る準備(Delaunay 三角形分割・外接円・隣・勾配)。作ったあとは書き換えないので、
+/// 複数のスレッドの `TerrainSurface` で共有できる(`TerrainSurfaceCache`)。Android 版の core の TerrainMesh と同じ。
+final class TerrainMesh: @unchecked Sendable {
+    let slopeMode: TerrainSlopeMode
+    let count: Int
+
+    // 座標は、いちばん小さい x・y を原点にした m 単位(整数の 1/16 なので、引き算に誤差は出ない)。
+    let originX: Double
+    let originY: Double
+    let xs: [Double]
+    let ys: [Double]
+    let zs: [Double]
+    let spanX: Double
+    let spanY: Double
+
+    let triangles: [Int]
+    let halfedges: [Int]
+    let faces: Int
+    let circleX: [Double]
+    let circleY: [Double]
+    let circleR2: [Double]
+
+    /// 点ごとの Delaunay の隣(`neighbourStart` から次の点の始まりまで)と、その辺を勾配に使うか。
+    let neighbourStart: [Int]
+    let neighbourList: [Int]
+    let neighbourStable: [Bool]
+
+    /// 点ごとの勾配(x・y の順)。`local-hermite-v1` のときだけ求める(ほかは空)。
+    let gradients: [Double]
+
+
+    init(points: [Int32], slopeMode: TerrainSlopeMode) throws {
+        let count = points.count / 3
+        guard count >= 3, points.count % 3 == 0 else { throw TerrainDataError("制御点が少なすぎます") }
+        var minUx = Int32.max
+        var minUy = Int32.max
+        for i in 0..<count {
+            minUx = min(minUx, points[i * 3])
+            minUy = min(minUy, points[i * 3 + 1])
+        }
+        let xs = (0..<count).map { Double(Int64(points[$0 * 3]) - Int64(minUx)) / TerrainData.xyUnitsPerMetre }
+        let ys = (0..<count).map { Double(Int64(points[$0 * 3 + 1]) - Int64(minUy)) / TerrainData.xyUnitsPerMetre }
+        self.count = count
+        self.slopeMode = slopeMode
+        originX = Double(minUx) / TerrainData.xyUnitsPerMetre
+        originY = Double(minUy) / TerrainData.xyUnitsPerMetre
+        self.xs = xs
+        self.ys = ys
+        zs = (0..<count).map { Double(points[$0 * 3 + 2]) / TerrainData.zUnitsPerMetre }
+        spanX = xs.max()!
+        spanY = ys.max()!
+
+        let delaunay = TerrainDelaunay(xs: xs, ys: ys)
+        let triangles = delaunay.triangles
+        let halfedges = delaunay.halfedges
+        let faces = triangles.count / 3
+        var circleX = [Double](repeating: 0, count: faces)
+        var circleY = [Double](repeating: 0, count: faces)
+        var circleR2 = [Double](repeating: 0, count: faces)
+        for f in 0..<faces {
+            let p = triangles[f * 3]
+            let ax = xs[triangles[f * 3 + 1]] - xs[p]
+            let ay = ys[triangles[f * 3 + 1]] - ys[p]
+            let bx = xs[triangles[f * 3 + 2]] - xs[p]
+            let by = ys[triangles[f * 3 + 2]] - ys[p]
+            let det = 2 * (ax * by - ay * bx)
+            let u = ax * ax + ay * ay
+            let v = bx * bx + by * by
+            let dx = (u * by - v * ay) / det
+            let dy = (ax * v - bx * u) / det
+            if det != 0, dx.isFinite, dy.isFinite {
+                circleX[f] = xs[p] + dx
+                circleY[f] = ys[p] + dy
+                circleR2[f] = dx * dx + dy * dy
+            } else {
+                // 面積 0 の三角形(通常はできない)。常に自然近傍の探索に含める。
+                circleX[f] = xs[p]
+                circleY[f] = ys[p]
+                circleR2[f] = .infinity
+            }
+        }
+
+        // 辺ごとに 1 回だけ、両端の点の隣として登録する。
+        func next(_ e: Int) -> Int { e / 3 * 3 + (e + 1) % 3 }
+        var start = [Int](repeating: 0, count: count + 1)
+        for e in 0..<halfedges.count {
+            let h = halfedges[e]
+            if h == -1 || e < h {
+                start[triangles[e] + 1] += 1
+                start[triangles[next(e)] + 1] += 1
+            }
+        }
+        for i in 0..<count { start[i + 1] += start[i] }
+        var list = [Int](repeating: 0, count: start[count])
+        var stable = [Bool](repeating: false, count: start[count])
+        var fill = Array(start[0..<count])
+        for e in 0..<halfedges.count {
+            let h = halfedges[e]
+            if h == -1 || e < h {
+                let a = triangles[e]
+                let b = triangles[next(e)]
+                // 辺の両側の三角形の外接円の中心(Voronoi 領域の辺の両端)が重なるなら、同じ円の上の 4 点の対角で、
+                // 選び方が一意でないので勾配に使わない。凸包の辺は使う。
+                var keep = true
+                if h != -1 {
+                    let r2 = (xs[a] - xs[b]) * (xs[a] - xs[b]) + (ys[a] - ys[b]) * (ys[a] - ys[b])
+                    let dx = circleX[e / 3] - circleX[h / 3]
+                    let dy = circleY[e / 3] - circleY[h / 3]
+                    keep = !(dx * dx + dy * dy <= 1e-14 * max(r2, 1))
+                }
+                list[fill[a]] = b
+                stable[fill[a]] = keep
+                fill[a] += 1
+                list[fill[b]] = a
+                stable[fill[b]] = keep
+                fill[b] += 1
+            }
+        }
+        // 番号の順に並べる(足し合わせる順を参照実装とそろえる)。
+        for i in 0..<count where start[i] + 1 < start[i + 1] {
+            for k in (start[i] + 1)..<start[i + 1] {
+                let id = list[k]
+                let keep = stable[k]
+                var j = k - 1
+                while j >= start[i] && list[j] > id {
+                    list[j + 1] = list[j]
+                    stable[j + 1] = stable[j]
+                    j -= 1
+                }
+                list[j + 1] = id
+                stable[j + 1] = keep
+            }
+        }
+
+        self.triangles = triangles
+        self.halfedges = halfedges
+        self.faces = faces
+        self.circleX = circleX
+        self.circleY = circleY
+        self.circleR2 = circleR2
+        neighbourStart = start
+        neighbourList = list
+        neighbourStable = stable
+        // 勾配は求める順によらないので、最初にすべて求めておく(共有しても書き換えない)。
+        gradients = slopeMode == .localHermite
+            ? Self.gradients(xs: xs, ys: ys, zs: zs, start: start, list: list, stable: stable) : []
+    }
+
+
+    /// 点ごとの勾配(x・y の順)を求める。
+    private static func gradients(
+        xs: [Double], ys: [Double], zs: [Double], start neighbourStart: [Int], list neighbourList: [Int], stable neighbourStable: [Bool]
+    ) -> [Double] {
+        var gradients = [Double](repeating: 0, count: xs.count * 2)
+        for i in 0..<xs.count {
+            var xx = 0.0
+            var xy = 0.0
+            var yy = 0.0
+            var xz = 0.0
+            var yz = 0.0
+            var positive = false
+            var negative = false
+            for m in neighbourStart[i]..<neighbourStart[i + 1] where neighbourStable[m] {
+                let j = neighbourList[m]
+                let x = xs[j] - xs[i]
+                let y = ys[j] - ys[i]
+                let z = zs[j] - zs[i]
+                let r2 = x * x + y * y
+                if r2 <= 0 { continue }
+                let w = 1 / r2
+                xx += w * x * x
+                xy += w * x * y
+                yy += w * y * y
+                xz += w * x * z
+                yz += w * y * z
+                positive = positive || z > 1e-8
+                negative = negative || z < -1e-8
+            }
+            var gx = 0.0
+            var gy = 0.0
+            // 山頂・窪地には傾きを与えない(尖らせない)。ほかは正規化した 2×2 の最小二乗。
+            if positive && negative {
+                let ridge = (xx + yy) * 1e-12
+                xx += ridge
+                yy += ridge
+                let d = xx * yy - xy * xy
+                if d > 1e-20 {
+                    gx = (yy * xz - xy * yz) / d
+                    gy = (xx * yz - xy * xz) / d
+                }
+            }
+            gradients[i * 2] = gx
+            gradients[i * 2 + 1] = gy
+        }
+        return gradients
+    }
+}
+
+
 /// 1 つのレベルの地形タイルから、緯度経度の標高を出す。タイルごとの補間の準備は `cacheTiles` 枚まで覚えておく。
 /// 標高の戻し方はレベルの `TerrainLevel.slopeMode` に従う。
+/// `shared` を渡すと、補間の準備(三角形分割など)をほかの `TerrainElevation`(別のスレッドのものも)と共有し、
+/// 同じタイルの準備を作り直さない。Android 版と同じ。
 public final class TerrainElevation {
     private let store: TerrainControlStore
     private let level: TerrainLevel
     private var z: Int { level.z }
     private let cacheTiles: Int
+    private let shared: TerrainSurfaceCache?
     private var surfaces: [TerrainTileKey: TerrainSurface?] = [:]
     private var order: [TerrainTileKey] = []
     private let lock = NSLock()
 
-    public init(store: TerrainControlStore, level: TerrainLevel, cacheTiles: Int = 16) {
+    public init(store: TerrainControlStore, level: TerrainLevel, cacheTiles: Int = 16, shared: TerrainSurfaceCache? = nil) {
         self.store = store
         self.level = level
         self.cacheTiles = cacheTiles
+        self.shared = shared
     }
 
     /// 緯度経度の標高(m)。タイルが無い・点の外側なら nil。
@@ -1184,12 +1253,83 @@ public final class TerrainElevation {
             surface = known
             touchRecent(key, in: &order)
         } else {
-            surface = try store.points(key).map { try TerrainSurface(points: $0, slopeMode: level.slopeMode) }
+            surface = try surfaceOf(key)
             surfaces[key] = .some(surface)
             order.append(key)
             if order.count > cacheTiles { surfaces[order.removeFirst()] = nil }
         }
         return surface?.elevationAt(x: TerrainData.worldX(lon: lon), y: TerrainData.worldY(lat: lat))
+    }
+
+    private func surfaceOf(_ key: TerrainTileKey) throws -> TerrainSurface? {
+        let mode = level.slopeMode
+        guard let shared else { return try store.points(key).map { try TerrainSurface(points: $0, slopeMode: mode) } }
+        let store = store
+        return try shared.mesh(key, slopeMode: mode) { try store.points(key).map { try TerrainMesh(points: $0, slopeMode: mode) } }
+            .map { TerrainSurface(mesh: $0) }
+    }
+}
+
+/// 地形タイルごとの補間の準備(三角形分割・外接円・隣・勾配)を、複数の `TerrainElevation` で共有する。
+/// 最近使った `capacity` 枚まで覚えておく。複数のスレッドから同時に使える。同じタイルを同時に求められたときも、
+/// 準備は 1 回だけ作る(ほかのスレッドはでき上がるのを待つ)。Android 版と同じ。
+public final class TerrainSurfaceCache: @unchecked Sendable {
+    private struct Key: Hashable {
+        let tile: TerrainTileKey
+        let slopeMode: TerrainSlopeMode
+    }
+
+    /// 1 枚分の準備。作るあいだは `lock` で、同じタイルを求めたほかのスレッドを待たせる。
+    private final class Entry {
+        let lock = NSLock()
+        var done = false
+        var mesh: TerrainMesh?
+    }
+
+    private let capacity: Int
+    private var entries: [Key: Entry] = [:]
+    private var order: [Key] = []
+    private let lock = NSLock()
+    private var buildCount = 0
+
+    public init(capacity: Int = 64) {
+        self.capacity = capacity
+    }
+
+    /// 準備を作った回数(テスト用)。
+    var builds: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return buildCount
+    }
+
+    /// タイル `key` の準備。覚えていなければ `build` で作る。タイルが無ければ nil。作れなければエラー(次はまた作る)。
+    func mesh(_ key: TerrainTileKey, slopeMode: TerrainSlopeMode, build: () throws -> TerrainMesh?) throws -> TerrainMesh? {
+        let k = Key(tile: key, slopeMode: slopeMode)
+        lock.lock()
+        let entry: Entry
+        if let known = entries[k] {
+            entry = known
+            if let i = order.lastIndex(of: k), i != order.count - 1 {
+                order.remove(at: i)
+                order.append(k)
+            }
+        } else {
+            entry = Entry()
+            entries[k] = entry
+            order.append(k)
+            if order.count > capacity { entries[order.removeFirst()] = nil }
+        }
+        lock.unlock()
+        entry.lock.lock()
+        defer { entry.lock.unlock() }
+        if entry.done { return entry.mesh }
+        lock.lock()
+        buildCount += 1
+        lock.unlock()
+        entry.mesh = try build()
+        entry.done = true
+        return entry.mesh
     }
 }
 

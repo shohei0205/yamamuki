@@ -204,7 +204,18 @@ public enum TerrainPanorama {
     public static func ringPoints(lat: Double, lon: Double, ring: PanoramaRing) -> [Double] {
         let n = ring.samples
         var out = [Double](repeating: 0, count: n * n * 2)
-        for b in 0..<n {
+        out.withUnsafeMutableBufferPointer { ringPoints(lat: lat, lon: lon, ring: ring, into: $0, fromRow: 0, untilRow: n) }
+        return out
+    }
+
+    /// `ringPoints` の `fromRow` 行目から `untilRow` 行目(含まない)だけを `out`(長さは点の数の 2 乗の 2 倍)に書く。
+    /// 行ごとに分けて並行に計算できる。Android の ringPoints の out・fromRow・untilRow と同じ。
+    public static func ringPoints(
+        lat: Double, lon: Double, ring: PanoramaRing, into out: UnsafeMutableBufferPointer<Double>, fromRow: Int, untilRow: Int
+    ) {
+        let n = ring.samples
+        precondition(out.count == n * n * 2 && fromRow >= 0 && fromRow <= untilRow && untilRow <= n, "点の配列の大きさか行の範囲が正しくない")
+        for b in fromRow..<untilRow {
             for a in 0..<n {
                 let east = Double(a) * ring.stepKm - ring.halfKm
                 let north = ring.halfKm - Double(b) * ring.stepKm
@@ -214,7 +225,6 @@ public enum TerrainPanorama {
                 out[k + 1] = p.lon
             }
         }
-        return out
     }
 
     /// 格子の標高 `rawM` を、眺望の地面の高さ(m)にする。海(0 m 未満)とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
