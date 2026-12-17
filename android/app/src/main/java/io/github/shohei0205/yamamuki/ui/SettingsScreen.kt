@@ -170,6 +170,12 @@ fun SettingsScreen(
                 label = { "$it" },
                 onSelect = { v -> onSettingsChange { it.copy(initialRangeKm = v) } },
             )
+            SwitchRow(
+                title = stringResource(R.string.settings_hardware_acceleration),
+                description = stringResource(R.string.settings_hardware_acceleration_description),
+                checked = settings.hardwareAcceleration,
+                onChange = { v -> onSettingsChange { it.copy(hardwareAcceleration = v) } },
+            )
             HorizontalDivider()
             SectionTitle(stringResource(R.string.settings_section_battery))
             SwitchRow(

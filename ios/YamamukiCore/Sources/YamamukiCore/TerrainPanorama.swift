@@ -48,7 +48,7 @@ public struct PanoramaView: Equatable, Sendable {
 /// (`TerrainPanorama.ringPoints` と同じ並び。求められない点は NaN)。Android の PanoramaGrid と同じ。
 public final class PanoramaGrid: @unchecked Sendable {
     public let rings: [PanoramaRing]
-    private let heights: [[Float]]
+    let heights: [[Float]]
 
     public init(rings: [PanoramaRing], heights: [[Float]]) {
         precondition(!rings.isEmpty && rings.count == heights.count, "格子の段と標高の数が合わない")
@@ -157,9 +157,9 @@ public enum TerrainPanorama {
     public static let minTerrainFraction = 0.2
 
     /// たどり始める距離(km)と、距離に対する 1 歩の割合。
-    private static let startKm = 0.03
-    private static let stepRatio = 0.005
-    private static let minStepKm = 0.01
+    static let startKm = 0.03
+    static let stepRatio = 0.005
+    static let minStepKm = 0.01
 
     /// 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。
     private static let selfSlopeRatio = 0.03
@@ -179,19 +179,19 @@ public enum TerrainPanorama {
     public static let minBottomDeg = -60.0
 
     /// 陰影の、光の向き(北から時計回り、度)と高さ(度)。
-    private static let lightAzimuth = 315.0
-    private static let lightAltitude = 45.0
+    static let lightAzimuth = 315.0
+    static let lightAltitude = 45.0
 
     /// 遠くがかすむ距離の目安(km)。この距離で約 63% 空の色に近づく。
-    private static let hazeKm = 45.0
+    static let hazeKm = 45.0
 
     /// 水面に映る空の割合の最大と、その割合が約 37% に減る見下ろす角度(°)。
-    private static let maxReflection = 0.5
-    private static let reflectionDeg = 2.0
+    static let maxReflection = 0.5
+    static let reflectionDeg = 2.0
 
     /// 稜線とみなす、手前の尾根と奥の地面の距離の差(km、距離に対する割合と最小)。
-    private static let ridgeRatio = 0.03
-    private static let ridgeMinKm = 0.15
+    static let ridgeRatio = 0.03
+    static let ridgeMinKm = 0.15
 
     /// 段 `ring` の標高を求めるのに使うレベル。制御点の間隔が段の点の間隔より細かい段のうち最も粗い段
     /// (どの段も粗いときは最も細かい段)。段が無ければ nil。
@@ -491,15 +491,15 @@ public enum TerrainPanorama {
 /// 空は地平線の `skyHorizon` から上の `skyZenith` へ変える。海(標高 0 m 以下・データの外)と水域は `sea`。
 /// Android の PanoramaPalette と同じ。
 public struct PanoramaPalette: Sendable {
-    private let stops: [(elevation: Double, rgb: UInt32)]
-    private let openStops: [(elevation: Double, rgb: UInt32)]
-    private let forestStops: [(elevation: Double, rgb: UInt32)]
-    private let sea: UInt32
-    private let hazeColor: UInt32
-    private let skyHorizon: UInt32
-    private let skyZenith: UInt32
+    let stops: [(elevation: Double, rgb: UInt32)]
+    let openStops: [(elevation: Double, rgb: UInt32)]
+    let forestStops: [(elevation: Double, rgb: UInt32)]
+    let sea: UInt32
+    let hazeColor: UInt32
+    let skyHorizon: UInt32
+    let skyZenith: UInt32
     /// 陰影の強さ(0 で陰影なし)。
-    private let shadeStrength: Double
+    let shadeStrength: Double
     /// 稜線の線の濃さ(色に掛ける倍率)。
     public let ridgeShade: Double
 

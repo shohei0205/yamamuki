@@ -11,7 +11,7 @@ import kotlin.math.max
  * 眺望の格子の点の地表(森林と水域の濃さ、0〜255)。[PanoramaGrid] と同じ段([rings])・同じ並びで持つ。
  * 地形の色を、標高だけでなく森林・水域で塗り分けるのに使う([TerrainPanorama.render])。
  */
-class PanoramaCover(val rings: List<PanoramaRing>, private val forest: List<ByteArray>, private val water: List<ByteArray>) {
+class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<ByteArray>, internal val water: List<ByteArray>) {
     init {
         require(rings.isNotEmpty() && rings.size == forest.size && rings.size == water.size) { "格子の段と地表の数が合わない" }
         for (k in rings.indices) {

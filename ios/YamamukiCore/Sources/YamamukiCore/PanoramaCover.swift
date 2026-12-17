@@ -7,8 +7,8 @@ import Foundation
 /// 地形の色を、標高だけでなく森林・水域で塗り分けるのに使う(`TerrainPanorama.render`)。Android の PanoramaCover と同じ。
 public final class PanoramaCover: @unchecked Sendable {
     public let rings: [PanoramaRing]
-    private let forest: [[UInt8]]
-    private let water: [[UInt8]]
+    let forest: [[UInt8]]
+    let water: [[UInt8]]
 
     /// 水面として塗り始める・塗り切る水域の濃さ(0〜1)。
     public static let waterLow = 0.15

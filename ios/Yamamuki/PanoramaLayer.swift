@@ -38,6 +38,9 @@ actor PanoramaBuilder {
     /// 地形タイルの補間の準備(三角形分割など)。下書きと本番・並行に計算する処理・段のあいだで共有し、
     /// 作り終えたら `finish()` で捨てる(眺望を出しているあいだ、メモリに残さない)。
     private var meshes: TerrainSurfaceCache?
+    /// 眺望を GPU で描く準備。最初に GPU で描くときに作る。使えない・描けなかったら、それからは CPU で描く。
+    private var gpuRenderer: PanoramaGpuRenderer?
+    private var gpuUnavailable = false
 
     /// 眺望の画像を分ける幅(画素)。
     static let chunkWidth = 1024
@@ -56,20 +59,22 @@ actor PanoramaBuilder {
     /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
     /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
     /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRings`・`previewView`)を作る。
+    /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。
     func build(
-        lat: Double, lon: Double, groundM: Double?, preview: Bool = false, progress: @escaping @Sendable (Double) -> Void
+        lat: Double, lon: Double, groundM: Double?, preview: Bool = false, gpu: Bool = false,
+        progress: @escaping @Sendable (Double) -> Void
     ) async -> PanoramaImage? {
         // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
         let stop = StopFlag()
         return await withTaskCancellationHandler {
-            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, stop: stop, progress: progress)
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, gpu: gpu, stop: stop, progress: progress)
         } onCancel: {
             stop.set()
         }
     }
 
     private func buildNow(
-        lat: Double, lon: Double, groundM: Double?, preview: Bool, stop: StopFlag, progress: @escaping @Sendable (Double) -> Void
+        lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, stop: StopFlag, progress: @escaping @Sendable (Double) -> Void
     ) -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
@@ -148,19 +153,35 @@ actor PanoramaBuilder {
         let width = view.width
         let height = view.height
         var pixels = [UInt32](repeating: 0, count: width * height)
-        let columnsPerWorker = (width + workers - 1) / workers
-        let rendered = ProgressCounter()
-        pixels.withUnsafeMutableBufferPointer { buffer in
-            let out = buffer
-            DispatchQueue.concurrentPerform(iterations: workers) { worker in
-                let from = worker * columnsPerWorker
-                let until = min(width, (worker + 1) * columnsPerWorker)
-                if stop.isSet || from >= until { return }
-                TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                    fromX: from, untilX: until, cover: cover)
-                progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
+        let started = Date()
+        var onGpu = false
+        if gpu, let renderer = gpuRendererIfAvailable() {
+            let input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover)
+            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0) }
+            if !onGpu {
+                Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
+                gpuUnavailable = true
             }
         }
+        if onGpu {
+            progress(1)
+        } else {
+            let columnsPerWorker = (width + workers - 1) / workers
+            let rendered = ProgressCounter()
+            pixels.withUnsafeMutableBufferPointer { buffer in
+                let out = buffer
+                DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                    let from = worker * columnsPerWorker
+                    let until = min(width, (worker + 1) * columnsPerWorker)
+                    if stop.isSet || from >= until { return }
+                    TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
+                        fromX: from, untilX: until, cover: cover)
+                    progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
+                }
+            }
+        }
+        let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+        Self.logger.debug("眺望を\(onGpu ? "GPU" : "CPU", privacy: .public)で描きました: \(width)×\(height) 画素、\(elapsedMs) ms")
         if stop.isSet { return nil }
         var chunks: [CGImage] = []
         for x in stride(from: 0, to: width, by: Self.chunkWidth) {
@@ -174,6 +195,21 @@ actor PanoramaBuilder {
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
                              skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view), preview: preview)
+    }
+
+    /// GPU で描く準備。初めて呼ばれたときに作る。使えなければ nil。
+    private func gpuRendererIfAvailable() -> PanoramaGpuRenderer? {
+        if gpuUnavailable { return nil }
+        if gpuRenderer == nil {
+            gpuRenderer = PanoramaGpuRenderer.make()
+            if let gpuRenderer {
+                Self.logger.info("GPU で眺望を描きます: \(gpuRenderer.deviceName, privacy: .public)")
+            } else {
+                Self.logger.error("GPU を使えないので、眺望は CPU で描きます")
+                gpuUnavailable = true
+            }
+        }
+        return gpuRenderer
     }
 
     /// 作り終えた(本番まで作った・途中でやめた)ら呼ぶ。補間の準備を捨てる。
@@ -278,6 +314,8 @@ final class PanoramaModel: ObservableObject {
         var viewpointId: String?
         /// 「更新」を押した回数。押すたびに作り直す。
         var refresh = 0
+        /// 画像を GPU で描く(設定のハードウェアアクセラレーション)。変えても作り直さず、次に作るときから使う。
+        var gpu = false
 
         /// 作り直すきっかけ。歩いて位置が変わっただけでは作り直さないよう、位置そのものは入れない。
         fileprivate var trigger: [String?] {
@@ -349,7 +387,7 @@ final class PanoramaModel: ObservableObject {
         // 進み具合は、下書きに 15 % を当てる(PC で測った計算時間の比の目安)。Android と同じ。
         let previewShare = 0.15
         var built = await run {
-            await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true) { value in
+            await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true, gpu: request.gpu) { value in
                 Task { @MainActor [weak self] in
                     if self?.generation == current, let now = self?.progress { self?.progress = max(now, previewShare * value) }
                 }
@@ -362,7 +400,7 @@ final class PanoramaModel: ObservableObject {
             failed = false
             previewShown = true
             built = await run {
-                await builder.build(lat: lat, lon: lon, groundM: request.groundM) { value in
+                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpu: request.gpu) { value in
                     Task { @MainActor [weak self] in
                         if self?.generation == current, let now = self?.progress {
                             self?.progress = max(now, previewShare + (1 - previewShare) * value)
@@ -659,7 +697,8 @@ struct PanoramaDriver: View {
             longitude: observer?.longitude,
             groundM: model.viewpoint?.elevationM,
             viewpointId: model.viewpoint?.id,
-            refresh: refresh
+            refresh: refresh,
+            gpu: model.settings.hardwareAcceleration
         )
     }
 }
