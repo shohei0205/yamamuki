@@ -523,6 +523,7 @@ fun DialScreen(
             onMountainTap = { selectedId = it.id },
             // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
             onBackgroundTap = { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) },
+            bottomBleed = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             modifier = Modifier.fillMaxSize(),
         ) else DialCanvas(
             headingDeg = heading ?: 0.0,
@@ -1228,7 +1229,8 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
                 color = WoodInk,
                 fontSize = 21.sp * textScale,
             )
-            Text("$lat  $lon", color = WoodInkSubtle, fontSize = 11.sp * textScale, fontWeight = FontWeight.Medium)
+            // 狭い札で折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
+            Text("${lat.replace(' ', '\u00A0')}  ${lon.replace(' ', '\u00A0')}", color = WoodInkSubtle, fontSize = 11.sp * textScale, fontWeight = FontWeight.Medium)
         }
         // 支柱と、その横の向きの小札。
         Row(verticalAlignment = Alignment.Top) {

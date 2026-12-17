@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.shohei0205.yamamuki.core.DialGeometry
@@ -253,6 +254,7 @@ private val LABEL_LEADER = 10.dp
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
  * 画面の幅に入る方位の幅は [fovDeg]。縦は [verticalScale] 倍に強調し、地平線は稜線の目安が
  * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。札の外をタップすると [onBackgroundTap] を呼ぶ。
+ * 足もとの地面は、画面下端の余白(ナビゲーションバーなど)の高さ [bottomBleed] だけ下まで描き足す。
  * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
  * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。
  * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
@@ -269,6 +271,7 @@ fun PanoramaScene(
     textScale: Float,
     onMountainTap: (Mountain) -> Unit,
     onBackgroundTap: () -> Unit = {},
+    bottomBleed: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
@@ -306,11 +309,13 @@ fun PanoramaScene(
         },
     ) {
         val pxPerDeg = PanoramaScreen.pxPerDeg(size.width.toDouble(), fovDeg)
+        // 画面下端の余白の裏まで地面を描く(Canvas は自分の大きさの外にも描ける)。
+        val groundBottom = size.height + bottomBleed.toPx()
         val horizonY = PanoramaScreen.horizonY(size.height.toDouble(), pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN)
         val screen = PanoramaScreen(size.width.toDouble(), headingDeg, pxPerDeg, horizonY, verticalScale)
         val view = image?.view ?: PanoramaView()
         // 画像の上より上は空の色で塗る。
-        drawRect(Color(palette.sky(view.topDeg)))
+        drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
         if (image == null) {
             synchronized(placedLabels) { placedLabels.clear() }
             drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
@@ -333,16 +338,16 @@ fun PanoramaScene(
                 val b = bottom.roundToInt()
                 drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), filterQuality = FilterQuality.Low)
                 // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
-                if (b < size.height) {
+                if (b < groundBottom) {
                     drawImage(chunk, srcOffset = IntOffset(0, chunk.height - 1), srcSize = IntSize(chunk.width, 1),
-                        dstOffset = IntOffset(l, b), dstSize = IntSize(r - l, size.height.roundToInt() - b + 1), filterQuality = FilterQuality.Low)
+                        dstOffset = IntOffset(l, b), dstSize = IntSize(r - l, groundBottom.roundToInt() - b + 1), filterQuality = FilterQuality.Low)
                 }
             }
             chunkStart += chunk.width
         }
         // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
         // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。
-        if (bottom < size.height) {
+        if (bottom < groundBottom) {
             val foot = Color(image.footColor)
             val fade = FOOT_FADE.toPx()
             val start = bottom.toFloat()
@@ -351,7 +356,7 @@ fun PanoramaScene(
                 topLeft = Offset(0f, start),
                 size = Size(size.width, fade),
             )
-            if (start + fade < size.height) drawRect(foot, topLeft = Offset(0f, start + fade), size = Size(size.width, size.height - start - fade))
+            if (start + fade < groundBottom) drawRect(foot, topLeft = Offset(0f, start + fade), size = Size(size.width, groundBottom - start - fade))
         }
 
         // 山名の札。画面に入る山だけを、出す順に測って並べる。

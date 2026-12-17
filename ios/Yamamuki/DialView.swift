@@ -876,7 +876,8 @@ private struct ViewpointLabel: View {
                 (Text(mountain.name).font(.system(size: 21 * textScale, weight: .black, design: .serif)).kerning(21 * textScale * 0.12)
                     + Text("  " + elevationListLabel(mountain.elevationM)).font(.system(size: 12.5 * textScale, weight: .bold)))
                     .foregroundColor(woodInk)
-                Text(verbatim: "\(lat)  \(lon)").font(.system(size: 11 * textScale, weight: .medium)).foregroundColor(woodInkSubtle)
+                // 狭い札で折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。Android と同じ。
+                Text(verbatim: "\(lat.replacingOccurrences(of: " ", with: "\u{00A0}"))  \(lon.replacingOccurrences(of: " ", with: "\u{00A0}"))").font(.system(size: 11 * textScale, weight: .medium)).foregroundColor(woodInkSubtle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
