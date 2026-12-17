@@ -57,6 +57,7 @@ import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.seenFrom
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
 import io.github.shohei0205.yamamuki.data.TerrainTileSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -66,6 +67,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -167,7 +169,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                             val i = b * n + a
                             out[i] = elevation.elevationM(points[i * 2], points[i * 2 + 1])?.toFloat() ?: Float.NaN
                         }
-                        _progress.value = progressFrom + span * 0.8f * doneRows.incrementAndGet() / totalRows
+                        setProgress(progressFrom + span * 0.8f * doneRows.incrementAndGet() / totalRows)
                     }
                 }
             }.awaitAll()
@@ -194,7 +196,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 ensureActive()
                 TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels,
                     worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker), cover)
-                _progress.value = progressFrom + span * (0.8f + 0.2f * doneWorkers.incrementAndGet() / workers)
+                setProgress(progressFrom + span * (0.8f + 0.2f * doneWorkers.incrementAndGet() / workers))
             }
         }.awaitAll()
         val chunks = (0 until width step CHUNK_WIDTH).map { x ->
@@ -202,6 +204,11 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         }
         PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
             preview)
+    }
+
+    /** 進み具合を [value] に進める。並行に計算している処理が順不同に書くので、戻らないよう大きい方を残す。 */
+    private fun setProgress(value: Float) {
+        _progress.update { maxOf(it ?: 0f, value) }
     }
 
     /**
@@ -216,9 +223,17 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             Log.w(TAG, "地表データを開けないので、眺望を標高だけで塗る\n${e.stackTraceToString()}")
             return null
         }
-        val samples = rings.map { ring ->
-            val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
-            PanoramaCover.sample(TerrainPanorama.ringPoints(lat, lon, ring), level) { tile -> source.tile(tile, level, hillshade = false) }
+        // タイルが途中で読めなくても(壊れたファイルなど)、眺望は作れなくせず、標高だけで塗る。iOS と同じ。
+        val samples = try {
+            rings.map { ring ->
+                val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
+                PanoramaCover.sample(TerrainPanorama.ringPoints(lat, lon, ring), level) { tile -> source.tile(tile, level, hillshade = false) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "地表データのタイルを読めないので、眺望を標高だけで塗る\n${e.stackTraceToString()}")
+            return null
         }
         return PanoramaCover(rings, samples.map { it.first }, samples.map { it.second })
     }
@@ -276,14 +291,18 @@ fun PanoramaScene(
 ) {
     // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
     val peaks = remember(mountains) { mountains.map { it.mountain } }
-    var visible by remember(image) { mutableStateOf<List<PanoramaPeak>>(emptyList()) }
+    // 画像が替わっても(下書きから本番など)、新しい結果が出るまで前の札を残す。iOS と同じ。
+    var visible by remember { mutableStateOf<List<PanoramaPeak>>(emptyList()) }
     LaunchedEffect(image, peaks) {
-        val img = image ?: return@LaunchedEffect
+        val img = image ?: run {
+            visible = emptyList()
+            return@LaunchedEffect
+        }
         visible = withContext(Dispatchers.Default) {
             val seen = peaks.map { it.seenFrom(img.latitude, img.longitude) }
                 .filter { it.distanceKm <= TerrainPanorama.MAX_DISTANCE_KM }
+            // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
             // 山の一覧が変わって計算し直すときは、前の計算を途中でやめる。
-                        // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
             TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen, img.view) { !isActive }
         }
     }

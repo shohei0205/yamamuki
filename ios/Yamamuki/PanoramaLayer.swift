@@ -330,7 +330,7 @@ final class PanoramaModel: ObservableObject {
         var built = await run {
             await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true) { value in
                 Task { @MainActor [weak self] in
-                    if self?.generation == current, self?.progress != nil { self?.progress = previewShare * value }
+                    if self?.generation == current, let now = self?.progress { self?.progress = max(now, previewShare * value) }
                 }
             }
         }
@@ -343,7 +343,9 @@ final class PanoramaModel: ObservableObject {
             built = await run {
                 await builder.build(lat: lat, lon: lon, groundM: request.groundM) { value in
                     Task { @MainActor [weak self] in
-                        if self?.generation == current, self?.progress != nil { self?.progress = previewShare + (1 - previewShare) * value }
+                        if self?.generation == current, let now = self?.progress {
+                            self?.progress = max(now, previewShare + (1 - previewShare) * value)
+                        }
                     }
                 }
             }
@@ -368,6 +370,11 @@ final class PanoramaModel: ObservableObject {
         if let built {
             image = built
             imageId += 1
+            failed = false
+        } else if previewShown {
+            // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
+            // 「地形データがありません」は出さない。Android と同じ。
+            logger.warning("本番の眺望を作れなかったので、下書きを残します")
             failed = false
         } else {
             logger.warning("眺望を作れませんでした")

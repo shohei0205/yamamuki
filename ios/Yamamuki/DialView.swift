@@ -19,7 +19,7 @@ struct DialView: View {
     @State private var panoramaRefresh = 0
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。
     @State private var panoramaFov = PanoramaScreen.defaultFovDeg
-    /// 縦の強調の倍率。写真と見比べるため、下部の眺望の地点の札をタップすると 1・2・3 倍を切り替える(試作)。
+    /// 縦の強調の倍率。写真と見比べるため、眺望の山名の札の外をタップすると 1・2・3 倍を切り替える(試作)。
     @State private var panoramaExaggeration = PanoramaScreen.verticalExaggeration
     /// ピンチを始めたときの方位の幅。
     @State private var pinchStartFov: Double?

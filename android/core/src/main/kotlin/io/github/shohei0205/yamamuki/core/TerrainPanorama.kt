@@ -458,9 +458,6 @@ object TerrainPanorama {
         return (0xFF shl 24) or (avg(r) shl 16) or (avg(g) shl 8) or avg(b)
     }
 
-    /** 眺望を作り直すほど視点が動いたか(km)。 */
-    const val REBUILD_KM = 0.2
-
     private fun lightVector(): DoubleArray {
         val azimuth = Math.toRadians(LIGHT_AZIMUTH)
         val altitude = Math.toRadians(LIGHT_ALTITUDE)

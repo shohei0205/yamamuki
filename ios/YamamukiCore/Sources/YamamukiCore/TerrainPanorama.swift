@@ -448,9 +448,6 @@ public enum TerrainPanorama {
         return angles
     }
 
-    /// 眺望を作り直すほど視点が動いたか(km)。
-    public static let rebuildKm = 0.2
-
     private static func lightVector() -> (Double, Double, Double) {
         let azimuth = lightAzimuth * .pi / 180
         let altitude = lightAltitude * .pi / 180

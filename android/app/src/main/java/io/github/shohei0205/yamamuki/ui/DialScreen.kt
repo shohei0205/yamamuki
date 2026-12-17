@@ -382,7 +382,7 @@ fun DialScreen(
     var panoramaCancel by remember(panoramaBuilder) { mutableStateOf<(() -> Unit)?>(null) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
     var panoramaFov by rememberSaveable { mutableStateOf(PanoramaScreen.DEFAULT_FOV_DEG) }
-    // 縦の強調の倍率。写真と見比べるため、下部の眺望の地点の札をタップすると 1・2・3 倍を切り替える(試作)。
+    // 縦の強調の倍率。写真と見比べるため、眺望の山名の札の外をタップすると 1・2・3 倍を切り替える(試作)。
     var panoramaExaggeration by rememberSaveable { mutableStateOf(PanoramaScreen.VERTICAL_EXAGGERATION) }
     // 眺望は、入ったとき・検索した山を選んだとき(と山から現在地へ戻ったとき)・最初に現在地が分かったとき・「更新」を押したときに作る。
     // 歩いて現在地が変わっても、自動では作り直さない。
@@ -402,8 +402,11 @@ fun DialScreen(
                     panoramaFailed = false
                     panoramaImage = preview
                 }
-                panoramaFailed = built == null
+                // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
+                // 「地形データがありません」は出さない。
                 if (built != null) panoramaImage = built
+                else if (previewShown) Log.w("DialScreen", "本番の眺望を作れなかったので、下書きを残します")
+                panoramaFailed = built == null && !previewShown
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -107,8 +107,10 @@ class YamamukiApp : Application() {
         CatalogSurfaceTypesSource(http, useDev = peakDataChannel == PeakDataChannel.DEV, userAgent = USER_AGENT, catalogCache = catalogCache)
     }
 
-    /** 種類ごとの取得元。カタログのタイプが指す、アプリが名前を知らない種類も、使うときに作る。 */
-    /** 種類のキーが同じでも中身(地表か地形か)が違えば読み方が違うので、中身ごとに分けて持つ。 */
+    /**
+     * 種類ごとの取得元。カタログのタイプが指す、アプリが名前を知らない種類も、使うときに作る。
+     * 種類のキーが同じでも中身(地表か地形か)が違えば読み方が違うので、中身ごとに分けて持つ。
+     */
     private val surfaceDataUpdaters = ConcurrentHashMap<Pair<SurfaceDataset, SurfaceKind>, SurfaceDataUpdater>()
 
     /** 方位盤の背景に描く、通信して取る地図(地理院タイル)のタイルを取る。取ったタイルはメモリにだけ覚える。 */
