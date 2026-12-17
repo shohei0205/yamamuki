@@ -1256,69 +1256,53 @@ private struct PeakIconSymbol: View {
     }
 }
 
-/// 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡・ポイント。検索した山から見ているとき(`searched`)は
-/// 木の色の丸の山頂アイコン)を、地面に置いて斜め上から見たように縦につぶして描く。前方(画面の奥)へ視野も広げる。
-/// 形は方位盤(`DialCanvasView` の drawBinoculars・drawObserverPoint・drawSummit)と同じ。Android の drawGroundMarker と同じ。
-func drawGroundMarker(_ context: GraphicsContext, center: CGPoint, style: ObserverStyle, searched: Bool) {
-    var ctx = context
-    // 縦につぶす割合(斜め上から見下ろす角度の sin)。
-    let squash: CGFloat = 0.5
-    ctx.translateBy(x: center.x, y: center.y)
-    ctx.scaleBy(x: 1, y: squash)
-    ctx.translateBy(x: -center.x, y: -center.y)
-    func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: center.x + x, y: center.y + y) }
-
-    func cone(apex: CGPoint) {
-        let reach: CGFloat = 70
-        let halfAngle = 22.0
-        var path = Path()
-        path.move(to: apex)
-        path.addArc(center: apex, radius: reach, startAngle: .degrees(-90 - halfAngle), endAngle: .degrees(-90 + halfAngle), clockwise: false)
-        path.closeSubpath()
-        ctx.fill(path, with: .radialGradient(Gradient(colors: [lensBlue.opacity(0.35), lensBlue.opacity(0)]),
-                                             center: apex, startRadius: 0, endRadius: reach))
-    }
-
-    let disc = CGRect(x: center.x - 23, y: center.y - 1 - 23, width: 46, height: 46)
-    if searched {
-        cone(apex: at(0, -10))
-        ctx.fill(Path(ellipseIn: disc.offsetBy(dx: 0, dy: 1.5)), with: .color(shadowColor))
-        ctx.fill(Path(ellipseIn: disc), with: .linearGradient(Gradient(colors: [woodLight, woodDark]),
-            startPoint: CGPoint(x: disc.midX, y: disc.minY), endPoint: CGPoint(x: disc.midX, y: disc.maxY)))
-        ctx.stroke(Path(ellipseIn: disc.insetBy(dx: 1, dy: 1)), with: .color(woodEdge), lineWidth: 2)
-        ctx.fill(polygon([at(-15, 12), at(0, -8), at(15, 12)]), with: .color(summitRock))
-        ctx.stroke(line(at(1, -19), at(1, -7)), with: .color(flagPole), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-        ctx.fill(polygon([at(1, -19), at(10, -15.5), at(1, -12)]), with: .color(northRed))
-    } else if style == .point {
-        cone(apex: center)
-        let r = observerPointRadius
-        let dot = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-        ctx.fill(Path(ellipseIn: dot.offsetBy(dx: 0, dy: 1.5)), with: .color(shadowColor))
-        ctx.fill(Path(ellipseIn: dot), with: .color(.white))
-        let inner = r * 22 / 46
+/// 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡かポイント)を、白い丸の代わりに
+/// 左上から光の当たった白い球に載せ、地面に落ちる影を添えて立体的に描く。大きさは方位盤と同じ。
+/// 形は方位盤(`DialCanvasView` の drawBinoculars・drawObserverPoint)と同じ。Android の drawGroundMarker と同じ。
+func drawGroundMarker(_ ctx: GraphicsContext, center: CGPoint, style: ObserverStyle) {
+    let radius: CGFloat = style == .point ? observerPointRadius : 23
+    // 地面に落ちる影。球の真下に、横長の楕円でぼかして描く。
+    let shadowCenter = CGPoint(x: center.x, y: center.y + radius * 0.95)
+    ctx.fill(
+        Path(ellipseIn: CGRect(x: shadowCenter.x - radius * 1.1, y: shadowCenter.y - radius * 0.35, width: radius * 2.2, height: radius * 0.7)),
+        with: .radialGradient(Gradient(colors: [Color.black.opacity(0.28), Color.black.opacity(0)]),
+                              center: shadowCenter, startRadius: 0, endRadius: radius * 1.1)
+    )
+    // 左上から光が当たった白い球。明るい点から右下の縁へ灰色にかげらせる。
+    let sphere = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+    ctx.fill(sphere, with: .radialGradient(
+        Gradient(stops: [.init(color: .white, location: 0), .init(color: sphereMid, location: 0.55), .init(color: sphereEdge, location: 1)]),
+        center: CGPoint(x: center.x - radius * 0.35, y: center.y - radius * 0.4), startRadius: 0, endRadius: radius * 1.45
+    ))
+    ctx.stroke(Path(ellipseIn: CGRect(x: center.x - radius + 0.5, y: center.y - radius + 0.5, width: radius * 2 - 1, height: radius * 2 - 1)),
+               with: .color(Color.black.opacity(0.2)), lineWidth: 1)
+    if style == .point {
+        let inner = radius * 22 / 46
         ctx.fill(Path(ellipseIn: CGRect(x: center.x - inner, y: center.y - inner, width: inner * 2, height: inner * 2)), with: .color(observerDot))
-    } else {
-        cone(apex: at(0, -10))
-        ctx.fill(Path(ellipseIn: disc.offsetBy(dx: 0, dy: 1.5)), with: .color(shadowColor))
-        ctx.fill(Path(ellipseIn: disc), with: .color(.white))
-        func part(x: CGFloat, top: CGFloat, width: CGFloat, bottom: CGFloat, corner: CGFloat, color: Color, grow: CGFloat) {
-            let rect = CGRect(x: center.x + x - width / 2 - grow, y: center.y + top - grow, width: width + grow * 2, height: bottom - top + grow * 2)
-            ctx.fill(Path(roundedRect: rect, cornerRadius: corner + grow), with: .color(color))
-        }
-        func body(_ color: Color, grow: CGFloat) {
-            for side: CGFloat in [-1, 1] {
-                part(x: side * 10, top: -13, width: 15, bottom: 3, corner: 5, color: color, grow: grow) // 対物部
-                part(x: side * 10, top: 1, width: 9, bottom: 12, corner: 3, color: color, grow: grow) // 接眼部
-            }
-            part(x: 0, top: -1, width: 8, bottom: 6, corner: 2, color: color, grow: grow) // ブリッジ
-        }
-        body(.white, grow: 2)
-        body(binocularBody, grow: 0)
-        ctx.fill(Path(ellipseIn: CGRect(x: center.x - 3, y: center.y + 2.5 - 3, width: 6, height: 6)), with: .color(binocularHinge))
+        return
+    }
+    let c = CGPoint(x: center.x, y: center.y + 1)
+    func part(x: CGFloat, top: CGFloat, width: CGFloat, bottom: CGFloat, corner: CGFloat, color: Color, grow: CGFloat) {
+        let rect = CGRect(x: c.x + x - width / 2 - grow, y: c.y + top - grow, width: width + grow * 2, height: bottom - top + grow * 2)
+        ctx.fill(Path(roundedRect: rect, cornerRadius: corner + grow), with: .color(color))
+    }
+    func body(_ color: Color, grow: CGFloat) {
         for side: CGFloat in [-1, 1] {
-            let lens = CGPoint(x: center.x + side * 10, y: center.y - 10.5)
-            ctx.fill(Path(ellipseIn: CGRect(x: lens.x - 5.5, y: lens.y - 2.5, width: 11, height: 5)), with: .color(lensBlue))
-            ctx.fill(Path(ellipseIn: CGRect(x: lens.x - 3.5, y: lens.y - 1.5, width: 3, height: 1.4)), with: .color(.white.opacity(0.8)))
+            part(x: side * 10, top: -13, width: 15, bottom: 3, corner: 5, color: color, grow: grow) // 対物部
+            part(x: side * 10, top: 1, width: 9, bottom: 12, corner: 3, color: color, grow: grow) // 接眼部
         }
+        part(x: 0, top: -1, width: 8, bottom: 6, corner: 2, color: color, grow: grow) // ブリッジ
+    }
+    body(.white, grow: 2)
+    body(binocularBody, grow: 0)
+    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 3, y: c.y + 2.5 - 3, width: 6, height: 6)), with: .color(binocularHinge))
+    for side: CGFloat in [-1, 1] {
+        let lens = CGPoint(x: c.x + side * 10, y: c.y - 10.5)
+        ctx.fill(Path(ellipseIn: CGRect(x: lens.x - 5.5, y: lens.y - 2.5, width: 11, height: 5)), with: .color(lensBlue))
+        ctx.fill(Path(ellipseIn: CGRect(x: lens.x - 3.5, y: lens.y - 1.5, width: 3, height: 1.4)), with: .color(.white.opacity(0.8)))
     }
 }
+
+/// 眺望の地点の印の球の、中ほどと縁の色。
+private let sphereMid = Color(hex: 0xE6EAED)
+private let sphereEdge = Color(hex: 0xAEB6BD)

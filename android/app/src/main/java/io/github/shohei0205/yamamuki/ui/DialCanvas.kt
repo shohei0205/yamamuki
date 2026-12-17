@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
 import io.github.shohei0205.yamamuki.core.GeoMath
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.translate
@@ -1048,25 +1047,43 @@ private fun DrawScope.drawSummitMark(center: Offset) {
 }
 
 /**
- * 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡・ポイント。検索した山から見ているときは
- * 木の色の丸の山頂アイコン)を、地面に置いて斜め上から見たように縦につぶして描く。前方(画面の奥)へ視野も広げる。
+ * 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡かポイント)を、白い丸の代わりに
+ * 左上から光の当たった白い球に載せ、地面に落ちる影を添えて立体的に描く。大きさは方位盤と同じ。
  */
-internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle, searched: Boolean) {
-    scale(scaleX = 1f, scaleY = GROUND_MARKER_SQUASH, pivot = center) {
-        when {
-            searched -> {
-                drawViewCone(Offset(center.x, center.y - 10.dp.toPx()), 1f)
-                drawSearchedDisc(center)
-                drawSummitMark(center)
-            }
-            style == ObserverStyle.POINT -> drawObserverPoint(center, 0f, 1f)
-            else -> drawBinoculars(center, 1f)
-        }
+internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle) {
+    val u = 1.dp.toPx()
+    val radius = (if (style == ObserverStyle.POINT) POINT_RADIUS_DP else 23f) * u
+    // 地面に落ちる影。球の真下に、横長の楕円でぼかして描く。
+    val shadowCenter = Offset(center.x, center.y + radius * 0.95f)
+    drawOval(
+        Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent), center = shadowCenter, radius = radius * 1.1f),
+        topLeft = Offset(shadowCenter.x - radius * 1.1f, shadowCenter.y - radius * 0.35f),
+        size = Size(radius * 2.2f, radius * 0.7f),
+    )
+    // 左上から光が当たった白い球。明るい点から右下の縁へ灰色にかげらせる。
+    drawCircle(
+        Brush.radialGradient(
+            0f to Color.White,
+            0.55f to SphereMid,
+            1f to SphereEdge,
+            center = Offset(center.x - radius * 0.35f, center.y - radius * 0.4f),
+            radius = radius * 1.45f,
+        ),
+        radius = radius,
+        center = center,
+    )
+    drawCircle(SphereRim, radius = radius - 0.5f * u, center = center, style = Stroke(width = 1f * u))
+    if (style == ObserverStyle.POINT) {
+        drawCircle(ObserverDot, radius = radius * 22f / 46f, center = center)
+    } else {
+        drawBinoculars(Offset(center.x, center.y + 1f * u), coneAlpha = 0f, disc = false)
     }
 }
 
-/** 眺望の地点の印を、縦につぶす割合(斜め上から見下ろす角度の sin)。 */
-private const val GROUND_MARKER_SQUASH = 0.5f
+/** 眺望の地点の印の球の、中ほどと縁の色。 */
+private val SphereMid = Color(0xFFE6EAED)
+private val SphereEdge = Color(0xFFAEB6BD)
+private val SphereRim = Color(0x33000000)
 
 /**
  * 現在地の山頂の山名を、[labelLeft] から白い下地付きで描き、[icon] と山名を合わせた範囲を返す。
@@ -1152,7 +1169,7 @@ private fun DrawScope.drawViewFan(apex: Offset, alpha: Float) {
  * 「前を覗いている」ように見せる。同心円や山と重なっても埋もれないよう、白い丸の上に置く。
  * タップの当たり判定用に、白い丸まで含めた範囲を返す。
  */
-private fun DrawScope.drawBinoculars(center: Offset, coneAlpha: Float): Box {
+private fun DrawScope.drawBinoculars(center: Offset, coneAlpha: Float, disc: Boolean = true): Box {
     val u = 1.dp.toPx()
 
     /** 中心からのずれ(dp)で矩形を描く。[grow] だけ四方に広げる。 */
@@ -1175,7 +1192,7 @@ private fun DrawScope.drawBinoculars(center: Offset, coneAlpha: Float): Box {
     }
 
     if (coneAlpha > 0f) drawViewCone(Offset(center.x, center.y - 10f * u), coneAlpha)
-    drawObserverDisc(center)
+    if (disc) drawObserverDisc(center)
     body(Color.White, grow = 2f)
     body(BinocularBody, grow = 0f)
     drawCircle(BinocularHinge, radius = 3f * u, center = Offset(center.x, center.y + 2.5f * u))

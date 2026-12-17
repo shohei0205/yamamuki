@@ -95,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
@@ -103,6 +104,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.ActivityCompat
@@ -402,6 +404,8 @@ fun DialScreen(
     val showSearch = state.search != null
     var showObserver by remember { mutableStateOf(false) }
     var showPanoramaOrigin by remember { mutableStateOf(false) }
+    // 眺望の下部の、検索した山の標識をタップしたときに開く、その山の詳細。
+    var showViewpointDetail by remember { mutableStateOf(false) }
     // 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
     var groupIds by remember { mutableStateOf<List<String>?>(null) }
     val group = groupIds?.mapNotNull { id -> state.mountains.firstOrNull { it.mountain.id == id } }?.takeIf { it.isNotEmpty() }
@@ -578,8 +582,9 @@ fun DialScreen(
         }
 
         // 左上の検索した山の札。眺望では方位目盛りの下、2D の検索位置モードではヘッダーの下に出す。
-        val viewpointLabelShown = state.viewpoint != null && (panorama || manualChrome)
-        val viewpointLabelTop = (if (panorama) DialGeometry.CHART_TOP_DP else DialGeometry.HEADER_HEIGHT_DP).dp + 8.dp
+        // 眺望では、検索した山の札は下部中央に出すので、上部の案内は動かさない。
+        val viewpointLabelShown = state.viewpoint != null && manualChrome
+        val viewpointLabelTop = DialGeometry.HEADER_HEIGHT_DP.dp + 8.dp
         var viewpointLabelHeightPx by remember { mutableIntStateOf(0) }
         if (!hasPermission) {
             PermissionRequest(
@@ -628,14 +633,6 @@ fun DialScreen(
             }
         }
 
-        // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaScene)。検索した山から見ているときは、その山を目盛りの下の左に出す。
-        val panoramaViewpoint = state.viewpoint
-        if (panorama && panoramaViewpoint != null) {
-            Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = viewpointLabelTop).onSizeChanged { viewpointLabelHeightPx = it.height }) {
-                ViewpointLabel(mountain = panoramaViewpoint, headingDeg = compassHeading, textScale = state.settings.textScale)
-            }
-        }
-
         // 手動位置モードでは、方位目盛りの代わりに左上の向きの表示と右上のコンパスを左右から出す。どちらもヘッダーの下に置く。
         AnimatedVisibility(
             visible = manualChrome,
@@ -677,13 +674,24 @@ fun DialScreen(
             )
         }
 
-        // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
-        // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
+        // 眺望を作った地点を、下部の左右のボタンの間に出す。検索した山から見ているときはその山の標識(タップで山の詳細)、
+        // 現在地から見ているときは方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。
         val panoramaOrigin = panoramaImage
-        if (panorama && panoramaOrigin != null) {
+        val panoramaViewpoint = state.viewpoint
+        if (panorama && panoramaOrigin != null && panoramaViewpoint != null) {
+            // 左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする。
+            val labelWidth = minOf(260.dp, LocalConfiguration.current.screenWidthDp.dp - 160.dp)
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = buttonsBottom)
+                    .clickable(role = Role.Button) { showViewpointDetail = true },
+            ) {
+                ViewpointLabel(panoramaViewpoint, headingDeg = null, textScale = state.settings.textScale, width = labelWidth, showHeading = false)
+            }
+        } else if (panorama && panoramaOrigin != null) {
             PanoramaOriginMarker(
                 style = state.settings.observerStyle,
-                searched = state.viewpoint != null,
                 onClick = { showPanoramaOrigin = true },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
             )
@@ -898,6 +906,17 @@ fun DialScreen(
     }
 
     // 現在地を取れる前は出す値がないので開かない。開いている間も歩けば値が更新される。
+    val viewpointDetail = state.viewpoint
+    if (showViewpointDetail && panorama && viewpointDetail != null && !overlay) {
+        // 選んだ山頂そのものなので、山頂からの距離と「山頂へ移動」は出さず、現在地からの距離を出す。
+        MountainDetailDialog(
+            NearbyMountain(viewpointDetail, 0.0, 0.0),
+            viewpoint = viewpointDetail,
+            current = state.gpsLocation,
+            onGoToSummit = {},
+            onDismiss = { showViewpointDetail = false },
+        )
+    }
     val origin = panoramaImage
     if (showPanoramaOrigin && panorama && origin != null && !overlay) {
         PanoramaOriginDialog(
@@ -1075,11 +1094,11 @@ private fun coordinateLabel(latitude: Double, longitude: Double, separator: Stri
 }
 
 /**
- * 眺望を作った地点の印。方位盤の現在地の印([style]。検索した山から見ているとき([searched])は山頂アイコン)を、
- * 斜め上から見たように描く([drawGroundMarker])。タップ([onClick])で眺望の地点の詳細を開く。
+ * 眺望を作った地点の印。方位盤の現在地の印([style])を、球のように立体的に描く([drawGroundMarker])。
+ * タップ([onClick])で眺望の地点の詳細を開く。
  */
 @Composable
-private fun PanoramaOriginMarker(style: ObserverStyle, searched: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun PanoramaOriginMarker(style: ObserverStyle, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val description = stringResource(R.string.panorama_origin)
     Canvas(
         modifier
@@ -1087,8 +1106,8 @@ private fun PanoramaOriginMarker(style: ObserverStyle, searched: Boolean, onClic
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description },
     ) {
-        // 視野が奥(上)へ広がるので、印は下寄りに置く。
-        drawGroundMarker(Offset(size.width / 2, size.height - 16.dp.toPx()), style, searched)
+        // 下に落ちる影の分だけ、印は少し上に置く。
+        drawGroundMarker(Offset(size.width / 2, size.height / 2 - 2.dp.toPx()), style)
     }
 }
 
@@ -1167,9 +1186,12 @@ private fun HeadingLabel(headingDeg: Double?, altitudeM: Double?, textScale: Flo
  * 検索位置モードの左上に出す、選んだ山の札。山頂の標識をまねた木の横板に、山名と標高、緯度経度を書き、
  * 支柱の横の白い小札に端末の向きを出す。向きは手動位置モードの左上の表示と同じく、端末が向いている方位にする。
  * そのまま画面を撮っても、どの山から見た方位盤かが分かるようにする。
+ *
+ * 眺望では画面の下部中央に出し([showHeading] を false にして支柱だけを残し、向きは上部の方位目盛りに任せる)、
+ * 左右のボタンに重ならないよう幅 [width] を狭めることがある。
  */
 @Composable
-private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: Float) {
+private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: Float, width: Dp = 260.dp, showHeading: Boolean = true) {
     val texts = rememberDialTexts()
     val lat = stringResource(
         if (mountain.latitude >= 0) R.string.detail_latitude_north else R.string.detail_latitude_south,
@@ -1184,7 +1206,7 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
     val elevation = elevationListLabel(mountain.elevationM)
     val boardShape = RoundedCornerShape(6.dp)
     // 山名の長さによらず、札の幅は決まった幅にする。撮った画面の見た目がそろう。長い山名は折り返す。
-    Column(Modifier.width(260.dp)) {
+    Column(Modifier.width(width)) {
         // 木の板。木目と、左右のビスを描く。
         Column(
             Modifier
@@ -1221,7 +1243,7 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
                         drawRect(WoodEdge, topLeft = Offset(size.width - w, 0f), size = Size(w, size.height))
                     },
             )
-            Text(
+            if (showHeading) Text(
                 heading,
                 color = TapeInk,
                 fontSize = 12.sp * textScale,

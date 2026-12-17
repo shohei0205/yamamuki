@@ -31,6 +31,8 @@ struct DialView: View {
     @State private var showObserver = false
     /// 眺望の地点の詳細を開いている。
     @State private var showPanoramaOrigin = false
+    /// 眺望の下部の、検索した山の標識をタップしたときに開く、その山の詳細。
+    @State private var showViewpointDetail = false
     /// 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
     @State private var groupIds: [String]?
     /// 検索ボタンや山を押したときの方位盤の高さ。検索や山の詳細から山頂へ移るときに、山頂を中央に置くのに使う
@@ -201,7 +203,8 @@ struct DialView: View {
                 VStack {
                     HStack(alignment: .top) {
                         // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaSceneView)ので、左上には検索した山だけを出す。
-                        if manualChrome || (model.panorama && model.viewpoint != nil) {
+                        // 眺望では、検索した山の標識は下部中央に出す。
+                        if manualChrome {
                             // 検索位置モードでは、手動位置モードと見分けられるよう、向きの代わりに選んだ山の札を出す。
                             Group {
                                 if let viewpoint = model.viewpoint {
@@ -262,8 +265,18 @@ struct DialView: View {
                         Spacer()
                         // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
                         // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
-                        if model.panorama, panorama.image != nil {
-                            PanoramaOriginMarker(style: model.settings.observerStyle, searched: model.viewpoint != nil) {
+                        // 検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
+                        // 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
+                        if model.panorama, panorama.image != nil, let viewpoint = model.viewpoint {
+                            // 左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
+                            ViewpointLabel(mountain: viewpoint, headingDeg: nil, textScale: model.settings.textScale,
+                                           width: min(260, geometry.size.width - 160), showHeading: false)
+                                .contentShape(Rectangle())
+                                .onTapGesture { showViewpointDetail = true }
+                                .accessibilityAddTraits(.isButton)
+                            Spacer()
+                        } else if model.panorama, panorama.image != nil {
+                            PanoramaOriginMarker(style: model.settings.observerStyle) {
                                 showPanoramaOrigin = true
                             }
                             Spacer()
@@ -387,6 +400,14 @@ struct DialView: View {
         .sheet(isPresented: $showObserver) {
             ObserverDetailView(model: model).peakDataAlerts(model)
         }
+        .sheet(isPresented: $showViewpointDetail) {
+            if let viewpoint = model.viewpoint {
+                // 選んだ山頂そのものなので、山頂からの距離と「山頂へ移動」は出さず、現在地からの距離を出す。
+                MountainDetailView(nearby: NearbyMountain(mountain: viewpoint, distanceKm: 0, bearingDeg: 0), viewpoint: viewpoint,
+                                   current: model.gpsLocation) {}
+                    .peakDataAlerts(model)
+            }
+        }
         .sheet(isPresented: $showPanoramaOrigin) {
             if let image = panorama.image {
                 PanoramaOriginDetailView(latitude: image.latitude, longitude: image.longitude,
@@ -422,7 +443,7 @@ struct DialView: View {
     /// いずれかのシートを開いている。
     private var sheetShown: Bool {
         showSettings || showSurfaceData || showDownload || selectedMountain.wrappedValue != nil || showGroup.wrappedValue || showObserver
-            || showPanoramaOrigin || showSearch.wrappedValue
+            || showPanoramaOrigin || showViewpointDetail || showSearch.wrappedValue
     }
 
     /// 手動位置モードの表示(上部の目盛りを隠し、向きの表示とコンパスを出す)。現在地へ戻り始めたらすぐ戻す。眺望では出さない。
@@ -513,7 +534,8 @@ struct DialView: View {
     /// 上部の案内(状態表示)の上端。検索した山の札を出しているときは、案内がその下に隠れないよう、札の下から並べる
     /// (2D・眺望とも。Android と同じ)。
     private var statusTop: CGFloat {
-        let labelShown = model.viewpoint != nil && (model.panorama || manualChrome)
+        // 眺望では、検索した山の標識は下部中央に出すので、上部の案内は動かさない。
+        let labelShown = model.viewpoint != nil && manualChrome
         guard labelShown, viewpointLabelHeight > 0 else { return CGFloat(DialGeometry.chartTop) }
         return max(CGFloat(DialGeometry.chartTop), viewpointLabelTop + viewpointLabelHeight + 8)
     }
@@ -837,6 +859,10 @@ private struct ViewpointLabel: View {
     let mountain: Mountain
     let headingDeg: Double?
     let textScale: Double
+    /// 札の幅。眺望では画面の下部中央に出し、左右のボタンに重ならないよう狭めることがある。
+    var width: CGFloat = 260
+    /// 支柱の横に向きの小札を出すか。眺望では上部の方位目盛りに任せて出さない(支柱は残す)。
+    var showHeading = true
 
     var body: some View {
         let lat = Strings.format(mountain.latitude >= 0 ? "detail_latitude_north" : "detail_latitude_south", degreeText(mountain.latitude))
@@ -867,17 +893,19 @@ private struct ViewpointLabel: View {
                     .frame(width: 10, height: 14)
                     .overlay(HStack(spacing: 0) { woodEdge.frame(width: 1); Spacer(minLength: 0); woodEdge.frame(width: 1) })
                     .padding(.leading, 24)
-                Text(heading)
-                    .font(.system(size: 12 * textScale, weight: .bold))
-                    .foregroundColor(tapeInk)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.white).shadow(color: .black.opacity(0.25), radius: 1.5, y: 1))
-                    .padding(.top, 3)
+                if showHeading {
+                    Text(heading)
+                        .font(.system(size: 12 * textScale, weight: .bold))
+                        .foregroundColor(tapeInk)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.white).shadow(color: .black.opacity(0.25), radius: 1.5, y: 1))
+                        .padding(.top, 3)
+                }
             }
         }
         // 山名の長さによらず、札の幅は決まった幅にする。撮った画面の見た目がそろう。長い山名は折り返す。
-        .frame(width: 260, alignment: .leading)
+        .frame(width: width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -999,17 +1027,16 @@ private extension View {
     }
 }
 
-/// 眺望を作った地点の印。方位盤の現在地の印(`style`。検索した山から見ているとき(`searched`)は山頂アイコン)を、
-/// 斜め上から見たように描く(`drawGroundMarker`)。タップ(`onTap`)で眺望の地点の詳細を開く。Android と同じ。
+/// 眺望を作った地点の印。方位盤の現在地の印(`style`)を、球のように立体的に描く(`drawGroundMarker`)。
+/// タップ(`onTap`)で眺望の地点の詳細を開く。Android と同じ。
 private struct PanoramaOriginMarker: View {
     let style: ObserverStyle
-    let searched: Bool
     let onTap: () -> Void
 
     var body: some View {
         Canvas { context, size in
-            // 視野が奥(上)へ広がるので、印は下寄りに置く。
-            drawGroundMarker(context, center: CGPoint(x: size.width / 2, y: size.height - 16), style: style, searched: searched)
+            // 下に落ちる影の分だけ、印は少し上に置く。
+            drawGroundMarker(context, center: CGPoint(x: size.width / 2, y: size.height / 2 - 2), style: style)
         }
         .frame(width: 64, height: 56)
         .contentShape(Rectangle())
