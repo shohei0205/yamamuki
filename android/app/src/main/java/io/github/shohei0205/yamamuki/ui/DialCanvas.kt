@@ -195,6 +195,8 @@ fun DialCanvas(
      * 半透明の白い下地([MAP_PANEL_ALPHA])を敷く。
      */
     mapShown: Boolean = false,
+    /** 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。 */
+    originBottom: Dp = DialGeometry.ORIGIN_BOTTOM_DP.dp,
 ) {
     val styles = remember(textScale) { DialTextStyles(textScale) }
     val texts = rememberDialTexts()
@@ -228,7 +230,7 @@ fun DialCanvas(
         val headerHeight = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()
         val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
         val chartTop = DialGeometry.CHART_TOP_DP.dp.toPx()
-        val origin = Offset(size.width / 2, size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx())
+        val origin = Offset(size.width / 2, size.height - originBottom.toPx())
         val pxPerKm = ((origin.y - chartTop) / rangeKm).toFloat()
         val offset = if (latitude != null && longitude != null && viewportLatitude != null && viewportLongitude != null)
             PanGeometry.observerOffset(MapCenter(latitude, longitude), MapCenter(viewportLatitude, viewportLongitude), headingDeg)
@@ -252,15 +254,15 @@ fun DialCanvas(
             val point = observerStyle == ObserverStyle.POINT && !searched
             hitTargets.peaks = if (pxPerKm > 0f) {
                 // 方位線は円と距離の数字の下に引き、距離の数字を線で隠さない。方位名の札は円の上に置く。
-                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLines(observer, headingDeg, observerRotation, chartTop, point)
+                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLines(observer, headingDeg, observerRotation, chartTop, origin.y, point)
                 if (gridStyle != GridStyle.NONE) {
                     val previousAngle = RingLabelGeometry.rotatedAngle(hitTargets.ringLabelAngle, hitTargets.ringLabelHeading, headingDeg)
-                    hitTargets.ringLabelAngle = drawRings(observer, pxPerKm, rangeKm, chartTop, textMeasurer, styles, texts,
+                    hitTargets.ringLabelAngle = drawRings(observer, pxPerKm, rangeKm, chartTop, origin.y, textMeasurer, styles, texts,
                         previousAngle, headingUp, ticksHeadingDeg = headingDeg.takeIf { gridStyle == GridStyle.RING_TICKS })
                     hitTargets.ringLabelHeading = headingDeg
                 }
-                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, textMeasurer, styles, texts)
-                drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
+                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, origin.y, textMeasurer, styles, texts)
+                drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, origin.y, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
                     othersPanel = mapShown)
             } else {
                 emptyList()
@@ -339,6 +341,8 @@ private fun DrawScope.drawRings(
     pxPerKm: Float,
     rangeKm: Double,
     chartTop: Float,
+    /** 地図の下端(描画原点の高さ)。 */
+    chartBottom: Float,
     textMeasurer: TextMeasurer,
     styles: DialTextStyles,
     texts: DialTexts,
@@ -357,7 +361,7 @@ private fun DrawScope.drawRings(
     var angle = -Math.PI / 2
     val pad = 3.dp.toPx()
     val padX = 6.dp.toPx()
-    clipRect(top = chartTop, bottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()) {
+    clipRect(top = chartTop, bottom = chartBottom) {
         while (step * i * pxPerKm <= farthestPx) {
             val km = step * i
             val radius = (km * pxPerKm).toFloat()
@@ -373,7 +377,7 @@ private fun DrawScope.drawRings(
             val labels = mutableListOf<Triple<TextLayoutResult, Offset, Box>>()
             for ((radius, label) in rings) {
             val anchor = RingLabelGeometry.place(observer.x.toDouble(), observer.y.toDouble(), radius.toDouble(),
-                0.0, chartTop.toDouble(), size.width.toDouble(), (size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()).toDouble(),
+                0.0, chartTop.toDouble(), size.width.toDouble(), chartBottom.toDouble(),
                 (label.size.width + padX * 2).toDouble(), (label.size.height + pad * 2).toDouble(),
                 direction)
             if (anchor != null) {
@@ -386,7 +390,7 @@ private fun DrawScope.drawRings(
             return labels
         }
         if (!headingUp) angle = RingLabelGeometry.direction(observer.x.toDouble(), observer.y.toDouble(),
-            0.0, chartTop.toDouble(), size.width.toDouble(), (size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()).toDouble(),
+            0.0, chartTop.toDouble(), size.width.toDouble(), chartBottom.toDouble(),
             previousAngle, visibleCount = { placements(it).size })
         for ((label, origin, box) in placements(angle)) {
             // 距離の数字は白い札に載せ、円や帯と重なっても読めるようにする。
@@ -398,7 +402,7 @@ private fun DrawScope.drawRings(
         // 角度の数字は 30° ごとに、数字がいちばん多く画面に入る円の内側に置く。距離の数字と重なる向きと、画面に入らない数字は省く。
         if (ticksHeadingDeg != null) {
             val margin = 10.dp.toPx().toDouble()
-            val bottom = (size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()).toDouble()
+            val bottom = chartBottom.toDouble()
             val bearings = (0 until 360 step 30).filter {
                 abs(Heading.delta(Math.toDegrees(angle), Math.toDegrees(screenAngle(ticksHeadingDeg, it.toDouble())))) >= 12.0
             }
@@ -443,12 +447,19 @@ private val BEARING_LINE_DEGS = (0 until 360 step 45).map { it.toDouble() }
  * 方位線。現在地から 45° ごとに細い破線を引く。方位名は [drawBearingLabels] で円の上に添える。
  * あわせて、端末を向けている方向へ青い破線を引く。手動位置モードで地図を回していても、双眼鏡と同じ向きを指す。
  */
-private fun DrawScope.drawBearingLines(observer: Offset, headingDeg: Double, observerRotation: Float, chartTop: Float, point: Boolean) {
+private fun DrawScope.drawBearingLines(
+    observer: Offset,
+    headingDeg: Double,
+    observerRotation: Float,
+    chartTop: Float,
+    chartBottom: Float,
+    point: Boolean,
+) {
     // 双眼鏡(またはポイント)の白い丸の外から引く。
     val start = (if (point) POINT_RADIUS_DP + 3f else 26f).dp.toPx()
     val reach = hypot(size.width, size.height) * 2
     fun direction(a: Double) = Offset(cos(a).toFloat(), sin(a).toFloat())
-    clipRect(top = chartTop, bottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()) {
+    clipRect(top = chartTop, bottom = chartBottom) {
         val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))
         for (bearing in BEARING_LINE_DEGS) {
             val dir = direction(screenAngle(headingDeg, bearing))
@@ -465,11 +476,13 @@ private fun DrawScope.drawBearingLabels(
     observer: Offset,
     headingDeg: Double,
     chartTop: Float,
+    /** 地図の下端(描画原点の高さ)。 */
+    chartBottom: Float,
     textMeasurer: TextMeasurer,
     styles: DialTextStyles,
     texts: DialTexts,
 ) {
-    val bottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()
+    val bottom = chartBottom
     val pad = 3.dp.toPx()
     val padX = 6.dp.toPx()
     clipRect(top = chartTop, bottom = bottom) {
@@ -602,6 +615,8 @@ private fun DrawScope.drawPeaks(
     mountains: List<NearbyMountain>,
     observerAltitudeM: Double?,
     chartTop: Float,
+    /** 地図の下端(描画原点の高さ)。 */
+    chartBottom: Float,
     textMeasurer: TextMeasurer,
     styles: DialTextStyles,
     texts: DialTexts,
@@ -612,7 +627,6 @@ private fun DrawScope.drawPeaks(
     othersPanel: Boolean = false,
 ): List<PlacedPeak> {
     val gap = 2.dp.toPx()
-    val chartBottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()
 
     // 候補は、画面より一回り大きい、画面の周りの円から選ぶ。現在地の周り全体から選ぶと、ほかの方角の山に候補の数を取られ、
     // 向けた先に山が出なかったり、拡大率のわずかな違いで画面の山が候補から外れたり戻ったりする。

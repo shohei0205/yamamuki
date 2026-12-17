@@ -50,9 +50,6 @@ extension Color {
 /// 画面上部の方位目盛りに収める角度の幅。
 let tapeSpanDeg = DialGeometry.tapeSpanDeg
 
-/// 描画原点(双眼鏡)の画面下端からの高さ。
-private let originBottom = CGFloat(DialGeometry.originBottom)
-
 /// 山名の札の、文字の周りの余白。
 private let labelPadX: CGFloat = 7
 private let labelPadY: CGFloat = 2
@@ -98,6 +95,8 @@ struct DialCanvasView: View, Animatable {
     var viewFanAlpha: Double
     /// 画面下端の余白(ホームインジケーターなど)の高さ。視野の扇の外側の暗さだけを、ここまで描き足す。
     var bottomBleed: CGFloat = 0
+    /// 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。
+    var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
     var surface: SurfaceLayerImage?
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
@@ -139,7 +138,7 @@ struct DialCanvasView: View, Animatable {
         }
         .padding(.bottom, -bottomBleed)
         .overlay {
-            DialTouchSurface(onPan: onPan, onTransform: onTransform) { point in
+            DialTouchSurface(originBottom: Double(originBottom), onPan: onPan, onTransform: onTransform) { point in
                 if hitTargets.hitsObserver(point, slop: 8) {
                     onObserverTap()
                 } else if let peak = hitTargets.find(point, slop: 8) {

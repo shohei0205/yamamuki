@@ -205,6 +205,12 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     private fun store(dataset: PeakDataset = this.dataset): PeakDataStore = app.peakDataStores.of(dataset)
     val state: StateFlow<DialUiState> = _state.asStateFlow()
     private var northUpJob: Job? = null
+
+    /**
+     * 方位盤の描画原点(双眼鏡)の画面下端からの高さ(dp)。下部中央の 2D/3D の切り替えの上に載るよう、画面が
+     * ボタンの高さから決めて伝える。山頂を中央に置く計算やコンパスで回す計算に使う。
+     */
+    var originBottomDp: Double = DialGeometry.ORIGIN_BOTTOM_DP
     /** 現在地へ戻る動きの通し番号。取り消された古い動きが、新しく始めた動きの [DialUiState.returning] を消さないようにする。 */
     private var returnGeneration = 0
 
@@ -368,7 +374,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         val heading = state.value.lockedHeading ?: headingDeg
         // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
         val viewport = if (state.value.panorama) MapCenter(mountain.latitude, mountain.longitude) else PanGeometry.centeredViewport(
-            MapCenter(mountain.latitude, mountain.longitude), heading, state.value.rangeKm, canvasHeight,
+            MapCenter(mountain.latitude, mountain.longitude), heading, state.value.rangeKm, canvasHeight, originBottomDp,
         )
         // 読み込みが終わるまでは、前の場所の山を残さず、選んだ山頂だけを出す。
         peaks = listOf(mountain)
@@ -469,14 +475,14 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      * 回している間も端末は動くので、行き先の向きは毎回読み直す。
      */
     private fun turnMap(startHeading: Double, target: () -> Double, canvasWidth: Double, canvasHeight: Double) {
-        if (!canvasHeight.isFinite() || canvasHeight <= DialGeometry.CHART_INSET_DP) return
+        if (!canvasHeight.isFinite() || canvasHeight <= DialGeometry.chartInsetFor(originBottomDp)) return
         northUpJob?.cancel()
         val initial = state.value
         val here = initial.location ?: return
         val observer = initial.observer ?: here
         val aroundCenter = !PanGeometry.isObserverVisible(
             MapCenter(observer.latitude, observer.longitude), MapCenter(here.latitude, here.longitude),
-            startHeading, initial.rangeKm, canvasWidth, canvasHeight,
+            startHeading, initial.rangeKm, canvasWidth, canvasHeight, originBottomDp,
         )
         val turn = HeadingTurn(startHeading, target())
         northUpJob = viewModelScope.launch {
@@ -484,7 +490,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
                 val heading = turn.headingAt(target(), progress)
                 val next = PanGeometry.rotateViewport(
                     MapCenter(observer.latitude, observer.longitude), MapCenter(here.latitude, here.longitude),
-                    startHeading, heading, initial.rangeKm, canvasHeight, aroundCenter,
+                    startHeading, heading, initial.rangeKm, canvasHeight, aroundCenter, originBottomDp,
                 )
                 _state.update { it.copy(
                     location = if (next.latitude == here.latitude && next.longitude == here.longitude) here

@@ -30,31 +30,36 @@ public enum PanGeometry {
 
     /// 双眼鏡を画面の中央に置く表示範囲の原点。検索した山頂を中央に出すときに使う。高さはpt。
     /// 画面の大きさが分からないときは observer をそのまま返す(双眼鏡は下端の原点に出る)。
-    public static func centeredViewport(_ observer: MapCenter, heading: Double, rangeKm: Double, canvasHeight: Double) -> MapCenter {
-        guard canvasHeight.isFinite, canvasHeight > DialGeometry.chartInset, rangeKm.isFinite, rangeKm > 0 else { return observer }
-        let scale = (canvasHeight - DialGeometry.chartInset) / rangeKm
-        return drag(observer, dx: 0, dy: -(canvasHeight / 2 - DialGeometry.originBottom), scale: scale, heading: heading)
+    public static func centeredViewport(_ observer: MapCenter, heading: Double, rangeKm: Double, canvasHeight: Double,
+        originBottom: Double = DialGeometry.originBottom) -> MapCenter {
+        let inset = DialGeometry.chartInsetFor(originBottom: originBottom)
+        guard canvasHeight.isFinite, canvasHeight > inset, rangeKm.isFinite, rangeKm > 0 else { return observer }
+        let scale = (canvasHeight - inset) / rangeKm
+        return drag(observer, dx: 0, dy: -(canvasHeight / 2 - originBottom), scale: scale, heading: heading)
     }
 
     /// 描画される双眼鏡の中心が画面内にあるか。寸法はpt。
     public static func isObserverVisible(_ observer: MapCenter, viewport: MapCenter, heading: Double,
-        rangeKm: Double, canvasWidth: Double, canvasHeight: Double) -> Bool {
-        guard canvasWidth > 0, canvasHeight > DialGeometry.chartInset, rangeKm > 0 else { return false }
-        let scale = (canvasHeight - DialGeometry.chartInset) / rangeKm
+        rangeKm: Double, canvasWidth: Double, canvasHeight: Double, originBottom: Double = DialGeometry.originBottom) -> Bool {
+        let inset = DialGeometry.chartInsetFor(originBottom: originBottom)
+        guard canvasWidth > 0, canvasHeight > inset, rangeKm > 0 else { return false }
+        let scale = (canvasHeight - inset) / rangeKm
         let offset = observerOffset(observer, viewport: viewport, heading: heading)
         let x = canvasWidth / 2 + offset.x * scale
-        let y = canvasHeight - DialGeometry.originBottom - offset.y * scale
+        let y = canvasHeight - originBottom - offset.y * scale
         return x >= 0 && x <= canvasWidth && y >= DialGeometry.chartTop && y <= canvasHeight
     }
 
     /// 双眼鏡または画面中央を固定して方角を変える。
     public static func rotateViewport(_ observer: MapCenter, viewport: MapCenter, heading: Double, nextHeading: Double,
-        rangeKm: Double, canvasHeight: Double, aroundCenter: Bool) -> MapCenter {
-        guard canvasHeight.isFinite, canvasHeight > DialGeometry.chartInset, rangeKm.isFinite, rangeKm > 0,
+        rangeKm: Double, canvasHeight: Double, aroundCenter: Bool,
+        originBottom: Double = DialGeometry.originBottom) -> MapCenter {
+        let inset = DialGeometry.chartInsetFor(originBottom: originBottom)
+        guard canvasHeight.isFinite, canvasHeight > inset, rangeKm.isFinite, rangeKm > 0,
               heading != nextHeading, aroundCenter || observer != viewport else { return viewport }
-        let scale = (canvasHeight - DialGeometry.chartInset) / rangeKm
+        let scale = (canvasHeight - inset) / rangeKm
         let offset = observerOffset(observer, viewport: viewport, heading: heading)
-        let pivot = aroundCenter ? PlanOffset(x: 0, y: DialGeometry.originBottom - canvasHeight / 2)
+        let pivot = aroundCenter ? PlanOffset(x: 0, y: originBottom - canvasHeight / 2)
             : PlanOffset(x: offset.x * scale, y: -offset.y * scale)
         return transformViewport(observer, viewport: viewport, previous: pivot, midpoint: pivot,
             oldScale: scale, newScale: scale, oldHeading: heading, newHeading: nextHeading)

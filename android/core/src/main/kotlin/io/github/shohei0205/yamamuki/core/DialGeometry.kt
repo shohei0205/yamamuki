@@ -22,12 +22,15 @@ object DialGeometry {
     /** 地図の上端。ヘッダーと方角表示の下に数値の表示を挟む。 */
     const val CHART_TOP_DP = HEADER_HEIGHT_DP + TAPE_HEIGHT_DP + 32.0
     /**
-     * 描画原点(双眼鏡)の画面下端からの高さ。左右下の 4 つのボタン(2 段)の対角線が交わるあたり(下の段の中心と上の段の
-     * 中心の間)に置き、その下の中央に 2D/3D の切り替えを置けるようにする。
+     * 描画原点(双眼鏡)の画面下端からの高さの既定値。アプリは、下部中央の 2D/3D の切り替えの上に双眼鏡が載るよう、
+     * ボタンの高さから決めた値を各計算に渡す([chartInsetFor])。
      */
-    const val ORIGIN_BOTTOM_DP = 112.0
+    const val ORIGIN_BOTTOM_DP = 68.0
     /** 画面の高さから地図上端〜描画原点の高さ(表示範囲の距離に当たる)を引いた残り。 */
     const val CHART_INSET_DP = CHART_TOP_DP + ORIGIN_BOTTOM_DP
+
+    /** 描画原点が画面下端から [originBottom] の高さにあるときの、画面の高さから地図上端〜描画原点の高さを引いた残り。 */
+    fun chartInsetFor(originBottom: Double): Double = CHART_TOP_DP + originBottom
 
     /** Move the bearing tape with the finger: one screen width equals its displayed span. */
     fun swipedHeading(headingDeg: Double, dxPx: Double, widthPx: Double): Double {

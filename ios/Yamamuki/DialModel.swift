@@ -186,6 +186,9 @@ final class DialModel: ObservableObject {
     private var fetchedRadiusKm = 0.0
     private var fetchTask: Task<Void, Never>?
     private var northUpTask: Task<Void, Never>?
+    /// 方位盤の描画原点(双眼鏡)の画面下端からの高さ(pt)。下部中央の 2D/3D の切り替えの上に載るよう、画面が
+    /// ボタンの位置から決めて伝える。山頂を中央に置く計算やコンパスで回す計算に使う。描き直しは要らないので公開しない。
+    var originBottom = DialGeometry.originBottom
     /// 検索画面を開いている間だけ持つ、全件の山の検索の下ごしらえ。
     private var searchIndex: MountainSearch?
     private var searchQuery = ""
@@ -362,13 +365,14 @@ final class DialModel: ObservableObject {
     /// 双眼鏡が画面内なら双眼鏡、画面外なら画面中央を軸に、約0.5秒で地図を北(facingDevice なら端末の向き)へ回す。
     /// 回している間も端末は動くので、端末の向きは毎回読み直す。
     private func turnMap(from startHeading: Double, facingDevice: Bool, canvasWidth: Double, canvasHeight: Double) {
-        guard let viewport = location, canvasHeight.isFinite, canvasHeight > DialGeometry.chartInset else { return }
+        guard let viewport = location, canvasHeight.isFinite, canvasHeight > DialGeometry.chartInsetFor(originBottom: originBottom) else { return }
         northUpTask?.cancel()
         let observer = self.observer ?? viewport
         let aroundCenter = !PanGeometry.isObserverVisible(MapCenter(observer.latitude, observer.longitude),
             viewport: MapCenter(viewport.latitude, viewport.longitude), heading: startHeading,
-            rangeKm: rangeKm, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+            rangeKm: rangeKm, canvasWidth: canvasWidth, canvasHeight: canvasHeight, originBottom: originBottom)
         let range = rangeKm
+        let originBottom = self.originBottom
         beginExploring()
         northUpTask = Task { @MainActor [weak self] in
             var turn = HeadingTurn(start: startHeading, target: facingDevice ? self?.heading ?? startHeading : 0)
@@ -377,7 +381,8 @@ final class DialModel: ObservableObject {
                 let nextHeading = turn.heading(target: facingDevice ? self.heading ?? startHeading : 0, progress: progress)
                 let next = PanGeometry.rotateViewport(MapCenter(observer.latitude, observer.longitude),
                     viewport: MapCenter(viewport.latitude, viewport.longitude), heading: startHeading,
-                    nextHeading: nextHeading, rangeKm: range, canvasHeight: canvasHeight, aroundCenter: aroundCenter)
+                    nextHeading: nextHeading, rangeKm: range, canvasHeight: canvasHeight, aroundCenter: aroundCenter,
+                    originBottom: originBottom)
                 self.location = next == MapCenter(viewport.latitude, viewport.longitude) ? viewport
                     : GeoPoint(latitude: next.latitude, longitude: next.longitude, mslAltitudeM: nil)
                 self.lockedHeading = nextHeading
@@ -456,7 +461,7 @@ final class DialModel: ObservableObject {
         // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
         let viewport = panorama ? MapCenter(mountain.latitude, mountain.longitude)
             : PanGeometry.centeredViewport(MapCenter(mountain.latitude, mountain.longitude),
-                heading: heading, rangeKm: rangeKm, canvasHeight: canvasHeight)
+                heading: heading, rangeKm: rangeKm, canvasHeight: canvasHeight, originBottom: originBottom)
         viewpoint = mountain
         location = GeoPoint(latitude: viewport.latitude, longitude: viewport.longitude, mslAltitudeM: nil)
         lockedHeading = heading

@@ -72,6 +72,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -167,6 +168,12 @@ private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
 
 /** 下部中央の 2D/3D の切り替えの高さ。眺望の地点の印・標識は、この上に置く。 */
 private val VIEW_MODE_HEIGHT = 36.dp
+
+/** 双眼鏡(描画原点)の、2D/3D の切り替えの上端からの高さ。双眼鏡の白い丸(半径 23dp と影)が切り替えに重ならない。 */
+private val ORIGIN_ABOVE_VIEW_MODE = 30.dp
+
+/** 切り替えを出さないときの、双眼鏡の左右の下の段のボタンの下端からの高さ(下の段の中心より少し下)。 */
+private val ORIGIN_ABOVE_BUTTONS = 16.dp
 
 private const val MIN_HEADING_CHANGE_DEG = 0.1
 
@@ -429,6 +436,18 @@ fun DialScreen(
         if (groupLost) groupIds = null
     }
 
+    // 出典の高さ。画面の幅が狭く出典が折り返したら、左下・下部中央・右下のボタンをそろって上へずらす(buttonsBottom)。
+    var attributionHeightPx by remember { mutableIntStateOf(0) }
+    val buttonsBottom = with(LocalDensity.current) {
+        maxOf(MAP_BUTTONS_BOTTOM_DP.dp, attributionHeightPx.toDp() + ATTRIBUTION_MARGIN + ATTRIBUTION_GAP)
+    }
+    // 方位盤の双眼鏡(描画原点)の高さ。下部中央に 2D/3D の切り替えを出しているときはその上に載せ、出していなければ
+    // 左右の下の段のボタンの少し上に置く。眺望の地点の印も同じ高さに来る。
+    val originBottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + ORIGIN_ABOVE_VIEW_MODE else ORIGIN_ABOVE_BUTTONS
+    val originBottomDp = originBottom.value.toDouble()
+    SideEffect { viewModel.originBottomDp = originBottomDp }
+    val currentOriginBottom by rememberUpdatedState(originBottom)
+
     val safeDrawing = WindowInsets.safeDrawing
     Box(
         Modifier
@@ -476,19 +495,19 @@ fun DialScreen(
                             if (started) dragging = true
                             if (dragging) {
                                 val delta = if (started) pendingPan else pan
-                                viewModel.onPan(delta.x, delta.y, size.height - DialGeometry.CHART_INSET_DP.dp.toPx(), currentHeading)
+                                viewModel.onPan(delta.x, delta.y, size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx(), currentHeading)
                                 event.changes.forEach { it.consume() }
                             }
                         } else if (count >= 2) {
                             multiTouch = true
                             val zoom = event.calculateZoom()
                             if (count == 2 && event.changes.count { it.pressed && it.previousPressed } == 2) {
-                                val origin = Offset(size.width / 2f, size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx())
+                                val origin = Offset(size.width / 2f, size.height - currentOriginBottom.toPx())
                                 val previous = event.calculateCentroid(useCurrent = false) - origin
                                 val current = event.calculateCentroid(useCurrent = true) - origin
                                 viewModel.onTransform(zoom, event.calculateRotation(),
                                     PlanOffset(previous.x.toDouble(), previous.y.toDouble()),
-                                    PlanOffset(current.x.toDouble(), current.y.toDouble()), size.height - DialGeometry.CHART_INSET_DP.dp.toPx())
+                                    PlanOffset(current.x.toDouble(), current.y.toDouble()), size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx())
                             } else if (zoom != 1f) viewModel.onZoom(zoom)
                             event.changes.forEach { it.consume() }
                         } else if (multiTouch || dragging) {
@@ -561,14 +580,10 @@ fun DialScreen(
             // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
             surfaceShown = surfaceRenderer != null && (onlineSurface == null || surfaceImage != null),
             mapShown = mapShown,
+            originBottom = originBottom,
         )
         // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す。広告を入れないビルドでは何も出さない(build.gradle.kts の ads)。
         AdBanner(Modifier.align(Alignment.TopCenter).padding(top = ((DialGeometry.HEADER_HEIGHT_DP - 50) / 2).dp))
-        // 出典の高さ。画面の幅が狭く出典が折り返したら、左下・下部中央・右下のボタンをそろって上へずらす(buttonsBottom)。
-        var attributionHeightPx by remember { mutableIntStateOf(0) }
-        val buttonsBottom = with(LocalDensity.current) {
-            maxOf(MAP_BUTTONS_BOTTOM_DP.dp, attributionHeightPx.toDp() + ATTRIBUTION_MARGIN + ATTRIBUTION_GAP)
-        }
         Column(
             Modifier
                 .align(Alignment.BottomEnd)
@@ -679,7 +694,7 @@ fun DialScreen(
                     if (tapFacesDevice) viewModel.faceDevice({ currentCompassHeading }, canvasWidth, canvasHeight)
                     else viewModel.faceNorth(heading ?: 0.0, canvasWidth, canvasHeight)
                 },
-                enabled = state.location != null && canvasHeight > DialGeometry.CHART_INSET_DP,
+                enabled = state.location != null && canvasHeight > DialGeometry.chartInsetFor(originBottomDp),
             )
         }
 
@@ -704,7 +719,7 @@ fun DialScreen(
         if (panorama && panoramaOrigin != null) {
             Column(
                 // 2D/3D の切り替えを出しているときは、その上に置く(印の中心が方位盤の双眼鏡の位置のあたりに来る)。
-                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT else 0.dp),
+                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + 2.dp else 0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -737,7 +752,7 @@ fun DialScreen(
         ) {
             RoundMapButton(
                 onClick = viewModel::openSearch,
-                enabled = canvasHeight > DialGeometry.CHART_INSET_DP,
+                enabled = canvasHeight > DialGeometry.chartInsetFor(originBottomDp),
                 iconColor = SEARCH_BUTTON_ICON_COLOR,
             ) {
                 Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search_open), Modifier.size(28.dp))
@@ -754,7 +769,7 @@ fun DialScreen(
                 searching = state.viewpoint != null,
                 // 検索位置モードからは、現在地が分からなくても抜けられるようにする。
                 enabled = state.viewpoint != null ||
-                    (hasPermission && state.gpsLocation != null && canvasHeight > DialGeometry.CHART_INSET_DP),
+                    (hasPermission && state.gpsLocation != null && canvasHeight > DialGeometry.chartInsetFor(originBottomDp)),
                 onClick = {
                     // 検索位置モードは手動位置モードへ、手動位置モードはヘディングアップへ、ヘディングアップは手動位置モードへ。
                     if (state.viewpoint != null) viewModel.leaveViewpoint { currentCompassHeading }

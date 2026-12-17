@@ -40,6 +40,10 @@ struct DialView: View {
     @State private var viewpointCanvasHeight = 0.0
     /// 左上の検索した山の札の高さ。案内(状態表示)を札の下から並べるのに使う。
     @State private var viewpointLabelHeight: CGFloat = 0
+    /// 画面下端から、左右の下の段のボタンの下端までの高さ。双眼鏡(描画原点)の高さを決めるのに使う。
+    @State private var buttonsBottomInset: CGFloat = 0
+    /// 下部中央の 2D/3D の切り替えの高さ。出していなければ 0。
+    @State private var viewModeHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
@@ -106,6 +110,7 @@ struct DialView: View {
                         // 視野の扇は、現在地に戻り終えてから出す。
                         viewFanAlpha: model.exploring ? 0 : 1,
                         bottomBleed: geometry.safeAreaInsets.bottom,
+                        originBottom: originBottom,
                         surface: surfaceLayer.image,
                         // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
                         surfaceShown: surfaceLayer.shown && (!surfaceLayer.online || surfaceLayer.image != nil),
@@ -235,7 +240,7 @@ struct DialView: View {
                                 CompassIndicator(heading: model.lockedHeading ?? model.heading)
                             }
                             .buttonStyle(.plain)
-                            .disabled(model.location == nil || Double(geometry.size.height) <= DialGeometry.chartInset)
+                            .disabled(model.location == nil || Double(geometry.size.height) <= DialGeometry.chartInsetFor(originBottom: Double(originBottom)))
                             .accessibilityLabel(Strings.text(tapFacesDevice ? "compass_face_device" : "compass_face_north"))
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
@@ -293,6 +298,11 @@ struct DialView: View {
                                 )
                             }
                         }
+                        // 下端は左右の下の段のボタンとそろう。双眼鏡の高さを決めるため、画面下端からの高さを測る。
+                        .background(GeometryReader { proxy in
+                            Color.clear.preference(key: ButtonsBottomKey.self,
+                                                   value: geometry.size.height - proxy.frame(in: .named(dialSpace)).maxY)
+                        })
                         Spacer()
                         VStack(alignment: .trailing, spacing: 12) {
                             // 山の検索。どちらのモードからでも使える。
@@ -302,7 +312,7 @@ struct DialView: View {
                                 viewpointCanvasHeight = Double(geometry.size.height)
                                 model.openSearch()
                             }
-                            .disabled(Double(geometry.size.height) <= DialGeometry.chartInset)
+                            .disabled(Double(geometry.size.height) <= DialGeometry.chartInsetFor(originBottom: Double(originBottom)))
                             .padding(.trailing, 8)
 
                             if model.panorama {
@@ -364,7 +374,11 @@ struct DialView: View {
                 }
                 .padding(8)
             }
+            .coordinateSpace(name: dialSpace)
+            .onPreferenceChange(ButtonsBottomKey.self) { buttonsBottomInset = $0 }
+            .onPreferenceChange(ViewModeHeightKey.self) { viewModeHeight = $0 }
         }
+        .onChange(of: originBottom) { model.originBottom = Double($0) }
         .onAppear {
             model.start()
             autoCheckSurface()
@@ -442,7 +456,7 @@ struct DialView: View {
     /// 右下のモード切替ボタンを押せるか。検索位置モードからは、現在地が分からなくても抜けられるようにする。
     private func modeButtonEnabled(_ geometry: GeometryProxy) -> Bool {
         model.viewpoint != nil
-            || (model.hasLocationPermission && model.gpsLocation != nil && Double(geometry.size.height) > DialGeometry.chartInset)
+            || (model.hasLocationPermission && model.gpsLocation != nil && Double(geometry.size.height) > DialGeometry.chartInsetFor(originBottom: Double(originBottom)))
     }
 
     /// 検索画面のシート。下に引いて閉じたときも、読み込んだ山を手放す。
@@ -537,6 +551,13 @@ struct DialView: View {
                 }
             }
         }
+    }
+
+    /// 方位盤の双眼鏡(描画原点)の画面下端からの高さ。下部中央に 2D/3D の切り替えを出しているときはその上に載せ、
+    /// 出していなければ左右の下の段のボタンの少し上に置く(Android と同じ)。眺望の地点の印も同じ高さに来る。
+    private var originBottom: CGFloat {
+        guard buttonsBottomInset > 0 else { return CGFloat(DialGeometry.originBottom) }
+        return buttonsBottomInset + (viewModeHeight > 0 ? viewModeHeight + 30 : 16)
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。
@@ -847,6 +868,9 @@ private struct ViewModeControl: View {
                 .disabled(surface.updating != nil)
                 .accessibilityLabel(Strings.text(panorama ? "view_mode_to_dial" : "view_mode_to_panorama"))
                 .accessibilityValue(Strings.text(panorama ? "view_mode_3d" : "view_mode_2d"))
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: ViewModeHeightKey.self, value: proxy.size.height)
+                })
             }
         }
         .task(id: settings.surfaceType) {
@@ -887,6 +911,21 @@ private struct ViewModeControl: View {
             .frame(width: 40, height: 30)
             .background(Capsule().fill(selected ? accent : Color.clear))
     }
+}
+
+/// 方位盤の座標の名前。下部のボタンの位置を測るのに使う。
+private let dialSpace = "dial"
+
+/// 画面下端から、左右の下の段のボタンの下端までの高さ。
+private struct ButtonsBottomKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// 下部中央の 2D/3D の切り替えの高さ(出していなければ 0)。
+private struct ViewModeHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// 山データの取り直しが要ることや、新しい山データがあることを知らせるラベル。タップで更新を確かめる。
