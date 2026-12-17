@@ -680,8 +680,8 @@ fun DialScreen(
         val panoramaOrigin = panoramaImage
         val panoramaViewpoint = state.viewpoint
         if (panorama && panoramaOrigin != null && panoramaViewpoint != null) {
-            // 左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする。
-            val labelWidth = minOf(260.dp, LocalConfiguration.current.screenWidthDp.dp - 160.dp)
+            // 左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする(ボタンとの間は 4dp)。
+            val labelWidth = minOf(260.dp, LocalConfiguration.current.screenWidthDp.dp - 152.dp)
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -1228,9 +1228,12 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
                 },
                 color = WoodInk,
                 fontSize = 21.sp * textScale,
+                // 既定の文字の様式の行の高さ(24sp)のままだと、小さい文字の行間が広がる。iOS に合わせて文字の大きさの 1.2 倍にする。
+                lineHeight = 1.2.em,
             )
             // 狭い札で折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
-            Text("${lat.replace(' ', '\u00A0')}  ${lon.replace(' ', '\u00A0')}", color = WoodInkSubtle, fontSize = 11.sp * textScale, fontWeight = FontWeight.Medium)
+            Text("${lat.replace(' ', '\u00A0')}  ${lon.replace(' ', '\u00A0')}", color = WoodInkSubtle, fontSize = 11.sp * textScale,
+                fontWeight = FontWeight.Medium, lineHeight = 1.2.em)
         }
         // 支柱と、その横の向きの小札。
         Row(verticalAlignment = Alignment.Top) {
