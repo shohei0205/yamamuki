@@ -233,24 +233,17 @@ struct DialView: View {
                 .padding(.horizontal, 8)
                 .animation(modeAnimation, value: manualChrome)
 
-                VStack {
+                VStack(spacing: 0) {
                     Spacer()
                     HStack(alignment: .bottom) {
-                        // 右下のモード切替ボタンと同じ高さにそろえるため、下に出典の文字 2 行分の高さをあける。
-                        VStack(alignment: .leading, spacing: 12) {
-                            bottomButtons
-                            attributionSpace
-                        }
-                        .padding(.leading, 8)
+                        bottomButtons
+                            .padding(.leading, 8)
                         Spacer()
                         // 眺望を作った地点の緯度経度と、今の現在地からの距離を、下部の左右のボタンの間に出す。
                         if model.panorama, let image = panorama.image {
-                            VStack(spacing: 12) {
-                                PanoramaOriginLabel(latitude: image.latitude, longitude: image.longitude, current: model.gpsLocation,
-                                                    exaggeration: panoramaExaggeration, textScale: model.settings.textScale) {
-                                    panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration)
-                                }
-                                attributionSpace
+                            PanoramaOriginLabel(latitude: image.latitude, longitude: image.longitude, current: model.gpsLocation,
+                                                exaggeration: panoramaExaggeration, textScale: model.settings.textScale) {
+                                panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration)
                             }
                             Spacer()
                         }
@@ -293,30 +286,36 @@ struct DialView: View {
                             .padding(.trailing, 8)
                             }
 
-                            // 出典が 1 行のときも 2 行分の高さをとり、2 行(地表の出典と山データの出典)になってもボタンが動かないようにする。
-                            ZStack(alignment: .bottomTrailing) {
-                                attributionSpace
-                                VStack(alignment: .trailing, spacing: 0) {
-                                    // 地表を表示しているあいだは、地表データの出典も添える。
-                                    if surfaceLayer.online {
-                                        Text(Strings.text("online_surface_attribution"))
-                                    } else if surfaceLayer.shown {
-                                        // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
-                                        // (地表の出典に地理院タイルの加工も入っている)。
-                                        Text(Strings.text(surfaceLayer.terrain && !panorama.withSurface
-                                            ? "terrain_attribution" : "surface_attribution"))
-                                    }
-                                    Text(model.dataset.attribution)
-                                }
-                                .font(.caption2)
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, mapShown ? 4 : 0)
-                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapShown ? mapPanelOpacity : 0)))
-                            }
                         }
                     }
-                    .padding(8)
+                    HStack {
+                        Spacer(minLength: 0)
+                        // 出典が 1 行のときも 2 行分の高さをとる。画面の幅が狭く出典が折り返しても、ボタンの段の下に置くので、
+                        // 左下・下部中央・右下のボタンがそろって上へずれる(右下だけがずれない)。出典は画面の幅いっぱいまで使う。
+                        ZStack(alignment: .bottomTrailing) {
+                            attributionSpace
+                            VStack(alignment: .trailing, spacing: 0) {
+                                // 地表を表示しているあいだは、地表データの出典も添える。
+                                if surfaceLayer.online {
+                                    Text(Strings.text("online_surface_attribution"))
+                                } else if surfaceLayer.shown {
+                                    // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
+                                    // (地表の出典に地理院タイルの加工も入っている)。
+                                    Text(Strings.text(surfaceLayer.terrain && !panorama.withSurface
+                                        ? "terrain_attribution" : "surface_attribution"))
+                                }
+                                Text(model.dataset.attribution)
+                            }
+                            .font(.caption2)
+                            .multilineTextAlignment(.trailing)
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, mapShown ? 4 : 0)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapShown ? mapPanelOpacity : 0)))
+                        }
+                    }
+                    .padding(.top, 12)
                 }
+                .padding(8)
             }
         }
         .onAppear {
@@ -478,7 +477,7 @@ struct DialView: View {
         }
     }
 
-    /// 右下の出典 2 行分の高さ。左下と右下のボタンの高さをそろえ、出典が 2 行になってもボタンと重ならないようにする。
+    /// 右下の出典 2 行分の高さ。出典が 1 行でも 2 行でもボタンの高さが変わらないようにする。
     private var attributionSpace: some View {
         Text("©\n©").font(.caption2).hidden()
     }

@@ -68,6 +68,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -144,8 +145,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /** これより小さい方位の変化は画面に反映しない。 */
-/** 方位盤の左下・右下のボタンの、画面下端からの高さ。右下の出典が 2 行になっても、ボタンと重ならない高さにする。 */
+/**
+ * 方位盤の左下・右下のボタンの、画面下端からの高さ。右下の出典が 2 行になっても、ボタンと重ならない高さにする。
+ * 画面の幅が狭く出典がさらに折り返したときは、出典の高さに合わせて上げる。
+ */
 private const val MAP_BUTTONS_BOTTOM_DP = 52
+
+/** 右下の出典の、画面の端からの余白と、その上のボタンとの間。 */
+private val ATTRIBUTION_MARGIN = 8.dp
+private val ATTRIBUTION_GAP = 12.dp
 
 /** 地表データのボタンに付ける、更新ありの印の色(赤)。 */
 private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
@@ -535,24 +543,30 @@ fun DialScreen(
         )
         // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す。広告を入れないビルドでは何も出さない(build.gradle.kts の ads)。
         AdBanner(Modifier.align(Alignment.TopCenter).padding(top = ((DialGeometry.HEADER_HEIGHT_DP - 50) / 2).dp))
+        // 出典の高さ。画面の幅が狭く出典が折り返したら、左下・下部中央・右下のボタンをそろって上へずらす(buttonsBottom)。
+        var attributionHeightPx by remember { mutableIntStateOf(0) }
+        val buttonsBottom = with(LocalDensity.current) {
+            maxOf(MAP_BUTTONS_BOTTOM_DP.dp, attributionHeightPx.toDp() + ATTRIBUTION_MARGIN + ATTRIBUTION_GAP)
+        }
         Column(
             Modifier
                 .align(Alignment.BottomEnd)
-                .padding(8.dp)
+                .padding(ATTRIBUTION_MARGIN)
+                .onSizeChanged { attributionHeightPx = it.height }
                 .then(if (mapShown) Modifier.background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp) else Modifier),
             horizontalAlignment = Alignment.End,
         ) {
             // 地表を表示しているあいだは、地表データの出典も添える。
             if (onlineSurface != null) {
-                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             } else if (panorama) {
                 // 地表データで地面を塗り分けているときは、ESA WorldCover の出典も出す(地表の出典に地理院タイルの加工も入っている)。
                 val attribution = if (coverInstalled != null) R.string.surface_attribution else R.string.terrain_attribution
-                Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             } else if (surfaceInstalled != null) {
-                Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             }
-            Text(stringResource(state.settings.peakDataset.attribution), style = MaterialTheme.typography.labelSmall)
+            Text(stringResource(state.settings.peakDataset.attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
         }
 
         if (!hasPermission) {
@@ -653,14 +667,14 @@ fun DialScreen(
                 exaggeration = panoramaExaggeration,
                 textScale = state.settings.textScale,
                 onClick = { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MAP_BUTTONS_BOTTOM_DP.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
             )
         }
 
         // 右下: 山の検索と、モードの切り替え。検索はどちらのモードからでも使える。
         // 右下の出典が 2 行(地表の出典と山データの出典)になっても重ならないよう、出典の上に置く。
         Column(
-            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = MAP_BUTTONS_BOTTOM_DP.dp),
+            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = buttonsBottom),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             RoundMapButton(
@@ -694,7 +708,7 @@ fun DialScreen(
 
         // 左下: 設定と事前ダウンロード、設定の上に地表データ。右下のモード切替ボタンと同じ見た目・同じ高さにそろえる。
         Column(
-            Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = MAP_BUTTONS_BOTTOM_DP.dp),
+            Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = buttonsBottom),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (Features.SURFACE) {
