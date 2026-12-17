@@ -569,13 +569,23 @@ fun DialScreen(
             Text(stringResource(state.settings.peakDataset.attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
         }
 
+        // 左上の検索した山の札。眺望では方位目盛りの下、2D の検索位置モードではヘッダーの下に出す。
+        val viewpointLabelShown = state.viewpoint != null && (panorama || manualChrome)
+        val viewpointLabelTop = (if (panorama) DialGeometry.CHART_TOP_DP else DialGeometry.HEADER_HEIGHT_DP).dp + 8.dp
+        var viewpointLabelHeightPx by remember { mutableIntStateOf(0) }
         if (!hasPermission) {
             PermissionRequest(
                 onRequest = { permissionLauncher.launch(LOCATION_PERMISSIONS) },
                 modifier = Modifier.align(Alignment.Center),
             )
         } else {
-            Column(Modifier.align(Alignment.TopCenter).padding(top = DialGeometry.CHART_TOP_DP.dp, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // 検索した山の札(左上)を出しているときは、案内がその下に隠れないよう、札の下から並べる(2D・眺望とも)。
+            val statusTop = if (viewpointLabelShown && viewpointLabelHeightPx > 0) {
+                maxOf(DialGeometry.CHART_TOP_DP.dp, viewpointLabelTop + with(LocalDensity.current) { viewpointLabelHeightPx.toDp() } + 8.dp)
+            } else {
+                DialGeometry.CHART_TOP_DP.dp
+            }
+            Column(Modifier.align(Alignment.TopCenter).padding(top = statusTop, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 // 方位センサーの精度が低いときは、上部の情報ラベルの下に案内を出す。
                 StatusLine(
                     message = if (headingAccuracyLow && compassHeading != null) stringResource(R.string.dial_heading_accuracy_low) else null,
@@ -613,7 +623,7 @@ fun DialScreen(
         // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaScene)。検索した山から見ているときは、その山を目盛りの下の左に出す。
         val panoramaViewpoint = state.viewpoint
         if (panorama && panoramaViewpoint != null) {
-            Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = DialGeometry.CHART_TOP_DP.dp + 8.dp)) {
+            Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = viewpointLabelTop).onSizeChanged { viewpointLabelHeightPx = it.height }) {
                 ViewpointLabel(mountain = panoramaViewpoint, headingDeg = compassHeading, textScale = state.settings.textScale)
             }
         }
@@ -628,7 +638,9 @@ fun DialScreen(
             // 検索位置モードでは、手動位置モードと見分けられるよう、向きの代わりに選んだ山の札を出す。
             val viewpoint = state.viewpoint
             if (viewpoint != null) {
-                ViewpointLabel(mountain = viewpoint, headingDeg = compassHeading ?: heading, textScale = state.settings.textScale)
+                Box(Modifier.onSizeChanged { viewpointLabelHeightPx = it.height }) {
+                    ViewpointLabel(mountain = viewpoint, headingDeg = compassHeading ?: heading, textScale = state.settings.textScale)
+                }
             } else {
                 HeadingLabel(
                     headingDeg = compassHeading ?: heading,

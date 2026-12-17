@@ -34,6 +34,8 @@ struct DialView: View {
     /// 検索ボタンや山を押したときの方位盤の高さ。検索や山の詳細から山頂へ移るときに、山頂を中央に置くのに使う
     /// (検索画面のキーボードやシートの影響を受けないよう、開く前に覚える)。
     @State private var viewpointCanvasHeight = 0.0
+    /// 左上の検索した山の札の高さ。案内(状態表示)を札の下から並べるのに使う。
+    @State private var viewpointLabelHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
@@ -186,7 +188,7 @@ struct DialView: View {
                         }
                         Spacer()
                     }
-                    .padding(.top, CGFloat(DialGeometry.chartTop))
+                    .padding(.top, statusTop)
                     .padding(.horizontal, 16)
                 }
 
@@ -199,6 +201,9 @@ struct DialView: View {
                             Group {
                                 if let viewpoint = model.viewpoint {
                                     ViewpointLabel(mountain: viewpoint, headingDeg: model.heading, textScale: model.settings.textScale)
+                                        .background(GeometryReader { proxy in
+                                            Color.clear.preference(key: ViewpointLabelHeightKey.self, value: proxy.size.height)
+                                        })
                                 } else {
                                     headingLabel
                                 }
@@ -229,9 +234,10 @@ struct DialView: View {
                     Spacer()
                 }
                 // 眺望では、方位目盛りと方位の札の下に置く。
-                .padding(.top, CGFloat(model.panorama ? DialGeometry.chartTop : DialGeometry.headerHeight) + 8)
+                .padding(.top, viewpointLabelTop)
                 .padding(.horizontal, 8)
                 .animation(modeAnimation, value: manualChrome)
+                .onPreferenceChange(ViewpointLabelHeightKey.self) { viewpointLabelHeight = $0 }
 
                 VStack(spacing: 0) {
                     Spacer()
@@ -475,6 +481,19 @@ struct DialView: View {
                 }
             }
         }
+    }
+
+    /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。
+    private var viewpointLabelTop: CGFloat {
+        CGFloat(model.panorama ? DialGeometry.chartTop : DialGeometry.headerHeight) + 8
+    }
+
+    /// 上部の案内(状態表示)の上端。検索した山の札を出しているときは、案内がその下に隠れないよう、札の下から並べる
+    /// (2D・眺望とも。Android と同じ)。
+    private var statusTop: CGFloat {
+        let labelShown = model.viewpoint != nil && (model.panorama || manualChrome)
+        guard labelShown, viewpointLabelHeight > 0 else { return CGFloat(DialGeometry.chartTop) }
+        return max(CGFloat(DialGeometry.chartTop), viewpointLabelTop + viewpointLabelHeight + 8)
     }
 
     /// 右下の出典 2 行分の高さ。出典が 1 行でも 2 行でもボタンの高さが変わらないようにする。
@@ -979,4 +998,10 @@ private struct PanoramaOriginLabel: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
     }
+}
+
+/// 左上の検索した山の札の高さを、親へ伝える。
+private struct ViewpointLabelHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
