@@ -888,12 +888,12 @@ private struct ViewpointLabel: View {
                     .overlay(board.strokeBorder(woodEdge, lineWidth: 2))
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 2)
             )
-            // 支柱と、その横の向きの小札。
+            // 支柱と、その横の向きの小札。向きの小札を出さないとき(眺望の下部中央)は、支柱を札の真ん中に立てる。Android と同じ。
             HStack(alignment: .top, spacing: 10) {
                 LinearGradient(colors: [postDark, postLight], startPoint: .leading, endPoint: .trailing)
                     .frame(width: 10, height: 14)
                     .overlay(HStack(spacing: 0) { woodEdge.frame(width: 1); Spacer(minLength: 0); woodEdge.frame(width: 1) })
-                    .padding(.leading, 24)
+                    .padding(.leading, showHeading ? 24 : 0)
                 if showHeading {
                     Text(heading)
                         .font(.system(size: 12 * textScale, weight: .bold))
@@ -904,6 +904,7 @@ private struct ViewpointLabel: View {
                         .padding(.top, 3)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: showHeading ? .leading : .center)
         }
         // 山名の長さによらず、札の幅は決まった幅にする。撮った画面の見た目がそろう。長い山名は折り返す。
         .frame(width: width, alignment: .leading)

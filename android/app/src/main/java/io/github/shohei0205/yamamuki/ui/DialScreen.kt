@@ -1235,11 +1235,15 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
             Text("${lat.replace(' ', '\u00A0')}  ${lon.replace(' ', '\u00A0')}", color = WoodInkSubtle, fontSize = 11.sp * textScale,
                 fontWeight = FontWeight.Medium, lineHeight = 1.2.em)
         }
-        // 支柱と、その横の向きの小札。
-        Row(verticalAlignment = Alignment.Top) {
+        // 支柱と、その横の向きの小札。向きの小札を出さないとき(眺望の下部中央)は、支柱を札の真ん中に立てる。
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (showHeading) Arrangement.Start else Arrangement.Center,
+            verticalAlignment = Alignment.Top,
+        ) {
             Box(
                 Modifier
-                    .padding(start = 24.dp)
+                    .padding(start = if (showHeading) 24.dp else 0.dp)
                     .size(width = 10.dp, height = 14.dp)
                     .background(Brush.horizontalGradient(listOf(PostDark, PostLight)))
                     .drawBehind {
