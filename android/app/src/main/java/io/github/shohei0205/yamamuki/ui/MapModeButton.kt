@@ -120,24 +120,34 @@ fun MapModeButton(manual: Boolean, enabled: Boolean, onClick: () -> Unit, modifi
 }
 
 /**
- * 眺望を今の現在地から作り直すボタン。モード切替ボタンの代わりに置く。作っているあいだは進み具合([progress]、0〜1)を輪で出す。
+ * 眺望を今の現在地から作り直すボタン。モード切替ボタンの代わりに置く。作っているあいだは進み具合([progress]、0〜1)を
+ * 輪で出し、輪の中に停止の印を描く。そのあいだに押すと作るのをやめる(押したときの動きは呼び出し側が決める)。
  */
 @Composable
 fun PanoramaRefreshButton(progress: Float?, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    RoundMapButton(onClick = onClick, enabled = enabled, iconColor = MODE_BUTTON_ICON_COLOR, modifier = modifier) {
+    val description = stringResource(if (progress != null) R.string.panorama_cancel else R.string.panorama_refresh)
+    RoundMapButton(
+        onClick = onClick,
+        enabled = enabled,
+        iconColor = MODE_BUTTON_ICON_COLOR,
+        modifier = modifier.semantics { contentDescription = description },
+    ) {
         if (progress != null) {
-            CircularProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.size(28.dp),
-                color = MODE_BUTTON_ICON_COLOR,
-                strokeWidth = 3.dp,
-                // 進みの少ないうちも輪の形が見えるよう、下地を描く。
-                trackColor = MODE_BUTTON_ICON_COLOR.copy(alpha = 0.25f),
-            )
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.size(28.dp),
+                    color = MODE_BUTTON_ICON_COLOR,
+                    strokeWidth = 3.dp,
+                    // 進みの少ないうちも輪の形が見えるよう、下地を描く。
+                    trackColor = MODE_BUTTON_ICON_COLOR.copy(alpha = 0.25f),
+                )
+                Box(Modifier.size(10.dp).background(MODE_BUTTON_ICON_COLOR, RoundedCornerShape(2.dp)))
+            }
         } else {
             Icon(
                 Icons.Filled.Refresh,
-                contentDescription = stringResource(R.string.panorama_refresh),
+                contentDescription = null,
                 tint = if (enabled) MODE_BUTTON_ICON_COLOR else Color.LightGray,
                 modifier = Modifier.size(28.dp),
             )

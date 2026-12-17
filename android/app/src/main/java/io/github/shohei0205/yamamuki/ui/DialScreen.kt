@@ -150,6 +150,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** これより小さい方位の変化は画面に反映しない。 */
@@ -377,6 +378,8 @@ fun DialScreen(
     var panoramaFailed by remember(panoramaBuilder) { mutableStateOf(false) }
     // 右下の「更新」を押した回数。押すたびに今の視点から作り直す。
     var panoramaRequest by remember(panoramaBuilder) { mutableStateOf(0) }
+    // 作っている眺望を取り消す。作っていなければ null。
+    var panoramaCancel by remember(panoramaBuilder) { mutableStateOf<(() -> Unit)?>(null) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
     var panoramaFov by rememberSaveable { mutableStateOf(PanoramaScreen.DEFAULT_FOV_DEG) }
     // 縦の強調の倍率。写真と見比べるため、下部の眺望の地点の札をタップすると 1・2・3 倍を切り替える(試作)。
@@ -389,19 +392,39 @@ fun DialScreen(
     LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest) {
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
-        try {
-            // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
-            val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM) { preview ->
-                panoramaFailed = false
-                panoramaImage = preview
+        var previewShown = false
+        var cancelled = false
+        val job = launch {
+            try {
+                // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
+                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM) { preview ->
+                    previewShown = true
+                    panoramaFailed = false
+                    panoramaImage = preview
+                }
+                panoramaFailed = built == null
+                if (built != null) panoramaImage = built
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("DialScreen", "眺望を作れませんでした\n${e.stackTraceToString()}")
+                panoramaFailed = true
             }
-            panoramaFailed = built == null
-            if (built != null) panoramaImage = built
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w("DialScreen", "眺望を作れませんでした\n${e.stackTraceToString()}")
-            panoramaFailed = true
+        }
+        panoramaCancel = {
+            cancelled = true
+            job.cancel()
+        }
+        try {
+            job.join()
+        } finally {
+            panoramaCancel = null
+        }
+        // 右下のボタンで取り消したときは、下書きができていればそれで確定し、まだなら何も描かない(前の場所の眺望を残さない)。
+        // 「更新」を押すまで作り直さない。
+        if (cancelled) {
+            if (!previewShown) panoramaImage = null
+            panoramaFailed = false
         }
     }
 
@@ -759,10 +782,14 @@ fun DialScreen(
             }
             if (panorama) PanoramaRefreshButton(
                 progress = panoramaProgress,
+                // 作っている間は、押すと作るのをやめる(時間のかかる端末向け)。
                 // 検索した山から見ているときは、現在地に戻して作り直す(山が変わると自動で作る)。
-                enabled = panoramaProgress == null && (state.viewpoint != null || state.gpsLocation != null),
+                enabled = panoramaProgress != null && panoramaCancel != null ||
+                    panoramaProgress == null && (state.viewpoint != null || state.gpsLocation != null),
                 onClick = {
-                    if (state.viewpoint != null) viewModel.leaveViewpoint { currentCompassHeading } else panoramaRequest++
+                    val cancel = panoramaCancel
+                    if (panoramaProgress != null) cancel?.invoke()
+                    else if (state.viewpoint != null) viewModel.leaveViewpoint { currentCompassHeading } else panoramaRequest++
                 },
             ) else MapModeButton(
                 manual = state.exploring,

@@ -1278,6 +1278,17 @@
         }
       }
     },
+    "panorama_cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の作成を中止"
+          }
+        }
+      }
+    },
     "panorama_exaggeration": {
       "extractionState": "manual",
       "localizations": {

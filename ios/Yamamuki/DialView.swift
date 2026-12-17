@@ -479,15 +479,25 @@ struct DialView: View {
     /// 眺望を今の現在地から作り直すボタン。モード切替ボタンの代わりに置く。作っているあいだは進み具合を輪で出す。
     /// 検索した山から見ているときは、現在地に戻して作り直す(視点が変わると自動で作る)。
     private var panoramaRefreshButton: some View {
-        let enabled = panorama.progress == nil && (model.viewpoint != nil || model.gpsLocation != nil)
+        // 作っている間は、押すと作るのをやめる(時間のかかる端末向け)。Android と同じ。
+        let building = panorama.progress != nil
+        let enabled = building || model.viewpoint != nil || model.gpsLocation != nil
         return Button {
-            if model.viewpoint != nil { model.leaveViewpoint() } else { panoramaRefresh += 1 }
+            if building {
+                panorama.cancel()
+            } else if model.viewpoint != nil {
+                model.leaveViewpoint()
+            } else {
+                panoramaRefresh += 1
+            }
         } label: {
             Group {
                 if let progress = panorama.progress {
                     ZStack {
                         Circle().stroke(modeButtonIconColor.opacity(0.25), lineWidth: 3)
                         Circle().trim(from: 0, to: progress).stroke(modeButtonIconColor, lineWidth: 3).rotationEffect(.degrees(-90))
+                        // 停止の印。押すと作るのをやめる。
+                        RoundedRectangle(cornerRadius: 2).fill(modeButtonIconColor).frame(width: 10, height: 10)
                     }
                     .frame(width: 26, height: 26)
                 } else {
@@ -502,7 +512,7 @@ struct DialView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .accessibilityLabel(Strings.text("panorama_refresh"))
+        .accessibilityLabel(Strings.text(building ? "panorama_cancel" : "panorama_refresh"))
         .padding(.trailing, 8)
     }
 

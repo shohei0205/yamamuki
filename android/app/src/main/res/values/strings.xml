@@ -37,6 +37,7 @@
     <string name="panorama_building">眺望を作成しています</string>
     <string name="panorama_no_terrain">この場所の地形データがありません</string>
     <string name="panorama_refresh">眺望を更新</string>
+    <string name="panorama_cancel">眺望の作成を中止</string>
     <string name="panorama_origin">眺望の地点</string>
     <string name="panorama_exaggeration">縦の強調%1$d倍</string>
     <string name="view_mode_2d">2D</string>

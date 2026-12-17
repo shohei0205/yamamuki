@@ -272,7 +272,31 @@ final class PanoramaModel: ObservableObject {
     private var builderKey: [String?] = []
     private var lastTrigger: [String?] = []
     private var generation = 0
+    /// 作っている途中の眺望(下書きか本番)。右下のボタンで取り消すのに使う。
+    private var buildTask: Task<PanoramaImage?, Never>?
+    /// 右下のボタンで、作るのをやめた。
+    private var userCancelled = false
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaLayer")
+
+    /// 作っている眺望を取り消す(時間のかかる端末向け)。下書きができていればそれで確定し、まだなら何も描かない
+    /// (前の場所の眺望を残さない)。「更新」を押すまで作り直さない。Android と同じ。
+    func cancel() {
+        guard progress != nil, let buildTask else { return }
+        userCancelled = true
+        buildTask.cancel()
+    }
+
+    /// `body` で眺望を作る。`cancel()` か呼び出し元のタスクの取り消しで途中でやめる(やめたら nil)。
+    private func run(_ body: @escaping @MainActor () async -> PanoramaImage?) async -> PanoramaImage? {
+        let work = Task { @MainActor in await body() }
+        buildTask = work
+        defer { buildTask = nil }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
 
     /// 画面の状態が変わるたびに呼ぶ。作り直すきっかけが変わったときだけ作る。呼び出し元のタスクが取り消されたらやめる。
     func update(_ request: Request) async {
@@ -297,28 +321,45 @@ final class PanoramaModel: ObservableObject {
         lastTrigger = request.trigger
         generation += 1
         let current = generation
+        userCancelled = false
+        var previewShown = false
         progress = 0
         // 時間のかかる端末でも早めに見られるよう、粗い下書きを先に作って出し、本番ができたら差し替える。
         // 進み具合は、下書きに 15 % を当てる(PC で測った計算時間の比の目安)。Android と同じ。
         let previewShare = 0.15
-        var built = await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true) { value in
-            Task { @MainActor [weak self] in
-                if self?.generation == current, self?.progress != nil { self?.progress = previewShare * value }
+        var built = await run {
+            await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true) { value in
+                Task { @MainActor [weak self] in
+                    if self?.generation == current, self?.progress != nil { self?.progress = previewShare * value }
+                }
             }
         }
         guard current == generation else { return }
-        if let preview = built, !Task.isCancelled {
+        if let preview = built, !Task.isCancelled, !userCancelled {
             image = preview
             imageId += 1
             failed = false
-            built = await builder.build(lat: lat, lon: lon, groundM: request.groundM) { value in
-                Task { @MainActor [weak self] in
-                    if self?.generation == current, self?.progress != nil { self?.progress = previewShare + (1 - previewShare) * value }
+            previewShown = true
+            built = await run {
+                await builder.build(lat: lat, lon: lon, groundM: request.groundM) { value in
+                    Task { @MainActor [weak self] in
+                        if self?.generation == current, self?.progress != nil { self?.progress = previewShare + (1 - previewShare) * value }
+                    }
                 }
             }
             guard current == generation else { return }
         }
         progress = nil
+        if userCancelled {
+            // 右下のボタンで取り消したときは、下書きができていればそれで確定し、まだなら何も描かない。
+            userCancelled = false
+            if !previewShown {
+                image = nil
+                imageId += 1
+            }
+            failed = false
+            return
+        }
         if Task.isCancelled {
             // 途中でやめたときは、次に呼ばれたときに作り直す。
             lastTrigger = []
