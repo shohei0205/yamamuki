@@ -191,9 +191,6 @@ actor PanoramaBuilder {
     }
 }
 
-/// これより近い山には札を付けない(足元の山頂は、見上げる角度が大きくなりすぎて画面の外に出るため)。
-private let panoramaMinLabelDistanceKm = 0.3
-
 /// 並行に計算している数を数える。
 /// 眺望を作るのをやめる旗。取り消されたときと、タイルを読めなかったときに立てる。
 private final class StopFlag: @unchecked Sendable {
@@ -346,8 +343,9 @@ final class PanoramaModel: ObservableObject {
         // 画面を描くスレッドとは別のところで計算する。山の一覧が変わって呼び直されたら、前の計算を途中でやめる。
         let task = Task.detached(priority: .userInitiated) {
             let seen = mountains.map { $0.seen(fromLatitude: image.latitude, longitude: image.longitude) }
-                .filter { $0.distanceKm >= panoramaMinLabelDistanceKm && $0.distanceKm <= TerrainPanorama.maxDistanceKm }
-            return TerrainPanorama.visiblePeaks(image.grid, eyeM: image.eyeM, peaks: seen) { Task.isCancelled }
+                .filter { $0.distanceKm <= TerrainPanorama.maxDistanceKm }
+            // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
+            return TerrainPanorama.visiblePeaks(image.grid, eyeM: image.eyeM, peaks: seen, view: image.view) { Task.isCancelled }
         }
         let result = await withTaskCancellationHandler {
             await task.value
@@ -360,7 +358,7 @@ final class PanoramaModel: ObservableObject {
 
 /// 眺望の画像を、端末の向き `headingDeg` が画面の中央に来るように描き、見えている山に山名の札を付ける。
 /// 画面の幅に入る方位の幅は `fovDeg`。縦は `verticalScale` 倍に強調し、地平線は稜線の目安が
-/// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。
+/// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。札の外をタップすると `onBackgroundTap` を呼ぶ。
 /// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
 /// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。Android 版の PanoramaScene と同じ。
 struct PanoramaSceneView: View {
@@ -373,6 +371,8 @@ struct PanoramaSceneView: View {
     let maxPeaks: Int
     let textScale: Double
     let onMountainTap: (Mountain) -> Void
+    /// 山名の札の外をタップしたとき。
+    var onBackgroundTap: () -> Void = {}
 
     private static let labelText = Color(hex: 0x2E3A40)
     private static let leader: CGFloat = 10
@@ -394,6 +394,8 @@ struct PanoramaSceneView: View {
                 guard hypot(value.translation.width, value.translation.height) < 10 else { return }
                 if let hit = labels.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(value.location) }) {
                     onMountainTap(hit.mountain)
+                } else {
+                    onBackgroundTap()
                 }
             })
         }

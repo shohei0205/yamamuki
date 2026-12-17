@@ -28,6 +28,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.em
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import io.github.shohei0205.yamamuki.settings.ObserverStyle
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -396,6 +401,7 @@ fun DialScreen(
     var showDownload by rememberSaveable { mutableStateOf(false) }
     val showSearch = state.search != null
     var showObserver by remember { mutableStateOf(false) }
+    var showPanoramaOrigin by remember { mutableStateOf(false) }
     // 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
     var groupIds by remember { mutableStateOf<List<String>?>(null) }
     val group = groupIds?.mapNotNull { id -> state.mountains.firstOrNull { it.mountain.id == id } }?.takeIf { it.isNotEmpty() }
@@ -511,6 +517,8 @@ fun DialScreen(
             maxPeaks = state.settings.maxPeaks,
             textScale = state.settings.textScale,
             onMountainTap = { selectedId = it.id },
+            // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
+            onBackgroundTap = { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) },
             modifier = Modifier.fillMaxSize(),
         ) else DialCanvas(
             headingDeg = heading ?: 0.0,
@@ -669,17 +677,28 @@ fun DialScreen(
             )
         }
 
-        // 眺望を作った地点の緯度経度と、今の現在地からの距離を、下部の左右のボタンの間に出す。
+        // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
+        // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
         val panoramaOrigin = panoramaImage
         if (panorama && panoramaOrigin != null) {
-            PanoramaOriginLabel(
-                latitude = panoramaOrigin.latitude,
-                longitude = panoramaOrigin.longitude,
-                current = state.gpsLocation,
-                exaggeration = panoramaExaggeration,
-                textScale = state.settings.textScale,
-                onClick = { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) },
+            PanoramaOriginMarker(
+                style = state.settings.observerStyle,
+                searched = state.viewpoint != null,
+                onClick = { showPanoramaOrigin = true },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
+            )
+        }
+        // 縦の強調の倍率を、右上(方位目盛りの下)に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
+        if (panorama && panoramaOrigin != null) {
+            Text(
+                stringResource(R.string.panorama_exaggeration, panoramaExaggeration.roundToInt()),
+                style = MaterialTheme.typography.labelMedium.let { it.copy(fontSize = it.fontSize * state.settings.textScale) },
+                color = TapeInk,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = DialGeometry.CHART_TOP_DP.dp + 8.dp, end = 12.dp)
+                    .background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
 
@@ -860,6 +879,7 @@ fun DialScreen(
         MountainDetailDialog(
             selected,
             viewpoint = state.viewpoint,
+            current = state.gpsLocation,
             onGoToSummit = {
                 selectedId = null
                 viewModel.showFromMountain(selected.mountain, heading ?: 0.0, canvasHeight)
@@ -878,6 +898,16 @@ fun DialScreen(
     }
 
     // 現在地を取れる前は出す値がないので開かない。開いている間も歩けば値が更新される。
+    val origin = panoramaImage
+    if (showPanoramaOrigin && panorama && origin != null && !overlay) {
+        PanoramaOriginDialog(
+            latitude = origin.latitude,
+            longitude = origin.longitude,
+            elevationM = origin.eyeM - TerrainPanorama.EYE_HEIGHT_M,
+            current = state.gpsLocation,
+            onDismiss = { showPanoramaOrigin = false },
+        )
+    }
     if (showObserver && location != null && !overlay) {
         ObserverDetailDialog(location, onDismiss = { showObserver = false })
     }
@@ -928,13 +958,15 @@ private fun FetchErrorDialog(message: String, onRetry: () -> Unit, onDismiss: ()
 }
 
 /**
- * タップした山の詳細。検索位置モード([viewpoint] が非 null)では、距離は選んだ山頂から測ったもの。
+ * タップした山の詳細。検索位置モード([viewpoint] が非 null)では、[nearby] の距離は選んだ山頂から測ったもの。
+ * そのときも、現在地([current])が分かれば現在地からの距離を添える(2D・眺望とも)。
  * 「山頂へ移動」で、その山頂を中心にした検索位置モードに移る([onGoToSummit])。
  */
 @Composable
 private fun MountainDetailDialog(
     nearby: NearbyMountain,
     viewpoint: Mountain?,
+    current: GeoPoint?,
     onGoToSummit: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -947,11 +979,17 @@ private fun MountainDetailDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DetailRow(stringResource(R.string.detail_elevation), elevationLabel(m.elevationM))
                 DetailRow(stringResource(R.string.detail_coordinate), coordinateLabel(m.latitude, m.longitude))
-                when {
-                    viewpoint == null -> DetailRow(stringResource(R.string.detail_distance), distanceText(nearby.distanceKm))
+                if (viewpoint == null) {
+                    DetailRow(stringResource(R.string.detail_distance), distanceText(nearby.distanceKm))
+                } else {
                     // 選んだ山頂そのものは、山頂からの距離が 0 なので出さない。
-                    viewpoint.id != m.id ->
+                    if (viewpoint.id != m.id) {
                         DetailRow(stringResource(R.string.detail_distance_from_summit), distanceText(nearby.distanceKm))
+                    }
+                    if (current != null) {
+                        val fromCurrent = GeoMath.distanceKm(current.latitude, current.longitude, m.latitude, m.longitude)
+                        DetailRow(stringResource(R.string.detail_distance), distanceText(fromCurrent))
+                    }
                 }
                 // 選んだ山頂にいるときは、移る先が今の場所と同じなので出さない。
                 if (viewpoint?.id != m.id) {
@@ -1037,40 +1075,41 @@ private fun coordinateLabel(latitude: Double, longitude: Double, separator: Stri
 }
 
 /**
- * 眺望を作った地点(緯度 [latitude]・経度 [longitude])と、今の現在地 [current] からの距離。現在地が分からなければ距離は出さない。
- * 歩いて眺望の地点から離れたことが分かるように出す。今の縦の強調の倍率 [exaggeration] も添え、タップ([onClick])で切り替える(試作)。
- * 文字は設定の文字の大きさ [textScale] に合わせる(iOS と同じ)。
+ * 眺望を作った地点の印。方位盤の現在地の印([style]。検索した山から見ているとき([searched])は山頂アイコン)を、
+ * 斜め上から見たように描く([drawGroundMarker])。タップ([onClick])で眺望の地点の詳細を開く。
  */
 @Composable
-private fun PanoramaOriginLabel(
-    latitude: Double,
-    longitude: Double,
-    current: GeoPoint?,
-    exaggeration: Double,
-    textScale: Float,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val base = MaterialTheme.typography.labelSmall
-    val style = base.copy(fontSize = base.fontSize * textScale)
-    val distance = current?.let { GeoMath.distanceKm(it.latitude, it.longitude, latitude, longitude) }
-    Column(
+private fun PanoramaOriginMarker(style: ObserverStyle, searched: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val description = stringResource(R.string.panorama_origin)
+    Canvas(
         modifier
-            .clip(RoundedCornerShape(4.dp))
-            .clickable(onClick = onClick)
-            .background(Color.White.copy(alpha = MAP_PANEL_ALPHA), RoundedCornerShape(4.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .size(width = 64.dp, height = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
     ) {
-        Text(
-            if (distance == null) stringResource(R.string.panorama_origin)
-            else stringResource(R.string.panorama_origin_distance, distanceText(distance)),
-            style = style,
-        )
-        // 緯度と経度は、詳細表示の 2 行(coordinateLabel)を 1 行に並べる。
-        Text(coordinateLabel(latitude, longitude, separator = "  "), style = style)
-        Text(stringResource(R.string.panorama_exaggeration, exaggeration.roundToInt()), style = style)
+        // 視野が奥(上)へ広がるので、印は下寄りに置く。
+        drawGroundMarker(Offset(size.width / 2, size.height - 16.dp.toPx()), style, searched)
     }
+}
+
+/** 眺望の地点の詳細。緯度経度と標高(地面の高さ)、今の現在地 [current] からの距離(分からなければ出さない)。 */
+@Composable
+private fun PanoramaOriginDialog(latitude: Double, longitude: Double, elevationM: Double, current: GeoPoint?, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+        title = { Text(stringResource(R.string.panorama_origin)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DetailRow(stringResource(R.string.detail_coordinate), coordinateLabel(latitude, longitude))
+                DetailRow(stringResource(R.string.detail_elevation), elevationLabel(elevationM))
+                if (current != null) {
+                    val distance = GeoMath.distanceKm(current.latitude, current.longitude, latitude, longitude)
+                    DetailRow(stringResource(R.string.detail_distance), distanceText(distance))
+                }
+            }
+        },
+    )
 }
 
 @Composable

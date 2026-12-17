@@ -229,6 +229,9 @@ class TerrainPanoramaTest {
         // タグ 1 つで 3° 上乗せするので、角度の小さい famous が east より先
         assertEquals(listOf("cone", "famous", "east"), visible.map { it.peak.mountain.id })
         assertEquals(GeoMath.elevationAngleDeg(eye, 1100.0, 10.0), visible[0].angleDeg, 1e-9)
+        // 画像の範囲(上端 5°)の外になる cone(約 5.7°)は除く。
+        val inView = TerrainPanorama.visiblePeaks(grid, eye, peaks, PanoramaView(topDeg = 5.0))
+        assertEquals(listOf("famous", "east"), inView.map { it.peak.mountain.id })
     }
 
     @Test

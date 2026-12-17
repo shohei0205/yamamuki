@@ -214,6 +214,9 @@ final class TerrainPanoramaTests: XCTestCase {
             visible[0].angleDeg,
             GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 1100, distanceKm: 10), accuracy: 1e-9
         )
+        // 画像の範囲(上端 5°)の外になる cone(約 5.7°)は除く。
+        let inView = TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks, view: PanoramaView(topDeg: 5))
+        XCTAssertEqual(inView.map(\.peak.mountain.id), ["famous", "east"])
     }
 
     func testPlacesPeaksOnScreen() {

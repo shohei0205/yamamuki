@@ -252,7 +252,7 @@ private val LABEL_LEADER = 10.dp
 /**
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
  * 画面の幅に入る方位の幅は [fovDeg]。縦は [verticalScale] 倍に強調し、地平線は稜線の目安が
- * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。
+ * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。札の外をタップすると [onBackgroundTap] を呼ぶ。
  * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
  * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。
  * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
@@ -268,6 +268,7 @@ fun PanoramaScene(
     maxPeaks: Int,
     textScale: Float,
     onMountainTap: (Mountain) -> Unit,
+    onBackgroundTap: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
@@ -277,9 +278,10 @@ fun PanoramaScene(
         val img = image ?: return@LaunchedEffect
         visible = withContext(Dispatchers.Default) {
             val seen = peaks.map { it.seenFrom(img.latitude, img.longitude) }
-                .filter { it.distanceKm in MIN_LABEL_DISTANCE_KM..TerrainPanorama.MAX_DISTANCE_KM }
+                .filter { it.distanceKm <= TerrainPanorama.MAX_DISTANCE_KM }
             // 山の一覧が変わって計算し直すときは、前の計算を途中でやめる。
-            TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen) { !isActive }
+                        // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
+            TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen, img.view) { !isActive }
         }
     }
     val measurer = rememberTextMeasurer()
@@ -289,6 +291,7 @@ fun PanoramaScene(
     // タップを受けたときに、最後に描いた札から山を探す。
     val placedLabels = remember { ArrayList<Pair<Rect, Mountain>>() }
     val currentOnTap by rememberUpdatedState(onMountainTap)
+    val currentOnBackgroundTap by rememberUpdatedState(onBackgroundTap)
     val density = LocalDensity.current
     val palette = PanoramaPalette.VIEW
     val tapeMeasurer = rememberTextMeasurer()
@@ -298,7 +301,7 @@ fun PanoramaScene(
         modifier.pointerInput(Unit) {
             detectTapGestures { offset ->
                 val hit = synchronized(placedLabels) { placedLabels.firstOrNull { it.first.inflate(8.dp.toPx()).contains(offset) } }
-                hit?.let { currentOnTap(it.second) }
+                if (hit != null) currentOnTap(hit.second) else currentOnBackgroundTap()
             }
         },
     ) {
@@ -412,9 +415,6 @@ private fun DrawScope.drawHeadingTape(
         drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts)
     }
 }
-
-/** これより近い山には札を付けない(足元の山頂は、見上げる角度が大きくなりすぎて画面の外に出るため)。 */
-private const val MIN_LABEL_DISTANCE_KM = 0.3
 
 private val PanoramaLabelText = Color(0xFF2E3A40)
 private val PanoramaLabelBackground = Color(0xD9FFFFFF)

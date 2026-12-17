@@ -1284,7 +1284,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "縦の強調%1$ld倍（タップで切り替え）"
+            "value": "縦の強調%1$ld倍"
           }
         }
       }
@@ -1307,17 +1307,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "眺望の地点"
-          }
-        }
-      }
-    },
-    "panorama_origin_distance": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "眺望の地点・現在地から %1$@"
           }
         }
       }

@@ -343,18 +343,18 @@ public enum TerrainPanorama {
     /// `peaks` のうち、視点(目の高さ `eyeM` m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
     /// 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順(`PanoramaPeak.priority` の高い順)に並べる。
     /// 山ごとに `isCancelled` を確かめ、取り消されたら残りの山を調べずに空の一覧を返す(山が多いと時間がかかるため)。
+    /// `view` を渡すと、見上げる角度が眺望の画像の範囲の外になる山(足もとのすぐ近くの山など)も除く。
     public static func visiblePeaks(
-        _ grid: PanoramaGrid, eyeM: Double, peaks: [NearbyMountain], isCancelled: () -> Bool = { false }
+        _ grid: PanoramaGrid, eyeM: Double, peaks: [NearbyMountain], view: PanoramaView? = nil, isCancelled: () -> Bool = { false }
     ) -> [PanoramaPeak] {
         var out: [PanoramaPeak] = []
         for p in peaks {
             if isCancelled() { return [] }
             guard let elevation = p.mountain.elevationM, p.distanceKm >= 0.05,
                   isVisible(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation) else { continue }
-            out.append(PanoramaPeak(
-                peak: p,
-                angleDeg: GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
-            ))
+            let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
+            if let view, angle < view.bottomDeg || angle > view.topDeg { continue }
+            out.append(PanoramaPeak(peak: p, angleDeg: angle))
         }
         return out.sorted { $0.priority > $1.priority }
     }

@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import io.github.shohei0205.yamamuki.core.GeoMath
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.translate
@@ -1021,7 +1022,6 @@ private fun DrawScope.drawSummit(
 ): PlacedPeak {
     val showLabel = !searched
     val u = 1.dp.toPx()
-    fun at(x: Float, y: Float) = Offset(center.x + x * u, center.y + y * u)
     val label = textMeasurer.measure(summit.mountain.name, styles.label)
     if (point) {
         val dot = drawObserverPoint(center, observerRotation, coneAlpha)
@@ -1029,23 +1029,44 @@ private fun DrawScope.drawSummit(
         return placeSummitLabel(summit, center, label, dot, labelLeft = center.x + (POINT_RADIUS_DP + 9f) * u, labelCenterY = center.y, showLabel)
     }
 
-    // 白い丸の真ん中に、灰色の三角の山と、頂上に立てた赤い旗を描く。
-    val peak = polygon(listOf(at(-15f, 12f), at(0f, -8f), at(15f, 12f)))
-    val flag = polygon(listOf(at(1f, -19f), at(10f, -15.5f), at(1f, -12f)))
-    val poleTop = at(1f, -19f)
-    val poleBottom = at(1f, -7f)
-
     if (coneAlpha > 0f) rotate(observerRotation, pivot = center) { drawViewCone(Offset(center.x, center.y - 10f * u), coneAlpha) }
     if (searched) drawSearchedDisc(center) else drawObserverDisc(center)
-
-    drawPath(peak, SummitRock)
-    drawLine(FlagPole, poleTop, poleBottom, strokeWidth = 2f * u, cap = StrokeCap.Round)
-    drawPath(flag, NorthRed)
+    drawSummitMark(center)
 
     // 白い丸の範囲。山名を出さないときは、これがタップの当たり判定になる。
     val disc = Box(left = center.x - 23f * u, top = center.y - 24f * u, right = center.x + 23f * u, bottom = center.y + 22f * u)
     return placeSummitLabel(summit, center, label, disc, labelLeft = center.x + 30f * u, labelCenterY = center.y - 1f * u, showLabel)
 }
+
+/** 白い丸の真ん中に、灰色の三角の山と、頂上に立てた赤い旗を描く。 */
+private fun DrawScope.drawSummitMark(center: Offset) {
+    val u = 1.dp.toPx()
+    fun at(x: Float, y: Float) = Offset(center.x + x * u, center.y + y * u)
+    drawPath(polygon(listOf(at(-15f, 12f), at(0f, -8f), at(15f, 12f))), SummitRock)
+    drawLine(FlagPole, at(1f, -19f), at(1f, -7f), strokeWidth = 2f * u, cap = StrokeCap.Round)
+    drawPath(polygon(listOf(at(1f, -19f), at(10f, -15.5f), at(1f, -12f))), NorthRed)
+}
+
+/**
+ * 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡・ポイント。検索した山から見ているときは
+ * 木の色の丸の山頂アイコン)を、地面に置いて斜め上から見たように縦につぶして描く。前方(画面の奥)へ視野も広げる。
+ */
+internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle, searched: Boolean) {
+    scale(scaleX = 1f, scaleY = GROUND_MARKER_SQUASH, pivot = center) {
+        when {
+            searched -> {
+                drawViewCone(Offset(center.x, center.y - 10.dp.toPx()), 1f)
+                drawSearchedDisc(center)
+                drawSummitMark(center)
+            }
+            style == ObserverStyle.POINT -> drawObserverPoint(center, 0f, 1f)
+            else -> drawBinoculars(center, 1f)
+        }
+    }
+}
+
+/** 眺望の地点の印を、縦につぶす割合(斜め上から見下ろす角度の sin)。 */
+private const val GROUND_MARKER_SQUASH = 0.5f
 
 /**
  * 現在地の山頂の山名を、[labelLeft] から白い下地付きで描き、[icon] と山名を合わせた範囲を返す。

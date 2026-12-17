@@ -29,6 +29,8 @@ struct DialView: View {
     @State private var showSurfaceData = false
     @State private var showDownload = false
     @State private var showObserver = false
+    /// 眺望の地点の詳細を開いている。
+    @State private var showPanoramaOrigin = false
     /// 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
     @State private var groupIds: [String]?
     /// 検索ボタンや山を押したときの方位盤の高さ。検索や山の詳細から山頂へ移るときに、山頂を中央に置くのに使う
@@ -64,11 +66,14 @@ struct DialView: View {
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
                         altitudeM: model.viewpoint == nil ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
-                        textScale: model.settings.textScale
-                    ) { mountain in
-                        viewpointCanvasHeight = Double(geometry.size.height)
-                        selectedId = mountain.id
-                    }
+                        textScale: model.settings.textScale,
+                        onMountainTap: { mountain in
+                            viewpointCanvasHeight = Double(geometry.size.height)
+                            selectedId = mountain.id
+                        },
+                        // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
+                        onBackgroundTap: { panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration) }
+                    )
                     .simultaneousGesture(MagnificationGesture()
                         .onChanged { scale in
                             let start = pinchStartFov ?? panoramaFov
@@ -211,6 +216,16 @@ struct DialView: View {
                             .transition(.move(edge: .leading).combined(with: .opacity))
                         }
                         Spacer()
+                        // 縦の強調の倍率を、右上(方位目盛りの下)に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
+                        if model.panorama, panorama.image != nil {
+                            Text(Strings.format("panorama_exaggeration", Int(panoramaExaggeration.rounded())))
+                                .font(.system(size: 12 * model.settings.textScale, weight: .medium))
+                                .foregroundStyle(tapeInk)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapPanelOpacity)))
+                                .padding(.trailing, 4)
+                        }
                         if manualChrome {
                             // 北が上なら地図を端末の向きに合わせ、それ以外なら北を上にする。方位が未取得なら北を上にするだけ。
                             let tapFacesDevice = model.heading != nil
@@ -245,11 +260,11 @@ struct DialView: View {
                         bottomButtons
                             .padding(.leading, 8)
                         Spacer()
-                        // 眺望を作った地点の緯度経度と、今の現在地からの距離を、下部の左右のボタンの間に出す。
-                        if model.panorama, let image = panorama.image {
-                            PanoramaOriginLabel(latitude: image.latitude, longitude: image.longitude, current: model.gpsLocation,
-                                                exaggeration: panoramaExaggeration, textScale: model.settings.textScale) {
-                                panoramaExaggeration = PanoramaScreen.nextExaggeration(panoramaExaggeration)
+                        // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
+                        // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
+                        if model.panorama, panorama.image != nil {
+                            PanoramaOriginMarker(style: model.settings.observerStyle, searched: model.viewpoint != nil) {
+                                showPanoramaOrigin = true
                             }
                             Spacer()
                         }
@@ -355,14 +370,14 @@ struct DialView: View {
             AreaDownloadView(model: model, download: model.areaDownload).peakDataAlerts(model)
         }
         .sheet(item: selectedMountain) { nearby in
-            MountainDetailView(nearby: nearby, viewpoint: model.viewpoint) {
+            MountainDetailView(nearby: nearby, viewpoint: model.viewpoint, current: model.gpsLocation) {
                 selectedId = nil
                 goToSummit(nearby.mountain)
             }
             .peakDataAlerts(model)
         }
         .sheet(isPresented: showGroup) {
-            PeakGroupView(peaks: group, viewpoint: model.viewpoint) {
+            PeakGroupView(peaks: group, viewpoint: model.viewpoint, current: model.gpsLocation) {
                 groupIds = nil
                 goToSummit($0)
             }
@@ -371,6 +386,13 @@ struct DialView: View {
         // 開いている間も歩けば値が更新される。
         .sheet(isPresented: $showObserver) {
             ObserverDetailView(model: model).peakDataAlerts(model)
+        }
+        .sheet(isPresented: $showPanoramaOrigin) {
+            if let image = panorama.image {
+                PanoramaOriginDetailView(latitude: image.latitude, longitude: image.longitude,
+                                         elevationM: image.eyeM - TerrainPanorama.eyeHeightM, current: model.gpsLocation)
+                    .peakDataAlerts(model)
+            }
         }
         .sheet(isPresented: showSearch) {
             MountainSearchView(model: model) { goToSummit($0) }
@@ -400,7 +422,7 @@ struct DialView: View {
     /// いずれかのシートを開いている。
     private var sheetShown: Bool {
         showSettings || showSurfaceData || showDownload || selectedMountain.wrappedValue != nil || showGroup.wrappedValue || showObserver
-            || showSearch.wrappedValue
+            || showPanoramaOrigin || showSearch.wrappedValue
     }
 
     /// 手動位置モードの表示(上部の目盛りを隠し、向きの表示とコンパスを出す)。現在地へ戻り始めたらすぐ戻す。眺望では出さない。
@@ -765,11 +787,13 @@ private struct PermissionRequest: View {
     }
 }
 
-/// タップした山の詳細。検索位置モード(viewpoint が非 nil)では、距離は選んだ山頂から測ったもの。
+/// タップした山の詳細。検索位置モード(viewpoint が非 nil)では、nearby の距離は選んだ山頂から測ったもの。
+/// そのときも、現在地(current)が分かれば現在地からの距離を添える(2D・眺望とも。Android と同じ)。
 /// 「山頂へ移動」で、その山頂を中心にした検索位置モードに移る(onGoToSummit)。
 private struct MountainDetailView: View {
     let nearby: NearbyMountain
     let viewpoint: Mountain?
+    let current: GeoPoint?
     let onGoToSummit: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -787,6 +811,10 @@ private struct MountainDetailView: View {
                 // 選んだ山頂そのものは、山頂からの距離が 0 なので出さない。
                 if viewpoint.id != m.id {
                     DetailRow(label: Strings.text("detail_distance_from_summit"), value: distanceText(nearby.distanceKm))
+                }
+                if let current {
+                    let fromCurrent = GeoMath.distanceKm(current.latitude, current.longitude, m.latitude, m.longitude)
+                    DetailRow(label: Strings.text("detail_distance"), value: distanceText(fromCurrent))
                 }
             } else {
                 DetailRow(label: Strings.text("detail_distance"), value: distanceText(nearby.distanceKm))
@@ -891,6 +919,8 @@ private struct PeakGroupView: View {
     let peaks: [NearbyMountain]
     /// 検索位置モードで選んだ山。詳細の距離の見出しを変えるのに使う。
     let viewpoint: Mountain?
+    /// 現在地。検索位置モードの詳細に、現在地からの距離を添えるのに使う。
+    let current: GeoPoint?
     /// 一覧から開いた詳細で「山頂へ移動」を押したとき。
     let onGoToSummit: (Mountain) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -900,7 +930,7 @@ private struct PeakGroupView: View {
         NavigationView {
             List(peaks) { nearby in
                 NavigationLink {
-                    MountainDetailView(nearby: nearby, viewpoint: viewpoint) { onGoToSummit(nearby.mountain) }
+                    MountainDetailView(nearby: nearby, viewpoint: viewpoint, current: current) { onGoToSummit(nearby.mountain) }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(nearby.mountain.name).font(.body)
@@ -969,34 +999,52 @@ private extension View {
     }
 }
 
-/// 眺望を作った地点(緯度 `latitude`・経度 `longitude`)と、今の現在地 `current` からの距離。現在地が分からなければ距離は出さない。
-/// 歩いて眺望の地点から離れたことが分かるように出す。今の縦の強調の倍率 `exaggeration` も添え、タップ(`onTap`)で切り替える(試作)。
-/// Android の PanoramaOriginLabel と同じ。
-private struct PanoramaOriginLabel: View {
-    let latitude: Double
-    let longitude: Double
-    let current: GeoPoint?
-    let exaggeration: Double
-    let textScale: Double
+/// 眺望を作った地点の印。方位盤の現在地の印(`style`。検索した山から見ているとき(`searched`)は山頂アイコン)を、
+/// 斜め上から見たように描く(`drawGroundMarker`)。タップ(`onTap`)で眺望の地点の詳細を開く。Android と同じ。
+private struct PanoramaOriginMarker: View {
+    let style: ObserverStyle
+    let searched: Bool
     let onTap: () -> Void
 
     var body: some View {
-        let distance = current.map { GeoMath.distanceKm($0.latitude, $0.longitude, latitude, longitude) }
-        VStack(spacing: 0) {
-            Text(distance.map { Strings.format("panorama_origin_distance", distanceText($0)) } ?? Strings.text("panorama_origin"))
-            // 緯度と経度は、詳細表示の 2 行(coordinateLabel)を 1 行に並べる。
-            Text(coordinateLabel(latitude: latitude, longitude: longitude, separator: "  "))
-            Text(Strings.format("panorama_exaggeration", Int(exaggeration.rounded())))
+        Canvas { context, size in
+            // 視野が奥(上)へ広がるので、印は下寄りに置く。
+            drawGroundMarker(context, center: CGPoint(x: size.width / 2, y: size.height - 16), style: style, searched: searched)
         }
-        .font(.system(size: 11 * textScale))
-        .foregroundStyle(tapeInk)
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapPanelOpacity)))
+        .frame(width: 64, height: 56)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
+        .accessibilityElement()
+        .accessibilityLabel(Strings.text("panorama_origin"))
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// 眺望の地点の詳細。緯度経度と標高(地面の高さ)、今の現在地 `current` からの距離(分からなければ出さない)。
+private struct PanoramaOriginDetailView: View {
+    let latitude: Double
+    let longitude: Double
+    let elevationM: Double
+    let current: GeoPoint?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(Strings.text("panorama_origin")).font(.title2.bold())
+                Spacer()
+                Button(Strings.text("common_close")) { dismiss() }
+            }
+            DetailRow(label: Strings.text("detail_coordinate"), value: coordinateLabel(latitude: latitude, longitude: longitude))
+            DetailRow(label: Strings.text("detail_elevation"), value: elevationLabel(elevationM))
+            if let current {
+                let distance = GeoMath.distanceKm(current.latitude, current.longitude, latitude, longitude)
+                DetailRow(label: Strings.text("detail_distance"), value: distanceText(distance))
+            }
+            Spacer()
+        }
+        .padding(24)
+        .mediumDetent()
     }
 }
 

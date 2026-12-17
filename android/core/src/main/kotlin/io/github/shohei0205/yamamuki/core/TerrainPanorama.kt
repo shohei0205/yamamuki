@@ -341,11 +341,13 @@ object TerrainPanorama {
      * [peaks] のうち、視点(目の高さ [eyeM] m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
      * 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順([PanoramaPeak.priority] の高い順)に並べる。
      * 山ごとに [isCancelled] を確かめ、取り消されたら残りの山を調べずに空の一覧を返す(山が多いと時間がかかるため)。
+     * [view] を渡すと、見上げる角度が眺望の画像の範囲の外になる山(足もとのすぐ近くの山など)も除く。
      */
     fun visiblePeaks(
         grid: PanoramaGrid,
         eyeM: Double,
         peaks: List<NearbyMountain>,
+        view: PanoramaView? = null,
         isCancelled: () -> Boolean = { false },
     ): List<PanoramaPeak> {
         val out = ArrayList<PanoramaPeak>()
@@ -353,7 +355,9 @@ object TerrainPanorama {
             if (isCancelled()) return emptyList()
             val elevation = p.mountain.elevationM ?: continue
             if (p.distanceKm < 0.05 || !isVisible(grid, eyeM, p.distanceKm, p.bearingDeg, elevation)) continue
-            out += PanoramaPeak(p, GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm))
+            val angle = GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm)
+            if (view != null && angle !in view.bottomDeg..view.topDeg) continue
+            out += PanoramaPeak(p, angle)
         }
         return out.sortedByDescending { it.priority }
     }
