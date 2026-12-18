@@ -172,6 +172,18 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(GeoMath.bearingDeg(35, 138, p[0], p[1]), 315, accuracy: 0.1)
     }
 
+    func testRingPointsByRows() {
+        let ring = PanoramaRing(halfKm: 16, samples: 9)
+        let whole = TerrainPanorama.ringPoints(lat: 36.3, lon: 137.6, ring: ring)
+        // 行を分けて別々に書いても、まとめて求めたものと同じになる。
+        var out = [Double](repeating: 0, count: whole.count)
+        out.withUnsafeMutableBufferPointer {
+            TerrainPanorama.ringPoints(lat: 36.3, lon: 137.6, ring: ring, into: $0, fromRow: 5, untilRow: 9)
+            TerrainPanorama.ringPoints(lat: 36.3, lon: 137.6, ring: ring, into: $0, fromRow: 0, untilRow: 5)
+        }
+        XCTAssertEqual(out, whole)
+    }
+
     func testViewMapsAnglesToPixels() {
         let view = PanoramaView(degPerPx: 0.5, topDeg: 10, bottomDeg: -10)
         XCTAssertEqual(view.width, 720)

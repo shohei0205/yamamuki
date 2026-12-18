@@ -407,6 +407,7 @@ fun DialScreen(
     val panoramaObserverKnown = state.observer != null
     val currentObserver by rememberUpdatedState(state.observer)
     val currentViewpoint by rememberUpdatedState(state.viewpoint)
+    val currentGpu by rememberUpdatedState(state.settings.hardwareAcceleration)
     LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest) {
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
@@ -429,7 +430,7 @@ fun DialScreen(
         val job = launch {
             try {
                 // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
-                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM) { preview ->
+                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu) { preview ->
                     previewShown = true
                     panoramaFailed = false
                     panoramaImage = preview

@@ -1,0 +1,379 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+import Foundation
+#if canImport(Metal)
+import Metal
+#endif
+
+/// 眺望を GPU で描くときに渡す値。`TerrainPanorama.render` と同じ絵を描くため、格子・地表・色・画像の範囲を平らな配列にする。
+/// 単精度にし、求められない標高(NaN)は `missingM` にする(GPU での NaN の扱いに頼らないため)。
+/// 並びは Android の PanoramaGpuInput と同じ(説明はそちらを参照)。
+public struct PanoramaGpuInput: Sendable {
+    public let width: Int
+    public let height: Int
+    public let ints: [Int32]
+    public let floats: [Float]
+    public let heights: [Float]
+    public let cover: [UInt32]
+
+    /// 求められない標高の代わりの値(m)。
+    public static let missingM: Float = -1.0e9
+    /// `ints`・`floats` の、段の値より前に置く値の数。
+    public static let intHeader = 11
+    public static let floatHeader = 6
+
+    public init(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil) {
+        let rings = grid.rings
+        if let cover {
+            precondition(cover.rings.map(\.halfKm) == rings.map(\.halfKm) && cover.rings.map(\.samples) == rings.map(\.samples),
+                         "格子と地表の段が合わない")
+        }
+        width = view.width
+        height = view.height
+        let stopLists = [palette.stops, palette.openStops, palette.forestStops]
+        var offsets = [0]
+        for ring in rings { offsets.append(offsets[offsets.count - 1] + ring.samples * ring.samples) }
+        var ints: [Int32] = [
+            Int32(width), Int32(height), Int32(rings.count), cover == nil ? 0 : 1,
+            Int32(palette.stops.count), Int32(palette.openStops.count), Int32(palette.forestStops.count),
+            Int32(bitPattern: palette.sea), Int32(bitPattern: palette.hazeColor),
+            Int32(bitPattern: palette.skyHorizon), Int32(bitPattern: palette.skyZenith),
+        ]
+        var floats: [Double] = [
+            view.topDeg, view.degPerPx, eyeM, min(TerrainPanorama.maxDistanceKm, grid.reachKm),
+            palette.shadeStrength, palette.ridgeShade,
+        ]
+        for (k, ring) in rings.enumerated() {
+            ints += [Int32(ring.samples), Int32(offsets[k])]
+            floats += [ring.halfKm, ring.stepKm]
+        }
+        for stops in stopLists {
+            ints += stops.map { Int32(bitPattern: $0.rgb) }
+            floats += stops.map(\.elevation)
+        }
+        self.ints = ints
+        self.floats = floats.map { Float($0) }
+        var heights = [Float](repeating: 0, count: offsets[offsets.count - 1])
+        for k in rings.indices {
+            for (i, h) in grid.heights[k].enumerated() { heights[offsets[k] + i] = h.isNaN ? Self.missingM : h }
+        }
+        self.heights = heights
+        if let cover {
+            var packed = [UInt32](repeating: 0, count: offsets[offsets.count - 1])
+            for k in rings.indices {
+                let forest = cover.forest[k]
+                let water = cover.water[k]
+                for i in forest.indices { packed[offsets[k] + i] = UInt32(forest[i]) | UInt32(water[i]) << 8 }
+            }
+            self.cover = packed
+        } else {
+            self.cover = [0]
+        }
+    }
+}
+
+#if canImport(Metal)
+/// 眺望の画像を GPU(Metal のコンピュートシェーダー)で描く。1 つのスレッドが画像の 1 列を、`TerrainPanorama.render` と
+/// 同じ手順で描く。Metal を使えない環境では `make()` が nil を返す(呼び出し側は CPU で描く)。
+public final class PanoramaGpuRenderer: @unchecked Sendable {
+    private let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLComputePipelineState
+
+    private init(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLComputePipelineState) {
+        self.device = device
+        self.queue = queue
+        self.pipeline = pipeline
+    }
+
+    /// GPU の名前(ログ用)。
+    public var deviceName: String { device.name }
+
+    /// Metal の準備をする。GPU が無い・シェーダーを作れないときは nil。
+    public static func make() -> PanoramaGpuRenderer? {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+        let options = MTLCompileOptions()
+        // CPU と同じ絵になるよう、精度を落とす最適化をしない。
+        if #available(iOS 18, macOS 15, *) {
+            options.mathMode = .safe
+        } else {
+            options.fastMathEnabled = false
+        }
+        do {
+            let library = try device.makeLibrary(source: shaderSource, options: options)
+            guard let function = library.makeFunction(name: "renderPanorama") else { return nil }
+            let pipeline = try device.makeComputePipelineState(function: function)
+            return PanoramaGpuRenderer(device: device, queue: queue, pipeline: pipeline)
+        } catch {
+            return nil
+        }
+    }
+
+    /// `input` の眺望を `out`(幅 × 高さ、0xAARRGGBB)に描く。描けたら true。並行に呼んでもよい。
+    public func render(_ input: PanoramaGpuInput, into out: UnsafeMutableBufferPointer<UInt32>) -> Bool {
+        precondition(out.count == input.width * input.height, "画像の大きさが合わない")
+        func buffer<T>(_ values: [T]) -> MTLBuffer? {
+            values.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        }
+        guard let ints = buffer(input.ints), let floats = buffer(input.floats), let heights = buffer(input.heights),
+              let cover = buffer(input.cover),
+              let pixels = device.makeBuffer(length: out.count * 4, options: .storageModeShared),
+              let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder()
+        else { return false }
+        encoder.setComputePipelineState(pipeline)
+        for (i, b) in [ints, floats, heights, cover, pixels].enumerated() { encoder.setBuffer(b, offset: 0, index: i) }
+        let perGroup = min(64, pipeline.maxTotalThreadsPerThreadgroup)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (input.width + perGroup - 1) / perGroup, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: perGroup, height: 1, depth: 1)
+        )
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        guard commands.status == .completed else { return false }
+        memcpy(out.baseAddress!, pixels.contents(), out.count * 4)
+        return true
+    }
+
+    /// シェーダーに埋め込む定数。Android の PanoramaGpuShader.constants と同じ。
+    static var constants: [(String, Double)] {
+        let azimuth = TerrainPanorama.lightAzimuth * .pi / 180
+        let altitude = TerrainPanorama.lightAltitude * .pi / 180
+        return [
+            ("START_KM", TerrainPanorama.startKm),
+            ("STEP_RATIO", TerrainPanorama.stepRatio),
+            ("MIN_STEP_KM", TerrainPanorama.minStepKm),
+            ("HAZE_KM", TerrainPanorama.hazeKm),
+            ("MAX_REFLECTION", TerrainPanorama.maxReflection),
+            ("REFLECTION_DEG", TerrainPanorama.reflectionDeg),
+            ("RIDGE_RATIO", TerrainPanorama.ridgeRatio),
+            ("RIDGE_MIN_KM", TerrainPanorama.ridgeMinKm),
+            ("EARTH_RADIUS_M", GeoMath.earthRadiusKm * 1000),
+            ("REFRACTION", GeoMath.refractionCoefficient),
+            ("WATER_LOW", PanoramaCover.waterLow),
+            ("WATER_HIGH", PanoramaCover.waterHigh),
+            ("LIGHT_X", sin(azimuth) * cos(altitude)),
+            ("LIGHT_Y", cos(azimuth) * cos(altitude)),
+            ("LIGHT_Z", sin(altitude)),
+            ("MISSING_M", Double(PanoramaGpuInput.missingM)),
+        ]
+    }
+
+    static var shaderSource: String {
+        let defines = constants.map { "constant float \($0.0) = \(Float($0.1));" }.joined(separator: "\n")
+        return """
+        #include <metal_stdlib>
+        using namespace metal;
+        \(defines)
+        constant int IH = \(PanoramaGpuInput.intHeader);
+        constant int FH = \(PanoramaGpuInput.floatHeader);
+
+        struct Data {
+            device const int* I;
+            device const float* F;
+            device const float* H;
+            device const uint* C;
+        };
+
+        bool missing(float h) { return h < MISSING_M * 0.5; }
+        float3 rgb(int c) { return float3(float((c >> 16) & 255), float((c >> 8) & 255), float(c & 255)); }
+        float3 rgbu(uint c) { return float3(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u)); }
+        float3 roundc(float3 v) { return clamp(floor(v + 0.5), 0.0, 255.0); }
+        float3 blend(float3 a, float3 b, float t) { return roundc(a * (1.0 - t) + b * t); }
+        uint pack(float3 c) { return 0xFF000000u | (uint(c.r) << 16) | (uint(c.g) << 8) | uint(c.b); }
+
+        float heightAt(thread const Data& d, float e, float n) {
+            float r = max(abs(e), abs(n));
+            int rings = d.I[2];
+            for (int k = 0; k < rings; k++) {
+                float halfKm = d.F[FH + 2 * k];
+                if (r > halfKm) continue;
+                float stepKm = d.F[FH + 2 * k + 1];
+                int count = d.I[IH + 2 * k];
+                int offset = d.I[IH + 2 * k + 1];
+                float gx = (e + halfKm) / stepKm;
+                float gy = (halfKm - n) / stepKm;
+                int a = clamp(int(floor(gx)), 0, count - 2);
+                int b = clamp(int(floor(gy)), 0, count - 2);
+                float fx = gx - float(a);
+                float fy = gy - float(b);
+                int i = offset + b * count + a;
+                int idx[4] = { i, i + 1, i + count, i + count + 1 };
+                float ws[4] = { (1.0f - fx) * (1.0f - fy), fx * (1.0f - fy), (1.0f - fx) * fy, fx * fy };
+                float sum = 0.0;
+                float weight = 0.0;
+                bool lacking = false;
+                for (int j = 0; j < 4; j++) {
+                    if (ws[j] <= 0.0) continue;
+                    float v = d.H[idx[j]];
+                    if (missing(v)) { lacking = true; } else { sum += v * ws[j]; weight += ws[j]; }
+                }
+                if (!lacking) return sum / weight;
+                if (k == rings - 1) return weight > 0.0 ? sum / weight : MISSING_M;
+            }
+            return MISSING_M;
+        }
+
+        float stepAt(thread const Data& d, float e, float n) {
+            float r = max(abs(e), abs(n));
+            int rings = d.I[2];
+            for (int k = 0; k < rings; k++) if (r <= d.F[FH + 2 * k]) return d.F[FH + 2 * k + 1];
+            return d.F[FH + 2 * (rings - 1) + 1];
+        }
+
+        // 地表の濃さ(0〜1)。shift が 0 なら森林、8 なら水域。格子の外は -1。
+        float coverAt(thread const Data& d, float e, float n, uint shift) {
+            float r = max(abs(e), abs(n));
+            int rings = d.I[2];
+            for (int k = 0; k < rings; k++) {
+                float halfKm = d.F[FH + 2 * k];
+                if (r > halfKm) continue;
+                float stepKm = d.F[FH + 2 * k + 1];
+                int count = d.I[IH + 2 * k];
+                int offset = d.I[IH + 2 * k + 1];
+                float gx = (e + halfKm) / stepKm;
+                float gy = (halfKm - n) / stepKm;
+                int a = clamp(int(floor(gx)), 0, count - 2);
+                int b = clamp(int(floor(gy)), 0, count - 2);
+                float fx = clamp(gx - float(a), 0.0, 1.0);
+                float fy = clamp(gy - float(b), 0.0, 1.0);
+                int i = offset + b * count + a;
+                float v00 = float((d.C[i] >> shift) & 255u) / 255.0;
+                float v10 = float((d.C[i + 1] >> shift) & 255u) / 255.0;
+                float v01 = float((d.C[i + count] >> shift) & 255u) / 255.0;
+                float v11 = float((d.C[i + count + 1] >> shift) & 255u) / 255.0;
+                return (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) + (v01 * (1.0 - fx) + v11 * fx) * fy;
+            }
+            return -1.0;
+        }
+
+        float shade(thread const Data& d, float e, float n) {
+            float s = stepAt(d, e, n);
+            float h1 = heightAt(d, e + s, n);
+            float h2 = heightAt(d, e - s, n);
+            float h3 = heightAt(d, e, n + s);
+            float h4 = heightAt(d, e, n - s);
+            if (missing(h1) || missing(h2) || missing(h3) || missing(h4)) return 1.0;
+            float dx = (h1 - h2) / (2.0 * s * 1000.0);
+            float dy = (h3 - h4) / (2.0 * s * 1000.0);
+            float lambert = (-dx * LIGHT_X - dy * LIGHT_Y + LIGHT_Z) / sqrt(dx * dx + dy * dy + 1.0);
+            return clamp(lambert / LIGHT_Z, 0.0, 1.6);
+        }
+
+        float3 elevationColor(thread const Data& d, int fBase, int iBase, int count, float h) {
+            if (h <= d.F[fBase]) return rgb(d.I[iBase]);
+            for (int i = 1; i < count; i++) {
+                float h1 = d.F[fBase + i];
+                if (h <= h1) {
+                    float h0 = d.F[fBase + i - 1];
+                    return blend(rgb(d.I[iBase + i - 1]), rgb(d.I[iBase + i]), (h - h0) / (h1 - h0));
+                }
+            }
+            return rgb(d.I[iBase + count - 1]);
+        }
+
+        float3 ground(thread const Data& d, float h, bool sea, float shadeValue, float haze, float forest, float water, float reflection) {
+            float3 waterColor = blend(rgb(d.I[7]), rgb(d.I[9]), clamp(reflection, 0.0, 1.0));
+            float3 hazeColor = rgb(d.I[8]);
+            if (sea) return blend(waterColor, hazeColor, haze);
+            int rings = d.I[2];
+            int nStops = d.I[4];
+            int nOpen = d.I[5];
+            int nForest = d.I[6];
+            int fStops = FH + 2 * rings;
+            int iStops = IH + 2 * rings;
+            float3 base;
+            if (forest < 0.0) {
+                base = elevationColor(d, fStops, iStops, nStops, h);
+            } else {
+                float3 open = elevationColor(d, fStops + nStops, iStops + nStops, nOpen, h);
+                float3 wood = elevationColor(d, fStops + nStops + nOpen, iStops + nStops + nOpen, nForest, h);
+                base = blend(open, wood, clamp(forest, 0.0, 1.0));
+            }
+            float3 lit = roundc(base * (1.0 + (shadeValue - 1.0) * d.F[4]));
+            float3 surface = water > 0.0 ? blend(lit, waterColor, clamp(water, 0.0, 1.0)) : lit;
+            return blend(surface, hazeColor, haze);
+        }
+
+        void darkenRows(thread const Data& d, device uint* P, int x, int width, int top, int height) {
+            float factor = d.F[5];
+            for (int r = top; r < min(top + 2, height); r++) {
+                int i = r * width + x;
+                P[i] = pack(roundc(rgbu(P[i]) * factor));
+            }
+        }
+
+        kernel void renderPanorama(
+            device const int* I [[buffer(0)]],
+            device const float* F [[buffer(1)]],
+            device const float* H [[buffer(2)]],
+            device const uint* C [[buffer(3)]],
+            device uint* P [[buffer(4)]],
+            uint gid [[thread_position_in_grid]]
+        ) {
+            Data d = { I, F, H, C };
+            int x = int(gid);
+            int width = I[0];
+            int height = I[1];
+            if (x >= width) return;
+            float topDeg = F[0];
+            float degPerPx = F[1];
+            float eyeM = F[2];
+            float maxKm = F[3];
+            bool hasCover = I[3] != 0;
+            float3 skyHorizon = rgb(I[9]);
+            float3 skyZenith = rgb(I[10]);
+            for (int y = 0; y < height; y++) {
+                float deg = topDeg - (float(y) + 0.5) * degPerPx;
+                P[y * width + x] = pack(blend(skyHorizon, skyZenith, clamp(deg / 25.0, 0.0, 1.0)));
+            }
+            float bearing = (float(x) + 0.5) * degPerPx * M_PI_F / 180.0;
+            float se = sin(bearing);
+            float ce = cos(bearing);
+            int top = height;
+            float maxAngle = -1.0e30;
+            float lastVisibleKm = 0.0;
+            float dist = START_KM;
+            while (dist <= maxKm) {
+                float e = dist * se;
+                float n = dist * ce;
+                float raw = heightAt(d, e, n);
+                bool lacking = missing(raw);
+                float g = (lacking || raw < 0.0) ? 0.0 : raw;
+                float dm = dist * 1000.0;
+                float drop = dm * dm / (2.0 * EARTH_RADIUS_M) * (1.0 - REFRACTION);
+                float angle = atan2(g - eyeM - drop, dm) * 180.0 / M_PI_F;
+                if (angle >= maxAngle) {
+                    int row = int(floor(clamp((topDeg - angle) / degPerPx, -1.0, float(height) + 1.0)));
+                    if (row < top) {
+                        int start = max(row, 0);
+                        if (top < height && dist - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
+                            darkenRows(d, P, x, width, top, height);
+                        }
+                        float forest = hasCover ? coverAt(d, e, n, 0u) : -1.0;
+                        float water = 0.0;
+                        if (hasCover) {
+                            float w = coverAt(d, e, n, 8u);
+                            if (w >= 0.0) {
+                                float t = clamp((w - WATER_LOW) / (WATER_HIGH - WATER_LOW), 0.0, 1.0);
+                                water = t * t * (3.0 - 2.0 * t);
+                            }
+                        }
+                        float reflection = MAX_REFLECTION * exp(-max(0.0, -angle) / REFLECTION_DEG);
+                        uint color = pack(ground(d, g, lacking || g <= 0.0, shade(d, e, n), 1.0 - exp(-dist / HAZE_KM), forest, water, reflection));
+                        for (int r = start; r < top; r++) P[r * width + x] = color;
+                        top = start;
+                    }
+                    maxAngle = angle;
+                    lastVisibleKm = dist;
+                    if (top == 0) break;
+                }
+                dist += max(MIN_STEP_KM, dist * STEP_RATIO);
+            }
+            if (top >= 1 && top < height) darkenRows(d, P, x, width, top, height);
+        }
+        """
+    }
+}
+#endif

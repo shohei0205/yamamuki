@@ -392,6 +392,11 @@ final class SurfaceDataModel: ObservableObject {
         updateSettings { $0.showHillshade = show }
     }
 
+    /// 3D の眺望の画像を GPU で描くか(ハードウェアアクセラレーション)を変える。
+    func setHardwareAcceleration(_ on: Bool) {
+        updateSettings { $0.hardwareAcceleration = on }
+    }
+
     /// タイプ `t` の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
     /// 地表が最新で、取得済みの地形に新しい版があれば、地形の版を聞く。
     func offerTypeDownload(_ t: SurfaceType) {

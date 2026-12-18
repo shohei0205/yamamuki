@@ -196,6 +196,31 @@ class TerrainDataTest {
         assertNull(elevation.elevationM(43.0, 141.0), "タイルが無い場所は null")
     }
 
+    @Test
+    fun sharedSurfacesGiveTheSameElevations() {
+        val level = TerrainLevel(9, 9, 156.25, 156.25, TerrainSlopeMode.LOCAL_HERMITE)
+        val store = TerrainControlStore { if (it == fujiKey) fujiTile else null }
+        val alone = TerrainElevation(store, level)
+        val shared = TerrainSurfaceCache()
+        // 富士山のまわりの格子の点を、4 つのスレッドで分けて求める。
+        val points = (0 until 40).flatMap { i -> (0 until 40).map { j -> (35.30 + i * 0.003) to (138.66 + j * 0.003) } }
+        val expected = points.map { (lat, lon) -> alone.elevationM(lat, lon) }
+        val results = arrayOfNulls<Double>(points.size)
+        val threads = (0 until 4).map { w ->
+            Thread {
+                val elevation = TerrainElevation(store, level, shared = shared)
+                for (k in w until points.size step 4) results[k] = elevation.elevationM(points[k].first, points[k].second)
+            }.also { it.start() }
+        }
+        threads.forEach { it.join() }
+        assertEquals(expected, results.toList(), "準備を共有しても、同じ標高になる")
+        assertEquals(1, shared.builds.get(), "同じタイルの準備は 1 回だけ作る")
+        // 別のスレッド用に作業領域だけを分けたものも、同じ値を返す。
+        val surface = TerrainSurface(fujiPoints, TerrainSlopeMode.LOCAL_HERMITE)
+        val copy = surface.copyForAnotherThread()
+        for ((x, y) in fujiExpected) assertEquals(surface.elevationAt(x, y), copy.elevationAt(x, y))
+    }
+
     // endregion
 
     // region SQLite の値の確認

@@ -577,41 +577,39 @@ class TerrainControlStore(
  * 勾配は、Delaunay の隣から、距離の二乗の逆数を重みにした最小二乗法で求める。山頂・窪地(隣がすべて高い・低い)では 0。
  * Voronoi 領域の辺の長さが 0 の隣(同じ円の上の 4 点の対角)は使わない。
  *
- * 作業領域を使い回すので、1 つの [TerrainSurface] を同時に複数のスレッドから使わない。
+ * 作業領域を使い回すので、1 つの [TerrainSurface] を同時に複数のスレッドから使わない。ほかのスレッドでは
+ * [copyForAnotherThread] で作業領域だけを別にしたものを使う(点から作る準備は共有する)。
  */
-class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode = TerrainSlopeMode.SIBSON) {
-    private val count = points.size / 3
+class TerrainSurface internal constructor(private val mesh: TerrainMesh) {
+    constructor(points: IntArray, slopeMode: TerrainSlopeMode = TerrainSlopeMode.SIBSON) : this(TerrainMesh(points, slopeMode))
 
-    // 座標は、いちばん小さい x・y を原点にした m 単位(整数の 1/16 なので、引き算に誤差は出ない)。
-    private val originUnitsX: Int
-    private val originUnitsY: Int
-    private val originX: Double
-    private val originY: Double
-    private val xs: DoubleArray
-    private val ys: DoubleArray
-    private val zs = DoubleArray(count) { points[it * 3 + 2] / TerrainData.Z_UNITS_PER_METRE }
-    private val spanX: Double
-    private val spanY: Double
+    /** 同じ準備(三角形分割など)を共有し、作業領域だけを別に持つ [TerrainSurface]。別のスレッドで同時に使える。 */
+    fun copyForAnotherThread(): TerrainSurface = TerrainSurface(mesh)
 
-    private val triangles: IntArray
-    private val halfedges: IntArray
-    private val faces: Int
-    private val circleX: DoubleArray
-    private val circleY: DoubleArray
-    private val circleR2: DoubleArray
-
-    /** 点ごとの Delaunay の隣([neighbourStart] から次の点の始まりまで)と、その辺を勾配に使うか。 */
-    private val neighbourStart: IntArray
-    private val neighbourList: IntArray
-    private val neighbourStable: BooleanArray
-
-    /** 点ごとの勾配(x・y の順)。求めていない点は NaN。 */
-    private val gradients = DoubleArray(count * 2) { Double.NaN }
+    private val count = mesh.count
+    private val originX = mesh.originX
+    private val originY = mesh.originY
+    private val xs = mesh.xs
+    private val ys = mesh.ys
+    private val zs = mesh.zs
+    private val spanX = mesh.spanX
+    private val spanY = mesh.spanY
+    private val triangles = mesh.triangles
+    private val halfedges = mesh.halfedges
+    private val faces = mesh.faces
+    private val circleX = mesh.circleX
+    private val circleY = mesh.circleY
+    private val circleR2 = mesh.circleR2
+    private val neighbourStart = mesh.neighbourStart
+    private val neighbourList = mesh.neighbourList
+    private val neighbourStable = mesh.neighbourStable
+    private val gradients = mesh.gradients
+    private val slopeMode = mesh.slopeMode
 
     // 作業領域
     private var hint = 0
     private var stamp = 0
-    private val seenFace: IntArray
+    private val seenFace = IntArray(faces)
     private val seenVertex = IntArray(count)
     private var stack = IntArray(64)
     private var vertices = IntArray(32)
@@ -623,110 +621,6 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
     private var cell = Polygon()
     private var poly = Polygon()
     private var temporary = Polygon()
-
-    init {
-        if (count < 3 || points.size % 3 != 0) throw TerrainDataException("制御点が少なすぎます")
-        var minUx = Int.MAX_VALUE
-        var minUy = Int.MAX_VALUE
-        for (i in 0 until count) {
-            minUx = min(minUx, points[i * 3])
-            minUy = min(minUy, points[i * 3 + 1])
-        }
-        originUnitsX = minUx
-        originUnitsY = minUy
-        originX = minUx / TerrainData.XY_UNITS_PER_METRE
-        originY = minUy / TerrainData.XY_UNITS_PER_METRE
-        xs = DoubleArray(count) { (points[it * 3].toLong() - minUx) / TerrainData.XY_UNITS_PER_METRE }
-        ys = DoubleArray(count) { (points[it * 3 + 1].toLong() - minUy) / TerrainData.XY_UNITS_PER_METRE }
-        spanX = xs.max()
-        spanY = ys.max()
-
-        val delaunay = TerrainDelaunay(xs, ys)
-        triangles = delaunay.triangles
-        halfedges = delaunay.halfedges
-        faces = triangles.size / 3
-        seenFace = IntArray(faces)
-        circleX = DoubleArray(faces)
-        circleY = DoubleArray(faces)
-        circleR2 = DoubleArray(faces)
-        for (f in 0 until faces) {
-            val p = triangles[f * 3]
-            val ax = xs[triangles[f * 3 + 1]] - xs[p]
-            val ay = ys[triangles[f * 3 + 1]] - ys[p]
-            val bx = xs[triangles[f * 3 + 2]] - xs[p]
-            val by = ys[triangles[f * 3 + 2]] - ys[p]
-            val det = 2 * (ax * by - ay * bx)
-            val u = ax * ax + ay * ay
-            val v = bx * bx + by * by
-            val dx = (u * by - v * ay) / det
-            val dy = (ax * v - bx * u) / det
-            if (det != 0.0 && dx.isFinite() && dy.isFinite()) {
-                circleX[f] = xs[p] + dx
-                circleY[f] = ys[p] + dy
-                circleR2[f] = dx * dx + dy * dy
-            } else {
-                // 面積 0 の三角形(通常はできない)。常に自然近傍の探索に含める。
-                circleX[f] = xs[p]
-                circleY[f] = ys[p]
-                circleR2[f] = Double.POSITIVE_INFINITY
-            }
-        }
-
-        // 辺ごとに 1 回だけ、両端の点の隣として登録する。
-        neighbourStart = IntArray(count + 1)
-        for (e in halfedges.indices) {
-            val h = halfedges[e]
-            if (h == -1 || e < h) {
-                neighbourStart[triangles[e] + 1]++
-                neighbourStart[triangles[next(e)] + 1]++
-            }
-        }
-        for (i in 0 until count) neighbourStart[i + 1] += neighbourStart[i]
-        neighbourList = IntArray(neighbourStart[count])
-        neighbourStable = BooleanArray(neighbourStart[count])
-        val fill = neighbourStart.copyOf(count)
-        for (e in halfedges.indices) {
-            val h = halfedges[e]
-            if (h == -1 || e < h) {
-                val a = triangles[e]
-                val b = triangles[next(e)]
-                val stable = stableEdge(e, h, a, b)
-                neighbourList[fill[a]] = b
-                neighbourStable[fill[a]++] = stable
-                neighbourList[fill[b]] = a
-                neighbourStable[fill[b]++] = stable
-            }
-        }
-        // 番号の順に並べる(足し合わせる順を参照実装とそろえる)。
-        for (i in 0 until count) {
-            for (k in neighbourStart[i] + 1 until neighbourStart[i + 1]) {
-                val id = neighbourList[k]
-                val stable = neighbourStable[k]
-                var j = k - 1
-                while (j >= neighbourStart[i] && neighbourList[j] > id) {
-                    neighbourList[j + 1] = neighbourList[j]
-                    neighbourStable[j + 1] = neighbourStable[j]
-                    j--
-                }
-                neighbourList[j + 1] = id
-                neighbourStable[j + 1] = stable
-            }
-        }
-    }
-
-    /**
-     * 辺 [e](点 [a]→[b]、反対向きの辺 [h])を勾配に使うか。辺の両側の三角形の外接円の中心(Voronoi 領域の辺の両端)が
-     * 重なるなら、同じ円の上の 4 点の対角で、選び方が一意でないので使わない。凸包の辺は使う。
-     */
-    private fun stableEdge(e: Int, h: Int, a: Int, b: Int): Boolean {
-        if (h == -1) return true
-        val f = e / 3
-        val g = h / 3
-        val r2 = (xs[a] - xs[b]) * (xs[a] - xs[b]) + (ys[a] - ys[b]) * (ys[a] - ys[b])
-        val dx = circleX[f] - circleX[g]
-        val dy = circleY[f] - circleY[g]
-        return !(dx * dx + dy * dy <= 1e-14 * max(r2, 1.0))
-    }
 
     /** 地形の座標([TerrainData.worldX] / [TerrainData.worldY]、m)での標高(m)。点の外側なら null。 */
     fun elevationAt(x: Double, y: Double): Double? {
@@ -925,7 +819,6 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
             if (r2 < 1e-16) return zs[i]
             val r = sqrt(r2)
             val inverse = w / r
-            gradient(i)
             original += w * (zs[i] - base)
             den += inverse
             tangent += inverse * (zs[i] - base - gradients[i * 2] * dx - gradients[i * 2 + 1] * dy)
@@ -936,50 +829,6 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
         alpha /= den
         val h = base + (alpha * original + beta * tangent / den) / (alpha + beta)
         return if (h.isFinite()) h else null
-    }
-
-    /** 点 [i] の勾配を求めて [gradients] に入れる。 */
-    private fun gradient(i: Int) {
-        if (!gradients[i * 2].isNaN()) return
-        var xx = 0.0
-        var xy = 0.0
-        var yy = 0.0
-        var xz = 0.0
-        var yz = 0.0
-        var positive = false
-        var negative = false
-        for (m in neighbourStart[i] until neighbourStart[i + 1]) {
-            if (!neighbourStable[m]) continue
-            val j = neighbourList[m]
-            val x = xs[j] - xs[i]
-            val y = ys[j] - ys[i]
-            val z = zs[j] - zs[i]
-            val r2 = x * x + y * y
-            if (r2 <= 0) continue
-            val w = 1 / r2
-            xx += w * x * x
-            xy += w * x * y
-            yy += w * y * y
-            xz += w * x * z
-            yz += w * y * z
-            positive = positive || z > 1e-8
-            negative = negative || z < -1e-8
-        }
-        var gx = 0.0
-        var gy = 0.0
-        // 山頂・窪地には傾きを与えない(尖らせない)。ほかは正規化した 2×2 の最小二乗。
-        if (positive && negative) {
-            val ridge = (xx + yy) * 1e-12
-            xx += ridge
-            yy += ridge
-            val d = xx * yy - xy * xy
-            if (d > 1e-20) {
-                gx = (yy * xz - xy * yz) / d
-                gy = (xx * yz - xy * xz) / d
-            }
-        }
-        gradients[i * 2] = gx
-        gradients[i * 2 + 1] = gy
     }
 
     /** [source] を a·p ≦ c の側に切った多角形を作業領域に書いて返す(Sutherland–Hodgman)。[source] は次の作業領域になる。 */
@@ -1060,18 +909,208 @@ class TerrainSurface(points: IntArray, private val slopeMode: TerrainSlopeMode =
         /** 三角形の内側とみなす重心座標の誤差の余裕。 */
         const val WALK_TOLERANCE = 1e-12
 
-        fun next(e: Int) = e / 3 * 3 + (e + 1) % 3
     }
 }
 
 /**
+ * [TerrainSurface] の、点から作る準備(Delaunay 三角形分割・外接円・隣・勾配)。作ったあとは書き換えないので、
+ * 複数のスレッドの [TerrainSurface] で共有できる([TerrainSurfaceCache])。
+ */
+internal class TerrainMesh(points: IntArray, val slopeMode: TerrainSlopeMode) {
+    val count = points.size / 3
+
+    // 座標は、いちばん小さい x・y を原点にした m 単位(整数の 1/16 なので、引き算に誤差は出ない)。
+    val originUnitsX: Int
+    val originUnitsY: Int
+    val originX: Double
+    val originY: Double
+    val xs: DoubleArray
+    val ys: DoubleArray
+    val zs = DoubleArray(count) { points[it * 3 + 2] / TerrainData.Z_UNITS_PER_METRE }
+    val spanX: Double
+    val spanY: Double
+
+    val triangles: IntArray
+    val halfedges: IntArray
+    val faces: Int
+    val circleX: DoubleArray
+    val circleY: DoubleArray
+    val circleR2: DoubleArray
+
+    /** 点ごとの Delaunay の隣([neighbourStart] から次の点の始まりまで)と、その辺を勾配に使うか。 */
+    val neighbourStart: IntArray
+    val neighbourList: IntArray
+    val neighbourStable: BooleanArray
+
+    /** 点ごとの勾配(x・y の順)。`local-hermite-v1` のときだけ求める(ほかは空)。 */
+    val gradients: DoubleArray
+
+
+    init {
+        if (count < 3 || points.size % 3 != 0) throw TerrainDataException("制御点が少なすぎます")
+        var minUx = Int.MAX_VALUE
+        var minUy = Int.MAX_VALUE
+        for (i in 0 until count) {
+            minUx = min(minUx, points[i * 3])
+            minUy = min(minUy, points[i * 3 + 1])
+        }
+        originUnitsX = minUx
+        originUnitsY = minUy
+        originX = minUx / TerrainData.XY_UNITS_PER_METRE
+        originY = minUy / TerrainData.XY_UNITS_PER_METRE
+        xs = DoubleArray(count) { (points[it * 3].toLong() - minUx) / TerrainData.XY_UNITS_PER_METRE }
+        ys = DoubleArray(count) { (points[it * 3 + 1].toLong() - minUy) / TerrainData.XY_UNITS_PER_METRE }
+        spanX = xs.max()
+        spanY = ys.max()
+
+        val delaunay = TerrainDelaunay(xs, ys)
+        triangles = delaunay.triangles
+        halfedges = delaunay.halfedges
+        faces = triangles.size / 3
+        circleX = DoubleArray(faces)
+        circleY = DoubleArray(faces)
+        circleR2 = DoubleArray(faces)
+        for (f in 0 until faces) {
+            val p = triangles[f * 3]
+            val ax = xs[triangles[f * 3 + 1]] - xs[p]
+            val ay = ys[triangles[f * 3 + 1]] - ys[p]
+            val bx = xs[triangles[f * 3 + 2]] - xs[p]
+            val by = ys[triangles[f * 3 + 2]] - ys[p]
+            val det = 2 * (ax * by - ay * bx)
+            val u = ax * ax + ay * ay
+            val v = bx * bx + by * by
+            val dx = (u * by - v * ay) / det
+            val dy = (ax * v - bx * u) / det
+            if (det != 0.0 && dx.isFinite() && dy.isFinite()) {
+                circleX[f] = xs[p] + dx
+                circleY[f] = ys[p] + dy
+                circleR2[f] = dx * dx + dy * dy
+            } else {
+                // 面積 0 の三角形(通常はできない)。常に自然近傍の探索に含める。
+                circleX[f] = xs[p]
+                circleY[f] = ys[p]
+                circleR2[f] = Double.POSITIVE_INFINITY
+            }
+        }
+
+        // 辺ごとに 1 回だけ、両端の点の隣として登録する。
+        neighbourStart = IntArray(count + 1)
+        for (e in halfedges.indices) {
+            val h = halfedges[e]
+            if (h == -1 || e < h) {
+                neighbourStart[triangles[e] + 1]++
+                neighbourStart[triangles[next(e)] + 1]++
+            }
+        }
+        for (i in 0 until count) neighbourStart[i + 1] += neighbourStart[i]
+        neighbourList = IntArray(neighbourStart[count])
+        neighbourStable = BooleanArray(neighbourStart[count])
+        val fill = neighbourStart.copyOf(count)
+        for (e in halfedges.indices) {
+            val h = halfedges[e]
+            if (h == -1 || e < h) {
+                val a = triangles[e]
+                val b = triangles[next(e)]
+                val stable = stableEdge(e, h, a, b)
+                neighbourList[fill[a]] = b
+                neighbourStable[fill[a]++] = stable
+                neighbourList[fill[b]] = a
+                neighbourStable[fill[b]++] = stable
+            }
+        }
+        // 番号の順に並べる(足し合わせる順を参照実装とそろえる)。
+        for (i in 0 until count) {
+            for (k in neighbourStart[i] + 1 until neighbourStart[i + 1]) {
+                val id = neighbourList[k]
+                val stable = neighbourStable[k]
+                var j = k - 1
+                while (j >= neighbourStart[i] && neighbourList[j] > id) {
+                    neighbourList[j + 1] = neighbourList[j]
+                    neighbourStable[j + 1] = neighbourStable[j]
+                    j--
+                }
+                neighbourList[j + 1] = id
+                neighbourStable[j + 1] = stable
+            }
+        }
+
+        // 勾配は求める順によらないので、最初にすべて求めておく(共有しても書き換えない)。
+        gradients = DoubleArray(if (slopeMode == TerrainSlopeMode.LOCAL_HERMITE) count * 2 else 0)
+        if (slopeMode == TerrainSlopeMode.LOCAL_HERMITE) for (i in 0 until count) gradient(i)
+    }
+
+    /**
+     * 辺 [e](点 [a]→[b]、反対向きの辺 [h])を勾配に使うか。辺の両側の三角形の外接円の中心(Voronoi 領域の辺の両端)が
+     * 重なるなら、同じ円の上の 4 点の対角で、選び方が一意でないので使わない。凸包の辺は使う。
+     */
+    private fun stableEdge(e: Int, h: Int, a: Int, b: Int): Boolean {
+        if (h == -1) return true
+        val f = e / 3
+        val g = h / 3
+        val r2 = (xs[a] - xs[b]) * (xs[a] - xs[b]) + (ys[a] - ys[b]) * (ys[a] - ys[b])
+        val dx = circleX[f] - circleX[g]
+        val dy = circleY[f] - circleY[g]
+        return !(dx * dx + dy * dy <= 1e-14 * max(r2, 1.0))
+    }
+
+    /** 点 [i] の勾配を求めて [gradients] に入れる。 */
+    private fun gradient(i: Int) {
+        var xx = 0.0
+        var xy = 0.0
+        var yy = 0.0
+        var xz = 0.0
+        var yz = 0.0
+        var positive = false
+        var negative = false
+        for (m in neighbourStart[i] until neighbourStart[i + 1]) {
+            if (!neighbourStable[m]) continue
+            val j = neighbourList[m]
+            val x = xs[j] - xs[i]
+            val y = ys[j] - ys[i]
+            val z = zs[j] - zs[i]
+            val r2 = x * x + y * y
+            if (r2 <= 0) continue
+            val w = 1 / r2
+            xx += w * x * x
+            xy += w * x * y
+            yy += w * y * y
+            xz += w * x * z
+            yz += w * y * z
+            positive = positive || z > 1e-8
+            negative = negative || z < -1e-8
+        }
+        var gx = 0.0
+        var gy = 0.0
+        // 山頂・窪地には傾きを与えない(尖らせない)。ほかは正規化した 2×2 の最小二乗。
+        if (positive && negative) {
+            val ridge = (xx + yy) * 1e-12
+            xx += ridge
+            yy += ridge
+            val d = xx * yy - xy * xy
+            if (d > 1e-20) {
+                gx = (yy * xz - xy * yz) / d
+                gy = (xx * yz - xy * xz) / d
+            }
+        }
+        gradients[i * 2] = gx
+        gradients[i * 2 + 1] = gy
+    }
+
+    private fun next(e: Int) = e / 3 * 3 + (e + 1) % 3
+}
+
+
+/**
  * 1 つのレベルの地形タイルから、緯度経度の標高を出す。タイルごとの補間の準備は [cacheTiles] 枚まで覚えておく。
  * 標高の戻し方はレベルの [TerrainLevel.slopeMode] に従う。
+ * [shared] を渡すと、補間の準備(三角形分割など)をほかの [TerrainElevation](別のスレッドのものも)と共有し、
+ * 同じタイルの準備を作り直さない。
  */
 class TerrainElevation(
     private val store: TerrainControlStore,
     private val level: TerrainLevel,
     private val cacheTiles: Int = 16,
+    private val shared: TerrainSurfaceCache? = null,
 ) {
     private val z = level.z
 
@@ -1086,8 +1125,40 @@ class TerrainElevation(
         val surface = if (surfaces.containsKey(key)) {
             surfaces[key]
         } else {
-            store.points(key)?.let { TerrainSurface(it, level.slopeMode) }.also { surfaces[key] = it }
+            surfaceOf(key).also { surfaces[key] = it }
         }
         return surface?.elevationAt(TerrainData.worldX(lon), TerrainData.worldY(lat))
+    }
+
+    private fun surfaceOf(key: TerrainTileKey): TerrainSurface? {
+        val cache = shared ?: return store.points(key)?.let { TerrainSurface(it, level.slopeMode) }
+        return cache.mesh(key, level.slopeMode) { store.points(key)?.let { TerrainMesh(it, level.slopeMode) } }?.let { TerrainSurface(it) }
+    }
+}
+
+/**
+ * 地形タイルごとの補間の準備(三角形分割・外接円・隣・勾配)を、複数の [TerrainElevation] で共有する。
+ * 最近使った [capacity] 枚まで覚えておく。複数のスレッドから同時に使える。同じタイルを同時に求められたときも、
+ * 準備は 1 回だけ作る(ほかのスレッドはでき上がるのを待つ)。
+ */
+class TerrainSurfaceCache(private val capacity: Int = 64) {
+    private class Entry(build: () -> TerrainMesh?) {
+        val mesh: TerrainMesh? by lazy(LazyThreadSafetyMode.SYNCHRONIZED, build)
+    }
+
+    private val entries = object : LinkedHashMap<Pair<TerrainTileKey, TerrainSlopeMode>, Entry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<TerrainTileKey, TerrainSlopeMode>, Entry>?) =
+            size > capacity
+    }
+
+    /** 準備を作った回数(テスト用)。 */
+    internal val builds = java.util.concurrent.atomic.AtomicInteger()
+
+    /** タイル [key] の準備。覚えていなければ [build] で作る。タイルが無ければ null。作れなければ例外(次はまた作る)。 */
+    internal fun mesh(key: TerrainTileKey, slopeMode: TerrainSlopeMode, build: () -> TerrainMesh?): TerrainMesh? {
+        val entry = synchronized(entries) {
+            entries.getOrPut(key to slopeMode) { Entry { builds.incrementAndGet(); build() } }
+        }
+        return entry.mesh
     }
 }

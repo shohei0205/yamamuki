@@ -51,7 +51,7 @@ data class PanoramaView(val degPerPx: Double = 0.06, val topDeg: Double = 20.0, 
  * 視点のまわりの標高(m)。近いほど細かい段([rings]、細かい順)を重ね、各段の点の標高を [heights] に持つ
  * ([TerrainPanorama.ringPoints] と同じ並び。求められない点は NaN)。
  */
-class PanoramaGrid(val rings: List<PanoramaRing>, private val heights: List<FloatArray>) {
+class PanoramaGrid(val rings: List<PanoramaRing>, internal val heights: List<FloatArray>) {
     init {
         require(rings.isNotEmpty() && rings.size == heights.size) { "格子の段と標高の数が合わない" }
         for (k in rings.indices) {
@@ -165,9 +165,9 @@ object TerrainPanorama {
     const val MIN_TERRAIN_FRACTION = 0.2
 
     /** たどり始める距離(km)と、距離に対する 1 歩の割合。 */
-    private const val START_KM = 0.03
-    private const val STEP_RATIO = 0.005
-    private const val MIN_STEP_KM = 0.01
+    internal const val START_KM = 0.03
+    internal const val STEP_RATIO = 0.005
+    internal const val MIN_STEP_KM = 0.01
 
     /** 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。 */
     private const val SELF_SLOPE_RATIO = 0.03
@@ -187,19 +187,19 @@ object TerrainPanorama {
     const val MIN_BOTTOM_DEG = -60.0
 
     /** 陰影の、光の向き(北から時計回り、度)と高さ(度)。 */
-    private const val LIGHT_AZIMUTH = 315.0
-    private const val LIGHT_ALTITUDE = 45.0
+    internal const val LIGHT_AZIMUTH = 315.0
+    internal const val LIGHT_ALTITUDE = 45.0
 
     /** 遠くがかすむ距離の目安(km)。この距離で約 63% 空の色に近づく。 */
-    private const val HAZE_KM = 45.0
+    internal const val HAZE_KM = 45.0
 
     /** 水面に映る空の割合の最大と、その割合が約 37% に減る見下ろす角度(°)。 */
-    private const val MAX_REFLECTION = 0.5
-    private const val REFLECTION_DEG = 2.0
+    internal const val MAX_REFLECTION = 0.5
+    internal const val REFLECTION_DEG = 2.0
 
     /** 稜線とみなす、手前の尾根と奥の地面の距離の差(km、距離に対する割合と最小)。 */
-    private const val RIDGE_RATIO = 0.03
-    private const val RIDGE_MIN_KM = 0.15
+    internal const val RIDGE_RATIO = 0.03
+    internal const val RIDGE_MIN_KM = 0.15
 
     /**
      * 段 [ring] の標高を求めるのに使うレベル。制御点の間隔が段の点の間隔より細かい段のうち最も粗い段
@@ -212,11 +212,19 @@ object TerrainPanorama {
 
     /**
      * 段 [ring] の点の緯度経度。北西の角から行ごとに並べ、点ごとに緯度・経度の順に入れる(長さは点の数の 2 乗の 2 倍)。
+     * [out] を渡すと、その [fromRow] 行目から [untilRow] 行目(含まない)だけを書く(行ごとに分けて並行に計算できる)。
      */
-    fun ringPoints(lat: Double, lon: Double, ring: PanoramaRing): DoubleArray {
+    fun ringPoints(
+        lat: Double,
+        lon: Double,
+        ring: PanoramaRing,
+        out: DoubleArray = DoubleArray(ring.samples * ring.samples * 2),
+        fromRow: Int = 0,
+        untilRow: Int = ring.samples,
+    ): DoubleArray {
         val n = ring.samples
-        val out = DoubleArray(n * n * 2)
-        for (b in 0 until n) {
+        require(out.size == n * n * 2 && fromRow in 0..untilRow && untilRow <= n) { "点の配列の大きさか行の範囲が正しくない" }
+        for (b in fromRow until untilRow) {
             for (a in 0 until n) {
                 val east = a * ring.stepKm - ring.halfKm
                 val north = ring.halfKm - b * ring.stepKm
@@ -503,17 +511,17 @@ object TerrainPanorama {
  * 空は地平線の [skyHorizon] から上の [skyZenith] へ変える。海(標高 0 m 以下・データの外)と水域は [sea]。
  */
 class PanoramaPalette(
-    private val stops: List<Pair<Double, Int>>,
-    private val sea: Int,
-    private val haze: Int,
-    private val skyHorizon: Int,
-    private val skyZenith: Int,
+    internal val stops: List<Pair<Double, Int>>,
+    internal val sea: Int,
+    internal val haze: Int,
+    internal val skyHorizon: Int,
+    internal val skyZenith: Int,
     /** 陰影の強さ(0 で陰影なし)。 */
-    private val shadeStrength: Double = 0.55,
+    internal val shadeStrength: Double = 0.55,
     /** 稜線の線の濃さ(色に掛ける倍率)。 */
     val ridgeShade: Double = 0.55,
-    private val openStops: List<Pair<Double, Int>> = stops,
-    private val forestStops: List<Pair<Double, Int>> = stops,
+    internal val openStops: List<Pair<Double, Int>> = stops,
+    internal val forestStops: List<Pair<Double, Int>> = stops,
 ) {
     init {
         for (s in listOf(stops, openStops, forestStops)) {

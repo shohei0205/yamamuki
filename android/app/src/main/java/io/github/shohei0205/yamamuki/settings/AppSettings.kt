@@ -26,6 +26,8 @@ data class Settings(
     val minElevationM: Int = 0,
     /** 方位盤を表示している間は画面を消さない。 */
     val keepScreenOn: Boolean = false,
+    /** 眺望を GPU で描く(GPU を使えない端末では、オンでも CPU で描く)。 */
+    val hardwareAcceleration: Boolean = true,
     /** 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。 */
     val maxPeaks: Int = 15,
     /** 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。 */
@@ -124,6 +126,7 @@ class AppSettings(private val context: Context) {
         prefs.edit()
             .putInt(KEY_MIN_ELEVATION, next.minElevationM)
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
+            .putBoolean(KEY_HARDWARE_ACCELERATION, next.hardwareAcceleration)
             .putInt(KEY_MAX_PEAKS, next.maxPeaks)
             .putFloat(KEY_TEXT_SCALE, next.textScale)
             .putString(KEY_GRID_STYLE, next.gridStyle.name)
@@ -175,6 +178,7 @@ class AppSettings(private val context: Context) {
         return Settings(
             minElevationM = prefs.getInt(KEY_MIN_ELEVATION, d.minElevationM),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn),
+            hardwareAcceleration = prefs.getBoolean(KEY_HARDWARE_ACCELERATION, d.hardwareAcceleration),
             // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
             maxPeaks = prefs.getInt(KEY_MAX_PEAKS, d.maxPeaks).coerceIn(Settings.MAX_PEAKS_RANGE),
             textScale = prefs.getFloat(KEY_TEXT_SCALE, d.textScale),
@@ -207,6 +211,7 @@ class AppSettings(private val context: Context) {
         private val LOCATION_PERMISSIONS = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         private const val KEY_MIN_ELEVATION = "min_elevation_m"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_HARDWARE_ACCELERATION = "hardware_acceleration"
         private const val KEY_MAX_PEAKS = "max_peaks"
         private const val KEY_TEXT_SCALE = "text_scale"
         private const val KEY_GRID_STYLE = "grid_style"

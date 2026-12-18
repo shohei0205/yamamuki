@@ -117,7 +117,7 @@ sealed interface SurfaceChoice {
  * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景に描くものを、「表示しない」、オフラインデータ
  * (yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から 1 つ選ぶ。
  * オフラインデータはタイプ(「低精細」「標準」)を並べ、選ぶとそのタイプを表示する(取得していなければダウンロードするかを
- * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかもここで切り替える。開発用のアプリは、取得済みの種類と
+ * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかと、3D の眺望を GPU で描くかもここで切り替える。開発用のアプリは、取得済みの種類と
  * カタログで取得できる種類も並べ、種類を直接選べる。
  * オンラインデータはダウンロードせず、選ぶとすぐ表示する。
  */
@@ -132,6 +132,7 @@ fun SurfaceDataSection(
     onChoose: (SurfaceDataset) -> Unit,
     onChooseOnline: (OnlineSurface) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
+    onHardwareAccelerationChange: (Boolean) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
     onCancelDownload: () -> Unit,
@@ -222,6 +223,13 @@ fun SurfaceDataSection(
             description = stringResource(R.string.settings_show_hillshade_description),
             checked = settings.showHillshade,
             onChange = onHillshadeChange,
+        )
+        HorizontalDivider()
+        SwitchRow(
+            title = stringResource(R.string.settings_hardware_acceleration),
+            description = stringResource(R.string.settings_hardware_acceleration_description),
+            checked = settings.hardwareAcceleration,
+            onChange = onHardwareAccelerationChange,
         )
 
         SectionHeading(stringResource(R.string.online_surface_section_title), stringResource(R.string.online_surface_section_description))

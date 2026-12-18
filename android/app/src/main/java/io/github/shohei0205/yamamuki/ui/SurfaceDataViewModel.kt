@@ -382,6 +382,11 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         app.settings.update { it.copy(showHillshade = show) }
     }
 
+    /** 3D の眺望の画像を GPU で描くか(ハードウェアアクセラレーション)を変える。 */
+    fun setHardwareAcceleration(on: Boolean) {
+        app.settings.update { it.copy(hardwareAcceleration = on) }
+    }
+
     /**
      * タイプ [t] の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
      * 地表が最新で、取得済みの地形に新しい版があれば、地形の版を聞く。

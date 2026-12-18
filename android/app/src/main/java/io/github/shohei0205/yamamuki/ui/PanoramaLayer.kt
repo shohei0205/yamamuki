@@ -5,6 +5,7 @@ package io.github.shohei0205.yamamuki.ui
 
 import android.database.sqlite.SQLiteException
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -45,6 +46,7 @@ import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PanoramaCover
+import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
 import io.github.shohei0205.yamamuki.core.PanoramaLabels
 import io.github.shohei0205.yamamuki.core.PanoramaPalette
@@ -54,6 +56,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
+import io.github.shohei0205.yamamuki.core.TerrainSurfaceCache
 import io.github.shohei0205.yamamuki.core.seenFrom
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
 import io.github.shohei0205.yamamuki.data.TerrainTileSource
@@ -108,6 +111,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     private val mutex = Mutex()
     private var source: TerrainTileSource? = null
     private var surfaceSource: SurfaceTileSource? = null
+    private var gpuRenderer: PanoramaGpuRenderer? = null
     private val _progress = MutableStateFlow<Float?>(null)
 
     /** 作っている途中の進み具合(0〜1)。作っていなければ null。 */
@@ -117,16 +121,26 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
      * 緯度 [lat]・経度 [lon] の眺望を作る。目の高さは、地面の標高 [groundM](山頂から見るときはその標高)に人の背丈を足す。
      * [groundM] が null なら格子の地面の高さを使う。地形データが無い・使えるレベルが無ければ null。
      * 作るのに時間がかかる端末でも早めに見られるよう、先に粗い下書き([TerrainPanorama.PREVIEW_RINGS])を作って
-     * [onPreview] に渡し、そのあと本番の眺望を作って返す。
+     * [onPreview] に渡し、そのあと本番の眺望を作って返す。[gpu] なら、画像を GPU で描く(使えなければ CPU で描く)。
      */
-    suspend fun build(lat: Double, lon: Double, groundM: Double?, onPreview: (PanoramaImage) -> Unit = {}): PanoramaImage? = mutex.withLock {
+    suspend fun build(
+        lat: Double,
+        lon: Double,
+        groundM: Double?,
+        gpu: Boolean = false,
+        onPreview: (PanoramaImage) -> Unit = {},
+    ): PanoramaImage? = mutex.withLock {
         try {
             _progress.value = 0f
             withContext(Dispatchers.Default) {
-                val preview = buildLocked(lat, lon, groundM, TerrainPanorama.PREVIEW_RINGS, TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE, preview = true)
+                // 地形タイルの補間の準備(三角形分割など)は、下書きと本番・並行に計算する処理・段のあいだで共有する。
+                // 作り終えたら捨てる(眺望を出しているあいだ、メモリに残さない)。
+                val meshes = TerrainSurfaceCache()
+                val preview = buildLocked(lat, lon, groundM, TerrainPanorama.PREVIEW_RINGS, TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE,
+                    preview = true, meshes = meshes, gpu = gpu)
                     ?: return@withContext null
                 withContext(Dispatchers.Main) { onPreview(preview) }
-                buildLocked(lat, lon, groundM, TerrainPanorama.RINGS, PanoramaView(), PREVIEW_SHARE, 1f, preview = false)
+                buildLocked(lat, lon, groundM, TerrainPanorama.RINGS, PanoramaView(), PREVIEW_SHARE, 1f, preview = false, meshes = meshes, gpu = gpu)
             }
         } finally {
             _progress.value = null
@@ -135,7 +149,8 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
 
     /**
      * 段 [rings] の格子から、[base] の細かさの眺望を作る。進み具合は [progressFrom] から [progressTo] まで進める。
-     * [preview] なら、できた眺望を下書き([PanoramaImage.preview])とする。
+     * [preview] なら、できた眺望を下書き([PanoramaImage.preview])とする。地形タイルの補間の準備は [meshes] で共有する。
+     * [gpu] なら、画像を GPU で描く(使えなければ CPU で描く)。
      */
     private suspend fun buildLocked(
         lat: Double,
@@ -146,6 +161,8 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         progressFrom: Float,
         progressTo: Float,
         preview: Boolean,
+        meshes: TerrainSurfaceCache,
+        gpu: Boolean,
     ): PanoramaImage? = coroutineScope {
         val source = source ?: TerrainTileSource(file, datasetId).also { source = it }
         val levels = rings.map { TerrainPanorama.ringLevel(source.levels, it, lat) ?: return@coroutineScope null }
@@ -154,16 +171,22 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         // 進み具合は、格子の行を 8 割、描く列を 2 割とみなす。
         val totalRows = rings.sumOf { it.samples }
         val doneRows = AtomicInteger()
+        // 段ごとの点の緯度経度。地表データの濃さを読むときにも使う。
+        val ringPoints = rings.map { DoubleArray(it.samples * it.samples * 2) }
         val heights = rings.mapIndexed { k, ring ->
             val n = ring.samples
-            val points = TerrainPanorama.ringPoints(lat, lon, ring)
+            val points = ringPoints[k]
             val out = FloatArray(n * n)
             val rowsPerWorker = (n + workers - 1) / workers
             (0 until workers).map { worker ->
                 async {
-                    // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点は共有する)。
-                    val elevation = TerrainElevation(source.store, levels[k])
-                    for (b in worker * rowsPerWorker until minOf(n, (worker + 1) * rowsPerWorker)) {
+                    val rows = worker * rowsPerWorker until minOf(n, (worker + 1) * rowsPerWorker)
+                    if (rows.isEmpty()) return@async
+                    // 点の緯度経度も、受け持つ行の分だけ並行に計算する。
+                    TerrainPanorama.ringPoints(lat, lon, ring, points, rows.first, rows.last + 1)
+                    // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点と補間の準備は共有する)。
+                    val elevation = TerrainElevation(source.store, levels[k], shared = meshes)
+                    for (b in rows) {
                         ensureActive()
                         for (a in 0 until n) {
                             val i = b * n + a
@@ -179,7 +202,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         if (!TerrainPanorama.hasTerrain(grid)) return@coroutineScope null
         ensureActive()
-        val cover = readCover(lat, lon, rings)
+        val cover = readCover(lat, rings, ringPoints)
         ensureActive()
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -189,21 +212,41 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val width = view.width
         val height = view.height
         val pixels = IntArray(width * height)
-        val columnsPerWorker = (width + workers - 1) / workers
-        val doneWorkers = AtomicInteger()
-        (0 until workers).map { worker ->
-            async {
-                ensureActive()
-                TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels,
-                    worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker), cover)
-                setProgress(progressFrom + span * (0.8f + 0.2f * doneWorkers.incrementAndGet() / workers))
-            }
-        }.awaitAll()
+        val started = SystemClock.elapsedRealtime()
+        val onGpu = gpu && renderOnGpu(PanoramaGpuInput(grid, eyeM, view, PanoramaPalette.VIEW, cover), pixels)
+        if (onGpu) {
+            setProgress(progressTo)
+        } else {
+            val columnsPerWorker = (width + workers - 1) / workers
+            val doneWorkers = AtomicInteger()
+            (0 until workers).map { worker ->
+                async {
+                    ensureActive()
+                    TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels,
+                        worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker), cover)
+                    setProgress(progressFrom + span * (0.8f + 0.2f * doneWorkers.incrementAndGet() / workers))
+                }
+            }.awaitAll()
+        }
+        Log.d(TAG, "眺望を${if (onGpu) "GPU" else "CPU"}で描きました: ${width}×${height} 画素、${SystemClock.elapsedRealtime() - started} ms")
         val chunks = (0 until width step CHUNK_WIDTH).map { x ->
             Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
         PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
             preview)
+    }
+
+    /** [input] の眺望を GPU で [pixels] に描く。GPU を使えない・描けなかったら false(CPU で描き直す)。 */
+    private fun renderOnGpu(input: PanoramaGpuInput, pixels: IntArray): Boolean {
+        val renderer = gpuRenderer ?: PanoramaGpuRenderer().also { gpuRenderer = it }
+        return try {
+            renderer.render(input, pixels)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "GPU で眺望を描けないので、CPU で描きます\n${e.stackTraceToString()}")
+            false
+        }
     }
 
     /** 進み具合を [value] に進める。並行に計算している処理が順不同に書くので、戻らないよう大きい方を残す。 */
@@ -213,9 +256,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
 
     /**
      * 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは null(標高だけで塗る)。
-     * 読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
+     * [ringPoints] は段ごとの点の緯度経度([TerrainPanorama.ringPoints])。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
      */
-    private fun readCover(lat: Double, lon: Double, rings: List<PanoramaRing>): PanoramaCover? {
+    private fun readCover(lat: Double, rings: List<PanoramaRing>, ringPoints: List<DoubleArray>): PanoramaCover? {
         val surface = surface ?: return null
         val source = surfaceSource ?: try {
             SurfaceTileSource(surface.file, surface.datasetId).also { surfaceSource = it }
@@ -225,9 +268,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         }
         // タイルが途中で読めなくても(壊れたファイルなど)、眺望は作れなくせず、標高だけで塗る。iOS と同じ。
         val samples = try {
-            rings.map { ring ->
+            rings.mapIndexed { k, ring ->
                 val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
-                PanoramaCover.sample(TerrainPanorama.ringPoints(lat, lon, ring), level) { tile -> source.tile(tile, level, hillshade = false) }
+                PanoramaCover.sample(ringPoints[k], level) { tile -> source.tile(tile, level, hillshade = false) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -243,6 +286,8 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         source = null
         surfaceSource?.close()
         surfaceSource = null
+        gpuRenderer?.close()
+        gpuRenderer = null
     }
 
     companion object {
