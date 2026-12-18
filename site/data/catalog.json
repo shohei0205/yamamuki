@@ -15,8 +15,8 @@
     },
     "esa-worldcover-z9": {
       "stable": {
-        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/esa-worldcover-z9/manifests/esa-worldcover-20261112T164326Z-43261736372-1.json",
-        "manifestSha256": "16caf88981faae8d92252b9ec9733db23758d06c706c573bfaf0ef28132e66dc"
+        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/esa-worldcover-z9/manifests/esa-worldcover-20261211T113108Z-48773139790-1.json",
+        "manifestSha256": "22726dcaa932ffc9de401c8ef9be71917b1f71332478fb928a7cd35091c5453a"
       },
       "dev": {
         "manifestUrl": "https://shohei0205.github.io/yamamuki/data/esa-worldcover-z9/manifests/esa-worldcover-20261211T113108Z-48773139790-1.json",
@@ -25,8 +25,8 @@
     },
     "esa-worldcover-z10": {
       "stable": {
-        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/esa-worldcover-z10/manifests/esa-worldcover-20261112T164326Z-43261736372-1.json",
-        "manifestSha256": "2683f2d4a5b449207f58fbe13c020e01bc547eb06bb7b12342ce7deaed47f76d"
+        "manifestUrl": "https://shohei0205.github.io/yamamuki/data/esa-worldcover-z10/manifests/esa-worldcover-20261211T113108Z-48773139790-1.json",
+        "manifestSha256": "7e9772c356bfea8f7465a9616410ede88a5ef13ab93bbe717c880a7b10e9807d"
       },
       "dev": {
         "manifestUrl": "https://shohei0205.github.io/yamamuki/data/esa-worldcover-z10/manifests/esa-worldcover-20261211T113108Z-48773139790-1.json",
