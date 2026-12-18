@@ -44,7 +44,7 @@ yamamuki-data は 2026-11 から、生成した版を下書き（Draft）→ 試
 
 - カタログの種類は `gsi-terrain-z9`・`z10`・`z11`・`z12`・`z13`。yamamuki-data の Release（タグ `gsi-terrain-<版>`）に添付された SQLite と manifest（`gsi-terrain-z9.manifest.json` など）を使う。
 - manifest のコピーの置き場所、Pre-release の扱い、手で書き換える PR、CI の確認は地表データと同じ。違うのは、manifest の `datasets` に地形のデータセット（`kind` が `terrain`）が 1 つあることを確かめる点だけ。
-- 2026-12-08 から、Pre-release `gsi-terrain-20261204T232102Z-47445993359-1` の 5 構成を `dev` に置いている。`stable` には置いていない。
+- 2026-12-18 から、正式版 `gsi-terrain-20261211T112641Z-48773067234-1` の 5 構成を `dev` に置いている（それまでは Pre-release `gsi-terrain-20261204T232102Z-47445993359-1`）。`stable` には置いていない。
 - アプリはまだカタログから地形データを取らない（ダウンロードと画面での使い道は未定）。今の版のアプリは、カタログの知らない種類として読み飛ばす。
 
 ## 地表データのタイプ
