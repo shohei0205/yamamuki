@@ -51,19 +51,38 @@ final class PanoramaGpuTests: XCTestCase {
         func ground(_ e: Double, _ n: Double) -> Float {
             if e < -30 { return .nan }  // データの外
             if n < -25 { return -5 }  // 海
-            return Float(300 + 900 * sin(e / 3) * cos(n / 5) + max(0, 2500 * (1 - hypot(e - 8, n - 20) / 6)))
+            let hills: Double = 900 * sin(e / 3) * cos(n / 5)
+            let slope: Double = 1 - hypot(e - 8, n - 20) / 6
+            let mountain: Double = max(0, 2500 * slope)
+            return Float(300 + hills + mountain)
         }
-        let heights = rings.map { ring in
-            (0..<(ring.samples * ring.samples)).map { i in
-                ground(Double(i % ring.samples) * ring.stepKm - ring.halfKm, ring.halfKm - Double(i / ring.samples) * ring.stepKm)
+        let heights: [[Float]] = rings.map { ring -> [Float] in
+            let count: Int = ring.samples * ring.samples
+            return (0..<count).map { i -> Float in
+                let east: Double = Double(i % ring.samples) * ring.stepKm - ring.halfKm
+                let north: Double = ring.halfKm - Double(i / ring.samples) * ring.stepKm
+                return ground(east, north)
             }
         }
         let grid = PanoramaGrid(rings: rings, heights: heights)
-        let cover = PanoramaCover(
-            rings: rings,
-            forest: rings.map { r in (0..<(r.samples * r.samples)).map { UInt8(($0 / 7 + $0 % 13 * 19) % 256) } },
-            water: rings.map { r in (0..<(r.samples * r.samples)).map { $0 % 11 < 3 ? 200 : 0 } }
-        )
+        func forestAt(_ i: Int) -> UInt8 {
+            let value: Int = i / 7 + (i % 13) * 19
+            return UInt8(value % 256)
+        }
+        func waterAt(_ i: Int) -> UInt8 { i % 11 < 3 ? 200 : 0 }
+        let forest: [[UInt8]] = heights.map { h in h.indices.map(forestAt) }
+        let water: [[UInt8]] = heights.map { h in h.indices.map(waterAt) }
+        let cover = PanoramaCover(rings: rings, forest: forest, water: water)
+        /// 2 つの色の、いちばん大きく違う成分の差。
+        func difference(_ a: UInt32, _ b: UInt32) -> Int {
+            var largest = 0
+            for shift: UInt32 in [0, 8, 16, 24] {
+                let x = Int((a >> shift) & 0xFF)
+                let y = Int((b >> shift) & 0xFF)
+                largest = max(largest, abs(x - y))
+            }
+            return largest
+        }
         let eye = TerrainPanorama.eyeAltitude(Double(grid.heightAt(0, 0)))
         for withCover in [false, true] {
             let view = PanoramaView(degPerPx: 0.2, topDeg: 25, bottomDeg: -30)
@@ -75,10 +94,7 @@ final class PanoramaGpuTests: XCTestCase {
             }
             XCTAssertTrue(drawn)
             var different = 0
-            for i in cpu.indices {
-                let diff = [0, 8, 16, 24].map { abs(Int(cpu[i] >> UInt32($0) & 0xFF) - Int(gpu[i] >> UInt32($0) & 0xFF)) }.max()!
-                if diff > 8 { different += 1 }
-            }
+            for i in cpu.indices where difference(cpu[i], gpu[i]) > 8 { different += 1 }
             XCTAssertLessThan(Double(different) / Double(cpu.count), 0.002, "地表 \(withCover): 色が大きく違う画素が多すぎる")
             XCTAssertGreaterThan(Set(gpu).count, 100, "地面と空が描けている")
         }

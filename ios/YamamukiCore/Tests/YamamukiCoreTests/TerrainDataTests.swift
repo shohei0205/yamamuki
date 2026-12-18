@@ -193,7 +193,14 @@ final class TerrainDataTests: XCTestCase {
         let alone = TerrainElevation(store: store, level: level)
         let shared = TerrainSurfaceCache()
         // 富士山のまわりの格子の点を、4 つのスレッドで分けて求める。
-        let points = (0..<40).flatMap { i in (0..<40).map { j in (35.30 + Double(i) * 0.003, 138.66 + Double(j) * 0.003) } }
+        var points: [(Double, Double)] = []
+        for i in 0..<40 {
+            for j in 0..<40 {
+                let lat: Double = 35.30 + Double(i) * 0.003
+                let lon: Double = 138.66 + Double(j) * 0.003
+                points.append((lat, lon))
+            }
+        }
         let expected = try points.map { try alone.elevationM(lat: $0.0, lon: $0.1) }
         var results = [Double?](repeating: nil, count: points.count)
         results.withUnsafeMutableBufferPointer { out in
