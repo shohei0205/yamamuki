@@ -92,7 +92,7 @@
       },
       "dev": {
         "surface": "esa-worldcover-z10",
-        "terrain": "gsi-terrain-z10"
+        "terrain": "gsi-terrain-z11"
       }
     }
   }
