@@ -176,6 +176,12 @@ public enum TerrainPanorama {
     private static let summitSteps = 1.5
     private static let summitMinKm = 0.05
 
+    /// 山頂から視点の方へ下っていき、最も低い所からこれだけ(m)上り返したら、そこまでの最も低い地点を麓とみなす(`apparentHeightDeg`)。
+    private static let footRiseM = 100.0
+
+    /// 眺望で山名の札を出す順の、タグ 1 つあたりの上乗せ(°)。`PanoramaPeak.priority`。
+    public static let tagBonusDeg = 1.0
+
     /// 山頂の手前の、山頂より高いとみなす標高の差(m)。補間の誤差の分。
     private static let higherThanSummitM = 10.0
 
@@ -357,6 +363,48 @@ public enum TerrainPanorama {
         return true
     }
 
+    /// 視点(目の高さ `eyeM` m)から方位 `bearingDeg`・距離 `distanceKm` km にある標高 `targetM` m の山が、眺望で山として
+    /// 見えている高さ(°)。山頂の見上げる角度から、山の麓までの手前の地形(尾根や麓そのもの)を見る角度の最大を引く。
+    /// 麓は、山頂から視点の方へ下っていき、最も低い所から `footRiseM` m 上り返す手前の、最も低い地点とする。
+    /// 目の前にそびえる山は大きく、遠くで頭だけ出ている山は小さくなる。山名の札を出す順(`PanoramaPeak.priority`)に使う。
+    /// 麓より低く見える山は 0。Android と同じ。
+    public static func apparentHeightDeg(
+        _ grid: PanoramaGrid,
+        eyeM: Double,
+        distanceKm: Double,
+        bearingDeg: Double,
+        targetM: Double
+    ) -> Double {
+        let target = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: targetM, distanceKm: distanceKm)
+        let bearing = bearingDeg * .pi / 180
+        let se = sin(bearing)
+        let ce = cos(bearing)
+        let until = distanceKm - max(summitMinKm, grid.stepAt(distanceKm * se, distanceKm * ce) * summitSteps)
+        // 道のりの地点ごとの標高と、そこまでの見上げる角度の最大(手前の尾根)。
+        var heights: [Double] = []
+        var nearest: [Double] = []
+        var highest = -Double.infinity
+        var d = startKm
+        while d < until {
+            let raw = grid.heightAt(d * se, d * ce)
+            if !raw.isNaN {
+                let h = surfaceM(raw)
+                highest = max(highest, GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d))
+                heights.append(h)
+                nearest.append(highest)
+            }
+            d += max(minStepKm, d * stepRatio)
+        }
+        // 地形が無い(すぐそばの山・データの外)ときは、山頂の角度を大きさとみなす。
+        if heights.isEmpty { return max(0, target) }
+        var foot = heights.count - 1
+        for i in heights.indices.reversed() {
+            if heights[i] < heights[foot] { foot = i }
+            if heights[i] > heights[foot] + footRiseM { break }
+        }
+        return max(0, target - nearest[foot])
+    }
+
     /// `peaks` のうち、視点(目の高さ `eyeM` m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
     /// 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順(`PanoramaPeak.priority` の高い順)に並べる。
     /// 山ごとに `isCancelled` を確かめ、取り消されたら残りの山を調べずに空の一覧を返す(山が多いと時間がかかるため)。
@@ -371,7 +419,8 @@ public enum TerrainPanorama {
                   isVisible(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation) else { continue }
             let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
             if let view, angle < view.bottomDeg || angle > view.topDeg { continue }
-            out.append(PanoramaPeak(peak: p, angleDeg: angle))
+            let apparent = apparentHeightDeg(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation)
+            out.append(PanoramaPeak(peak: p, angleDeg: angle, apparentDeg: apparent))
         }
         return out.sorted { $0.priority > $1.priority }
     }
@@ -590,14 +639,19 @@ public struct PanoramaPalette: Sendable {
 public struct PanoramaPeak: Equatable, Sendable {
     public let peak: NearbyMountain
     public let angleDeg: Double
+    /// 山として見えている高さ(°)。`TerrainPanorama.apparentHeightDeg`。
+    public let apparentDeg: Double
 
-    public init(peak: NearbyMountain, angleDeg: Double) {
+    public init(peak: NearbyMountain, angleDeg: Double, apparentDeg: Double) {
         self.peak = peak
         self.angleDeg = angleDeg
+        self.apparentDeg = apparentDeg
     }
 
-    /// 山名を出す順。見上げる角度が大きいほど、タグ(「日本百名山」など)が多いほど先にする(方位盤と同じ上乗せ)。
-    public var priority: Double { angleDeg + PeakLayout.tagBonusDeg * Double(peak.mountain.tagCount) }
+    /// 山名を出す順。山として見えている高さ(`apparentDeg`)が大きいほど、タグ(「日本百名山」など)が多いほど先にする。
+    /// 見上げる角度で決めると、山頂から見下ろす近くの山が、遠くで地平線に頭を出す山より後になるため。
+    /// タグの上乗せは方位盤(`PeakLayout.tagBonusDeg`)より小さくし、遠くの有名な山が目の前の山より先にならないようにする。
+    public var priority: Double { apparentDeg + TerrainPanorama.tagBonusDeg * Double(peak.mountain.tagCount) }
 }
 
 /// 眺望を画面に出すときの位置。画面の中央が方位 `headingDeg`、地平線(仰角 0°)が上から `horizonY` 画素で、

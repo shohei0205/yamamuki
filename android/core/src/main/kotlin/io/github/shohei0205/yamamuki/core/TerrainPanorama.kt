@@ -177,6 +177,12 @@ object TerrainPanorama {
     private const val SUMMIT_STEPS = 1.5
     private const val SUMMIT_MIN_KM = 0.05
 
+    /** 山頂から視点の方へ下っていき、最も低い所からこれだけ(m)上り返したら、そこまでの最も低い地点を麓とみなす([apparentHeightDeg])。 */
+    private const val FOOT_RISE_M = 100.0
+
+    /** 眺望で山名の札を出す順の、タグ 1 つあたりの上乗せ(°)。[PanoramaPeak.priority]。 */
+    const val TAG_BONUS_DEG = 1.0
+
     /** 山頂の手前の、山頂より高いとみなす標高の差(m)。補間の誤差の分。 */
     private const val HIGHER_THAN_SUMMIT_M = 10.0
 
@@ -355,6 +361,44 @@ object TerrainPanorama {
     }
 
     /**
+     * 視点(目の高さ [eyeM] m)から方位 [bearingDeg]・距離 [distanceKm] km にある標高 [targetM] m の山が、眺望で山として
+     * 見えている高さ(°)。山頂の見上げる角度から、山の麓までの手前の地形(尾根や麓そのもの)を見る角度の最大を引く。
+     * 麓は、山頂から視点の方へ下っていき、最も低い所から [FOOT_RISE_M] m 上り返す手前の、最も低い地点とする。
+     * 目の前にそびえる山は大きく、遠くで頭だけ出ている山は小さくなる。山名の札を出す順([PanoramaPeak.priority])に使う。
+     * 麓より低く見える山は 0。
+     */
+    fun apparentHeightDeg(grid: PanoramaGrid, eyeM: Double, distanceKm: Double, bearingDeg: Double, targetM: Double): Double {
+        val target = GeoMath.elevationAngleDeg(eyeM, targetM, distanceKm)
+        val bearing = Math.toRadians(bearingDeg)
+        val se = sin(bearing)
+        val ce = cos(bearing)
+        val until = distanceKm - max(SUMMIT_MIN_KM, grid.stepAt(distanceKm * se, distanceKm * ce) * SUMMIT_STEPS)
+        // 道のりの地点ごとの標高と、そこまでの見上げる角度の最大(手前の尾根)。
+        val heights = ArrayList<Double>()
+        val nearest = ArrayList<Double>()
+        var highest = Double.NEGATIVE_INFINITY
+        var d = START_KM
+        while (d < until) {
+            val raw = grid.heightAt(d * se, d * ce)
+            if (!raw.isNaN()) {
+                val h = surfaceM(raw)
+                highest = max(highest, GeoMath.elevationAngleDeg(eyeM, h, d))
+                heights += h
+                nearest += highest
+            }
+            d += max(MIN_STEP_KM, d * STEP_RATIO)
+        }
+        // 地形が無い(すぐそばの山・データの外)ときは、山頂の角度を大きさとみなす。
+        if (heights.isEmpty()) return max(0.0, target)
+        var foot = heights.size - 1
+        for (i in heights.indices.reversed()) {
+            if (heights[i] < heights[foot]) foot = i
+            if (heights[i] > heights[foot] + FOOT_RISE_M) break
+        }
+        return max(0.0, target - nearest[foot])
+    }
+
+    /**
      * [peaks] のうち、視点(目の高さ [eyeM] m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
      * 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順([PanoramaPeak.priority] の高い順)に並べる。
      * 山ごとに [isCancelled] を確かめ、取り消されたら残りの山を調べずに空の一覧を返す(山が多いと時間がかかるため)。
@@ -374,7 +418,7 @@ object TerrainPanorama {
             if (p.distanceKm < 0.05 || !isVisible(grid, eyeM, p.distanceKm, p.bearingDeg, elevation)) continue
             val angle = GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm)
             if (view != null && angle !in view.bottomDeg..view.topDeg) continue
-            out += PanoramaPeak(p, angle)
+            out += PanoramaPeak(p, angle, apparentHeightDeg(grid, eyeM, p.distanceKm, p.bearingDeg, elevation))
         }
         return out.sortedByDescending { it.priority }
     }
@@ -617,9 +661,13 @@ class PanoramaPalette(
 }
 
 /** 眺望で見えている山と、視点から見上げる角度([angleDeg]、°)。 */
-data class PanoramaPeak(val peak: NearbyMountain, val angleDeg: Double) {
-    /** 山名を出す順。見上げる角度が大きいほど、タグ(「日本百名山」など)が多いほど先にする(方位盤と同じ上乗せ)。 */
-    val priority: Double get() = angleDeg + PeakLayout.TAG_BONUS_DEG * peak.mountain.tagCount
+data class PanoramaPeak(val peak: NearbyMountain, val angleDeg: Double, val apparentDeg: Double) {
+    /**
+     * 山名を出す順。山として見えている高さ([TerrainPanorama.apparentHeightDeg])が大きいほど、タグ(「日本百名山」など)が
+     * 多いほど先にする。見上げる角度で決めると、山頂から見下ろす近くの山が、遠くで地平線に頭を出す山より後になるため。
+     * タグの上乗せは方位盤([PeakLayout.TAG_BONUS_DEG])より小さくし、遠くの有名な山が目の前の山より先にならないようにする。
+     */
+    val priority: Double get() = apparentDeg + TerrainPanorama.TAG_BONUS_DEG * peak.mountain.tagCount
 }
 
 /**

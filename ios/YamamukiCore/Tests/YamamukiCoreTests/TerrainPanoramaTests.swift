@@ -220,15 +220,39 @@ final class TerrainPanoramaTests: XCTestCase {
             peak("here", 0.01, 0, 100),
         ]
         let visible = TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks)
-        // タグ 1 つで 3° 上乗せするので、角度の小さい famous が east より先
-        XCTAssertEqual(visible.map(\.peak.mountain.id), ["cone", "famous", "east"])
+        // 山として見えている高さの順。タグ 1 つの上乗せ(1°)では、高さの小さい famous は east を抜かない。
+        XCTAssertEqual(visible.map(\.peak.mountain.id), ["cone", "east", "famous"])
         XCTAssertEqual(
             visible[0].angleDeg,
             GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 1100, distanceKm: 10), accuracy: 1e-9
         )
         // 画像の範囲(上端 5°)の外になる cone(約 5.7°)は除く。
         let inView = TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks, view: PanoramaView(topDeg: 5))
-        XCTAssertEqual(inView.map(\.peak.mountain.id), ["famous", "east"])
+        XCTAssertEqual(inView.map(\.peak.mountain.id), ["east", "famous"])
+    }
+
+    func testPrefersNearPeaksThatLookLargeOverFarFamousPeaks() {
+        // 標高 2,000 m の山頂(裾の半径 2 km)から見る。北へ 6 km に標高 1,500 m の山(裾の半径 3 km)、
+        // 東へ 40 km に、平地から頭だけ出る標高 1,400 m のタグ 2 つの山。
+        let grid = singleRing(50, 401) { east, north in
+            100 + max(0, 1900 * (1 - hypot(east, north) / 2)) + max(0, 1400 * (1 - hypot(east, north - 6) / 3))
+        }
+        let eye = TerrainPanorama.eyeAltitude(2000)
+        func peak(_ id: String, _ distance: Double, _ bearing: Double, _ elevation: Double, tags: [String] = []) -> NearbyMountain {
+            NearbyMountain(
+                mountain: Mountain(id: id, name: id, latitude: 0, longitude: 0, elevationM: elevation, tags: tags),
+                distanceKm: distance, bearingDeg: bearing
+            )
+        }
+        let near = peak("near", 6, 0, 1500)
+        let far = peak("far", 40, 90, 1400, tags: ["日本百名山", "日本の主な山岳標高"])
+        let visible = TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: [far, near])
+        // 見上げる角度は far の方が大きい(near は見下ろす)が、山として大きく見える near を先にする。
+        XCTAssertGreaterThan(visible.first { $0.peak.mountain.id == "far" }!.angleDeg, visible.first { $0.peak.mountain.id == "near" }!.angleDeg)
+        XCTAssertEqual(visible.map(\.peak.mountain.id), ["near", "far"])
+        // near は麓から山頂まで見えるので 10° を超え、far は 2° 程度。
+        XCTAssertGreaterThan(visible[0].apparentDeg, 10)
+        XCTAssertEqual(visible[1].apparentDeg, 2, accuracy: 1)
     }
 
     func testPlacesPeaksOnScreen() {

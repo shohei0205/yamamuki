@@ -240,12 +240,33 @@ class TerrainPanoramaTest {
             peak("here", 0.01, 0.0, 100.0),
         )
         val visible = TerrainPanorama.visiblePeaks(grid, eye, peaks)
-        // タグ 1 つで 3° 上乗せするので、角度の小さい famous が east より先
-        assertEquals(listOf("cone", "famous", "east"), visible.map { it.peak.mountain.id })
+        // 山として見えている高さの順。タグ 1 つの上乗せ(1°)では、高さの小さい famous は east を抜かない。
+        assertEquals(listOf("cone", "east", "famous"), visible.map { it.peak.mountain.id })
         assertEquals(GeoMath.elevationAngleDeg(eye, 1100.0, 10.0), visible[0].angleDeg, 1e-9)
         // 画像の範囲(上端 5°)の外になる cone(約 5.7°)は除く。
         val inView = TerrainPanorama.visiblePeaks(grid, eye, peaks, PanoramaView(topDeg = 5.0))
-        assertEquals(listOf("famous", "east"), inView.map { it.peak.mountain.id })
+        assertEquals(listOf("east", "famous"), inView.map { it.peak.mountain.id })
+    }
+
+    @Test
+    fun prefersNearPeaksThatLookLargeOverFarFamousPeaks() {
+        // 標高 2,000 m の山頂(裾の半径 2 km)から見る。北へ 6 km に標高 1,500 m の山(裾の半径 3 km)、
+        // 東へ 40 km に、平地から頭だけ出る標高 1,400 m のタグ 2 つの山。
+        val grid = singleRing(50.0, 401) { east, north ->
+            100 + max(0.0, 1900 * (1 - hypot(east, north) / 2)) + max(0.0, 1400 * (1 - hypot(east, north - 6) / 3))
+        }
+        val eye = TerrainPanorama.eyeAltitude(2000.0)
+        fun peak(id: String, distance: Double, bearing: Double, elevation: Double, tags: List<String> = emptyList()) =
+            NearbyMountain(Mountain(id, id, 0.0, 0.0, elevation, tags = tags), distance, bearing)
+        val near = peak("near", 6.0, 0.0, 1500.0)
+        val far = peak("far", 40.0, 90.0, 1400.0, listOf("日本百名山", "日本の主な山岳標高"))
+        val visible = TerrainPanorama.visiblePeaks(grid, eye, listOf(far, near))
+        // 見上げる角度は far の方が大きい(near は見下ろす)が、山として大きく見える near を先にする。
+        assertTrue(visible.first { it.peak.mountain.id == "far" }.angleDeg > visible.first { it.peak.mountain.id == "near" }.angleDeg)
+        assertEquals(listOf("near", "far"), visible.map { it.peak.mountain.id })
+        // near は麓から山頂まで見えるので 10° を超え、far は 2° 程度。
+        assertTrue(visible[0].apparentDeg > 10, "near: ${visible[0].apparentDeg}")
+        assertEquals(2.0, visible[1].apparentDeg, 1.0)
     }
 
     @Test
