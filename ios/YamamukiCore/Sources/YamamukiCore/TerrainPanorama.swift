@@ -6,7 +6,7 @@ import Foundation
 /// 眺望の標高の格子の 1 段。視点を中心にした一辺 2×`halfKm` の正方形に、`samples` × `samples` の点を置く。
 /// 点の位置は、視点からの距離と方位で決める(東へ e km・北へ n km の点は、方位 atan2(e, n) へ hypot(e, n) km 進んだ地点)。
 /// Android の PanoramaRing と同じ。
-public struct PanoramaRing: Equatable, Sendable {
+public struct PanoramaRing: Hashable, Sendable {
     public let halfKm: Double
     public let samples: Int
 
@@ -197,6 +197,9 @@ public enum TerrainPanorama {
     /// 山頂のすぐ手前で見ない範囲(格子の点の間隔に対する倍率と最小、km)。補間した山頂付近の斜面を除くため。
     private static let summitSteps = 1.5
     private static let summitMinKm = 0.05
+
+    /// 山頂が隠れているとみなす、手前の地形の見上げる角度の差(°)。`isVisible` の既定と同じ。
+    private static let visibleToleranceDeg = 0.1
 
     /// 山頂から視点の方へ下っていき、最も低い所からこれだけ(m)上り返したら、そこまでの最も低い地点を麓とみなす(`apparentHeightDeg`)。
     private static let footRiseM = 100.0
@@ -397,34 +400,67 @@ public enum TerrainPanorama {
         bearingDeg: Double,
         targetM: Double
     ) -> Double {
+        var ray = PeakRay()
+        return inspectPeak(grid, eyeM: eyeM, distanceKm: distanceKm, bearingDeg: bearingDeg, targetM: targetM, ray: &ray, checkVisible: false)
+    }
+
+    /// 1 つの山を調べるときの、道のりの地点ごとの標高と、そこまでの見上げる角度の最大。山ごとに作り直さずに使い回す。
+    private struct PeakRay {
+        var heights: [Double] = []
+        var nearest: [Double] = []
+
+        init() {
+            heights.reserveCapacity(1024)
+            nearest.reserveCapacity(1024)
+        }
+    }
+
+    /// 山を 1 度たどるだけで、見えているか(`isVisible` と同じ判定)と、見えている高さ(`apparentHeightDeg`)を求める。
+    /// `checkVisible` で隠れていれば(または格子の外なら)NaN。道のりの記録には `ray` を使い回す。Android と同じ。
+    private static func inspectPeak(
+        _ grid: PanoramaGrid,
+        eyeM: Double,
+        distanceKm: Double,
+        bearingDeg: Double,
+        targetM: Double,
+        ray: inout PeakRay,
+        checkVisible: Bool
+    ) -> Double {
+        if checkVisible && distanceKm > min(maxDistanceKm, grid.reachKm) { return .nan }
         let target = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: targetM, distanceKm: distanceKm)
         let bearing = bearingDeg * .pi / 180
         let se = sin(bearing)
         let ce = cos(bearing)
+        let selfSlope = distanceKm - max(selfSlopeMinKm, distanceKm * selfSlopeRatio)
         let until = distanceKm - max(summitMinKm, grid.stepAt(distanceKm * se, distanceKm * ce) * summitSteps)
-        // 道のりの地点ごとの標高と、そこまでの見上げる角度の最大(手前の尾根)。
-        var heights: [Double] = []
-        var nearest: [Double] = []
+        ray.heights.removeAll(keepingCapacity: true)
+        ray.nearest.removeAll(keepingCapacity: true)
         var highest = -Double.infinity
         var d = startKm
         while d < until {
             let raw = grid.heightAt(d * se, d * ce)
+            let h = surfaceM(raw)
+            let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d)
+            if checkVisible && angle > target + visibleToleranceDeg && (d < selfSlope || h > targetM + higherThanSummitM) {
+                return .nan
+            }
+            // 見えている高さには、データのある地点だけを使う。
             if !raw.isNaN {
-                let h = surfaceM(raw)
-                highest = max(highest, GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d))
-                heights.append(h)
-                nearest.append(highest)
+                highest = max(highest, angle)
+                ray.heights.append(h)
+                ray.nearest.append(highest)
             }
             d += max(minStepKm, d * stepRatio)
         }
         // 地形が無い(すぐそばの山・データの外)ときは、山頂の角度を大きさとみなす。
-        if heights.isEmpty { return max(0, target) }
+        if ray.heights.isEmpty { return max(0, target) }
+        let heights = ray.heights
         var foot = heights.count - 1
         for i in heights.indices.reversed() {
             if heights[i] < heights[foot] { foot = i }
             if heights[i] > heights[foot] + footRiseM { break }
         }
-        return max(0, target - nearest[foot])
+        return max(0, target - ray.nearest[foot])
     }
 
     /// `peaks` のうち、視点(目の高さ `eyeM` m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
@@ -435,13 +471,17 @@ public enum TerrainPanorama {
         _ grid: PanoramaGrid, eyeM: Double, peaks: [NearbyMountain], view: PanoramaView? = nil, isCancelled: () -> Bool = { false }
     ) -> [PanoramaPeak] {
         var out: [PanoramaPeak] = []
+        var ray = PeakRay()
         for p in peaks {
             if isCancelled() { return [] }
-            guard let elevation = p.mountain.elevationM, p.distanceKm >= 0.05,
-                  isVisible(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation) else { continue }
+            guard let elevation = p.mountain.elevationM, p.distanceKm >= 0.05 else { continue }
+            // 画像の範囲の外の山は、地形をたどる前に除く。
             let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
             if let view, angle < view.bottomDeg || angle > view.topDeg { continue }
-            let apparent = apparentHeightDeg(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation)
+            // 見えているかと見えている高さを、1 度たどるだけで求める(山ごとに 2 度たどると、見える山が多い山頂で時間がかかるため)。
+            let apparent = inspectPeak(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation,
+                                       ray: &ray, checkVisible: true)
+            if apparent.isNaN { continue }
             out.append(PanoramaPeak(peak: p, angleDeg: angle, apparentDeg: apparent))
         }
         return out.sorted { $0.priority > $1.priority }

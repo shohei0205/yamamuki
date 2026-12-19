@@ -200,6 +200,9 @@ object TerrainPanorama {
     private const val SUMMIT_STEPS = 1.5
     private const val SUMMIT_MIN_KM = 0.05
 
+    /** 山頂が隠れているとみなす、手前の地形の見上げる角度の差(°)。[isVisible]。 */
+    private const val VISIBLE_TOLERANCE_DEG = 0.1
+
     /** 山頂から視点の方へ下っていき、最も低い所からこれだけ(m)上り返したら、そこまでの最も低い地点を麓とみなす([apparentHeightDeg])。 */
     private const val FOOT_RISE_M = 100.0
 
@@ -363,7 +366,7 @@ object TerrainPanorama {
         distanceKm: Double,
         bearingDeg: Double,
         targetM: Double,
-        toleranceDeg: Double = 0.1,
+        toleranceDeg: Double = VISIBLE_TOLERANCE_DEG,
     ): Boolean {
         if (distanceKm > min(MAX_DISTANCE_KM, grid.reachKm)) return false
         val target = GeoMath.elevationAngleDeg(eyeM, targetM, distanceKm)
@@ -390,35 +393,72 @@ object TerrainPanorama {
      * 目の前にそびえる山は大きく、遠くで頭だけ出ている山は小さくなる。山名の札を出す順([PanoramaPeak.priority])に使う。
      * 麓より低く見える山は 0。
      */
-    fun apparentHeightDeg(grid: PanoramaGrid, eyeM: Double, distanceKm: Double, bearingDeg: Double, targetM: Double): Double {
+    fun apparentHeightDeg(grid: PanoramaGrid, eyeM: Double, distanceKm: Double, bearingDeg: Double, targetM: Double): Double =
+        inspectPeak(grid, eyeM, distanceKm, bearingDeg, targetM, PeakRay(), checkVisible = false)
+
+    /** 1 つの山を調べるときの、道のりの地点ごとの標高と、そこまでの見上げる角度の最大。山ごとに作り直さずに使い回す。 */
+    private class PeakRay {
+        var heights = DoubleArray(1024)
+        var nearest = DoubleArray(1024)
+        var size = 0
+
+        fun add(heightM: Double, nearestDeg: Double) {
+            if (size == heights.size) {
+                heights = heights.copyOf(size * 2)
+                nearest = nearest.copyOf(size * 2)
+            }
+            heights[size] = heightM
+            nearest[size] = nearestDeg
+            size++
+        }
+    }
+
+    /**
+     * 山を 1 度たどるだけで、見えているか([isVisible] と同じ判定)と、見えている高さ([apparentHeightDeg])を求める。
+     * [checkVisible] で隠れていれば(または格子の外なら)NaN。道のりの記録には [ray] を使い回す。
+     */
+    private fun inspectPeak(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        distanceKm: Double,
+        bearingDeg: Double,
+        targetM: Double,
+        ray: PeakRay,
+        checkVisible: Boolean,
+    ): Double {
+        if (checkVisible && distanceKm > min(MAX_DISTANCE_KM, grid.reachKm)) return Double.NaN
         val target = GeoMath.elevationAngleDeg(eyeM, targetM, distanceKm)
         val bearing = Math.toRadians(bearingDeg)
         val se = sin(bearing)
         val ce = cos(bearing)
+        val selfSlope = distanceKm - max(SELF_SLOPE_MIN_KM, distanceKm * SELF_SLOPE_RATIO)
         val until = distanceKm - max(SUMMIT_MIN_KM, grid.stepAt(distanceKm * se, distanceKm * ce) * SUMMIT_STEPS)
-        // 道のりの地点ごとの標高と、そこまでの見上げる角度の最大(手前の尾根)。
-        val heights = ArrayList<Double>()
-        val nearest = ArrayList<Double>()
+        ray.size = 0
         var highest = Double.NEGATIVE_INFINITY
         var d = START_KM
         while (d < until) {
             val raw = grid.heightAt(d * se, d * ce)
+            val h = surfaceM(raw)
+            val angle = GeoMath.elevationAngleDeg(eyeM, h, d)
+            if (checkVisible && angle > target + VISIBLE_TOLERANCE_DEG && (d < selfSlope || h > targetM + HIGHER_THAN_SUMMIT_M)) {
+                return Double.NaN
+            }
+            // 見えている高さには、データのある地点だけを使う。
             if (!raw.isNaN()) {
-                val h = surfaceM(raw)
-                highest = max(highest, GeoMath.elevationAngleDeg(eyeM, h, d))
-                heights += h
-                nearest += highest
+                highest = max(highest, angle)
+                ray.add(h, highest)
             }
             d += max(MIN_STEP_KM, d * STEP_RATIO)
         }
         // 地形が無い(すぐそばの山・データの外)ときは、山頂の角度を大きさとみなす。
-        if (heights.isEmpty()) return max(0.0, target)
-        var foot = heights.size - 1
-        for (i in heights.indices.reversed()) {
+        if (ray.size == 0) return max(0.0, target)
+        val heights = ray.heights
+        var foot = ray.size - 1
+        for (i in ray.size - 1 downTo 0) {
             if (heights[i] < heights[foot]) foot = i
             if (heights[i] > heights[foot] + FOOT_RISE_M) break
         }
-        return max(0.0, target - nearest[foot])
+        return max(0.0, target - ray.nearest[foot])
     }
 
     /**
@@ -435,13 +475,18 @@ object TerrainPanorama {
         isCancelled: () -> Boolean = { false },
     ): List<PanoramaPeak> {
         val out = ArrayList<PanoramaPeak>()
+        val ray = PeakRay()
         for (p in peaks) {
             if (isCancelled()) return emptyList()
             val elevation = p.mountain.elevationM ?: continue
-            if (p.distanceKm < 0.05 || !isVisible(grid, eyeM, p.distanceKm, p.bearingDeg, elevation)) continue
+            if (p.distanceKm < 0.05) continue
+            // 画像の範囲の外の山は、地形をたどる前に除く。
             val angle = GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm)
             if (view != null && angle !in view.bottomDeg..view.topDeg) continue
-            out += PanoramaPeak(p, angle, apparentHeightDeg(grid, eyeM, p.distanceKm, p.bearingDeg, elevation))
+            // 見えているかと見えている高さを、1 度たどるだけで求める(山ごとに 2 度たどると、見える山が多い山頂で時間がかかるため)。
+            val apparent = inspectPeak(grid, eyeM, p.distanceKm, p.bearingDeg, elevation, ray, checkVisible = true)
+            if (apparent.isNaN()) continue
+            out += PanoramaPeak(p, angle, apparent)
         }
         return out.sortedByDescending { it.priority }
     }

@@ -41,6 +41,18 @@ actor PanoramaBuilder {
     /// 眺望を GPU で描く準備。最初に GPU で描くときに作る。使えない・描けなかったら、それからは CPU で描く。
     private var gpuRenderer: PanoramaGpuRenderer?
     private var gpuUnavailable = false
+    /// 段ごとに、前にその場で計算した標高と地表の濃さ。近くで作り直すときに、外側の粗い段を写して使い回す
+    /// (`PanoramaRingShift`)。写したものは入れない(写すたびにぼやけるため)。Android と同じ。
+    private var ringSources: [PanoramaRing: RingSource] = [:]
+
+    /// 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。
+    private struct RingSource {
+        let lat: Double
+        let lon: Double
+        let heights: [Float]
+        var forest: [UInt8]?
+        var water: [UInt8]?
+    }
 
     /// 眺望の画像を分ける幅(画素)。
     static let chunkWidth = 1024
@@ -98,10 +110,33 @@ actor PanoramaBuilder {
         var heights: [[Float]] = []
         // 段ごとの点の緯度経度。地表データの濃さを読むときにも使う。
         var ringPoints: [[Double]] = []
+        // 段ごとの、前の計算から写したときの写し方(写さずに計算した段は nil)。
+        var shifts: [PanoramaRingShift?] = []
         for (k, ring) in rings.enumerated() {
             if stop.isSet { return nil }
             let n = ring.samples
             var points = [Double](repeating: 0, count: n * n * 2)
+            // 外側の粗い段は、前に近くで計算していれば写して使い回し、前の格子の外になる点だけ計算する。
+            if let from = ringSources[ring],
+               let shift = PanoramaRingShift.of(ring, fromLat: from.lat, fromLon: from.lon, toLat: lat, toLon: lon) {
+                points = TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring)
+                var out = shift.heights(from.heights)
+                let elevation = TerrainElevation(store: store, level: levels[k], shared: meshes)
+                for (j, i) in shift.missing.enumerated() {
+                    if j % n == 0 && stop.isSet { return nil }
+                    do {
+                        if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
+                    } catch {
+                        Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
+                        return nil
+                    }
+                }
+                progress(0.8 * Double(counter.add(n)) / totalRows)
+                heights.append(out)
+                ringPoints.append(points)
+                shifts.append(shift)
+                continue
+            }
             var out = [Float](repeating: .nan, count: n * n)
             let rowsPerWorker = (n + workers - 1) / workers
             let level = levels[k]
@@ -138,14 +173,17 @@ actor PanoramaBuilder {
                     }
                 }
             }
+            if stop.isSet { return nil }
+            if ring.stepKm >= PanoramaRingShift.minStepKm { ringSources[ring] = RingSource(lat: lat, lon: lon, heights: out) }
             heights.append(out)
             ringPoints.append(points)
+            shifts.append(nil)
         }
         if stop.isSet { return nil }
         let grid = PanoramaGrid(rings: rings, heights: heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(grid) else { return nil }
-        let cover = readCover(lat: lat, rings: rings, ringPoints: ringPoints)
+        let cover = readCover(lat: lat, rings: rings, ringPoints: ringPoints, shifts: shifts)
         if stop.isSet { return nil }
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -223,7 +261,7 @@ actor PanoramaBuilder {
 
     /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
     /// `ringPoints` は段ごとの点の緯度経度(`TerrainPanorama.ringPoints`)。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
-    private func readCover(lat: Double, rings: [PanoramaRing], ringPoints: [[Double]]) -> PanoramaCover? {
+    private func readCover(lat: Double, rings: [PanoramaRing], ringPoints: [[Double]], shifts: [PanoramaRingShift?]) -> PanoramaCover? {
         guard let surfaceFile, let surfaceDatasetId else { return nil }
         if surfaceSource == nil { surfaceSource = SurfaceTileSource(file: surfaceFile, datasetId: surfaceDatasetId) }
         guard let surfaceSource else { return nil }
@@ -231,9 +269,38 @@ actor PanoramaBuilder {
         var water: [[UInt8]] = []
         for (k, ring) in rings.enumerated() {
             guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
-            let sampled = PanoramaCover.sample(ringPoints[k], level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
-            forest.append(sampled.forest)
-            water.append(sampled.water)
+            func read(_ points: [Double]) -> (forest: [UInt8], water: [UInt8]) {
+                PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
+            }
+            // 標高を前の計算から写した段は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
+            if let shift = shifts[k], let from = ringSources[ring], let oldForest = from.forest, let oldWater = from.water {
+                var f = shift.bytes(oldForest)
+                var w = shift.bytes(oldWater)
+                let points = ringPoints[k]
+                var sub: [Double] = []
+                sub.reserveCapacity(shift.missing.count * 2)
+                for i in shift.missing {
+                    sub.append(points[i * 2])
+                    sub.append(points[i * 2 + 1])
+                }
+                let fetched = read(sub)
+                for (j, i) in shift.missing.enumerated() {
+                    f[i] = fetched.forest[j]
+                    w[i] = fetched.water[j]
+                }
+                forest.append(f)
+                water.append(w)
+            } else {
+                let sampled = read(ringPoints[k])
+                // その場で計算した段なら、次に写すもととして覚える。
+                if shifts[k] == nil, var from = ringSources[ring], from.lat == lat, from.lon == lon {
+                    from.forest = sampled.forest
+                    from.water = sampled.water
+                    ringSources[ring] = from
+                }
+                forest.append(sampled.forest)
+                water.append(sampled.water)
+            }
         }
         return PanoramaCover(rings: rings, forest: forest, water: water)
     }
@@ -275,10 +342,12 @@ private final class ProgressCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
-    func increment() -> Int {
+    func increment() -> Int { add(1) }
+
+    func add(_ value: Int) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        count += 1
+        count += value
         return count
     }
 }

@@ -52,6 +52,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaLabels
 import io.github.shohei0205.yamamuki.core.PanoramaPalette
 import io.github.shohei0205.yamamuki.core.PanoramaPeak
 import io.github.shohei0205.yamamuki.core.PanoramaRing
+import io.github.shohei0205.yamamuki.core.PanoramaRingShift
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
@@ -113,6 +114,12 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     private var source: TerrainTileSource? = null
     private var surfaceSource: SurfaceTileSource? = null
     private var gpuRenderer: PanoramaGpuRenderer? = null
+
+    /**
+     * 段ごとに、前にその場で計算した標高と地表の濃さ。近くで作り直すときに、外側の粗い段を写して使い回す
+     * ([PanoramaRingShift])。写したものは入れない(写すたびにぼやけるため)。
+     */
+    private val ringSources = HashMap<PanoramaRing, RingSource>()
     private val _progress = MutableStateFlow<Float?>(null)
 
     /** 作っている途中の進み具合(0〜1)。作っていなければ null。 */
@@ -177,9 +184,28 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val doneRows = AtomicInteger()
         // 段ごとの点の緯度経度。地表データの濃さを読むときにも使う。
         val ringPoints = rings.map { DoubleArray(it.samples * it.samples * 2) }
+        // 段ごとの、前の計算から写したときの写し方(写さずに計算した段は null)。
+        val shifts = arrayOfNulls<PanoramaRingShift>(rings.size)
         val heights = rings.mapIndexed { k, ring ->
             val n = ring.samples
             val points = ringPoints[k]
+            // 外側の粗い段は、前に近くで計算していれば写して使い回し、前の格子の外になる点だけ計算する。
+            val reused = ringSources[ring]?.let { from ->
+                PanoramaRingShift.of(ring, from.lat, from.lon, lat, lon)?.let { shift -> from to shift }
+            }
+            if (reused != null) {
+                val (from, shift) = reused
+                shifts[k] = shift
+                TerrainPanorama.ringPoints(lat, lon, ring, points)
+                val out = shift.heights(from.heights)
+                val elevation = TerrainElevation(source.store, levels[k], shared = meshes)
+                for ((j, i) in shift.missing.withIndex()) {
+                    if (j % n == 0) ensureActive()
+                    out[i] = elevation.elevationM(points[i * 2], points[i * 2 + 1])?.toFloat() ?: Float.NaN
+                }
+                setProgress(progressFrom + span * 0.8f * doneRows.addAndGet(n) / totalRows)
+                return@mapIndexed out
+            }
             val out = FloatArray(n * n)
             val rowsPerWorker = (n + workers - 1) / workers
             (0 until workers).map { worker ->
@@ -200,13 +226,14 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                     }
                 }
             }.awaitAll()
+            if (ring.stepKm >= PanoramaRingShift.MIN_STEP_KM) ringSources[ring] = RingSource(lat, lon, out)
             out
         }
         val grid = PanoramaGrid(rings, heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         if (!TerrainPanorama.hasTerrain(grid)) return@coroutineScope null
         ensureActive()
-        val cover = readCover(lat, rings, ringPoints)
+        val cover = readCover(lat, rings, ringPoints, shifts)
         ensureActive()
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -261,8 +288,14 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     /**
      * 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは null(標高だけで塗る)。
      * [ringPoints] は段ごとの点の緯度経度([TerrainPanorama.ringPoints])。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
+     * 標高を前の計算から写した段([shifts])は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
      */
-    private fun readCover(lat: Double, rings: List<PanoramaRing>, ringPoints: List<DoubleArray>): PanoramaCover? {
+    private fun readCover(
+        lat: Double,
+        rings: List<PanoramaRing>,
+        ringPoints: List<DoubleArray>,
+        shifts: Array<PanoramaRingShift?>,
+    ): PanoramaCover? {
         val surface = surface ?: return null
         val source = surfaceSource ?: try {
             SurfaceTileSource(surface.file, surface.datasetId).also { surfaceSource = it }
@@ -274,7 +307,38 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val samples = try {
             rings.mapIndexed { k, ring ->
                 val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
-                PanoramaCover.sample(ringPoints[k], level) { tile -> source.tile(tile, level, hillshade = false) }
+                val read = { points: DoubleArray ->
+                    PanoramaCover.sample(points, level) { tile -> source.tile(tile, level, hillshade = false) }
+                }
+                val shift = shifts[k]
+                val from = ringSources[ring]
+                val oldForest = from?.forest
+                val oldWater = from?.water
+                if (shift != null && oldForest != null && oldWater != null) {
+                    val forest = shift.bytes(oldForest)
+                    val water = shift.bytes(oldWater)
+                    val points = ringPoints[k]
+                    val missing = shift.missing
+                    val sub = DoubleArray(missing.size * 2)
+                    for ((j, i) in missing.withIndex()) {
+                        sub[j * 2] = points[i * 2]
+                        sub[j * 2 + 1] = points[i * 2 + 1]
+                    }
+                    val (f, w) = read(sub)
+                    for ((j, i) in missing.withIndex()) {
+                        forest[i] = f[j]
+                        water[i] = w[j]
+                    }
+                    forest to water
+                } else {
+                    read(ringPoints[k]).also { (f, w) ->
+                        // その場で計算した段なら、次に写すもととして覚える。
+                        if (shift == null && from != null && from.lat == lat && from.lon == lon) {
+                            from.forest = f
+                            from.water = w
+                        }
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -492,3 +556,9 @@ private fun DrawScope.drawHeadingTape(
 private val PanoramaLabelText = Color(0xFF2E3A40)
 private val PanoramaLabelBackground = Color(0xD9FFFFFF)
 private val PanoramaLabelLine = Color(0xCC2E3A40)
+
+/** 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。[PanoramaBuilder] が近くで作り直すときに写すもと。 */
+private class RingSource(val lat: Double, val lon: Double, val heights: FloatArray) {
+    var forest: ByteArray? = null
+    var water: ByteArray? = null
+}
