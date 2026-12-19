@@ -183,7 +183,7 @@ actor PanoramaBuilder {
         let grid = PanoramaGrid(rings: rings, heights: heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(grid) else { return nil }
-        let cover = readCover(lat: lat, rings: rings, ringPoints: ringPoints, shifts: shifts)
+        let cover = readCover(lat: lat, lon: lon, rings: rings, ringPoints: ringPoints, shifts: shifts)
         if stop.isSet { return nil }
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -261,7 +261,7 @@ actor PanoramaBuilder {
 
     /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
     /// `ringPoints` は段ごとの点の緯度経度(`TerrainPanorama.ringPoints`)。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
-    private func readCover(lat: Double, rings: [PanoramaRing], ringPoints: [[Double]], shifts: [PanoramaRingShift?]) -> PanoramaCover? {
+    private func readCover(lat: Double, lon: Double, rings: [PanoramaRing], ringPoints: [[Double]], shifts: [PanoramaRingShift?]) -> PanoramaCover? {
         guard let surfaceFile, let surfaceDatasetId else { return nil }
         if surfaceSource == nil { surfaceSource = SurfaceTileSource(file: surfaceFile, datasetId: surfaceDatasetId) }
         guard let surfaceSource else { return nil }

@@ -233,7 +233,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         if (!TerrainPanorama.hasTerrain(grid)) return@coroutineScope null
         ensureActive()
-        val cover = readCover(lat, rings, ringPoints, shifts)
+        val cover = readCover(lat, lon, rings, ringPoints, shifts)
         ensureActive()
         val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -292,6 +292,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
      */
     private fun readCover(
         lat: Double,
+        lon: Double,
         rings: List<PanoramaRing>,
         ringPoints: List<DoubleArray>,
         shifts: Array<PanoramaRingShift?>,
