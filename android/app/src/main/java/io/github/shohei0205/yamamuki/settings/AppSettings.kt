@@ -16,6 +16,7 @@ import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,8 @@ data class Settings(
     val keepScreenOn: Boolean = false,
     /** 眺望を GPU で描く(GPU を使えない端末では、オンでも CPU で描く)。 */
     val hardwareAcceleration: Boolean = true,
+    /** 眺望を描く最も遠い距離(km、[TerrainPanorama.DISTANCE_CHOICES_KM] のどれか)。短いほど早く作れる。 */
+    val panoramaDistanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
     /** 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。 */
     val maxPeaks: Int = 15,
     /** 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。 */
@@ -127,6 +130,7 @@ class AppSettings(private val context: Context) {
             .putInt(KEY_MIN_ELEVATION, next.minElevationM)
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
             .putBoolean(KEY_HARDWARE_ACCELERATION, next.hardwareAcceleration)
+            .putInt(KEY_PANORAMA_DISTANCE, next.panoramaDistanceKm)
             .putInt(KEY_MAX_PEAKS, next.maxPeaks)
             .putFloat(KEY_TEXT_SCALE, next.textScale)
             .putString(KEY_GRID_STYLE, next.gridStyle.name)
@@ -179,6 +183,8 @@ class AppSettings(private val context: Context) {
             minElevationM = prefs.getInt(KEY_MIN_ELEVATION, d.minElevationM),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn),
             hardwareAcceleration = prefs.getBoolean(KEY_HARDWARE_ACCELERATION, d.hardwareAcceleration),
+            panoramaDistanceKm = prefs.getInt(KEY_PANORAMA_DISTANCE, d.panoramaDistanceKm)
+                .takeIf { it in TerrainPanorama.DISTANCE_CHOICES_KM } ?: d.panoramaDistanceKm,
             // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
             maxPeaks = prefs.getInt(KEY_MAX_PEAKS, d.maxPeaks).coerceIn(Settings.MAX_PEAKS_RANGE),
             textScale = prefs.getFloat(KEY_TEXT_SCALE, d.textScale),
@@ -212,6 +218,7 @@ class AppSettings(private val context: Context) {
         private const val KEY_MIN_ELEVATION = "min_elevation_m"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_HARDWARE_ACCELERATION = "hardware_acceleration"
+        private const val KEY_PANORAMA_DISTANCE = "panorama_distance_km"
         private const val KEY_MAX_PEAKS = "max_peaks"
         private const val KEY_TEXT_SCALE = "text_scale"
         private const val KEY_GRID_STYLE = "grid_style"

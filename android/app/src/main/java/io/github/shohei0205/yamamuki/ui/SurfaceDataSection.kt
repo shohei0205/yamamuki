@@ -46,6 +46,7 @@ import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
 import io.github.shohei0205.yamamuki.core.SurfaceType
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.settings.Settings
 import java.text.SimpleDateFormat
@@ -133,6 +134,7 @@ fun SurfaceDataSection(
     onChooseOnline: (OnlineSurface) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
     onHardwareAccelerationChange: (Boolean) -> Unit,
+    onPanoramaDistanceChange: (Int) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
     onCancelDownload: () -> Unit,
@@ -230,6 +232,15 @@ fun SurfaceDataSection(
             description = stringResource(R.string.settings_hardware_acceleration_description),
             checked = settings.hardwareAcceleration,
             onChange = onHardwareAccelerationChange,
+        )
+        HorizontalDivider()
+        Choice(
+            title = stringResource(R.string.settings_panorama_distance),
+            description = stringResource(R.string.settings_panorama_distance_description),
+            options = TerrainPanorama.DISTANCE_CHOICES_KM,
+            selected = settings.panoramaDistanceKm,
+            label = { stringResource(R.string.settings_panorama_distance_km, it) },
+            onSelect = onPanoramaDistanceChange,
         )
 
         SectionHeading(stringResource(R.string.online_surface_section_title), stringResource(R.string.online_surface_section_description))

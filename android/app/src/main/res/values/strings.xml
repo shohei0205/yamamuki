@@ -133,6 +133,9 @@
     <string name="settings_section_battery">バッテリー</string>
     <string name="settings_hardware_acceleration">ハードウェアアクセラレーション</string>
     <string name="settings_hardware_acceleration_description">3D の眺望を GPU で描き、表示までの時間を短くします。GPU を使えない端末では、オンでも CPU で描きます。</string>
+    <string name="settings_panorama_distance">眺望の距離</string>
+    <string name="settings_panorama_distance_description">3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。</string>
+    <string name="settings_panorama_distance_km">%1$dkm</string>
     <string name="settings_keep_screen_on">画面を常に点灯</string>
     <string name="settings_keep_screen_on_description">方位盤の表示中は画面を消灯しません。バッテリー消費が増える場合があります。</string>
     <string name="settings_sensor_precision">位置と方位の精度：%1$s</string>

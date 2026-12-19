@@ -397,6 +397,11 @@ final class SurfaceDataModel: ObservableObject {
         updateSettings { $0.hardwareAcceleration = on }
     }
 
+    /// 3D の眺望を描く最も遠い距離(km)を変える。
+    func setPanoramaDistance(_ km: Int) {
+        updateSettings { $0.panoramaDistanceKm = km }
+    }
+
     /// タイプ `t` の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
     /// 地表が最新で、取得済みの地形に新しい版があれば、地形の版を聞く。
     func offerTypeDownload(_ t: SurfaceType) {

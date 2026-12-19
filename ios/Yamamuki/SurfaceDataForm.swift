@@ -145,6 +145,13 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                Choice(
+                    title: Strings.text("settings_panorama_distance"),
+                    options: TerrainPanorama.distanceChoicesKm,
+                    selected: settings.panoramaDistanceKm,
+                    label: { Strings.format("settings_panorama_distance_km", $0) },
+                    description: Strings.text("settings_panorama_distance_description")
+                ) { surface.setPanoramaDistance($0) }
             } header: {
                 // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
                 HStack(spacing: 8) {

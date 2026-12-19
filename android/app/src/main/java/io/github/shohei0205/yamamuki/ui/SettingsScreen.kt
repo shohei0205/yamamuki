@@ -340,15 +340,17 @@ internal class StepSliderState(value: Int, private val step: Int) {
 }
 
 @Composable
-private fun <T> Choice(
+internal fun <T> Choice(
     title: String,
     options: List<T>,
     selected: T,
     label: @Composable (T) -> String,
+    description: String? = null,
     onSelect: (T) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
+        if (description != null) Text(description, style = MaterialTheme.typography.bodySmall)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             options.forEachIndexed { i, option ->
                 SegmentedButton(

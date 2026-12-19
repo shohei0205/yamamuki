@@ -142,7 +142,29 @@ public enum TerrainPanorama {
     public static let previewCoarseness = 4
 
     /// 下書きの格子の段。`rings` と同じ広さで、点の間隔を `previewCoarseness` 倍にする。
-    public static let previewRings = rings.map { PanoramaRing(halfKm: $0.halfKm, samples: ($0.samples - 1) / previewCoarseness + 1) }
+    public static let previewRings = previewRingsFor(rings)
+
+    /// `rings` と同じ広さで、点の間隔を `previewCoarseness` 倍にした下書きの段。
+    public static func previewRingsFor(_ rings: [PanoramaRing]) -> [PanoramaRing] {
+        rings.map { PanoramaRing(halfKm: $0.halfKm, samples: ($0.samples - 1) / previewCoarseness + 1) }
+    }
+
+    /// 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。
+    public static let distanceChoicesKm = [30, 50, 140]
+
+    /// 眺望を描く最も遠い距離の既定(km)。`rings` の広さ。
+    public static let defaultDistanceKm = 140
+
+    /// 最も遠い距離 `distanceKm` km までの眺望を作る格子の段。`maxDistanceKm` 以上なら `rings`。それより短ければ、
+    /// `rings` の内側の 2 段(16 km まで)の外に、`distanceKm` km までの 1 段を置く(外側の 2 段の代わり)。Android と同じ。
+    public static func ringsFor(distanceKm: Int) -> [PanoramaRing] {
+        if Double(distanceKm) >= maxDistanceKm { return rings }
+        let inner = Array(rings.prefix(2))
+        return inner + [PanoramaRing(halfKm: max(Double(distanceKm), inner[inner.count - 1].halfKm + 4), samples: outerRingSamples)]
+    }
+
+    /// `ringsFor(distanceKm:)` で、距離を短くしたときの外側の段の点の数(50 km で約 300 m おき)。
+    private static let outerRingSamples = 321
 
     /// 下書きの画像の範囲のもと。1 画素の角度を `previewCoarseness` 倍にする。
     public static let previewView = PanoramaView(degPerPx: PanoramaView().degPerPx * Double(previewCoarseness))

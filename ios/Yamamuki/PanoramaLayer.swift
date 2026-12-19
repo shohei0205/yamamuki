@@ -59,29 +59,33 @@ actor PanoramaBuilder {
     /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
     /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
     /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRings`・`previewView`)を作る。
-    /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。
+    /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。`distanceKm` km より遠くは描かない
+    /// (短いほど早く作れる。`TerrainPanorama.ringsFor(distanceKm:)`)。
     func build(
         lat: Double, lon: Double, groundM: Double?, preview: Bool = false, gpu: Bool = false,
-        progress: @escaping @Sendable (Double) -> Void
+        distanceKm: Int = TerrainPanorama.defaultDistanceKm, progress: @escaping @Sendable (Double) -> Void
     ) async -> PanoramaImage? {
         // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
         let stop = StopFlag()
         return await withTaskCancellationHandler {
-            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, gpu: gpu, stop: stop, progress: progress)
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, gpu: gpu, distanceKm: distanceKm, stop: stop,
+                                progress: progress)
         } onCancel: {
             stop.set()
         }
     }
 
     private func buildNow(
-        lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, stop: StopFlag, progress: @escaping @Sendable (Double) -> Void
+        lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, distanceKm: Int, stop: StopFlag,
+        progress: @escaping @Sendable (Double) -> Void
     ) -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
         // 下書きから作り始めるときは、前の場所の準備を捨てて作り直す。
         if preview || meshes == nil { meshes = TerrainSurfaceCache() }
         guard let meshes else { return nil }
-        let rings = preview ? TerrainPanorama.previewRings : TerrainPanorama.rings
+        let full = TerrainPanorama.ringsFor(distanceKm: distanceKm)
+        let rings = preview ? TerrainPanorama.previewRingsFor(full) : full
         var levels: [TerrainLevel] = []
         for ring in rings {
             guard let level = TerrainPanorama.ringLevel(source.levels, ring: ring, lat: lat) else { return nil }
@@ -316,11 +320,13 @@ final class PanoramaModel: ObservableObject {
         var refresh = 0
         /// 画像を GPU で描く(設定のハードウェアアクセラレーション)。変えても作り直さず、次に作るときから使う。
         var gpu = false
+        /// 眺望を描く最も遠い距離(km、設定の「眺望の距離」)。変えたら作り直す。
+        var distanceKm = TerrainPanorama.defaultDistanceKm
 
         /// 作り直すきっかけ。歩いて位置が変わっただけでは作り直さないよう、位置そのものは入れない。
         fileprivate var trigger: [String?] {
             [file?.path, datasetId, version, surfaceFile?.path, surfaceDatasetId, surfaceVersion, viewpointId, String(refresh),
-             latitude == nil ? nil : "located"]
+             latitude == nil ? nil : "located", String(distanceKm)]
         }
 
         /// きっかけが同じなら同じとみなす(位置が変わるたびに、作っている途中の眺望を取り消さない)。
@@ -337,7 +343,7 @@ final class PanoramaModel: ObservableObject {
     private var userCancelled = false
     /// 最後に作り終えた眺望と、そのときの地形・地表データ、検索した山、「更新」の回数。
     /// 2D と 3D を行き来したとき、近くなら作り直さずに使う。
-    private var cached: (key: [String?], viewpointId: String?, refresh: Int, image: PanoramaImage)?
+    private var cached: (key: [String?], viewpointId: String?, refresh: Int, distanceKm: Int, image: PanoramaImage)?
     /// 前の眺望をそのまま使う、視点のずれの上限(m)。Android と同じ。
     private static let reuseM = 30.0
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaLayer")
@@ -386,6 +392,7 @@ final class PanoramaModel: ObservableObject {
         // 2D から戻ったときなど、同じデータ・同じ山で「更新」も押しておらず、前に作った地点から 30m 以内なら、
         // 前の眺望をそのまま出す。
         if let cached, cached.key == key, cached.viewpointId == request.viewpointId, cached.refresh == request.refresh,
+           cached.distanceKm == request.distanceKm,
            GeoMath.distanceKm(cached.image.latitude, cached.image.longitude, lat, lon) * 1000 <= Self.reuseM {
             generation += 1
             progress = nil
@@ -403,7 +410,8 @@ final class PanoramaModel: ObservableObject {
         // 進み具合は、下書きに 15 % を当てる(PC で測った計算時間の比の目安)。Android と同じ。
         let previewShare = 0.15
         var built = await run {
-            await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true, gpu: request.gpu) { value in
+            await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true, gpu: request.gpu,
+                                distanceKm: request.distanceKm) { value in
                 Task { @MainActor [weak self] in
                     if self?.generation == current, let now = self?.progress { self?.progress = max(now, previewShare * value) }
                 }
@@ -416,7 +424,7 @@ final class PanoramaModel: ObservableObject {
             failed = false
             previewShown = true
             built = await run {
-                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpu: request.gpu) { value in
+                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpu: request.gpu, distanceKm: request.distanceKm) { value in
                     Task { @MainActor [weak self] in
                         if self?.generation == current, let now = self?.progress {
                             self?.progress = max(now, previewShare + (1 - previewShare) * value)
@@ -448,7 +456,7 @@ final class PanoramaModel: ObservableObject {
             image = built
             imageId += 1
             failed = false
-            cached = (key, request.viewpointId, request.refresh, built)
+            cached = (key, request.viewpointId, request.refresh, request.distanceKm, built)
         } else if previewShown {
             // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
             // 「地形データがありません」は出さない。Android と同じ。
@@ -469,7 +477,7 @@ final class PanoramaModel: ObservableObject {
         // 画面を描くスレッドとは別のところで計算する。山の一覧が変わって呼び直されたら、前の計算を途中でやめる。
         let task = Task.detached(priority: .userInitiated) {
             let seen = mountains.map { $0.seen(fromLatitude: image.latitude, longitude: image.longitude) }
-                .filter { $0.distanceKm <= TerrainPanorama.maxDistanceKm }
+                .filter { $0.distanceKm <= min(TerrainPanorama.maxDistanceKm, image.grid.reachKm) }
             // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
             return TerrainPanorama.visiblePeaks(image.grid, eyeM: image.eyeM, peaks: seen, view: image.view) { Task.isCancelled }
         }
@@ -715,7 +723,8 @@ struct PanoramaDriver: View {
             groundM: model.viewpoint?.elevationM,
             viewpointId: model.viewpoint?.id,
             refresh: refresh,
-            gpu: model.settings.hardwareAcceleration
+            gpu: model.settings.hardwareAcceleration,
+            distanceKm: model.settings.panoramaDistanceKm
         )
     }
 }

@@ -2048,6 +2048,39 @@
         }
       }
     },
+    "settings_panorama_distance": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の距離"
+          }
+        }
+      }
+    },
+    "settings_panorama_distance_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。"
+          }
+        }
+      }
+    },
+    "settings_panorama_distance_km": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$ldkm"
+          }
+        }
+      }
+    },
     "settings_peak_data_auto_check": {
       "extractionState": "manual",
       "localizations": {

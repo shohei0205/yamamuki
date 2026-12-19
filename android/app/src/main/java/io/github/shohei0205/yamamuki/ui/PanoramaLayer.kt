@@ -77,6 +77,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -122,12 +123,14 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
      * [groundM] が null なら格子の地面の高さを使う。地形データが無い・使えるレベルが無ければ null。
      * 作るのに時間がかかる端末でも早めに見られるよう、先に粗い下書き([TerrainPanorama.PREVIEW_RINGS])を作って
      * [onPreview] に渡し、そのあと本番の眺望を作って返す。[gpu] なら、画像を GPU で描く(使えなければ CPU で描く)。
+     * [distanceKm] km より遠くは描かない(短いほど早く作れる。[TerrainPanorama.rings])。
      */
     suspend fun build(
         lat: Double,
         lon: Double,
         groundM: Double?,
         gpu: Boolean = false,
+        distanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
         onPreview: (PanoramaImage) -> Unit = {},
     ): PanoramaImage? = mutex.withLock {
         try {
@@ -136,11 +139,12 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 // 地形タイルの補間の準備(三角形分割など)は、下書きと本番・並行に計算する処理・段のあいだで共有する。
                 // 作り終えたら捨てる(眺望を出しているあいだ、メモリに残さない)。
                 val meshes = TerrainSurfaceCache()
-                val preview = buildLocked(lat, lon, groundM, TerrainPanorama.PREVIEW_RINGS, TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE,
+                val rings = TerrainPanorama.rings(distanceKm)
+                val preview = buildLocked(lat, lon, groundM, TerrainPanorama.previewRings(rings), TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE,
                     preview = true, meshes = meshes, gpu = gpu)
                     ?: return@withContext null
                 withContext(Dispatchers.Main) { onPreview(preview) }
-                buildLocked(lat, lon, groundM, TerrainPanorama.RINGS, PanoramaView(), PREVIEW_SHARE, 1f, preview = false, meshes = meshes, gpu = gpu)
+                buildLocked(lat, lon, groundM, rings, PanoramaView(), PREVIEW_SHARE, 1f, preview = false, meshes = meshes, gpu = gpu)
             }
         } finally {
             _progress.value = null
@@ -345,7 +349,7 @@ fun PanoramaScene(
         }
         visible = withContext(Dispatchers.Default) {
             val seen = peaks.map { it.seenFrom(img.latitude, img.longitude) }
-                .filter { it.distanceKm <= TerrainPanorama.MAX_DISTANCE_KM }
+                .filter { it.distanceKm <= min(TerrainPanorama.MAX_DISTANCE_KM, img.grid.reachKm) }
             // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
             // 山の一覧が変わって計算し直すときは、前の計算を途中でやめる。
             TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen, img.view) { !isActive }

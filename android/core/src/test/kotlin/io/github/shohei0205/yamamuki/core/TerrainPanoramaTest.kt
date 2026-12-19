@@ -249,6 +249,26 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun ringsFollowTheChosenDistance() {
+        // 既定(140 km)は今までの段のまま。
+        assertEquals(TerrainPanorama.RINGS, TerrainPanorama.rings(TerrainPanorama.DEFAULT_DISTANCE_KM))
+        assertEquals(TerrainPanorama.DEFAULT_DISTANCE_KM, TerrainPanorama.DISTANCE_CHOICES_KM.last())
+        // 短くすると、内側の 2 段の外に、その距離までの 1 段だけを置く。
+        for (km in listOf(30, 50)) {
+            val rings = TerrainPanorama.rings(km)
+            assertEquals(TerrainPanorama.RINGS.take(2), rings.take(2))
+            assertEquals(3, rings.size)
+            assertEquals(km.toDouble(), PanoramaGrid(rings, rings.map { FloatArray(it.samples * it.samples) }).reachKm, 1e-9)
+        }
+        // 下書きは同じ広さで、点を粗くする。
+        val preview = TerrainPanorama.previewRings(TerrainPanorama.rings(30))
+        assertEquals(listOf(4.0, 16.0, 30.0), preview.map { it.halfKm })
+        assertEquals(TerrainPanorama.PREVIEW_RINGS, TerrainPanorama.previewRings(TerrainPanorama.RINGS))
+        // 遠い山は格子の外なので見えない。
+        assertFalse(TerrainPanorama.isVisible(singleRing(30.0, 61) { _, _ -> 0.0 }, 100.0, 40.0, 0.0, 3000.0))
+    }
+
+    @Test
     fun prefersNearPeaksThatLookLargeOverFarFamousPeaks() {
         // 標高 2,000 m の山頂(裾の半径 2 km)から見る。北へ 6 km に標高 1,500 m の山(裾の半径 3 km)、
         // 東へ 40 km に、平地から頭だけ出る標高 1,400 m のタグ 2 つの山。

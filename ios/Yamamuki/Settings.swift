@@ -12,6 +12,8 @@ struct Settings: Codable, Equatable {
     var keepScreenOn = false
     /// 眺望を GPU で描く(GPU を使えない端末では、オンでも CPU で描く)。
     var hardwareAcceleration = true
+    /// 眺望を描く最も遠い距離(km、`TerrainPanorama.distanceChoicesKm` のどれか)。短いほど早く作れる。
+    var panoramaDistanceKm = TerrainPanorama.defaultDistanceKm
     /// 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。
     var maxPeaks = 15
     /// 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。
@@ -66,6 +68,8 @@ struct Settings: Codable, Equatable {
         minElevationM = try c.decodeIfPresent(Int.self, forKey: .minElevationM) ?? d.minElevationM
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? d.keepScreenOn
         hardwareAcceleration = try c.decodeIfPresent(Bool.self, forKey: .hardwareAcceleration) ?? d.hardwareAcceleration
+        let savedDistance = try c.decodeIfPresent(Int.self, forKey: .panoramaDistanceKm) ?? d.panoramaDistanceKm
+        panoramaDistanceKm = TerrainPanorama.distanceChoicesKm.contains(savedDistance) ? savedDistance : d.panoramaDistanceKm
         // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
         let savedMaxPeaks = try c.decodeIfPresent(Int.self, forKey: .maxPeaks) ?? d.maxPeaks
         maxPeaks = min(max(savedMaxPeaks, Settings.maxPeaksRange.lowerBound), Settings.maxPeaksRange.upperBound)

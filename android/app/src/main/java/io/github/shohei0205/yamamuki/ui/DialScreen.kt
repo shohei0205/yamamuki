@@ -366,7 +366,7 @@ fun DialScreen(
     // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
     val panoramaCacheKey = listOf(
         panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
-        coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId,
+        coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId, state.settings.panoramaDistanceKm,
     ).joinToString("|")
     val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
     val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
@@ -408,7 +408,9 @@ fun DialScreen(
     val currentObserver by rememberUpdatedState(state.observer)
     val currentViewpoint by rememberUpdatedState(state.viewpoint)
     val currentGpu by rememberUpdatedState(state.settings.hardwareAcceleration)
-    LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest) {
+    // 設定の「眺望の距離」を変えたら作り直す。
+    val panoramaDistanceKm = state.settings.panoramaDistanceKm
+    LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest, panoramaDistanceKm) {
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
         // 「更新」を押したのでなく、前回と同じ視点(検索した山)・同じデータで、前回作った地点から 30m 以内なら、
@@ -430,7 +432,7 @@ fun DialScreen(
         val job = launch {
             try {
                 // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
-                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu) { preview ->
+                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu, panoramaDistanceKm) { preview ->
                     previewShown = true
                     panoramaFailed = false
                     panoramaImage = preview

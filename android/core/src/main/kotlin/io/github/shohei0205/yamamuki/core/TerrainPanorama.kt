@@ -141,7 +141,30 @@ object TerrainPanorama {
     const val PREVIEW_COARSENESS = 4
 
     /** 下書きの格子の段。[RINGS] と同じ広さで、点の間隔を [PREVIEW_COARSENESS] 倍にする。 */
-    val PREVIEW_RINGS = RINGS.map { PanoramaRing(it.halfKm, (it.samples - 1) / PREVIEW_COARSENESS + 1) }
+    val PREVIEW_RINGS = previewRings(RINGS)
+
+    /** [rings] と同じ広さで、点の間隔を [PREVIEW_COARSENESS] 倍にした下書きの段。 */
+    fun previewRings(rings: List<PanoramaRing>): List<PanoramaRing> =
+        rings.map { PanoramaRing(it.halfKm, (it.samples - 1) / PREVIEW_COARSENESS + 1) }
+
+    /** 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。 */
+    val DISTANCE_CHOICES_KM = listOf(30, 50, 140)
+
+    /** 眺望を描く最も遠い距離の既定(km)。[RINGS] の広さ。 */
+    const val DEFAULT_DISTANCE_KM = 140
+
+    /**
+     * 最も遠い距離 [distanceKm] km までの眺望を作る格子の段。[MAX_DISTANCE_KM] 以上なら [RINGS]。それより短ければ、
+     * [RINGS] の内側の 2 段(16 km まで)の外に、[distanceKm] km までの 1 段を置く(外側の 2 段の代わり)。
+     */
+    fun rings(distanceKm: Int): List<PanoramaRing> {
+        if (distanceKm >= MAX_DISTANCE_KM) return RINGS
+        val inner = RINGS.take(2)
+        return inner + PanoramaRing(max(distanceKm.toDouble(), inner.last().halfKm + 4), OUTER_RING_SAMPLES)
+    }
+
+    /** [rings] で、距離を短くしたときの外側の段の点の数(50 km で約 300 m おき)。 */
+    private const val OUTER_RING_SAMPLES = 321
 
     /** 下書きの画像の範囲のもと。1 画素の角度を [PREVIEW_COARSENESS] 倍にする。 */
     val PREVIEW_VIEW = PanoramaView(degPerPx = PanoramaView().degPerPx * PREVIEW_COARSENESS)

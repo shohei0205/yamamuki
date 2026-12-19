@@ -231,6 +231,26 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(inView.map(\.peak.mountain.id), ["east", "famous"])
     }
 
+    func testRingsFollowTheChosenDistance() {
+        // 既定(140 km)は今までの段のまま。
+        XCTAssertEqual(TerrainPanorama.ringsFor(distanceKm: TerrainPanorama.defaultDistanceKm), TerrainPanorama.rings)
+        XCTAssertEqual(TerrainPanorama.distanceChoicesKm.last, TerrainPanorama.defaultDistanceKm)
+        // 短くすると、内側の 2 段の外に、その距離までの 1 段だけを置く。
+        for km in [30, 50] {
+            let rings = TerrainPanorama.ringsFor(distanceKm: km)
+            XCTAssertEqual(Array(rings.prefix(2)), Array(TerrainPanorama.rings.prefix(2)))
+            XCTAssertEqual(rings.count, 3)
+            let grid = PanoramaGrid(rings: rings, heights: rings.map { [Float](repeating: 0, count: $0.samples * $0.samples) })
+            XCTAssertEqual(grid.reachKm, Double(km), accuracy: 1e-9)
+        }
+        // 下書きは同じ広さで、点を粗くする。
+        let preview = TerrainPanorama.previewRingsFor(TerrainPanorama.ringsFor(distanceKm: 30))
+        XCTAssertEqual(preview.map(\.halfKm), [4, 16, 30])
+        XCTAssertEqual(TerrainPanorama.previewRingsFor(TerrainPanorama.rings), TerrainPanorama.previewRings)
+        // 遠い山は格子の外なので見えない。
+        XCTAssertFalse(TerrainPanorama.isVisible(singleRing(30, 61) { _, _ in 0 }, eyeM: 100, distanceKm: 40, bearingDeg: 0, targetM: 3000))
+    }
+
     func testPrefersNearPeaksThatLookLargeOverFarFamousPeaks() {
         // 標高 2,000 m の山頂(裾の半径 2 km)から見る。北へ 6 km に標高 1,500 m の山(裾の半径 3 km)、
         // 東へ 40 km に、平地から頭だけ出る標高 1,400 m のタグ 2 つの山。
