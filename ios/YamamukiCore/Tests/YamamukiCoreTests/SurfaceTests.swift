@@ -234,11 +234,30 @@ final class SurfaceTests: XCTestCase {
         rejects(manifest(sizeBytes: SurfaceData.maxSizeBytes + 1))
     }
 
+    func testTerrainManifestIsParsedByItsKind() throws {
+        let terrainDatasets = #"[{"formatVersion":1,"id":"gsi-terrain-japan","kind":"terrain"}]"#
+        let m = try SurfaceData.parseManifest(manifest(fileName: "gsi-terrain-z10.sqlite3", datasets: terrainDatasets), dataset: .gsiTerrainZ10)
+        XCTAssertEqual(m.datasetId, "gsi-terrain-japan")
+        XCTAssertEqual(m.kind, .terrain)
+        XCTAssertEqual(try parse(manifest()).kind, .surface)
+        XCTAssertTrue(m.kind.levelCountSql.contains("FROM terrain_levels"))
+        XCTAssertTrue(SurfaceKind.surface.levelCountSql.contains("FROM surface_levels"))
+        // 地形の種類に地表の manifest、地表の種類に地形の manifest を渡しても読まない。
+        XCTAssertThrowsError(try SurfaceData.parseManifest(manifest(fileName: "gsi-terrain-z10.sqlite3"), dataset: .gsiTerrainZ10))
+        XCTAssertThrowsError(try parse(manifest(datasets: terrainDatasets)))
+        XCTAssertEqual(SurfaceDataset.of("gsi-terrain-z13"), .gsiTerrainZ13)
+        XCTAssertEqual(SurfaceDataset.of("gsi-terrain-z13")?.kind, .terrain)
+        // 地形の形式の版 2 はまだ読まない。
+        let terrainV2 = #"[{"formatVersion":2,"id":"gsi-terrain-japan","kind":"terrain"}]"#
+        XCTAssertThrowsError(try SurfaceData.parseManifest(manifest(fileName: "gsi-terrain-z10.sqlite3", datasets: terrainV2), dataset: .gsiTerrainZ10))
+    }
+
     func testSurfaceFormatVersion2IsAccepted() throws {
         // 版 2 は標高のレイヤーが加わった形。版 1 のレイヤーの読み方は同じなので読める。
         let m = try parse(manifest(datasets: #"[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"#))
         XCTAssertEqual(m.datasetId, "esa-worldcover-japan")
-        XCTAssertTrue(SurfaceData.levelCountSql.hasSuffix("d.format_version IN (1, 2)"))
+        XCTAssertTrue(SurfaceKind.surface.levelCountSql.hasSuffix("d.format_version IN (1, 2)"))
+        XCTAssertTrue(SurfaceKind.terrain.levelCountSql.hasSuffix("d.format_version IN (1)"))
     }
 
     func testContainerMustHoldTheSurfaceDataset() throws {

@@ -485,6 +485,17 @@
         }
       }
     },
+    "credits_section_libraries": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライブラリ"
+          }
+        }
+      }
+    },
     "credits_section_online_surface": {
       "extractionState": "manual",
       "localizations": {
@@ -1256,6 +1267,72 @@
       },
       "shouldTranslate": false
     },
+    "panorama_building": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望を作成しています"
+          }
+        }
+      }
+    },
+    "panorama_cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の作成を中止"
+          }
+        }
+      }
+    },
+    "panorama_no_terrain": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この場所の地形データがありません"
+          }
+        }
+      }
+    },
+    "panorama_origin": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の地点"
+          }
+        }
+      }
+    },
+    "panorama_refresh": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望を更新"
+          }
+        }
+      }
+    },
+    "panorama_terrain_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタイプの地形データは、今はダウンロードできません。"
+          }
+        }
+      }
+    },
     "peak_data_delete_message": {
       "extractionState": "manual",
       "localizations": {
@@ -1828,6 +1905,28 @@
         }
       }
     },
+    "settings_hardware_acceleration": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハードウェアアクセラレーション"
+          }
+        }
+      }
+    },
+    "settings_hardware_acceleration_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3D の眺望を GPU で描き、表示までの時間を短くします。GPU を使えない端末では、オンでも CPU で描きます。"
+          }
+        }
+      }
+    },
     "settings_initial_range": {
       "extractionState": "manual",
       "localizations": {
@@ -1945,6 +2044,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "ポイント"
+          }
+        }
+      }
+    },
+    "settings_panorama_distance": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の距離"
+          }
+        }
+      }
+    },
+    "settings_panorama_distance_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。"
+          }
+        }
+      }
+    },
+    "settings_panorama_distance_km": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$ldkm"
           }
         }
       }
@@ -2587,6 +2719,61 @@
         }
       }
     },
+    "surface_dataset_gsi_terrain_z10": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z10）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z11": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z11）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z12": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z12）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z13": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z13）"
+          }
+        }
+      }
+    },
+    "surface_dataset_gsi_terrain_z9": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地形（z9）"
+          }
+        }
+      }
+    },
     "surface_datasets_collapse": {
       "extractionState": "manual",
       "localizations": {
@@ -2682,6 +2869,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "標準"
+          }
+        }
+      }
+    },
+    "surface_type_terrain": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@・地形"
+          }
+        }
+      }
+    },
+    "terrain_attribution": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地理院タイルを加工"
+          }
+        }
+      }
+    },
+    "view_mode_2d": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2D"
+          }
+        }
+      }
+    },
+    "view_mode_3d": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3D"
+          }
+        }
+      }
+    },
+    "view_mode_to_dial": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方位盤（2D）を表示"
+          }
+        }
+      }
+    },
+    "view_mode_to_panorama": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望（3D）を表示"
           }
         }
       }

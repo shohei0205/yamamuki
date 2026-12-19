@@ -36,7 +36,10 @@ import java.io.File
  */
 class SurfaceImage(val bitmap: ImageBitmap, val frame: SurfaceFrame, val complete: Boolean = true)
 
-/** 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。 */
+/**
+ * 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。
+ * 地形データは方位盤の代わりに眺望に使う([PanoramaBuilder])。
+ */
 interface SurfaceRenderer {
     /** [frame] の画像を作る。作れなければ null。 */
     suspend fun render(frame: SurfaceFrame): SurfaceImage?

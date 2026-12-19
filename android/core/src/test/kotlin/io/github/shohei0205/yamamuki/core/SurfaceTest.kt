@@ -260,11 +260,31 @@ class SurfaceTest {
     }
 
     @Test
+    fun terrainManifestIsParsedByItsKind() {
+        val terrain = SurfaceDataset.GSI_TERRAIN_Z10
+        val terrainDatasets = """[{"formatVersion":1,"id":"gsi-terrain-japan","kind":"terrain"}]"""
+        val m = SurfaceData.parseManifest(manifest(fileName = "gsi-terrain-z10.sqlite3", datasets = terrainDatasets), terrain)
+        assertEquals("gsi-terrain-japan", m.datasetId)
+        assertEquals(SurfaceKind.TERRAIN, m.kind)
+        assertEquals(SurfaceKind.SURFACE, parse(manifest()).kind)
+        assertTrue(m.kind.levelCountSql.contains("FROM terrain_levels"))
+        assertTrue(SurfaceKind.SURFACE.levelCountSql.contains("FROM surface_levels"))
+        // 地形の種類に地表の manifest、地表の種類に地形の manifest を渡しても読まない。
+        assertFailsWith<SurfaceDataException> { SurfaceData.parseManifest(manifest(fileName = "gsi-terrain-z10.sqlite3"), terrain) }
+        assertFailsWith<SurfaceDataException> { parse(manifest(datasets = terrainDatasets)) }
+        assertEquals(SurfaceDataset.GSI_TERRAIN_Z13, SurfaceDataset.of("gsi-terrain-z13"))
+        // 地形の形式の版 2 はまだ読まない。
+        val terrainV2 = """[{"formatVersion":2,"id":"gsi-terrain-japan","kind":"terrain"}]"""
+        assertFailsWith<SurfaceDataException> { SurfaceData.parseManifest(manifest(fileName = "gsi-terrain-z10.sqlite3", datasets = terrainV2), terrain) }
+    }
+
+    @Test
     fun surfaceFormatVersion2IsAccepted() {
         // 版 2 は標高のレイヤーが加わった形。版 1 のレイヤーの読み方は同じなので読める。
         val m = parse(manifest(datasets = """[{"formatVersion":2,"id":"esa-worldcover-japan","kind":"surface"}]"""))
         assertEquals("esa-worldcover-japan", m.datasetId)
-        assertTrue(SurfaceData.LEVEL_COUNT_SQL.endsWith("d.format_version IN (1, 2)"))
+        assertTrue(SurfaceKind.SURFACE.levelCountSql.endsWith("d.format_version IN (1, 2)"))
+        assertTrue(SurfaceKind.TERRAIN.levelCountSql.endsWith("d.format_version IN (1)"))
     }
 
     @Test

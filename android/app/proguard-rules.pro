@@ -5,3 +5,6 @@
 # クラッシュの記録で行番号を読めるようにする。
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# zstd-jni(地形データの Zstandard の展開)は JNI からクラスとメソッドを名前で探すので、名前を変えさせない。
+-keep class com.github.luben.zstd.** { *; }

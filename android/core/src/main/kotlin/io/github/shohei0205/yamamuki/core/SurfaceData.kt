@@ -4,12 +4,37 @@
 package io.github.shohei0205.yamamuki.core
 
 /**
+ * 方位盤の背景・眺望に使うデータの中身。SQLite の datasets の kind と、ズームの段を数える表、読める形式の版が違う。
+ */
+enum class SurfaceKind(val id: String, val levelTable: String, val formatVersions: Set<Long>) {
+    /**
+     * 森林・水域・陰影の画像タイル(ESA WorldCover など)。形式の版 2 は標高のレイヤー(elevation)が加わった形で、
+     * 版 1 のレイヤーの読み方は変わらない。このアプリは版 2 の標高のレイヤーを使わず、読み飛ばす。
+     */
+    SURFACE("surface", "surface_levels", setOf(1L, 2L)),
+
+    /** 標高の制御点(国土地理院の標高から作った gsi-terrain)。読み方は [TerrainData]。 */
+    TERRAIN("terrain", "terrain_levels", setOf(1L)),
+    ;
+
+    /**
+     * [SurfaceData.requireContainer] に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類([id])。
+     * 形式の版は [formatVersions] のどれか。
+     */
+    val levelCountSql: String
+        get() = "SELECT COUNT(*) FROM $levelTable AS l JOIN datasets AS d USING(dataset_key) " +
+            "WHERE d.id = ? AND d.kind = ? AND d.format_version IN (${formatVersions.sorted().joinToString()})"
+}
+
+/**
  * 地表データの種類(カタログの datasets のキー)。yamamuki-data は同じ地表を収録ズームの違うファイルに分けて配るので、
  * 配布ファイルごとに種類を分ける。アプリが名前を知っている種類は [entries] に並べる(並びは選択画面の並び)。
  * カタログの地表データのタイプ([SurfaceType])は、アプリが知らない種類も指せるので、キーの形が正しければ
  * 知らない種類も扱う(保存場所・ファイル名・manifest の置き場所はキーから決まる)。
+ * 地形データ([SurfaceKind.TERRAIN])も同じ流れで取得・選択し、眺望に使う(試作)。中身([kind])は、知っている種類は
+ * ここで決め、知らない種類はタイプの役割(地表か地形か)で決める。同じ種類かはキーだけで比べる。
  */
-class SurfaceDataset private constructor(val id: String) {
+class SurfaceDataset private constructor(val id: String, val kind: SurfaceKind = SurfaceKind.SURFACE) {
     /** データ本体のファイル名(manifest の fileName)。 */
     val fileName: String get() = "$id.sqlite3"
 
@@ -38,16 +63,35 @@ class SurfaceDataset private constructor(val id: String) {
         /** 同じ地表で、ズーム 5〜12(約 390 MB)まで収める。 */
         val ESA_WORLDCOVER_Z12 = SurfaceDataset("esa-worldcover-z12")
 
+        /** 国土地理院の標高から作った地形。ズーム 6〜9(約 7 MB)。 */
+        val GSI_TERRAIN_Z9 = SurfaceDataset("gsi-terrain-z9", SurfaceKind.TERRAIN)
+
+        /** 同じ地形で、ズーム 6〜10(約 12 MB)まで収める。 */
+        val GSI_TERRAIN_Z10 = SurfaceDataset("gsi-terrain-z10", SurfaceKind.TERRAIN)
+
+        /** 同じ地形で、ズーム 6〜11(約 27 MB)まで収める。 */
+        val GSI_TERRAIN_Z11 = SurfaceDataset("gsi-terrain-z11", SurfaceKind.TERRAIN)
+
+        /** 同じ地形で、ズーム 6〜12(約 83 MB)まで収める。 */
+        val GSI_TERRAIN_Z12 = SurfaceDataset("gsi-terrain-z12", SurfaceKind.TERRAIN)
+
+        /** 同じ地形で、ズーム 6〜13(約 211 MB)まで収める。 */
+        val GSI_TERRAIN_Z13 = SurfaceDataset("gsi-terrain-z13", SurfaceKind.TERRAIN)
+
         /** アプリが名前を知っている種類。並びは選択画面の並び。 */
-        val entries: List<SurfaceDataset> = listOf(ESA_WORLDCOVER_Z9, ESA_WORLDCOVER_Z10, ESA_WORLDCOVER_Z11, ESA_WORLDCOVER_Z12)
+        val entries: List<SurfaceDataset> = listOf(
+            ESA_WORLDCOVER_Z9, ESA_WORLDCOVER_Z10, ESA_WORLDCOVER_Z11, ESA_WORLDCOVER_Z12,
+            GSI_TERRAIN_Z9, GSI_TERRAIN_Z10, GSI_TERRAIN_Z11, GSI_TERRAIN_Z12, GSI_TERRAIN_Z13,
+        )
 
         /**
          * カタログのキーが [id] の種類。知っている種類ならそれを、知らない種類でもキーの形(小文字の英数字をハイフンで
-         * つないだもの)が正しければ新しく作って返す。保存場所やファイル名に使うので、形の違うキーは null。
+         * つないだもの)が正しければ、中身を [kind] として新しく作って返す。保存場所やファイル名に使うので、
+         * 形の違うキーは null。
          */
-        fun of(id: String?): SurfaceDataset? {
+        fun of(id: String?, kind: SurfaceKind = SurfaceKind.SURFACE): SurfaceDataset? {
             if (id == null || !ID.matches(id)) return null
-            return entries.firstOrNull { it.id == id } ?: SurfaceDataset(id)
+            return entries.firstOrNull { it.id == id } ?: SurfaceDataset(id, kind)
         }
 
         private val ID = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -68,6 +112,8 @@ data class SurfaceManifest(
     val datasetId: String,
     /** 試験版のデータ(experimental が true)。 */
     val experimental: Boolean = false,
+    /** データの中身(地表か地形か)。SQLite を確かめるときに、数える表を選ぶ。 */
+    val kind: SurfaceKind = SurfaceKind.SURFACE,
 ) {
     /** データを作った日(UTC)。「2026/10/07」の形。[version] から読めなければ null。 */
     val releaseDate: String? get() = PeakData.releaseDate(version)
@@ -79,7 +125,7 @@ data class SurfaceContainerInfo(
     val applicationId: Long,
     /** PRAGMA user_version。 */
     val containerVersion: Long,
-    /** manifest に書かれた地表のデータセットの、ズームの段の数([SurfaceData.LEVEL_COUNT_SQL])。 */
+    /** manifest に書かれた地表のデータセットの、ズームの段の数([SurfaceKind.levelCountSql])。 */
     val levelCount: Long,
 )
 
@@ -99,14 +145,6 @@ object SurfaceData {
     /** 山むきの SQLite コンテナの目印(PRAGMA application_id。ASCII で「YMDB」)。 */
     const val CONTAINER_APPLICATION_ID = 0x594D4442
 
-    /** 地表のデータセットの種類(datasets の kind)。 */
-    const val DATASET_KIND = "surface"
-
-    /**
-     * 読める地表の形式の版(datasets の formatVersion)。版 2 は標高のレイヤー(elevation)が加わった形で、
-     * 版 1 のレイヤーの読み方は変わらない。このアプリは版 2 の標高のレイヤーを使わず、読み飛ばす。
-     */
-    val SURFACE_FORMAT_VERSIONS = setOf(1L, 2L)
 
     /** これより大きいデータは受け取らない。ズーム 9 までの版は約 17 MB、ズーム 10 までの版は約 42 MB。 */
     const val MAX_SIZE_BYTES = 500_000_000L
@@ -126,14 +164,6 @@ object SurfaceData {
         }
         if (container.levelCount <= 0) throw SurfaceDataException("地表のデータセット ${manifest.datasetId} がありません")
     }
-
-    /**
-     * [requireContainer] に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類([DATASET_KIND])。
-     * 地表の形式の版は [SURFACE_FORMAT_VERSIONS] のどれか。
-     */
-    val LEVEL_COUNT_SQL =
-        "SELECT COUNT(*) FROM surface_levels AS l JOIN datasets AS d USING(dataset_key) " +
-            "WHERE d.id = ? AND d.kind = ? AND d.format_version IN (${SURFACE_FORMAT_VERSIONS.sorted().joinToString()})"
 
     /** [dataset] の manifest を読む。山データなど、ほかの種類の manifest は読まない。 */
     fun parseManifest(body: String, dataset: SurfaceDataset): SurfaceManifest {
@@ -164,10 +194,10 @@ object SurfaceData {
             throw SurfaceDataException("manifest の fileName が ${dataset.fileName} ではありません(${root["fileName"] ?: "なし"})")
         }
         // 地表のデータセットを 1 つだけ収録したファイルを読む。形式の版が違うものは、アプリの更新を促す。
-        val surfaces = (root["datasets"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }.filter { it["kind"] == DATASET_KIND }
+        val surfaces = (root["datasets"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }.filter { it["kind"] == dataset.kind.id }
         val surface = surfaces.singleOrNull() ?: throw SurfaceDataException("manifest の地表のデータセットが 1 つではありません(${surfaces.size} 件)")
         val formatVersion = surface["formatVersion"] as? Long
-        if (formatVersion !in SURFACE_FORMAT_VERSIONS) {
+        if (formatVersion !in dataset.kind.formatVersions) {
             throw SurfaceDataException("このアプリが読めない形式の地表データです(地表の形式の版 ${formatVersion ?: "不明"})。アプリを更新してください。")
         }
         val datasetId = (surface["id"] as? String)?.ifEmpty { null } ?: throw SurfaceDataException("manifest の地表のデータセットに id がありません")
@@ -179,6 +209,7 @@ object SurfaceData {
             sizeBytes = long("sizeBytes"),
             datasetId = datasetId,
             experimental = root["experimental"] == true,
+            kind = dataset.kind,
         )
         if (!manifest.downloadUrl.startsWith("https://")) throw SurfaceDataException("manifest の downloadUrl が https ではありません")
         if (!SHA256_HEX.matches(manifest.sha256)) throw SurfaceDataException("manifest の sha256 が SHA-256 の形ではありません")

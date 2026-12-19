@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.R
+import io.github.shohei0205.yamamuki.core.BundledLicenses
 import io.github.shohei0205.yamamuki.core.InstalledPeakData
 import io.github.shohei0205.yamamuki.core.LinkText
 import io.github.shohei0205.yamamuki.core.OnlineSurface
@@ -156,13 +157,22 @@ fun CreditsScreen(
                     )
                 }
             }
+            // アプリに入れたライブラリのうち、ライセンスの全文を添える必要があるもの。
+            SectionTitle(stringResource(R.string.credits_section_libraries))
+            listOf(BundledLicenses.ZSTD_JNI, BundledLicenses.ZSTD, BundledLicenses.DELAUNATOR).forEach { library ->
+                CreditsCard(
+                    title = library.name,
+                    items = listOf(R.string.credits_license to library.license, R.string.credits_source_url to library.url),
+                    body = library.text,
+                )
+            }
         }
     }
 }
 
-/** 見出しと、「ライセンス」などの項目を並べた枠。値の無い項目は出さない。 */
+/** 見出しと、「ライセンス」などの項目を並べた枠。値の無い項目は出さない。[body] があれば、項目の下に小さな文字で出す。 */
 @Composable
-private fun CreditsCard(title: String?, items: List<Pair<Int, String?>>) {
+private fun CreditsCard(title: String?, items: List<Pair<Int, String?>>, body: String? = null) {
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (title != null) Text(title, style = MaterialTheme.typography.titleMedium)
@@ -173,6 +183,7 @@ private fun CreditsCard(title: String?, items: List<Pair<Int, String?>>) {
                     Text(linkified(value), style = MaterialTheme.typography.bodyMedium)
                 }
             }
+            if (body != null) Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

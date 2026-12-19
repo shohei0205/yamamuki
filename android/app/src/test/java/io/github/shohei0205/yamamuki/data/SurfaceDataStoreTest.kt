@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteDatabase
 import io.github.shohei0205.yamamuki.core.InstalledSurfaceData
 import io.github.shohei0205.yamamuki.core.SurfaceDataException
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import kotlinx.coroutines.runBlocking
@@ -154,5 +155,22 @@ class SurfaceDataStoreTest {
         records.migrateFromLegacy(stores)
         assertEquals(emptyMap<SurfaceType, SurfaceDataset>(), records.all())
         z10.clear()
+    }
+
+    @Test
+    fun terrainIsRecordedPerTypeApartFromTheSurface() {
+        val records = SurfaceTypeRecords(context)
+        records.set(SurfaceType.LOW, SurfaceDataset.ESA_WORLDCOVER_Z9)
+        records.setTerrain(SurfaceType.LOW, SurfaceDataset.GSI_TERRAIN_Z9)
+        // 名前を知らない地形も、地形として読み戻す。
+        records.setTerrain(SurfaceType.STANDARD, SurfaceDataset.of("gsi-terrain-v2-z10", SurfaceKind.TERRAIN))
+        assertEquals(mapOf(SurfaceType.LOW to SurfaceDataset.ESA_WORLDCOVER_Z9), records.all())
+        assertEquals(SurfaceDataset.GSI_TERRAIN_Z9, records.terrain(SurfaceType.LOW))
+        assertEquals(SurfaceKind.TERRAIN, records.terrain(SurfaceType.STANDARD)?.kind)
+        assertEquals(setOf(SurfaceType.LOW, SurfaceType.STANDARD), records.allTerrain().keys)
+        records.setTerrain(SurfaceType.LOW, null)
+        records.setTerrain(SurfaceType.STANDARD, null)
+        records.set(SurfaceType.LOW, null)
+        assertEquals(emptyMap<SurfaceType, SurfaceDataset>(), records.allTerrain())
     }
 }

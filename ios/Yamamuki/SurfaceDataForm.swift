@@ -12,6 +12,11 @@ extension SurfaceDataset {
         case .esaWorldcoverZ10: return Strings.text("surface_dataset_esa_worldcover_z10")
         case .esaWorldcoverZ11: return Strings.text("surface_dataset_esa_worldcover_z11")
         case .esaWorldcoverZ12: return Strings.text("surface_dataset_esa_worldcover_z12")
+        case .gsiTerrainZ9: return Strings.text("surface_dataset_gsi_terrain_z9")
+        case .gsiTerrainZ10: return Strings.text("surface_dataset_gsi_terrain_z10")
+        case .gsiTerrainZ11: return Strings.text("surface_dataset_gsi_terrain_z11")
+        case .gsiTerrainZ12: return Strings.text("surface_dataset_gsi_terrain_z12")
+        case .gsiTerrainZ13: return Strings.text("surface_dataset_gsi_terrain_z13")
         default: return id
         }
     }
@@ -134,6 +139,19 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_show_hillshade_description")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Strings.text("settings_hardware_acceleration"))
+                        Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Choice(
+                    title: Strings.text("settings_panorama_distance"),
+                    options: TerrainPanorama.distanceChoicesKm,
+                    selected: settings.panoramaDistanceKm,
+                    label: { Strings.format("settings_panorama_distance_km", $0) },
+                    description: Strings.text("settings_panorama_distance_description")
+                ) { surface.setPanoramaDistance($0) }
             } header: {
                 // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
                 HStack(spacing: 8) {
@@ -217,7 +235,7 @@ struct SurfaceDataForm: View {
             Button(Strings.text("peak_data_offer_download")) { surface.answerOffer(download: true) }
             Button(Strings.text("peak_data_offer_later"), role: .cancel) { surface.answerOffer(download: false) }
         } message: { offer in
-            Text(Strings.format("surface_data_offer_message", offer.type?.label ?? offer.dataset.label, offerDetail(offer.manifest)))
+            Text(surfaceOfferMessage(offer))
         }
         .alert(
             Strings.text("surface_data_error_title"),
@@ -248,13 +266,21 @@ struct SurfaceDataForm: View {
             Text(Strings.text("surface_data_delete_message"))
         }
     }
+}
 
-    /// データを作った日が版の文字列から読めなければ、大きさだけを出す。
-    private func offerDetail(_ manifest: SurfaceManifest) -> String {
-        let size = byteSizeText(Int64(manifest.sizeBytes))
-        if let date = manifest.releaseDate { return Strings.format("peak_data_offer_detail", date, size) }
-        return Strings.format("peak_data_offer_size", size)
+/// 地表データ(タイプの地形を含む)をダウンロードするかを聞く文。タイプの地形なら「低精細・地形」のように名前を出す。
+/// データを作った日が版の文字列から読めなければ、大きさだけを出す。方位盤の 2D/3D の切り替えからも使う。
+func surfaceOfferMessage(_ offer: SurfaceOffer) -> String {
+    let label: String
+    if let t = offer.type {
+        label = offer.terrain ? Strings.format("surface_type_terrain", t.label) : t.label
+    } else {
+        label = offer.dataset.label
     }
+    let size = byteSizeText(Int64(offer.manifest.sizeBytes))
+    let detail = offer.manifest.releaseDate.map { Strings.format("peak_data_offer_detail", $0, size) }
+        ?? Strings.format("peak_data_offer_size", size)
+    return Strings.format("surface_data_offer_message", label, detail)
 }
 
 /// タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日・取得日・大きさ、ダウンロード中は進み具合を出す。

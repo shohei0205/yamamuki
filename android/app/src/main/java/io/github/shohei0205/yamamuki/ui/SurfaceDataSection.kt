@@ -46,6 +46,7 @@ import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
 import io.github.shohei0205.yamamuki.core.SurfaceType
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.settings.Settings
 import java.text.SimpleDateFormat
@@ -59,6 +60,11 @@ fun SurfaceDataset.labelText(): String = when (this) {
     SurfaceDataset.ESA_WORLDCOVER_Z10 -> stringResource(R.string.surface_dataset_esa_worldcover_z10)
     SurfaceDataset.ESA_WORLDCOVER_Z11 -> stringResource(R.string.surface_dataset_esa_worldcover_z11)
     SurfaceDataset.ESA_WORLDCOVER_Z12 -> stringResource(R.string.surface_dataset_esa_worldcover_z12)
+    SurfaceDataset.GSI_TERRAIN_Z9 -> stringResource(R.string.surface_dataset_gsi_terrain_z9)
+    SurfaceDataset.GSI_TERRAIN_Z10 -> stringResource(R.string.surface_dataset_gsi_terrain_z10)
+    SurfaceDataset.GSI_TERRAIN_Z11 -> stringResource(R.string.surface_dataset_gsi_terrain_z11)
+    SurfaceDataset.GSI_TERRAIN_Z12 -> stringResource(R.string.surface_dataset_gsi_terrain_z12)
+    SurfaceDataset.GSI_TERRAIN_Z13 -> stringResource(R.string.surface_dataset_gsi_terrain_z13)
     else -> id
 }
 
@@ -112,7 +118,7 @@ sealed interface SurfaceChoice {
  * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景に描くものを、「表示しない」、オフラインデータ
  * (yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から 1 つ選ぶ。
  * オフラインデータはタイプ(「低精細」「標準」)を並べ、選ぶとそのタイプを表示する(取得していなければダウンロードするかを
- * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかもここで切り替える。開発用のアプリは、取得済みの種類と
+ * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかと、3D の眺望を GPU で描くかもここで切り替える。開発用のアプリは、取得済みの種類と
  * カタログで取得できる種類も並べ、種類を直接選べる。
  * オンラインデータはダウンロードせず、選ぶとすぐ表示する。
  */
@@ -127,6 +133,8 @@ fun SurfaceDataSection(
     onChoose: (SurfaceDataset) -> Unit,
     onChooseOnline: (OnlineSurface) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
+    onHardwareAccelerationChange: (Boolean) -> Unit,
+    onPanoramaDistanceChange: (Int) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
     onCancelDownload: () -> Unit,
@@ -218,6 +226,22 @@ fun SurfaceDataSection(
             checked = settings.showHillshade,
             onChange = onHillshadeChange,
         )
+        HorizontalDivider()
+        SwitchRow(
+            title = stringResource(R.string.settings_hardware_acceleration),
+            description = stringResource(R.string.settings_hardware_acceleration_description),
+            checked = settings.hardwareAcceleration,
+            onChange = onHardwareAccelerationChange,
+        )
+        HorizontalDivider()
+        Choice(
+            title = stringResource(R.string.settings_panorama_distance),
+            description = stringResource(R.string.settings_panorama_distance_description),
+            options = TerrainPanorama.DISTANCE_CHOICES_KM,
+            selected = settings.panoramaDistanceKm,
+            label = { stringResource(R.string.settings_panorama_distance_km, it) },
+            onSelect = onPanoramaDistanceChange,
+        )
 
         SectionHeading(stringResource(R.string.online_surface_section_title), stringResource(R.string.online_surface_section_description))
         OnlineSurface.entries.forEach { surface ->
@@ -226,28 +250,8 @@ fun SurfaceDataSection(
         }
     }
 
-    state.offer?.let { offer ->
-        val size = byteSizeText(offer.manifest.sizeBytes)
-        val detail = offer.manifest.releaseDate?.let { stringResource(R.string.peak_data_offer_detail, it, size) }
-            ?: stringResource(R.string.peak_data_offer_size, size)
-        val label = offer.type?.let { stringResource(it.label) } ?: offer.dataset.labelText()
-        AlertDialog(
-            onDismissRequest = { onAnswerOffer(false) },
-            title = { Text(stringResource(R.string.surface_data_offer_title)) },
-            text = { Text(stringResource(R.string.surface_data_offer_message, label, detail)) },
-            confirmButton = { TextButton(onClick = { onAnswerOffer(true) }) { Text(stringResource(R.string.peak_data_offer_download)) } },
-            dismissButton = { TextButton(onClick = { onAnswerOffer(false) }) { Text(stringResource(R.string.peak_data_offer_later)) } },
-        )
-    }
-
-    state.errorMessage?.let { message ->
-        AlertDialog(
-            onDismissRequest = onDismissError,
-            title = { Text(stringResource(R.string.surface_data_error_title)) },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = onDismissError) { Text(stringResource(R.string.common_close)) } },
-        )
-    }
+    state.offer?.let { offer -> SurfaceOfferDialog(offer, onAnswerOffer) }
+    state.errorMessage?.let { message -> SurfaceErrorDialog(message, onDismissError) }
 
     deleting?.let { d ->
         DeleteDialog(d.labelText(), onDismiss = { deleting = null }) { onDelete(d) }
@@ -255,6 +259,35 @@ fun SurfaceDataSection(
     deletingType?.let { t ->
         DeleteDialog(stringResource(t.label), onDismiss = { deletingType = null }) { onDeleteType(t) }
     }
+}
+
+/** 地表データ(タイプの地形を含む)の大きさを見せて、ダウンロードするかを聞く。方位盤の 2D/3D の切り替えからも使う。 */
+@Composable
+internal fun SurfaceOfferDialog(offer: SurfaceOffer, onAnswer: (Boolean) -> Unit) {
+    val size = byteSizeText(offer.manifest.sizeBytes)
+    val detail = offer.manifest.releaseDate?.let { stringResource(R.string.peak_data_offer_detail, it, size) }
+        ?: stringResource(R.string.peak_data_offer_size, size)
+    val label = offer.type?.let { t ->
+        if (offer.terrain) stringResource(R.string.surface_type_terrain, stringResource(t.label)) else stringResource(t.label)
+    } ?: offer.dataset.labelText()
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(stringResource(R.string.surface_data_offer_title)) },
+        text = { Text(stringResource(R.string.surface_data_offer_message, label, detail)) },
+        confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text(stringResource(R.string.peak_data_offer_download)) } },
+        dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text(stringResource(R.string.peak_data_offer_later)) } },
+    )
+}
+
+/** 地表データの取得・確認に失敗したことを知らせる。 */
+@Composable
+internal fun SurfaceErrorDialog(message: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.surface_data_error_title)) },
+        text = { Text(message) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+    )
 }
 
 /** [label] の地表データを削除するかを聞く。 */

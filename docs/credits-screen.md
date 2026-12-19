@@ -9,4 +9,5 @@
 - 「補足に使った資料」（版 6 は「出典」）には、manifest の `supplementSources`（版 6 は上のとおり `metadata.sources`。タグ・よみがななどの補足に使った Wikipedia などの資料）を 1 件ずつ出す。版 5 は出典 ID の名前順（文字コード順）、版 6 は yamamuki-data が決めた manifest の並び順のまま（並べ替えない）。項目は資料（`source`）・ライセンス（`license`）・著作者（`attribution`）・加工（`changes`）で、空の項目は出さない。値は省略せずに出し、文中の http(s) の URL はタップでブラウザに開けるリンクにする。
 - 補足に使った資料の無いデータでは「補足資料なし」と出す。
 - 山データをまだ取得していないとき、端末に残した manifest が無いか読めないとき（出典を残す前の版のアプリで取り込んだときなど）は、アプリが持つ種類ごとの表示（「山データ © OpenStreetMap contributors (ODbL)」と OpenStreetMap の著作権のページ、または「山データ 出典：国土地理院 (PDL 1.0)」と公共データ利用規約のページ）を出す。未取得なら「山データをダウンロードしていません」、manifest が読めなければ「出典情報を読み込めませんでした」と添える。行は山データが無くてもいつでも押せる。
+- 最後に「ライブラリ」の見出しで、アプリに入れたライブラリのうちライセンスの全文を添える必要があるものを、名前・ライセンス・URL・ライセンスの全文（英語の原文）のカードで出す。Android は zstd-jni・Zstandard・Delaunator、iOS は Zstandard・Delaunator（Zstandard は地形データの展開、Delaunator は地形の補間に移植したもの）。一覧は core の `BundledLicenses` にある。
 - 読み込みは `android/core/.../PeakDataCredits.kt` と `ios/YamamukiCore/.../PeakDataCredits.swift`、画面は `CreditsScreen.kt` / `CreditsView.swift` にある。

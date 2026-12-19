@@ -1,0 +1,565 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+package io.github.shohei0205.yamamuki.ui
+
+import android.database.sqlite.SQLiteException
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.shohei0205.yamamuki.core.DialGeometry
+import io.github.shohei0205.yamamuki.core.Heading
+import io.github.shohei0205.yamamuki.core.Mountain
+import io.github.shohei0205.yamamuki.core.NearbyMountain
+import io.github.shohei0205.yamamuki.core.PanoramaCover
+import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
+import io.github.shohei0205.yamamuki.core.PanoramaGrid
+import io.github.shohei0205.yamamuki.core.PanoramaLabels
+import io.github.shohei0205.yamamuki.core.PanoramaPalette
+import io.github.shohei0205.yamamuki.core.PanoramaPeak
+import io.github.shohei0205.yamamuki.core.PanoramaRing
+import io.github.shohei0205.yamamuki.core.PanoramaRingShift
+import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.PanoramaView
+import io.github.shohei0205.yamamuki.core.TerrainElevation
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
+import io.github.shohei0205.yamamuki.core.TerrainSurfaceCache
+import io.github.shohei0205.yamamuki.core.seenFrom
+import io.github.shohei0205.yamamuki.data.SurfaceTileSource
+import io.github.shohei0205.yamamuki.data.TerrainTileSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * 視点から見た 360° の眺望の画像。端末の GPU が一度に扱える幅を超えないよう、横に [CHUNK_WIDTH] 画素ずつに分けて持つ。
+ * 山が見えるかを確かめるため、作るのに使った格子([grid])と目の高さ([eyeM])、視点の位置も残す。
+ * [skylineDeg] は稜線の見上げる角度の目安([TerrainPanorama.skylineDeg])で、画面の地平線の高さを決めるのに使う。
+ * [footColor] は画像のいちばん下の行の平均の色([TerrainPanorama.footColor])で、画像より下の足もとを塗るのに使う。
+ * [preview] は、本番の眺望ができるまで先に見せる粗い下書きか。
+ */
+class PanoramaImage(
+    val chunks: List<ImageBitmap>,
+    val view: PanoramaView,
+    val grid: PanoramaGrid,
+    val eyeM: Double,
+    val latitude: Double,
+    val longitude: Double,
+    val skylineDeg: Double,
+    val footColor: Int,
+    val preview: Boolean = false,
+)
+
+/** 眺望の地面を塗り分けるのに使う地表データ(esa-worldcover)の SQLite と、その中のデータセットの ID。 */
+data class PanoramaSurface(val file: File, val datasetId: String)
+
+/**
+ * 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
+ * 視点の周りの格子の標高を計算し([TerrainPanorama.ringPoints])、列ごとに見上げる角度をたどって描く。
+ * どちらも重いので、画面を描くスレッドとは別のところで、行・列のまとまりごとに並行に計算する。
+ * [surface] があれば、格子の点の森林と水域の濃さも読み([PanoramaCover])、地面を塗り分ける。
+ */
+class PanoramaBuilder(private val file: File, private val datasetId: String, private val surface: PanoramaSurface? = null) {
+    private val mutex = Mutex()
+    private var source: TerrainTileSource? = null
+    private var surfaceSource: SurfaceTileSource? = null
+    private var gpuRenderer: PanoramaGpuRenderer? = null
+
+    /**
+     * 段ごとに、前にその場で計算した標高と地表の濃さ。近くで作り直すときに、外側の粗い段を写して使い回す
+     * ([PanoramaRingShift])。写したものは入れない(写すたびにぼやけるため)。
+     */
+    private val ringSources = HashMap<PanoramaRing, RingSource>()
+    private val _progress = MutableStateFlow<Float?>(null)
+
+    /** 作っている途中の進み具合(0〜1)。作っていなければ null。 */
+    val progress: StateFlow<Float?> = _progress.asStateFlow()
+
+    /**
+     * 緯度 [lat]・経度 [lon] の眺望を作る。目の高さは、地面の標高 [groundM](山頂から見るときはその標高)に人の背丈を足す。
+     * [groundM] が null なら格子の地面の高さを使う。地形データが無い・使えるレベルが無ければ null。
+     * 作るのに時間がかかる端末でも早めに見られるよう、先に粗い下書き([TerrainPanorama.PREVIEW_RINGS])を作って
+     * [onPreview] に渡し、そのあと本番の眺望を作って返す。[gpu] なら、画像を GPU で描く(使えなければ CPU で描く)。
+     * [distanceKm] km より遠くは描かない(短いほど早く作れる。[TerrainPanorama.rings])。
+     */
+    suspend fun build(
+        lat: Double,
+        lon: Double,
+        groundM: Double?,
+        gpu: Boolean = false,
+        distanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
+        onPreview: (PanoramaImage) -> Unit = {},
+    ): PanoramaImage? = mutex.withLock {
+        try {
+            _progress.value = 0f
+            withContext(Dispatchers.Default) {
+                // 地形タイルの補間の準備(三角形分割など)は、下書きと本番・並行に計算する処理・段のあいだで共有する。
+                // 作り終えたら捨てる(眺望を出しているあいだ、メモリに残さない)。
+                val meshes = TerrainSurfaceCache()
+                val rings = TerrainPanorama.rings(distanceKm)
+                val preview = buildLocked(lat, lon, groundM, TerrainPanorama.previewRings(rings), TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE,
+                    preview = true, meshes = meshes, gpu = gpu)
+                    ?: return@withContext null
+                withContext(Dispatchers.Main) { onPreview(preview) }
+                buildLocked(lat, lon, groundM, rings, PanoramaView(), PREVIEW_SHARE, 1f, preview = false, meshes = meshes, gpu = gpu)
+            }
+        } finally {
+            _progress.value = null
+        }
+    }
+
+    /**
+     * 段 [rings] の格子から、[base] の細かさの眺望を作る。進み具合は [progressFrom] から [progressTo] まで進める。
+     * [preview] なら、できた眺望を下書き([PanoramaImage.preview])とする。地形タイルの補間の準備は [meshes] で共有する。
+     * [gpu] なら、画像を GPU で描く(使えなければ CPU で描く)。
+     */
+    private suspend fun buildLocked(
+        lat: Double,
+        lon: Double,
+        groundM: Double?,
+        rings: List<PanoramaRing>,
+        base: PanoramaView,
+        progressFrom: Float,
+        progressTo: Float,
+        preview: Boolean,
+        meshes: TerrainSurfaceCache,
+        gpu: Boolean,
+    ): PanoramaImage? = coroutineScope {
+        val source = source ?: TerrainTileSource(file, datasetId).also { source = it }
+        val levels = rings.map { TerrainPanorama.ringLevel(source.levels, it, lat) ?: return@coroutineScope null }
+        val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_PANORAMA_WORKERS)
+        val span = progressTo - progressFrom
+        // 進み具合は、格子の行を 8 割、描く列を 2 割とみなす。
+        val totalRows = rings.sumOf { it.samples }
+        val doneRows = AtomicInteger()
+        // 段ごとの点の緯度経度。地表データの濃さを読むときにも使う。
+        val ringPoints = rings.map { DoubleArray(it.samples * it.samples * 2) }
+        // 段ごとの、前の計算から写したときの写し方(写さずに計算した段は null)。
+        val shifts = arrayOfNulls<PanoramaRingShift>(rings.size)
+        val heights = rings.mapIndexed { k, ring ->
+            val n = ring.samples
+            val points = ringPoints[k]
+            // 外側の粗い段は、前に近くで計算していれば写して使い回し、前の格子の外になる点だけ計算する。
+            val reused = ringSources[ring]?.let { from ->
+                PanoramaRingShift.of(ring, from.lat, from.lon, lat, lon)?.let { shift -> from to shift }
+            }
+            if (reused != null) {
+                val (from, shift) = reused
+                shifts[k] = shift
+                TerrainPanorama.ringPoints(lat, lon, ring, points)
+                val out = shift.heights(from.heights)
+                val elevation = TerrainElevation(source.store, levels[k], shared = meshes)
+                for ((j, i) in shift.missing.withIndex()) {
+                    if (j % n == 0) ensureActive()
+                    out[i] = elevation.elevationM(points[i * 2], points[i * 2 + 1])?.toFloat() ?: Float.NaN
+                }
+                setProgress(progressFrom + span * 0.8f * doneRows.addAndGet(n) / totalRows)
+                return@mapIndexed out
+            }
+            val out = FloatArray(n * n)
+            val rowsPerWorker = (n + workers - 1) / workers
+            (0 until workers).map { worker ->
+                async {
+                    val rows = worker * rowsPerWorker until minOf(n, (worker + 1) * rowsPerWorker)
+                    if (rows.isEmpty()) return@async
+                    // 点の緯度経度も、受け持つ行の分だけ並行に計算する。
+                    TerrainPanorama.ringPoints(lat, lon, ring, points, rows.first, rows.last + 1)
+                    // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点と補間の準備は共有する)。
+                    val elevation = TerrainElevation(source.store, levels[k], shared = meshes)
+                    for (b in rows) {
+                        ensureActive()
+                        for (a in 0 until n) {
+                            val i = b * n + a
+                            out[i] = elevation.elevationM(points[i * 2], points[i * 2 + 1])?.toFloat() ?: Float.NaN
+                        }
+                        setProgress(progressFrom + span * 0.8f * doneRows.incrementAndGet() / totalRows)
+                    }
+                }
+            }.awaitAll()
+            if (ring.stepKm >= PanoramaRingShift.MIN_STEP_KM) ringSources[ring] = RingSource(lat, lon, out)
+            out
+        }
+        val grid = PanoramaGrid(rings, heights)
+        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        if (!TerrainPanorama.hasTerrain(grid)) return@coroutineScope null
+        ensureActive()
+        val cover = readCover(lat, lon, rings, ringPoints, shifts)
+        ensureActive()
+        val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
+        // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
+        val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
+        // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
+        val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.lowestGroundDeg(grid, eyeM))
+        val width = view.width
+        val height = view.height
+        val pixels = IntArray(width * height)
+        val started = SystemClock.elapsedRealtime()
+        val onGpu = gpu && renderOnGpu(PanoramaGpuInput(grid, eyeM, view, PanoramaPalette.VIEW, cover), pixels)
+        if (onGpu) {
+            setProgress(progressTo)
+        } else {
+            val columnsPerWorker = (width + workers - 1) / workers
+            val doneWorkers = AtomicInteger()
+            (0 until workers).map { worker ->
+                async {
+                    ensureActive()
+                    TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels,
+                        worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker), cover)
+                    setProgress(progressFrom + span * (0.8f + 0.2f * doneWorkers.incrementAndGet() / workers))
+                }
+            }.awaitAll()
+        }
+        Log.d(TAG, "眺望を${if (onGpu) "GPU" else "CPU"}で描きました: ${width}×${height} 画素、${SystemClock.elapsedRealtime() - started} ms")
+        val chunks = (0 until width step CHUNK_WIDTH).map { x ->
+            Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
+            preview)
+    }
+
+    /** [input] の眺望を GPU で [pixels] に描く。GPU を使えない・描けなかったら false(CPU で描き直す)。 */
+    private fun renderOnGpu(input: PanoramaGpuInput, pixels: IntArray): Boolean {
+        val renderer = gpuRenderer ?: PanoramaGpuRenderer().also { gpuRenderer = it }
+        return try {
+            renderer.render(input, pixels)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "GPU で眺望を描けないので、CPU で描きます\n${e.stackTraceToString()}")
+            false
+        }
+    }
+
+    /** 進み具合を [value] に進める。並行に計算している処理が順不同に書くので、戻らないよう大きい方を残す。 */
+    private fun setProgress(value: Float) {
+        _progress.update { maxOf(it ?: 0f, value) }
+    }
+
+    /**
+     * 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは null(標高だけで塗る)。
+     * [ringPoints] は段ごとの点の緯度経度([TerrainPanorama.ringPoints])。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
+     * 標高を前の計算から写した段([shifts])は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
+     */
+    private fun readCover(
+        lat: Double,
+        lon: Double,
+        rings: List<PanoramaRing>,
+        ringPoints: List<DoubleArray>,
+        shifts: Array<PanoramaRingShift?>,
+    ): PanoramaCover? {
+        val surface = surface ?: return null
+        val source = surfaceSource ?: try {
+            SurfaceTileSource(surface.file, surface.datasetId).also { surfaceSource = it }
+        } catch (e: SQLiteException) {
+            Log.w(TAG, "地表データを開けないので、眺望を標高だけで塗る\n${e.stackTraceToString()}")
+            return null
+        }
+        // タイルが途中で読めなくても(壊れたファイルなど)、眺望は作れなくせず、標高だけで塗る。iOS と同じ。
+        val samples = try {
+            rings.mapIndexed { k, ring ->
+                val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
+                val read = { points: DoubleArray ->
+                    PanoramaCover.sample(points, level) { tile -> source.tile(tile, level, hillshade = false) }
+                }
+                val shift = shifts[k]
+                val from = ringSources[ring]
+                val oldForest = from?.forest
+                val oldWater = from?.water
+                if (shift != null && oldForest != null && oldWater != null) {
+                    val forest = shift.bytes(oldForest)
+                    val water = shift.bytes(oldWater)
+                    val points = ringPoints[k]
+                    val missing = shift.missing
+                    val sub = DoubleArray(missing.size * 2)
+                    for ((j, i) in missing.withIndex()) {
+                        sub[j * 2] = points[i * 2]
+                        sub[j * 2 + 1] = points[i * 2 + 1]
+                    }
+                    val (f, w) = read(sub)
+                    for ((j, i) in missing.withIndex()) {
+                        forest[i] = f[j]
+                        water[i] = w[j]
+                    }
+                    forest to water
+                } else {
+                    read(ringPoints[k]).also { (f, w) ->
+                        // その場で計算した段なら、次に写すもととして覚える。
+                        if (shift == null && from != null && from.lat == lat && from.lon == lon) {
+                            from.forest = f
+                            from.water = w
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "地表データのタイルを読めないので、眺望を標高だけで塗る\n${e.stackTraceToString()}")
+            return null
+        }
+        return PanoramaCover(rings, samples.map { it.first }, samples.map { it.second })
+    }
+
+    suspend fun close() = mutex.withLock {
+        source?.close()
+        source = null
+        surfaceSource?.close()
+        surfaceSource = null
+        gpuRenderer?.close()
+        gpuRenderer = null
+    }
+
+    companion object {
+        private const val TAG = "PanoramaBuilder"
+
+        /** 進み具合のうち、下書きに当てる割合(PC で測った計算時間の比の目安)。 */
+        private const val PREVIEW_SHARE = 0.15f
+
+        /** 眺望の画像を分ける幅(画素)。古い端末でも 1 枚の画像として描ける大きさにする。 */
+        const val CHUNK_WIDTH = 1024
+    }
+}
+
+/** 眺望の格子の標高を並行に計算する数の上限。 */
+private const val MAX_PANORAMA_WORKERS = 4
+
+/** 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。 */
+private val FOOT_FADE = 48.dp
+
+/** 山頂から山名の札までの線の長さ。 */
+private val LABEL_LEADER = 10.dp
+
+/**
+ * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
+ * 画面の幅に入る方位の幅は [fovDeg]。縦は [verticalScale] 倍に強調し、地平線は稜線の目安が
+ * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。札の外をタップすると [onBackgroundTap] を呼ぶ。
+ * 足もとの地面は、画面下端の余白(ナビゲーションバーなど)の高さ [bottomBleed] だけ下まで描き足す。
+ * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
+ * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。
+ * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
+ */
+@Composable
+fun PanoramaScene(
+    image: PanoramaImage?,
+    headingDeg: Double,
+    fovDeg: Double,
+    verticalScale: Double,
+    altitudeM: Double?,
+    mountains: List<NearbyMountain>,
+    maxPeaks: Int,
+    textScale: Float,
+    onMountainTap: (Mountain) -> Unit,
+    onBackgroundTap: () -> Unit = {},
+    bottomBleed: Dp = 0.dp,
+    modifier: Modifier = Modifier,
+) {
+    // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
+    val peaks = remember(mountains) { mountains.map { it.mountain } }
+    // 画像が替わっても(下書きから本番など)、新しい結果が出るまで前の札を残す。iOS と同じ。
+    var visible by remember { mutableStateOf<List<PanoramaPeak>>(emptyList()) }
+    LaunchedEffect(image, peaks) {
+        val img = image ?: run {
+            visible = emptyList()
+            return@LaunchedEffect
+        }
+        visible = withContext(Dispatchers.Default) {
+            val seen = peaks.map { it.seenFrom(img.latitude, img.longitude) }
+                .filter { it.distanceKm <= min(TerrainPanorama.MAX_DISTANCE_KM, img.grid.reachKm) }
+            // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
+            // 山の一覧が変わって計算し直すときは、前の計算を途中でやめる。
+            TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen, img.view) { !isActive }
+        }
+    }
+    val measurer = rememberTextMeasurer()
+    val style = TextStyle(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Medium, color = PanoramaLabelText)
+    // 札の文字の大きさは山と文字の大きさで決まるので、覚えておいて向きを変えるたびに測り直さない。
+    val layouts = remember(visible, textScale) { HashMap<String, TextLayoutResult>() }
+    // タップを受けたときに、最後に描いた札から山を探す。
+    val placedLabels = remember { ArrayList<Pair<Rect, Mountain>>() }
+    val currentOnTap by rememberUpdatedState(onMountainTap)
+    val currentOnBackgroundTap by rememberUpdatedState(onBackgroundTap)
+    val density = LocalDensity.current
+    val palette = PanoramaPalette.VIEW
+    val tapeMeasurer = rememberTextMeasurer()
+    val tapeStyles = remember(textScale) { DialTextStyles(textScale) }
+    val tapeTexts = rememberDialTexts()
+    Canvas(
+        modifier.pointerInput(Unit) {
+            detectTapGestures { offset ->
+                val hit = synchronized(placedLabels) { placedLabels.firstOrNull { it.first.inflate(8.dp.toPx()).contains(offset) } }
+                if (hit != null) currentOnTap(hit.second) else currentOnBackgroundTap()
+            }
+        },
+    ) {
+        val pxPerDeg = PanoramaScreen.pxPerDeg(size.width.toDouble(), fovDeg)
+        // 画面下端の余白の裏まで地面を描く(Canvas は自分の大きさの外にも描ける)。
+        val groundBottom = size.height + bottomBleed.toPx()
+        val horizonY = PanoramaScreen.horizonY(size.height.toDouble(), pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN)
+        val screen = PanoramaScreen(size.width.toDouble(), headingDeg, pxPerDeg, horizonY, verticalScale)
+        val view = image?.view ?: PanoramaView()
+        // 画像の上より上は空の色で塗る。
+        drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
+        if (image == null) {
+            synchronized(placedLabels) { placedLabels.clear() }
+            drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
+            return@Canvas
+        }
+        val scale = pxPerDeg * view.degPerPx
+        val top = screen.y(view.topDeg)
+        val bottom = screen.y(view.bottomDeg)
+        val fullWidth = 360 * pxPerDeg
+        var chunkStart = 0
+        for (chunk in image.chunks) {
+            val left0 = screen.x(chunkStart * view.degPerPx)
+            for (turn in -1..1) {
+                val left = left0 + turn * fullWidth
+                val right = left + chunk.width * scale
+                if (right < 0 || left > size.width) continue
+                val l = left.roundToInt()
+                val r = right.roundToInt()
+                val t = top.roundToInt()
+                val b = bottom.roundToInt()
+                drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), filterQuality = FilterQuality.Low)
+                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
+                if (b < groundBottom) {
+                    drawImage(chunk, srcOffset = IntOffset(0, chunk.height - 1), srcSize = IntSize(chunk.width, 1),
+                        dstOffset = IntOffset(l, b), dstSize = IntSize(r - l, groundBottom.roundToInt() - b + 1), filterQuality = FilterQuality.Low)
+                }
+            }
+            chunkStart += chunk.width
+        }
+        // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
+        // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。
+        if (bottom < groundBottom) {
+            val foot = Color(image.footColor)
+            val fade = FOOT_FADE.toPx()
+            val start = bottom.toFloat()
+            drawRect(
+                Brush.verticalGradient(listOf(foot.copy(alpha = 0f), foot), startY = start, endY = start + fade),
+                topLeft = Offset(0f, start),
+                size = Size(size.width, fade),
+            )
+            if (start + fade < groundBottom) drawRect(foot, topLeft = Offset(0f, start + fade), size = Size(size.width, groundBottom - start - fade))
+        }
+
+        // 山名の札。画面に入る山だけを、出す順に測って並べる。
+        val half = screen.fovDeg / 2 + 5
+        val shown = visible.filter { abs(Heading.delta(headingDeg, it.peak.bearingDeg)) < half }
+        val padX = 6.dp.toPx()
+        val padY = 3.dp.toPx()
+        val leader = LABEL_LEADER.toPx()
+        val texts = shown.map { p ->
+            layouts.getOrPut(p.peak.mountain.id) { measurer.measure(p.peak.mountain.name, style) }
+        }
+        val candidates = shown.mapIndexed { i, p ->
+            val text = texts[i]
+            PanoramaLabels.Candidate(
+                x = screen.x(p.peak.bearingDeg),
+                bottom = screen.y(p.angleDeg) - leader,
+                width = text.size.width + padX * 2.0,
+                height = text.size.height + padY * 2.0,
+            )
+        }
+        // 札は上の方位の目盛りと、下のボタンに重ねない。
+        val placed = PanoramaLabels.place(
+            candidates, size.width.toDouble(), maxPeaks,
+            minTop = DialGeometry.CHART_TOP_DP.dp.toPx().toDouble(),
+            maxBottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx().toDouble(),
+        )
+        val hits = ArrayList<Pair<Rect, Mountain>>()
+        for (p in placed) {
+            val c = candidates[p.index]
+            val text = texts[p.index]
+            val peakX = c.x.toFloat()
+            val peakY = screen.y(shown[p.index].angleDeg).toFloat()
+            val boxBottom = (c.bottom - p.level * (c.height + 4)).toFloat()
+            val box = Rect(Offset((c.x - c.width / 2).toFloat(), boxBottom - c.height.toFloat()), Size(c.width.toFloat(), c.height.toFloat()))
+            drawLine(PanoramaLabelLine, Offset(peakX, peakY), Offset(peakX, boxBottom), strokeWidth = with(density) { 1.dp.toPx() })
+            drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = Offset(peakX, peakY))
+            drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, CornerRadius(4.dp.toPx()))
+            drawText(text, topLeft = Offset(box.left + padX, box.top + padY))
+            hits += box to shown[p.index].peak.mountain
+        }
+        synchronized(placedLabels) {
+            placedLabels.clear()
+            placedLabels.addAll(hits)
+        }
+        drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
+    }
+}
+
+/** ヘッダーの高さの下に、幅 [spanDeg] 度の方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。 */
+private fun DrawScope.drawHeadingTape(
+    headingDeg: Double,
+    altitudeM: Double?,
+    spanDeg: Double,
+    textMeasurer: TextMeasurer,
+    styles: DialTextStyles,
+    texts: DialTexts,
+) {
+    val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
+    translate(top = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()) {
+        drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg)
+        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts)
+    }
+}
+
+private val PanoramaLabelText = Color(0xFF2E3A40)
+private val PanoramaLabelBackground = Color(0xD9FFFFFF)
+private val PanoramaLabelLine = Color(0xCC2E3A40)
+
+/** 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。[PanoramaBuilder] が近くで作り直すときに写すもと。 */
+private class RingSource(val lat: Double, val lon: Double, val heights: FloatArray) {
+    var forest: ByteArray? = null
+    var water: ByteArray? = null
+}

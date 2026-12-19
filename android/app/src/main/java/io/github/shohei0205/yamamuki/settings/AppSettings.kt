@@ -16,6 +16,7 @@ import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,10 @@ data class Settings(
     val minElevationM: Int = 0,
     /** 方位盤を表示している間は画面を消さない。 */
     val keepScreenOn: Boolean = false,
+    /** 眺望を GPU で描く(GPU を使えない端末では、オンでも CPU で描く)。 */
+    val hardwareAcceleration: Boolean = true,
+    /** 眺望を描く最も遠い距離(km、[TerrainPanorama.DISTANCE_CHOICES_KM] のどれか)。短いほど早く作れる。 */
+    val panoramaDistanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
     /** 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。 */
     val maxPeaks: Int = 15,
     /** 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。 */
@@ -63,6 +68,11 @@ data class Settings(
     val surfaceType: SurfaceType? = null,
     /** 方位盤の背景に、地表データの代わりに使う通信して取る地図。null なら地表データ([surfaceDataset])を使う。 */
     val onlineSurface: OnlineSurface? = null,
+    /**
+     * 地表データのタイプ([surfaceType])を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
+     * 役割)で眺望(3D)を出す。地形データを取得していないあいだは出さない(試作)。
+     */
+    val showPanorama: Boolean = false,
 ) {
     companion object {
         val TEXT_SCALES = listOf(0.85f, 1.0f, 1.2f, 1.4f)
@@ -119,6 +129,8 @@ class AppSettings(private val context: Context) {
         prefs.edit()
             .putInt(KEY_MIN_ELEVATION, next.minElevationM)
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
+            .putBoolean(KEY_HARDWARE_ACCELERATION, next.hardwareAcceleration)
+            .putInt(KEY_PANORAMA_DISTANCE, next.panoramaDistanceKm)
             .putInt(KEY_MAX_PEAKS, next.maxPeaks)
             .putFloat(KEY_TEXT_SCALE, next.textScale)
             .putString(KEY_GRID_STYLE, next.gridStyle.name)
@@ -133,6 +145,7 @@ class AppSettings(private val context: Context) {
             .putString(KEY_SURFACE_DATASET, next.surfaceDataset.id)
             .putString(KEY_SURFACE_TYPE, next.surfaceType?.id.orEmpty())
             .putString(KEY_ONLINE_SURFACE, next.onlineSurface?.id)
+            .putBoolean(KEY_SHOW_PANORAMA, next.showPanorama)
             .apply()
         firstLaunchPrefs.edit().putBoolean(KEY_PEAK_DATA_ASKED, next.peakDataAsked).apply()
     }
@@ -169,6 +182,9 @@ class AppSettings(private val context: Context) {
         return Settings(
             minElevationM = prefs.getInt(KEY_MIN_ELEVATION, d.minElevationM),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn),
+            hardwareAcceleration = prefs.getBoolean(KEY_HARDWARE_ACCELERATION, d.hardwareAcceleration),
+            panoramaDistanceKm = prefs.getInt(KEY_PANORAMA_DISTANCE, d.panoramaDistanceKm)
+                .takeIf { it in TerrainPanorama.DISTANCE_CHOICES_KM } ?: d.panoramaDistanceKm,
             // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
             maxPeaks = prefs.getInt(KEY_MAX_PEAKS, d.maxPeaks).coerceIn(Settings.MAX_PEAKS_RANGE),
             textScale = prefs.getFloat(KEY_TEXT_SCALE, d.textScale),
@@ -189,6 +205,7 @@ class AppSettings(private val context: Context) {
             surfaceDataset = SurfaceDataset.of(prefs.getString(KEY_SURFACE_DATASET, null)) ?: d.surfaceDataset,
             surfaceType = loadSurfaceType(),
             onlineSurface = OnlineSurface.of(prefs.getString(KEY_ONLINE_SURFACE, null)),
+            showPanorama = prefs.getBoolean(KEY_SHOW_PANORAMA, d.showPanorama),
         )
     }
 
@@ -200,6 +217,8 @@ class AppSettings(private val context: Context) {
         private val LOCATION_PERMISSIONS = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         private const val KEY_MIN_ELEVATION = "min_elevation_m"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_HARDWARE_ACCELERATION = "hardware_acceleration"
+        private const val KEY_PANORAMA_DISTANCE = "panorama_distance_km"
         private const val KEY_MAX_PEAKS = "max_peaks"
         private const val KEY_TEXT_SCALE = "text_scale"
         private const val KEY_GRID_STYLE = "grid_style"
@@ -215,5 +234,6 @@ class AppSettings(private val context: Context) {
         private const val KEY_SURFACE_DATASET = "surface_dataset"
         private const val KEY_SURFACE_TYPE = "surface_type"
         private const val KEY_ONLINE_SURFACE = "online_surface"
+        private const val KEY_SHOW_PANORAMA = "show_panorama"
     }
 }

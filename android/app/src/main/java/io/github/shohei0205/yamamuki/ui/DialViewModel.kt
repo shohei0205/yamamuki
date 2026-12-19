@@ -21,6 +21,7 @@ import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.MountainSearch
 import io.github.shohei0205.yamamuki.core.TagGroup
 import io.github.shohei0205.yamamuki.core.TagGroups
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.inTagGroups
 import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PeakData
@@ -74,6 +75,11 @@ data class DialUiState(
     /** 右下のボタンで現在地へ戻っている途中。[exploring] は戻り終わるまで true のまま。 */
     val returning: Boolean = false,
     val lockedHeading: Double? = null,
+    /**
+     * 地形データ(gsi-terrain)を選んでいて、方位盤の代わりに眺望を出している。手動位置モードは使わず、
+     * 表示範囲の基準の地点([location])は双眼鏡の位置([observer])に置く。山は眺望で見える遠さまで読み込む。
+     */
+    val panorama: Boolean = false,
     /** 現在地から見た山。最低標高で絞り込んだもの。表示する山の選び方と順は方位盤で決める。現在地が変わるたびに計算し直す。 */
     val mountains: List<NearbyMountain> = emptyList(),
     /**
@@ -199,6 +205,12 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     private fun store(dataset: PeakDataset = this.dataset): PeakDataStore = app.peakDataStores.of(dataset)
     val state: StateFlow<DialUiState> = _state.asStateFlow()
     private var northUpJob: Job? = null
+
+    /**
+     * 方位盤の描画原点(双眼鏡)の画面下端からの高さ(dp)。下部中央の 2D/3D の切り替えの上に載るよう、画面が
+     * ボタンの高さから決めて伝える。山頂を中央に置く計算やコンパスで回す計算に使う。
+     */
+    var originBottomDp: Double = DialGeometry.ORIGIN_BOTTOM_DP
     /** 現在地へ戻る動きの通し番号。取り消された古い動きが、新しく始めた動きの [DialUiState.returning] を消さないようにする。 */
     private var returnGeneration = 0
 
@@ -294,14 +306,15 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onZoom(zoom: Float) {
+        if (state.value.panorama) return
         northUpJob?.cancel()
         _state.update { it.copy(rangeKm = DialGeometry.zoomedRange(it.rangeKm, zoom)) }
-        if (DialGeometry.fetchRadiusKm(_state.value.rangeKm) > fetchedRadiusKm) fetch()
+        if (fetchRadiusKm() > fetchedRadiusKm) fetch()
     }
 
     /** 一本指のドラッグ。モードは右下のボタンだけで切り替えるので、ヘディングアップ中は何もしない。 */
     fun onPan(dxPx: Float, dyPx: Float, chartHeightPx: Float, headingDeg: Double) {
-        if (!state.value.exploring) return
+        if (!state.value.exploring || state.value.panorama) return
         northUpJob?.cancel()
         val here = state.value.location ?: return
         val next = PanGeometry.drag(MapCenter(here.latitude, here.longitude), dxPx.toDouble(), dyPx.toDouble(),
@@ -315,7 +328,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     /** 右下のボタンで手動位置モードにする。地図の向きは今の方位のまま止め、双眼鏡が上を向いたまま切り替わるようにする。 */
     fun enterManual(headingDeg: Double) {
         northUpJob?.cancel()
-        if (state.value.location == null) return
+        if (state.value.location == null || state.value.panorama) return
         _state.update { it.copy(exploring = true, lockedHeading = headingDeg) }
     }
 
@@ -359,8 +372,9 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         northUpJob?.cancel()
         closeSearch()
         val heading = state.value.lockedHeading ?: headingDeg
-        val viewport = PanGeometry.centeredViewport(
-            MapCenter(mountain.latitude, mountain.longitude), heading, state.value.rangeKm, canvasHeight,
+        // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
+        val viewport = if (state.value.panorama) MapCenter(mountain.latitude, mountain.longitude) else PanGeometry.centeredViewport(
+            MapCenter(mountain.latitude, mountain.longitude), heading, state.value.rangeKm, canvasHeight, originBottomDp,
         )
         // 読み込みが終わるまでは、前の場所の山を残さず、選んだ山頂だけを出す。
         peaks = listOf(mountain)
@@ -382,6 +396,15 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     fun leaveViewpoint(compassHeading: () -> Double) {
         northUpJob?.cancel()
         val gps = state.value.gpsLocation
+        // 眺望では地図を滑らせないので、すぐに現在地へ戻す。
+        if (gps != null && state.value.panorama) {
+            fetchedCenter = null
+            _state.update {
+                it.copy(viewpoint = null, location = gps, exploring = false, returning = false, lockedHeading = null).withPeaksAt(gps)
+            }
+            fetch()
+            return
+        }
         if (gps == null) {
             peaks = emptyList()
             fetchedCenter = null
@@ -452,14 +475,14 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      * 回している間も端末は動くので、行き先の向きは毎回読み直す。
      */
     private fun turnMap(startHeading: Double, target: () -> Double, canvasWidth: Double, canvasHeight: Double) {
-        if (!canvasHeight.isFinite() || canvasHeight <= DialGeometry.CHART_INSET_DP) return
+        if (!canvasHeight.isFinite() || canvasHeight <= DialGeometry.chartInsetFor(originBottomDp)) return
         northUpJob?.cancel()
         val initial = state.value
         val here = initial.location ?: return
         val observer = initial.observer ?: here
         val aroundCenter = !PanGeometry.isObserverVisible(
             MapCenter(observer.latitude, observer.longitude), MapCenter(here.latitude, here.longitude),
-            startHeading, initial.rangeKm, canvasWidth, canvasHeight,
+            startHeading, initial.rangeKm, canvasWidth, canvasHeight, originBottomDp,
         )
         val turn = HeadingTurn(startHeading, target())
         northUpJob = viewModelScope.launch {
@@ -467,7 +490,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
                 val heading = turn.headingAt(target(), progress)
                 val next = PanGeometry.rotateViewport(
                     MapCenter(observer.latitude, observer.longitude), MapCenter(here.latitude, here.longitude),
-                    startHeading, heading, initial.rangeKm, canvasHeight, aroundCenter,
+                    startHeading, heading, initial.rangeKm, canvasHeight, aroundCenter, originBottomDp,
                 )
                 _state.update { it.copy(
                     location = if (next.latitude == here.latitude && next.longitude == here.longitude) here
@@ -491,10 +514,31 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         } while (true)
     }
 
+    /**
+     * 眺望を出すか([on])を切り替える。出すときは手動位置モードをやめ、表示範囲の基準を双眼鏡の位置(現在地か検索した山頂)に置いて、
+     * 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
+     */
+    fun setPanorama(on: Boolean) {
+        if (on == state.value.panorama) return
+        northUpJob?.cancel()
+        _state.update {
+            when {
+                !on -> it.copy(panorama = false)
+                it.viewpoint != null -> it.copy(
+                    panorama = true, returning = false,
+                    location = GeoPoint(it.viewpoint.latitude, it.viewpoint.longitude),
+                )
+                else -> it.copy(panorama = true, exploring = false, returning = false, lockedHeading = null, location = it.gpsLocation ?: it.location)
+            }
+        }
+        fetch()
+    }
+
     fun onTransform(zoom: Float, rotationDeg: Float, previousMidpoint: PlanOffset,
         midpoint: PlanOffset, chartHeightPx: Float) {
         northUpJob?.cancel()
         val current = state.value
+        if (current.panorama) return
         val heading = current.lockedHeading
         if (!current.exploring || heading == null) { onZoom(zoom); return }
         val observer = current.observer ?: return
@@ -512,7 +556,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun fetchForViewport() {
         val here = _state.value.location ?: return
-        if (movedFromFetched(here) || DialGeometry.fetchRadiusKm(_state.value.rangeKm) > fetchedRadiusKm) fetch()
+        if (movedFromFetched(here) || fetchRadiusKm() > fetchedRadiusKm) fetch()
     }
 
     /** まだ読み込んでいないか、前回読み込んだ地点から [REFETCH_DISTANCE_KM] より離れた。 */
@@ -770,7 +814,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun reloadFromCache() {
         val here = _state.value.location ?: return
-        val radius = DialGeometry.fetchRadiusKm(_state.value.rangeKm)
+        val radius = fetchRadiusKm()
         viewModelScope.launch {
             val incomplete = loadPeaks(here, radius)
             _state.update { it.withPeaksAt(it.observer ?: here).copy(incomplete = incomplete) }
@@ -783,7 +827,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun fetch() {
         val here = _state.value.location ?: return
-        val radius = DialGeometry.fetchRadiusKm(_state.value.rangeKm)
+        val radius = fetchRadiusKm()
         fetchedCenter = here
         fetchedRadiusKm = radius
         fetchJob?.cancel()
@@ -918,6 +962,10 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    /** 山を読み込む半径。眺望では見える遠さまで、方位盤では表示範囲に応じて。 */
+    private fun fetchRadiusKm(): Double =
+        if (_state.value.panorama) TerrainPanorama.MAX_DISTANCE_KM else DialGeometry.fetchRadiusKm(_state.value.rangeKm)
 
     /** [p] から見た山の一覧と、山頂にいるならその山を入れた状態。 */
     private fun DialUiState.withPeaksAt(p: GeoPoint): DialUiState {

@@ -10,6 +10,10 @@ struct Settings: Codable, Equatable {
     var minElevationM = 0
     /// 方位盤を表示している間は画面を消さない。
     var keepScreenOn = false
+    /// 眺望を GPU で描く(GPU を使えない端末では、オンでも CPU で描く)。
+    var hardwareAcceleration = true
+    /// 眺望を描く最も遠い距離(km、`TerrainPanorama.distanceChoicesKm` のどれか)。短いほど早く作れる。
+    var panoramaDistanceKm = TerrainPanorama.defaultDistanceKm
     /// 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。
     var maxPeaks = 15
     /// 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。
@@ -47,6 +51,9 @@ struct Settings: Codable, Equatable {
     private var surfaceTypeId = ""
     /// 方位盤の背景に、地表データの代わりに使う通信して取る地図。nil なら地表データ(`surfaceDataset`)を使う。
     var onlineSurface: OnlineSurface?
+    /// 地表データのタイプ(`surfaceType`)を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
+    /// 役割)で眺望(3D)を出す。地形データを取得していないあいだは出さない(試作)。
+    var showPanorama = false
 
     static let textScales = [0.85, 1.0, 1.2, 1.4]
     static let initialRangesKm = [5, 10, 15, 20, 30, 50]
@@ -60,6 +67,9 @@ struct Settings: Codable, Equatable {
         let d = Settings()
         minElevationM = try c.decodeIfPresent(Int.self, forKey: .minElevationM) ?? d.minElevationM
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? d.keepScreenOn
+        hardwareAcceleration = try c.decodeIfPresent(Bool.self, forKey: .hardwareAcceleration) ?? d.hardwareAcceleration
+        let savedDistance = try c.decodeIfPresent(Int.self, forKey: .panoramaDistanceKm) ?? d.panoramaDistanceKm
+        panoramaDistanceKm = TerrainPanorama.distanceChoicesKm.contains(savedDistance) ? savedDistance : d.panoramaDistanceKm
         // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
         let savedMaxPeaks = try c.decodeIfPresent(Int.self, forKey: .maxPeaks) ?? d.maxPeaks
         maxPeaks = min(max(savedMaxPeaks, Settings.maxPeaksRange.lowerBound), Settings.maxPeaksRange.upperBound)
@@ -85,6 +95,7 @@ struct Settings: Codable, Equatable {
         }
         // 知らない種類なら、地表データを使う。
         onlineSurface = (try? c.decodeIfPresent(OnlineSurface.self, forKey: .onlineSurface)) ?? nil
+        showPanorama = try c.decodeIfPresent(Bool.self, forKey: .showPanorama) ?? d.showPanorama
     }
 }
 

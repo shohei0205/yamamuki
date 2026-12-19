@@ -3,18 +3,62 @@
 
 import Foundation
 
+/// 方位盤の背景に描くデータの中身。SQLite の datasets の kind と、ズームの段を数える表と、読める形式の版が違う。
+public enum SurfaceKind: String, CaseIterable, Sendable {
+    /// 森林・水域・陰影の画像タイル(ESA WorldCover など)。
+    case surface
+
+    /// 標高の制御点(国土地理院の標高から作った gsi-terrain)。読み方は `TerrainData`。
+    case terrain
+
+    /// SQLite の datasets の kind。
+    public var id: String { rawValue }
+
+    /// ズームの段の表。
+    public var levelTable: String {
+        switch self {
+        case .surface: return "surface_levels"
+        case .terrain: return "terrain_levels"
+        }
+    }
+
+    /// 読める形式の版(datasets の formatVersion)。地表の版 2 は標高(elevation)のレイヤーが加わった形で、知らない
+    /// レイヤーは読み飛ばすので、版 1 と同じく読める。地形は版 1 だけ。
+    public var formatVersions: Set<Int> {
+        switch self {
+        case .surface: return [1, 2]
+        case .terrain: return [1]
+        }
+    }
+
+    /// `SurfaceData.requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`id`)。
+    /// 形式の版は、読める版(`formatVersions`)のどれかであるものだけを数える。
+    public var levelCountSql: String {
+        "SELECT COUNT(*) FROM \(levelTable) AS l JOIN datasets AS d USING(dataset_key) "
+            + "WHERE d.id = ? AND d.kind = ? AND d.format_version IN (\(formatVersions.sorted().map(String.init).joined(separator: ", ")))"
+    }
+}
+
 /// 地表データの種類(カタログの datasets のキー)。yamamuki-data は同じ地表を収録ズームの違うファイルに分けて配るので、
 /// 配布ファイルごとに種類を分ける。アプリが名前を知っている種類は `allCases` に並べる(並びは選択画面の並び)。
 /// カタログの地表データのタイプ(`SurfaceType`)は、アプリが知らない種類も指せるので、キーの形が正しければ
 /// 知らない種類も扱う(保存場所・ファイル名・manifest の置き場所はキーから決まる)。
+/// 地形データ(`SurfaceKind.terrain`)も同じ流れで取得し、眺望に使う(試作)。同じ種類かはキーだけで比べる。
 public struct SurfaceDataset: Hashable, Codable, Sendable, CustomStringConvertible {
     /// カタログでの名前(datasets のキー)。
     public let id: String
 
-    private init(uncheckedId id: String) {
+    /// データの中身(地表か地形か)。
+    public let kind: SurfaceKind
+
+    private init(uncheckedId id: String, kind: SurfaceKind = .surface) {
         self.id = id
+        self.kind = kind
     }
 
+    public static func == (lhs: SurfaceDataset, rhs: SurfaceDataset) -> Bool { lhs.id == rhs.id }
+
+    public func hash(into hasher: inout Hasher) { hasher.combine(id) }
     /// ESA WorldCover 2021 の森林・水域と、国土地理院の標高タイルから作った陰影。ズーム 5〜9(約 17 MB)。
     public static let esaWorldcoverZ9 = SurfaceDataset(uncheckedId: "esa-worldcover-z9")
 
@@ -27,14 +71,32 @@ public struct SurfaceDataset: Hashable, Codable, Sendable, CustomStringConvertib
     /// 同じ地表で、ズーム 5〜12(約 390 MB)まで収める。
     public static let esaWorldcoverZ12 = SurfaceDataset(uncheckedId: "esa-worldcover-z12")
 
+    /// 国土地理院の標高から作った地形。ズーム 6〜9(約 7 MB)。
+    public static let gsiTerrainZ9 = SurfaceDataset(uncheckedId: "gsi-terrain-z9", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜10(約 12 MB)まで収める。
+    public static let gsiTerrainZ10 = SurfaceDataset(uncheckedId: "gsi-terrain-z10", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜11(約 27 MB)まで収める。
+    public static let gsiTerrainZ11 = SurfaceDataset(uncheckedId: "gsi-terrain-z11", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜12(約 83 MB)まで収める。
+    public static let gsiTerrainZ12 = SurfaceDataset(uncheckedId: "gsi-terrain-z12", kind: .terrain)
+
+    /// 同じ地形で、ズーム 6〜13(約 211 MB)まで収める。
+    public static let gsiTerrainZ13 = SurfaceDataset(uncheckedId: "gsi-terrain-z13", kind: .terrain)
+
     /// アプリが名前を知っている種類。並びは選択画面の並び。
-    public static let allCases: [SurfaceDataset] = [esaWorldcoverZ9, esaWorldcoverZ10, esaWorldcoverZ11, esaWorldcoverZ12]
+    public static let allCases: [SurfaceDataset] = [
+        esaWorldcoverZ9, esaWorldcoverZ10, esaWorldcoverZ11, esaWorldcoverZ12,
+        gsiTerrainZ9, gsiTerrainZ10, gsiTerrainZ11, gsiTerrainZ12, gsiTerrainZ13,
+    ]
 
     /// カタログのキーが `id` の種類。知っている種類ならそれを、知らない種類でもキーの形(小文字の英数字をハイフンで
-    /// つないだもの)が正しければ新しく作って返す。保存場所やファイル名に使うので、形の違うキーは nil。
-    public static func of(_ id: String?) -> SurfaceDataset? {
+    /// つないだもの)が正しければ `kind` の種類として新しく作って返す。保存場所やファイル名に使うので、形の違うキーは nil。
+    public static func of(_ id: String?, kind: SurfaceKind = .surface) -> SurfaceDataset? {
         guard let id, isValidId(id) else { return nil }
-        return allCases.first { $0.id == id } ?? SurfaceDataset(uncheckedId: id)
+        return allCases.first { $0.id == id } ?? SurfaceDataset(uncheckedId: id, kind: kind)
     }
 
     /// 小文字の英数字をハイフンでつないだ形か(先頭・末尾・連続のハイフンは不可)。
@@ -85,14 +147,20 @@ public struct SurfaceManifest: Equatable, Sendable {
     public let datasetId: String
     /// 試験版のデータ(experimental が true)。
     public let experimental: Bool
+    /// データの中身(地表か地形か)。SQLite を確かめるときに、数える表を選ぶ。
+    public let kind: SurfaceKind
 
-    public init(version: String, downloadUrl: URL, sha256: String, sizeBytes: Int, datasetId: String, experimental: Bool = false) {
+    public init(
+        version: String, downloadUrl: URL, sha256: String, sizeBytes: Int, datasetId: String, experimental: Bool = false,
+        kind: SurfaceKind = .surface
+    ) {
         self.version = version
         self.downloadUrl = downloadUrl
         self.sha256 = sha256
         self.sizeBytes = sizeBytes
         self.datasetId = datasetId
         self.experimental = experimental
+        self.kind = kind
     }
 
     /// データを作った日(UTC)。「2026/10/07」の形。`version` から読めなければ nil。
@@ -105,7 +173,7 @@ public struct SurfaceContainerInfo: Equatable, Sendable {
     public let applicationId: Int
     /// PRAGMA user_version。
     public let containerVersion: Int
-    /// manifest に書かれた地表のデータセットの、ズームの段の数(`SurfaceData.levelCountSql`)。
+    /// manifest に書かれた地表のデータセットの、ズームの段の数(`SurfaceKind.levelCountSql`)。
     public let levelCount: Int
 
     public init(applicationId: Int, containerVersion: Int, levelCount: Int) {
@@ -135,21 +203,8 @@ public enum SurfaceData {
     /// 山むきの SQLite コンテナの目印(PRAGMA application_id。ASCII で「YMDB」)。
     public static let containerApplicationId = 0x594D4442
 
-    /// 地表のデータセットの種類(datasets の kind)。
-    public static let datasetKind = "surface"
-
-    /// 読める地表の形式の版(datasets の formatVersion)。版 2 は標高(elevation)のレイヤーが加わった形で、知らない
-    /// レイヤーは読み飛ばすので、版 1 と同じく読める。
-    public static let surfaceFormatVersions: Set<Int> = [1, 2]
-
     /// これより大きいデータは受け取らない。ズーム 9 までの版は約 17 MB、ズーム 10 までの版は約 42 MB。
     public static let maxSizeBytes = 500_000_000
-
-    /// `requireContainer` に渡す、ズームの段の数を数える SQL。引数は順に、データセットの ID・種類(`datasetKind`)。
-    /// 地表の形式の版は、読める版(`surfaceFormatVersions`)のどれかであるものだけを数える。
-    public static let levelCountSql =
-        "SELECT COUNT(*) FROM surface_levels AS l JOIN datasets AS d USING(dataset_key) "
-        + "WHERE d.id = ? AND d.kind = ? AND d.format_version IN (\(surfaceFormatVersions.sorted().map(String.init).joined(separator: ", ")))"
 
     /// 受け取った SQLite から読んだ値で、`manifest` の地表データを収録した山むきの SQLite コンテナかを確かめる。
     /// SQLite を開いて値を読むのはアプリ側で、SQLite として読めなかったときは `container` に nil を渡す。
@@ -196,12 +251,12 @@ public enum SurfaceData {
             throw SurfaceDataError("manifest の fileName が \(dataset.fileName) ではありません(\(root["fileName"].map { "\($0)" } ?? "なし"))")
         }
         // 地表のデータセットを 1 つだけ収録したファイルを読む。形式の版が違うものは、アプリの更新を促す。
-        let surfaces = (root["datasets"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["kind"] as? String == datasetKind }
+        let surfaces = (root["datasets"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["kind"] as? String == dataset.kind.id }
         guard surfaces.count == 1, let surface = surfaces.first else {
             throw SurfaceDataError("manifest の地表のデータセットが 1 つではありません(\(surfaces.count) 件)")
         }
         let formatVersion = PeakData.jsonInt(surface["formatVersion"])
-        guard let formatVersion, surfaceFormatVersions.contains(formatVersion) else {
+        guard let formatVersion, dataset.kind.formatVersions.contains(formatVersion) else {
             throw SurfaceDataError("このアプリが読めない形式の地表データです(地表の形式の版 \(formatVersion.map(String.init) ?? "不明"))。アプリを更新してください。")
         }
         guard let datasetId = surface["id"] as? String, !datasetId.isEmpty else {
@@ -217,7 +272,8 @@ public enum SurfaceData {
             sha256: try string("sha256").lowercased(),
             sizeBytes: try int("sizeBytes"),
             datasetId: datasetId,
-            experimental: root["experimental"] as? Bool == true
+            experimental: root["experimental"] as? Bool == true,
+            kind: dataset.kind
         )
         guard manifest.sha256.count == 64, manifest.sha256.allSatisfy({ $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }) else {
             throw SurfaceDataError("manifest の sha256 が SHA-256 の形ではありません")

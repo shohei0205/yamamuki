@@ -11,6 +11,7 @@ import io.github.shohei0205.yamamuki.core.SurfaceContainerInfo
 import io.github.shohei0205.yamamuki.core.SurfaceData
 import io.github.shohei0205.yamamuki.core.SurfaceDataFiles
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
@@ -115,6 +116,20 @@ class SurfaceTypeRecords(context: Context) {
         prefs.edit().apply { if (dataset == null) remove(type.id) else putString(type.id, dataset.id) }.commit()
     }
 
+    /** [type] の眺望に使っている地形の種類(カタログの terrain の役割)。まだ取得していなければ null。 */
+    fun terrain(type: SurfaceType): SurfaceDataset? =
+        SurfaceDataset.of(prefs.getString(terrainKey(type), null), SurfaceKind.TERRAIN)?.takeIf { it.kind == SurfaceKind.TERRAIN }
+
+    /** タイプごとに眺望に使っている地形の種類。 */
+    fun allTerrain(): Map<SurfaceType, SurfaceDataset> =
+        SurfaceType.entries.mapNotNull { t -> terrain(t)?.let { t to it } }.toMap()
+
+    fun setTerrain(type: SurfaceType, dataset: SurfaceDataset?) {
+        prefs.edit().apply { if (dataset == null) remove(terrainKey(type)) else putString(terrainKey(type), dataset.id) }.commit()
+    }
+
+    private fun terrainKey(type: SurfaceType) = "${type.id}.terrain"
+
     /**
      * 1.0.0 から上げて初めて開いたときに、取得済みの z9・z10 をそれぞれ「低精細」「標準」の記録にする。通信はしない。
      * 一度移したら、もう移さない(タイプを削除したあとに、また移さないように)。
@@ -166,8 +181,8 @@ object SurfaceDatabaseValidator {
                 // 山むきの SQLite でなければ、地表の表があるとは限らないので数えない。
                 val levels = if (applicationId == SurfaceData.CONTAINER_APPLICATION_ID.toLong()) {
                     db.longOf(
-                        SurfaceData.LEVEL_COUNT_SQL,
-                        manifest.datasetId, SurfaceData.DATASET_KIND,
+                        manifest.kind.levelCountSql,
+                        manifest.datasetId, manifest.kind.id,
                     )
                 } else {
                     0L

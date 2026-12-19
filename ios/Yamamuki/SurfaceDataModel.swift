@@ -12,10 +12,19 @@ struct SurfaceTypeEntry: Equatable {
     var current: SurfaceDataset?
     /// `current` の取得済みの版。
     var installed: InstalledSurfaceData?
-    /// カタログにある、まだ取り込んでいない版(同じ種類の新しい版か、タイプが指す先の別の種類)。
+    /// カタログにある、まだ取り込んでいない版(同じ種類の新しい版か、タイプが指す先の別の種類)。地表が最新で、
+    /// 取得済みの地形に新しい版があれば、その地形の版。
     var available: SurfaceManifest?
+    /// 眺望(3D)に使う地形の種類(カタログの terrain の役割)。まだ取得していなければ nil。
+    var terrain: SurfaceDataset?
+    /// `terrain` の取得済みの版。
+    var terrainInstalled: InstalledSurfaceData?
+    /// カタログにある、地形のまだ取り込んでいない版。
+    var terrainAvailable: SurfaceManifest?
+    /// カタログでこのタイプに地形がある(方位盤に 2D/3D の切り替えを出す)。
+    var terrainOffered = false
 
-    /// 取得済みで、新しいデータがある。
+    /// 取得済みで、新しいデータがある(地表か地形)。
     var updateFound: Bool { installed != nil && available != nil }
 
     var experimental: Bool { available?.experimental ?? installed?.experimental ?? false }
@@ -35,11 +44,12 @@ struct SurfaceDataEntry: Equatable {
     var experimental: Bool { available?.experimental ?? installed?.experimental ?? false }
 }
 
-/// ダウンロードするかを聞いている版。タイプの行からなら `type` が付く。
+/// ダウンロードするかを聞いている版。タイプの行からなら `type` が付き、タイプの地形(眺望に使う)なら `terrain`。
 struct SurfaceOffer: Equatable {
     let type: SurfaceType?
     let dataset: SurfaceDataset
     let manifest: SurfaceManifest
+    var terrain = false
 }
 
 /// 地表データ(方位盤の背景に描く森林・水域・陰影)の確認・ダウンロード・削除。山データの選択画面と設定画面から使う。
@@ -48,6 +58,9 @@ struct SurfaceOffer: Equatable {
 /// 利用者は地表データをタイプ(「低精細」「標準」)で選ぶ。タイプがどの種類を指すかはカタログ(surfaceTypes)で決まり、
 /// 指す先が変わったら新しい種類をダウンロードして差し替え、使わなくなった種類を消す。開発用のアプリは、種類を直接選ぶ
 /// こともできる。
+///
+/// カタログでタイプに地形(terrain の役割)があれば、方位盤の 2D/3D の切り替えでその地形を取得し、方位盤の代わりに
+/// 眺望を出す(試作)。地形も地表と同じく、指す先の変化と新しい版を確かめて差し替える。
 @MainActor
 final class SurfaceDataModel: ObservableObject {
     /// タイプの行。並びは `SurfaceType` の順。
@@ -72,7 +85,8 @@ final class SurfaceDataModel: ObservableObject {
     @Published private(set) var updateFound = false
 
     private var stores: [SurfaceDataset: SurfaceDataStore] = [:]
-    private var updaters: [SurfaceDataset: SurfaceDataUpdater] = [:]
+    /// 種類のキーが同じでも中身(地表か地形か)が違えば読み方が違うので、中身ごとに分けて持つ。
+    private var updaters: [String: SurfaceDataUpdater] = [:]
     private let records = SurfaceTypeRecords()
     private let typesSource: CatalogSurfaceTypesSource
     private let useDev: Bool
@@ -86,11 +100,16 @@ final class SurfaceDataModel: ObservableObject {
     private var targets: [SurfaceType: SurfaceDataset]?
     /// 確かめて見つけた、タイプのまだ取り込んでいない版(指す先の種類と、その版)。
     private var typeOffers: [SurfaceType: (dataset: SurfaceDataset, offer: SurfaceDataOffer)] = [:]
+    /// カタログでタイプの地形(terrain の役割)が指す種類。確かめるまでは nil。
+    private var terrainTargets: [SurfaceType: SurfaceDataset]?
+    /// 確かめて見つけた、タイプの地形のまだ取り込んでいない版。
+    private var terrainOffers: [SurfaceType: (dataset: SurfaceDataset, offer: SurfaceDataOffer)] = [:]
     /// 確かめて見つけた、種類を直接選ぶ行のまだ取り込んでいない版。
     private var offers: [SurfaceDataset: SurfaceDataOffer] = [:]
     private var checkTask: Task<Void, Never>?
     private var autoCheckTask: Task<Void, Never>?
     private var installTask: Task<Void, Never>?
+    private var terrainTask: Task<Void, Never>?
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "SurfaceDataModel")
 
     init(useDev: Bool, userAgent: String, catalogCache: PeakCatalogCache,
@@ -117,14 +136,15 @@ final class SurfaceDataModel: ObservableObject {
 
     /// `dataset` の取得元。
     private func updater(_ dataset: SurfaceDataset) -> SurfaceDataUpdater {
-        if let updater = updaters[dataset] { return updater }
+        let key = "\(dataset.kind.id):\(dataset.id)"
+        if let updater = updaters[key] { return updater }
         let updater = SurfaceDataUpdater(
             source: CatalogSurfaceDataSource(dataset: dataset, useDev: useDev, userAgent: userAgent, catalogCache: catalogCache),
             files: store(dataset).files,
             dataset: dataset,
             validate: { file, manifest in try SurfaceDatabaseValidator.validate(file, manifest: manifest) }
         )
-        updaters[dataset] = updater
+        updaters[key] = updater
         return updater
     }
 
@@ -141,8 +161,16 @@ final class SurfaceDataModel: ObservableObject {
         installedData = installed
         types = SurfaceType.allCases.map { t in
             let current = records.current(t).flatMap { installed[$0] != nil ? $0 : nil }
-            return SurfaceTypeEntry(type: t, current: current, installed: current.flatMap { installed[$0] },
-                                    available: typeOffers[t]?.offer.manifest)
+            let terrain = records.terrain(t).flatMap { installed[$0] != nil ? $0 : nil }
+            let terrainAvailable = terrainOffers[t]?.offer.manifest
+            return SurfaceTypeEntry(
+                type: t, current: current, installed: current.flatMap { installed[$0] },
+                available: typeOffers[t]?.offer.manifest ?? (current != nil && terrain != nil ? terrainAvailable : nil),
+                terrain: terrain,
+                terrainInstalled: terrain.flatMap { installed[$0] },
+                terrainAvailable: terrainAvailable,
+                terrainOffered: terrain != nil || terrainTargets?[t] != nil
+            )
         }
         guard Features.surfaceDatasetList else {
             entries = []
@@ -192,8 +220,17 @@ final class SurfaceDataModel: ObservableObject {
             logger.warning("地表データのタイプの確認に失敗: \(String(describing: error), privacy: .public)")
             return false
         }
+        // 地形の役割は同じカタログから読む(通信は 1 回)。読めなくても地表の確認は続ける。
+        let terrainCatalog: [SurfaceType: SurfaceDataset]?
+        do {
+            terrainCatalog = try await typesSource.fetch(role: SurfaceTypes.roleTerrain)
+        } catch {
+            logger.warning("地表データのタイプの地形の確認に失敗: \(String(describing: error), privacy: .public)")
+            terrainCatalog = nil
+        }
         if Task.isCancelled { return false }
         targets = catalog
+        if let terrainCatalog { terrainTargets = terrainCatalog }
         for t in types {
             // 記録は先に読んでおき、確かめる処理(画面の外で動く)からはこのクラスに触れない。
             let current = records.current(t)
@@ -212,8 +249,38 @@ final class SurfaceDataModel: ObservableObject {
                 logger.warning("地表データのタイプ(\(t.id, privacy: .public))の確認に失敗: \(String(describing: error), privacy: .public)")
             }
         }
+        if let terrainCatalog {
+            for t in types {
+                let current = records.terrain(t)
+                var loaded: [SurfaceDataset: InstalledSurfaceData] = [:]
+                for d in [current, terrainCatalog[t]].compactMap({ $0 }) { loaded[d] = store(d).load() }
+                let targetUpdater = terrainCatalog[t].map { updater($0) }
+                do {
+                    let check = try await SurfaceTypes.check(target: terrainCatalog[t], current: current, load: { loaded[$0] }) { _, installed in
+                        guard let targetUpdater else { return .unavailable }
+                        return try await targetUpdater.check(installed: installed)
+                    }
+                    if Task.isCancelled { return false }
+                    applyTerrainCheck(t, check)
+                } catch {
+                    logger.warning("地表データのタイプ(\(t.id, privacy: .public))の地形の確認に失敗: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
         saveUpdateFound()
         return true
+    }
+
+    /// タイプ `t` の地形を確かめた結果を、記録と行に反映する。
+    private func applyTerrainCheck(_ t: SurfaceType, _ check: SurfaceTypeCheck) {
+        if let target = check.target, let latest = check.targetInstalled { store(target).save(latest) }
+        if let target = check.target, let offer = check.offer {
+            terrainOffers[t] = (target, offer)
+        } else {
+            terrainOffers[t] = nil
+        }
+        if check.switchable, let target = check.target { switchTerrain(t, to: target) }
+        refresh()
     }
 
     /// タイプ `t` を確かめた結果を、記録と行に反映する。
@@ -232,7 +299,8 @@ final class SurfaceDataModel: ObservableObject {
     /// 確かめて見つけた更新の有無を記録し、方位盤の印に出す。
     private func saveUpdateFound() {
         let found = SurfaceType.allCases.contains { t in
-            typeOffers[t] != nil && records.current(t).flatMap { store($0).load() } != nil
+            (typeOffers[t] != nil && records.current(t).flatMap { store($0).load() } != nil)
+                || (terrainOffers[t] != nil && records.terrain(t).flatMap { store($0).load() } != nil)
         }
         records.updateFound = found
         updateFound = found
@@ -324,10 +392,96 @@ final class SurfaceDataModel: ObservableObject {
         updateSettings { $0.showHillshade = show }
     }
 
+    /// 3D の眺望の画像を GPU で描くか(ハードウェアアクセラレーション)を変える。
+    func setHardwareAcceleration(_ on: Bool) {
+        updateSettings { $0.hardwareAcceleration = on }
+    }
+
+    /// 3D の眺望を描く最も遠い距離(km)を変える。
+    func setPanoramaDistance(_ km: Int) {
+        updateSettings { $0.panoramaDistanceKm = km }
+    }
+
     /// タイプ `t` の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
+    /// 地表が最新で、取得済みの地形に新しい版があれば、地形の版を聞く。
     func offerTypeDownload(_ t: SurfaceType) {
-        guard updating == nil, let found = typeOffers[t] else { return }
-        offer = SurfaceOffer(type: t, dataset: found.dataset, manifest: found.offer.manifest)
+        guard updating == nil else { return }
+        if let found = typeOffers[t] {
+            offer = SurfaceOffer(type: t, dataset: found.dataset, manifest: found.offer.manifest)
+            return
+        }
+        guard records.terrain(t).flatMap({ store($0).load() }) != nil, let found = terrainOffers[t] else { return }
+        offer = SurfaceOffer(type: t, dataset: found.dataset, manifest: found.offer.manifest, terrain: true)
+    }
+
+    /// 方位盤の 2D/3D の切り替えを出すかを決めるため、選んでいるタイプの地形がカタログにあるかを、まだ分からなければ
+    /// 一度だけ確かめる(地形を取得済みなら確かめない)。利用者が頼んだ通信ではないので、確かめられなくても知らせない。
+    func checkTerrainOffered() {
+        guard terrainTargets == nil, !checking, terrainTask == nil else { return }
+        guard let t = settings().surfaceType, records.terrain(t).flatMap({ store($0).load() }) == nil else { return }
+        terrainTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.terrainTask = nil }
+            do {
+                self.terrainTargets = try await self.typesSource.fetch(role: SurfaceTypes.roleTerrain)
+                self.refresh()
+            } catch {
+                self.logger.warning("地表データのタイプの地形の確認に失敗: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    /// 方位盤の 2D/3D の切り替えを押した。3D にしたときは、選んでいるタイプの地形を取得済みなら眺望を出し、
+    /// まだなら大きさを見せてダウンロードするかを聞く(取り込めたら眺望を出す)。まだ確かめていなければ確かめてから聞き、
+    /// 通信できない・取得できる地形が無いときは、その理由を知らせる(2D のまま)。
+    func setPanorama(_ show: Bool) {
+        guard updating == nil else { return }
+        guard show else {
+            updateSettings { $0.showPanorama = false }
+            return
+        }
+        guard let t = settings().surfaceType else { return }
+        if records.terrain(t).flatMap({ store($0).load() }) != nil {
+            updateSettings { $0.showPanorama = true }
+            return
+        }
+        if let found = terrainOffers[t] {
+            offer = SurfaceOffer(type: t, dataset: found.dataset, manifest: found.offer.manifest, terrain: true)
+            return
+        }
+        // まだ確かめていない(選択画面を開いた直後・圏外だった)ときは、ここで確かめる。確かめられなければ理由を知らせる。
+        guard terrainTask == nil else { return }
+        let known = terrainTargets?[t]
+        let needsCatalog = terrainTargets == nil
+        terrainTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.terrainTask = nil }
+            do {
+                var target = known
+                if needsCatalog {
+                    let catalog = try await self.typesSource.fetch(role: SurfaceTypes.roleTerrain)
+                    self.terrainTargets = catalog
+                    target = catalog[t]
+                }
+                guard let target else {
+                    self.errorMessage = Strings.text("panorama_terrain_unavailable")
+                    return
+                }
+                let targetUpdater = self.updater(target)
+                guard case .available(let found) = try await targetUpdater.check(installed: nil) else {
+                    self.errorMessage = Strings.text("panorama_terrain_unavailable")
+                    return
+                }
+                self.terrainOffers[t] = (target, found)
+                self.refresh()
+                if self.updating == nil && self.settings().surfaceType == t {
+                    self.offer = SurfaceOffer(type: t, dataset: target, manifest: found.manifest, terrain: true)
+                }
+            } catch {
+                self.logger.warning("地表データのタイプ(\(t.id, privacy: .public))の地形の確認に失敗: \(String(describing: error), privacy: .public)")
+                self.errorMessage = Strings.text("surface_data_error_network")
+            }
+        }
     }
 
     /// 種類 `d` の新しい版(または、まだ取得していない版)の大きさを見せて、ダウンロードするかを聞く。
@@ -340,7 +494,9 @@ final class SurfaceDataModel: ObservableObject {
         guard let asked = offer else { return }
         offer = nil
         guard download else { return }
-        if let t = asked.type {
+        if let t = asked.type, asked.terrain {
+            if let found = terrainOffers[t] { install(t, found.dataset, found.offer, terrain: true) }
+        } else if let t = asked.type {
             if let found = typeOffers[t] { install(t, found.dataset, found.offer) }
         } else if let found = offers[asked.dataset] {
             install(nil, asked.dataset, found)
@@ -348,8 +504,9 @@ final class SurfaceDataModel: ObservableObject {
     }
 
     /// 確認した版のデータ本体を取得して端末に置く。タイプ `t` からなら、取り込めたらタイプをその種類に切り替え、
-    /// 使わなくなった種類を消す。取得していなかったタイプなら、そのタイプを表示する。
-    private func install(_ t: SurfaceType?, _ d: SurfaceDataset, _ offer: SurfaceDataOffer) {
+    /// 使わなくなった種類を消す。取得していなかったタイプなら、そのタイプを表示する。`terrain` ならタイプの地形を
+    /// 差し替え、初めて取得したときは眺望を出す。
+    private func install(_ t: SurfaceType?, _ d: SurfaceDataset, _ offer: SurfaceDataOffer, terrain: Bool = false) {
         guard updating == nil else { return }
         checkTask?.cancel()
         autoCheckTask?.cancel()
@@ -368,7 +525,13 @@ final class SurfaceDataModel: ObservableObject {
                 }
                 self.store(d).save(installed)
                 self.offers[d] = nil
-                if let t {
+                if let t, terrain {
+                    self.terrainOffers[t] = nil
+                    let select = self.records.terrain(t).flatMap { self.store($0).load() } == nil
+                    self.switchTerrain(t, to: d)
+                    if select { self.updateSettings { $0.showPanorama = true } }
+                    self.saveUpdateFound()
+                } else if let t {
                     self.typeOffers[t] = nil
                     // 初めて取得したタイプは表示する。取得済みのタイプの更新なら、選んでいるときだけ背景が切り替わる。
                     let select = self.records.current(t).flatMap { self.store($0).load() } == nil
@@ -415,10 +578,18 @@ final class SurfaceDataModel: ObservableObject {
         if let previous, previous != d { deleteUnused([previous]) }
     }
 
-    /// `candidates` のうち、どのタイプにも使われず、直接選んで表示してもいない種類を消す。
+    /// タイプ `t` の地形を種類 `d` に切り替える。前に使っていた地形は、ほかで使っていなければ消す。
+    private func switchTerrain(_ t: SurfaceType, to d: SurfaceDataset) {
+        let previous = records.terrain(t)
+        records.setTerrain(t, d)
+        if let previous, previous != d { deleteUnused([previous]) }
+    }
+
+    /// `candidates` のうち、どのタイプにも(地形としても)使われず、直接選んで表示してもいない種類を消す。
     private func deleteUnused(_ candidates: [SurfaceDataset]) {
         let current = settings()
-        let inUse = Array(records.all().values) + (current.surfaceType == nil ? [current.surfaceDataset] : [])
+        let inUse = Array(records.all().values) + Array(records.allTerrain().values)
+            + (current.surfaceType == nil ? [current.surfaceDataset] : [])
         for d in SurfaceTypes.unused(candidates, inUse: inUse) {
             logger.info("使わなくなった地表データ(\(d.id, privacy: .public))を消す")
             store(d).clear()
@@ -432,25 +603,38 @@ final class SurfaceDataModel: ObservableObject {
         installTask = nil
     }
 
-    /// タイプ `t` のデータを端末から消す。使っているタイプなら、方位盤の背景は地表なしに戻る。
+    /// タイプ `t` のデータ(地形も)を端末から消す。使っているタイプなら、方位盤の背景は地表なしに戻る。
     func deleteType(_ t: SurfaceType) {
         guard updating == nil, let current = records.current(t) else { return }
+        let terrain = records.terrain(t)
         records.set(t, nil)
+        records.setTerrain(t, nil)
         let now = settings()
         if now.surfaceType == t && now.onlineSurface == nil { updateSettings { $0.showSurface = false } }
-        deleteUnused([current])
+        deleteUnused([current] + (terrain.map { [$0] } ?? []))
         // 行は「未取得」にしておき、カタログで指す先が分かっていれば選べるようにする。
         typeOffers[t] = nil
+        terrainOffers[t] = nil
         refresh()
-        guard let target = targets?[t] else {
+        let target = targets?[t]
+        let terrainTarget = terrainTargets?[t]
+        guard target != nil || terrainTarget != nil else {
             saveUpdateFound()
             return
         }
+        let targetUpdater = target.map { updater($0) }
+        let terrainUpdater = terrainTarget.map { updater($0) }
         Task { [weak self] in
             guard let self else { return }
             do {
-                guard case .available(let offer) = try await self.updater(target).check(installed: nil) else { return }
-                self.typeOffers[t] = (target, offer)
+                if let terrainTarget, let terrainUpdater,
+                   case .available(let offer) = try await terrainUpdater.check(installed: nil) {
+                    self.terrainOffers[t] = (terrainTarget, offer)
+                }
+                if let target, let targetUpdater,
+                   case .available(let offer) = try await targetUpdater.check(installed: nil) {
+                    self.typeOffers[t] = (target, offer)
+                }
             } catch {
                 self.logger.warning("地表データのタイプ(\(t.id, privacy: .public))の確認に失敗: \(String(describing: error), privacy: .public)")
             }
@@ -465,6 +649,7 @@ final class SurfaceDataModel: ObservableObject {
         guard updating == nil else { return }
         store(d).clear()
         for t in SurfaceType.allCases where records.current(t) == d { records.set(t, nil) }
+        for t in SurfaceType.allCases where records.terrain(t) == d { records.setTerrain(t, nil) }
         let now = settings()
         if now.surfaceDataset == d && now.onlineSurface == nil { updateSettings { $0.showSurface = false } }
         refresh()
@@ -481,6 +666,9 @@ final class SurfaceDataModel: ObservableObject {
             // その種類を使っていたタイプも、ダウンロードし直せるようにする。
             for t in SurfaceType.allCases where self.targets?[t] == d && self.typeOffers[t] == nil {
                 if let offer = self.offers[d] { self.typeOffers[t] = (d, offer) }
+            }
+            for t in SurfaceType.allCases where self.terrainTargets?[t] == d && self.terrainOffers[t] == nil {
+                if let offer = self.offers[d], let terrain = self.terrainTargets?[t] { self.terrainOffers[t] = (terrain, offer) }
             }
             self.saveUpdateFound()
             self.refresh()

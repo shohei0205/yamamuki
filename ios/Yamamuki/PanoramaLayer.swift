@@ -1,0 +1,799 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+import CoreGraphics
+import os
+import SwiftUI
+import UIKit
+import YamamukiCore
+
+/// 視点から見た 360° の眺望の画像。端末の GPU が一度に扱える幅を超えないよう、横に `PanoramaBuilder.chunkWidth` 画素ずつに分けて持つ。
+/// 山が見えるかを確かめるため、作るのに使った格子(`grid`)と目の高さ(`eyeM`)、視点の位置も残す。
+struct PanoramaImage {
+    let chunks: [CGImage]
+    let view: PanoramaView
+    let grid: PanoramaGrid
+    let eyeM: Double
+    let latitude: Double
+    let longitude: Double
+    /// 稜線の見上げる角度の目安(`TerrainPanorama.skylineDeg`)。画面の地平線の高さを決めるのに使う。
+    let skylineDeg: Double
+    /// 画像のいちばん下の行の平均の色(`TerrainPanorama.footColor`)。画像より下の足もとを塗るのに使う。
+    let footColor: UInt32
+    /// 本番の眺望ができるまで先に見せる、粗い下書きか。
+    var preview = false
+}
+
+/// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
+/// 視点の周りの格子の標高を計算し(`TerrainPanorama.ringPoints`)、列ごとに見上げる角度をたどって描く。
+/// どちらも重いので、画面を描くスレッドとは別のところで、行・列のまとまりごとに並行に計算する。Android 版の PanoramaBuilder と同じ。
+/// 地表データ(`surfaceFile`・`surfaceDatasetId`)があれば、格子の点の森林と水域の濃さも読み(`PanoramaCover`)、地面を塗り分ける。
+actor PanoramaBuilder {
+    private let file: URL
+    private let datasetId: String
+    private let surfaceFile: URL?
+    private let surfaceDatasetId: String?
+    private var source: TerrainTileSource?
+    private var surfaceSource: SurfaceTileSource?
+    /// 地形タイルの補間の準備(三角形分割など)。下書きと本番・並行に計算する処理・段のあいだで共有し、
+    /// 作り終えたら `finish()` で捨てる(眺望を出しているあいだ、メモリに残さない)。
+    private var meshes: TerrainSurfaceCache?
+    /// 眺望を GPU で描く準備。最初に GPU で描くときに作る。使えない・描けなかったら、それからは CPU で描く。
+    private var gpuRenderer: PanoramaGpuRenderer?
+    private var gpuUnavailable = false
+    /// 段ごとに、前にその場で計算した標高と地表の濃さ。近くで作り直すときに、外側の粗い段を写して使い回す
+    /// (`PanoramaRingShift`)。写したものは入れない(写すたびにぼやけるため)。Android と同じ。
+    private var ringSources: [PanoramaRing: RingSource] = [:]
+
+    /// 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。
+    private struct RingSource {
+        let lat: Double
+        let lon: Double
+        let heights: [Float]
+        var forest: [UInt8]?
+        var water: [UInt8]?
+    }
+
+    /// 眺望の画像を分ける幅(画素)。
+    static let chunkWidth = 1024
+    /// 格子の標高を並行に計算する数の上限。
+    private static let maxWorkers = 4
+    private static let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaBuilder")
+
+    init(file: URL, datasetId: String, surfaceFile: URL? = nil, surfaceDatasetId: String? = nil) {
+        self.file = file
+        self.datasetId = datasetId
+        self.surfaceFile = surfaceFile
+        self.surfaceDatasetId = surfaceDatasetId
+    }
+
+    /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
+    /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
+    /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
+    /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRings`・`previewView`)を作る。
+    /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。`distanceKm` km より遠くは描かない
+    /// (短いほど早く作れる。`TerrainPanorama.ringsFor(distanceKm:)`)。
+    func build(
+        lat: Double, lon: Double, groundM: Double?, preview: Bool = false, gpu: Bool = false,
+        distanceKm: Int = TerrainPanorama.defaultDistanceKm, progress: @escaping @Sendable (Double) -> Void
+    ) async -> PanoramaImage? {
+        // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
+        let stop = StopFlag()
+        return await withTaskCancellationHandler {
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, gpu: gpu, distanceKm: distanceKm, stop: stop,
+                                progress: progress)
+        } onCancel: {
+            stop.set()
+        }
+    }
+
+    private func buildNow(
+        lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, distanceKm: Int, stop: StopFlag,
+        progress: @escaping @Sendable (Double) -> Void
+    ) -> PanoramaImage? {
+        if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
+        guard let source, let store = source.store else { return nil }
+        // 下書きから作り始めるときは、前の場所の準備を捨てて作り直す。
+        if preview || meshes == nil { meshes = TerrainSurfaceCache() }
+        guard let meshes else { return nil }
+        let full = TerrainPanorama.ringsFor(distanceKm: distanceKm)
+        let rings = preview ? TerrainPanorama.previewRingsFor(full) : full
+        var levels: [TerrainLevel] = []
+        for ring in rings {
+            guard let level = TerrainPanorama.ringLevel(source.levels, ring: ring, lat: lat) else { return nil }
+            levels.append(level)
+        }
+        let workers = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers)
+        // 進み具合は、格子の行を 8 割、描く列を 2 割とみなす。
+        let totalRows = Double(rings.reduce(0) { $0 + $1.samples })
+        let counter = ProgressCounter()
+        var heights: [[Float]] = []
+        // 段ごとの点の緯度経度。地表データの濃さを読むときにも使う。
+        var ringPoints: [[Double]] = []
+        // 段ごとの、前の計算から写したときの写し方(写さずに計算した段は nil)。
+        var shifts: [PanoramaRingShift?] = []
+        for (k, ring) in rings.enumerated() {
+            if stop.isSet { return nil }
+            let n = ring.samples
+            var points = [Double](repeating: 0, count: n * n * 2)
+            // 外側の粗い段は、前に近くで計算していれば写して使い回し、前の格子の外になる点だけ計算する。
+            if let from = ringSources[ring],
+               let shift = PanoramaRingShift.of(ring, fromLat: from.lat, fromLon: from.lon, toLat: lat, toLon: lon) {
+                points = TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring)
+                var out = shift.heights(from.heights)
+                let elevation = TerrainElevation(store: store, level: levels[k], shared: meshes)
+                for (j, i) in shift.missing.enumerated() {
+                    if j % n == 0 && stop.isSet { return nil }
+                    do {
+                        if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
+                    } catch {
+                        Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
+                        return nil
+                    }
+                }
+                progress(0.8 * Double(counter.add(n)) / totalRows)
+                heights.append(out)
+                ringPoints.append(points)
+                shifts.append(shift)
+                continue
+            }
+            var out = [Float](repeating: .nan, count: n * n)
+            let rowsPerWorker = (n + workers - 1) / workers
+            let level = levels[k]
+            points.withUnsafeMutableBufferPointer { pointBuffer in
+                out.withUnsafeMutableBufferPointer { buffer in
+                    let points = pointBuffer
+                    let out = buffer
+                    DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                        let from = worker * rowsPerWorker
+                        let until = min(n, (worker + 1) * rowsPerWorker)
+                        if from >= until { return }
+                        // 点の緯度経度も、受け持つ行の分だけ並行に計算する。
+                        TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring, into: points, fromRow: from, untilRow: until)
+                        // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点と補間の準備は共有する)。
+                        let elevation = TerrainElevation(store: store, level: level, shared: meshes)
+                        var b = from
+                        while b < until {
+                            // 取り消されたか、ほかのスレッドがタイルを読めなかったら、残りの行を計算しない。
+                            if stop.isSet { return }
+                            for a in 0..<n {
+                                let i = b * n + a
+                                do {
+                                    if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
+                                } catch {
+                                    // 壊れたタイルは読み直しても読めないので、最初のエラーで打ち切って失敗にする(Android と同じ)。
+                                    Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
+                                    stop.set()
+                                    return
+                                }
+                            }
+                            progress(0.8 * Double(counter.increment()) / totalRows)
+                            b += 1
+                        }
+                    }
+                }
+            }
+            if stop.isSet { return nil }
+            if ring.stepKm >= PanoramaRingShift.minStepKm { ringSources[ring] = RingSource(lat: lat, lon: lon, heights: out) }
+            heights.append(out)
+            ringPoints.append(points)
+            shifts.append(nil)
+        }
+        if stop.isSet { return nil }
+        let grid = PanoramaGrid(rings: rings, heights: heights)
+        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        guard TerrainPanorama.hasTerrain(grid) else { return nil }
+        let cover = readCover(lat: lat, lon: lon, rings: rings, ringPoints: ringPoints, shifts: shifts)
+        if stop.isSet { return nil }
+        let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
+        // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
+        let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
+        if stop.isSet { return nil }
+        // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
+        let view = TerrainPanorama.fitView(skyline, base: preview ? TerrainPanorama.previewView : PanoramaView(),
+                                           lowestDeg: TerrainPanorama.lowestGroundDeg(grid, eyeM: eyeM))
+        let width = view.width
+        let height = view.height
+        var pixels = [UInt32](repeating: 0, count: width * height)
+        let started = Date()
+        var onGpu = false
+        if gpu, let renderer = gpuRendererIfAvailable() {
+            let input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover)
+            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0) }
+            if !onGpu {
+                Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
+                gpuUnavailable = true
+            }
+        }
+        if onGpu {
+            progress(1)
+        } else {
+            let columnsPerWorker = (width + workers - 1) / workers
+            let rendered = ProgressCounter()
+            pixels.withUnsafeMutableBufferPointer { buffer in
+                let out = buffer
+                DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                    let from = worker * columnsPerWorker
+                    let until = min(width, (worker + 1) * columnsPerWorker)
+                    if stop.isSet || from >= until { return }
+                    TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
+                        fromX: from, untilX: until, cover: cover)
+                    progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
+                }
+            }
+        }
+        let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+        Self.logger.debug("眺望を\(onGpu ? "GPU" : "CPU", privacy: .public)で描きました: \(width)×\(height) 画素、\(elapsedMs) ms")
+        if stop.isSet { return nil }
+        var chunks: [CGImage] = []
+        for x in stride(from: 0, to: width, by: Self.chunkWidth) {
+            let w = min(Self.chunkWidth, width - x)
+            var part = [UInt32](repeating: 0, count: w * height)
+            for y in 0..<height {
+                for a in 0..<w { part[y * w + a] = pixels[y * width + x + a] }
+            }
+            guard let image = Self.makeOpaqueImage(part, width: w, height: height) else { return nil }
+            chunks.append(image)
+        }
+        return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
+                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view), preview: preview)
+    }
+
+    /// GPU で描く準備。初めて呼ばれたときに作る。使えなければ nil。
+    private func gpuRendererIfAvailable() -> PanoramaGpuRenderer? {
+        if gpuUnavailable { return nil }
+        if gpuRenderer == nil {
+            gpuRenderer = PanoramaGpuRenderer.make()
+            if let gpuRenderer {
+                Self.logger.info("GPU で眺望を描きます: \(gpuRenderer.deviceName, privacy: .public)")
+            } else {
+                Self.logger.error("GPU を使えないので、眺望は CPU で描きます")
+                gpuUnavailable = true
+            }
+        }
+        return gpuRenderer
+    }
+
+    /// 作り終えた(本番まで作った・途中でやめた)ら呼ぶ。補間の準備を捨てる。
+    func finish() {
+        meshes = nil
+    }
+
+    /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
+    /// `ringPoints` は段ごとの点の緯度経度(`TerrainPanorama.ringPoints`)。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
+    private func readCover(lat: Double, lon: Double, rings: [PanoramaRing], ringPoints: [[Double]], shifts: [PanoramaRingShift?]) -> PanoramaCover? {
+        guard let surfaceFile, let surfaceDatasetId else { return nil }
+        if surfaceSource == nil { surfaceSource = SurfaceTileSource(file: surfaceFile, datasetId: surfaceDatasetId) }
+        guard let surfaceSource else { return nil }
+        var forest: [[UInt8]] = []
+        var water: [[UInt8]] = []
+        for (k, ring) in rings.enumerated() {
+            guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
+            func read(_ points: [Double]) -> (forest: [UInt8], water: [UInt8]) {
+                PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
+            }
+            // 標高を前の計算から写した段は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
+            if let shift = shifts[k], let from = ringSources[ring], let oldForest = from.forest, let oldWater = from.water {
+                var f = shift.bytes(oldForest)
+                var w = shift.bytes(oldWater)
+                let points = ringPoints[k]
+                var sub: [Double] = []
+                sub.reserveCapacity(shift.missing.count * 2)
+                for i in shift.missing {
+                    sub.append(points[i * 2])
+                    sub.append(points[i * 2 + 1])
+                }
+                let fetched = read(sub)
+                for (j, i) in shift.missing.enumerated() {
+                    f[i] = fetched.forest[j]
+                    w[i] = fetched.water[j]
+                }
+                forest.append(f)
+                water.append(w)
+            } else {
+                let sampled = read(ringPoints[k])
+                // その場で計算した段なら、次に写すもととして覚える。
+                if shifts[k] == nil, var from = ringSources[ring], from.lat == lat, from.lon == lon {
+                    from.forest = sampled.forest
+                    from.water = sampled.water
+                    ringSources[ring] = from
+                }
+                forest.append(sampled.forest)
+                water.append(sampled.water)
+            }
+        }
+        return PanoramaCover(rings: rings, forest: forest, water: water)
+    }
+
+    /// 透明なところの無い 0xAARRGGBB の画素を CGImage にする。
+    private static func makeOpaqueImage(_ pixels: [UInt32], width: Int, height: Int) -> CGImage? {
+        let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) }
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        // 0xAARRGGBB を下位のバイトから並べると、青・緑・赤・透明度の順になる。
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        )
+    }
+}
+
+/// 並行に計算している数を数える。
+/// 眺望を作るのをやめる旗。取り消されたときと、タイルを読めなかったときに立てる。
+private final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func set() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+}
+
+private final class ProgressCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() -> Int { add(1) }
+
+    func add(_ value: Int) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += value
+        return count
+    }
+}
+
+/// 眺望の画像と、見えている山を持つ。入ったとき・視点が変わったとき・「更新」を押したときに作り直す。
+@MainActor
+final class PanoramaModel: ObservableObject {
+    /// 眺望の画像。作るまでは nil(作り直している間は前の画像を残す)。
+    @Published private(set) var image: PanoramaImage?
+    /// 作っている途中の進み具合(0〜1)。作っていなければ nil。
+    @Published private(set) var progress: Double?
+    /// この場所の地形データが無く、眺望を作れなかった。
+    @Published private(set) var failed = false
+    /// 眺望で見えている山(出す順)。
+    @Published private(set) var visible: [PanoramaPeak] = []
+    /// 画像を作り直すたびに変わる番号。見えている山を選び直すきっかけにする。
+    @Published private(set) var imageId = 0
+    /// 地表データ(森林・水域)で地面を塗り分けている。出典に地表データも添える。
+    @Published private(set) var withSurface = false
+
+    /// 眺望を作るのに要る、今の画面の状態。
+    struct Request: Equatable {
+        /// 地形データのファイルと、SQLite の中のデータセットの ID、版。眺望を出さないときは nil。
+        var file: URL?
+        var datasetId: String?
+        var version: String?
+        /// 地面を森林・水域で塗り分ける地表データのファイルと、データセットの ID、版。無ければ nil(標高だけで塗る)。
+        var surfaceFile: URL?
+        var surfaceDatasetId: String?
+        var surfaceVersion: String?
+        /// 視点。検索した山から見るときはその山頂。
+        var latitude: Double?
+        var longitude: Double?
+        /// 山頂から見るときの標高。
+        var groundM: Double?
+        /// 検索した山の ID。山が変わったら作り直す。
+        var viewpointId: String?
+        /// 「更新」を押した回数。押すたびに作り直す。
+        var refresh = 0
+        /// 画像を GPU で描く(設定のハードウェアアクセラレーション)。変えても作り直さず、次に作るときから使う。
+        var gpu = false
+        /// 眺望を描く最も遠い距離(km、設定の「眺望の距離」)。変えたら作り直す。
+        var distanceKm = TerrainPanorama.defaultDistanceKm
+
+        /// 作り直すきっかけ。歩いて位置が変わっただけでは作り直さないよう、位置そのものは入れない。
+        fileprivate var trigger: [String?] {
+            [file?.path, datasetId, version, surfaceFile?.path, surfaceDatasetId, surfaceVersion, viewpointId, String(refresh),
+             latitude == nil ? nil : "located", String(distanceKm)]
+        }
+
+        /// きっかけが同じなら同じとみなす(位置が変わるたびに、作っている途中の眺望を取り消さない)。
+        static func == (a: Request, b: Request) -> Bool { a.trigger == b.trigger }
+    }
+
+    private var builder: PanoramaBuilder?
+    private var builderKey: [String?] = []
+    private var lastTrigger: [String?] = []
+    private var generation = 0
+    /// 作っている途中の眺望(下書きか本番)。右下のボタンで取り消すのに使う。
+    private var buildTask: Task<PanoramaImage?, Never>?
+    /// 右下のボタンで、作るのをやめた。
+    private var userCancelled = false
+    /// 最後に作り終えた眺望と、そのときの地形・地表データ、検索した山、「更新」の回数。
+    /// 2D と 3D を行き来したとき、近くなら作り直さずに使う。
+    private var cached: (key: [String?], viewpointId: String?, refresh: Int, distanceKm: Int, image: PanoramaImage)?
+    /// 前の眺望をそのまま使う、視点のずれの上限(m)。Android と同じ。
+    private static let reuseM = 30.0
+    private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaLayer")
+
+    /// 作っている眺望を取り消す(時間のかかる端末向け)。下書きができていればそれで確定し、まだなら何も描かない
+    /// (前の場所の眺望を残さない)。「更新」を押すまで作り直さない。Android と同じ。
+    func cancel() {
+        guard progress != nil, let buildTask else { return }
+        userCancelled = true
+        buildTask.cancel()
+    }
+
+    /// `body` で眺望を作る。`cancel()` か呼び出し元のタスクの取り消しで途中でやめる(やめたら nil)。
+    private func run(_ body: @escaping @MainActor () async -> PanoramaImage?) async -> PanoramaImage? {
+        let work = Task { @MainActor in await body() }
+        buildTask = work
+        defer { buildTask = nil }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    /// 画面の状態が変わるたびに呼ぶ。作り直すきっかけが変わったときだけ作る。呼び出し元のタスクが取り消されたらやめる。
+    func update(_ request: Request) async {
+        let key = [request.file?.path, request.datasetId, request.version, request.surfaceFile?.path, request.surfaceDatasetId,
+                   request.surfaceVersion]
+        if key != builderKey {
+            builderKey = key
+            image = nil
+            imageId += 1
+            visible = []
+            failed = false
+            lastTrigger = []
+            withSurface = request.file != nil && request.surfaceFile != nil
+            if let file = request.file, let datasetId = request.datasetId {
+                builder = PanoramaBuilder(file: file, datasetId: datasetId, surfaceFile: request.surfaceFile,
+                                          surfaceDatasetId: request.surfaceDatasetId)
+            } else {
+                builder = nil
+            }
+        }
+        guard let builder, let lat = request.latitude, let lon = request.longitude, request.trigger != lastTrigger else { return }
+        lastTrigger = request.trigger
+        // 2D から戻ったときなど、同じデータ・同じ山で「更新」も押しておらず、前に作った地点から 30m 以内なら、
+        // 前の眺望をそのまま出す。
+        if let cached, cached.key == key, cached.viewpointId == request.viewpointId, cached.refresh == request.refresh,
+           cached.distanceKm == request.distanceKm,
+           GeoMath.distanceKm(cached.image.latitude, cached.image.longitude, lat, lon) * 1000 <= Self.reuseM {
+            generation += 1
+            progress = nil
+            image = cached.image
+            imageId += 1
+            failed = false
+            return
+        }
+        generation += 1
+        let current = generation
+        userCancelled = false
+        var previewShown = false
+        progress = 0
+        // 時間のかかる端末でも早めに見られるよう、粗い下書きを先に作って出し、本番ができたら差し替える。
+        // 進み具合は、下書きに 15 % を当てる(PC で測った計算時間の比の目安)。Android と同じ。
+        let previewShare = 0.15
+        var built = await run {
+            await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true, gpu: request.gpu,
+                                distanceKm: request.distanceKm) { value in
+                Task { @MainActor [weak self] in
+                    if self?.generation == current, let now = self?.progress { self?.progress = max(now, previewShare * value) }
+                }
+            }
+        }
+        guard current == generation else { return }
+        if let preview = built, !Task.isCancelled, !userCancelled {
+            image = preview
+            imageId += 1
+            failed = false
+            previewShown = true
+            built = await run {
+                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpu: request.gpu, distanceKm: request.distanceKm) { value in
+                    Task { @MainActor [weak self] in
+                        if self?.generation == current, let now = self?.progress {
+                            self?.progress = max(now, previewShare + (1 - previewShare) * value)
+                        }
+                    }
+                }
+            }
+            guard current == generation else { return }
+        }
+        // 補間の準備は、眺望を出しているあいだメモリに残さない。
+        await builder.finish()
+        progress = nil
+        if userCancelled {
+            // 右下のボタンで取り消したときは、下書きができていればそれで確定し、まだなら何も描かない。
+            userCancelled = false
+            if !previewShown {
+                image = nil
+                imageId += 1
+            }
+            failed = false
+            return
+        }
+        if Task.isCancelled {
+            // 途中でやめたときは、次に呼ばれたときに作り直す。
+            lastTrigger = []
+            return
+        }
+        if let built {
+            image = built
+            imageId += 1
+            failed = false
+            cached = (key, request.viewpointId, request.refresh, request.distanceKm, built)
+        } else if previewShown {
+            // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
+            // 「地形データがありません」は出さない。Android と同じ。
+            logger.warning("本番の眺望を作れなかったので、下書きを残します")
+            failed = false
+        } else {
+            logger.warning("眺望を作れませんでした")
+            failed = true
+        }
+    }
+
+    /// 画像を作った場所から見て、地形に隠れていない山を選び直す。
+    func updateVisible(_ mountains: [Mountain]) async {
+        guard let image else {
+            visible = []
+            return
+        }
+        // 画面を描くスレッドとは別のところで計算する。山の一覧が変わって呼び直されたら、前の計算を途中でやめる。
+        let task = Task.detached(priority: .userInitiated) {
+            let seen = mountains.map { $0.seen(fromLatitude: image.latitude, longitude: image.longitude) }
+                .filter { $0.distanceKm <= min(TerrainPanorama.maxDistanceKm, image.grid.reachKm) }
+            // 足もとのすぐ近くの山(谷川岳のオキノ耳から 0.3 km のトマノ耳など)も、画像の範囲に入れば札を付ける。
+            return TerrainPanorama.visiblePeaks(image.grid, eyeM: image.eyeM, peaks: seen, view: image.view) { Task.isCancelled }
+        }
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if !Task.isCancelled { visible = result }
+    }
+}
+
+/// 眺望の画像を、端末の向き `headingDeg` が画面の中央に来るように描き、見えている山に山名の札を付ける。
+/// 画面の幅に入る方位の幅は `fovDeg`。縦は `verticalScale` 倍に強調し、地平線は稜線の目安が
+/// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。札の外をタップすると `onBackgroundTap` を呼ぶ。
+/// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
+/// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。Android 版の PanoramaScene と同じ。
+struct PanoramaSceneView: View {
+    let image: PanoramaImage?
+    let visible: [PanoramaPeak]
+    let headingDeg: Double
+    let fovDeg: Double
+    let verticalScale: Double
+    let altitudeM: Double?
+    let maxPeaks: Int
+    let textScale: Double
+    let onMountainTap: (Mountain) -> Void
+    /// 山名の札の外をタップしたとき。
+    var onBackgroundTap: () -> Void = {}
+
+    private static let labelText = Color(hex: 0x2E3A40)
+    private static let leader: CGFloat = 10
+    /// 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。
+    private static let footFade: CGFloat = 48
+    private static let padX: CGFloat = 6
+    private static let padY: CGFloat = 3
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let labels = layout(size)
+            Canvas { context, size in
+                draw(&context, size: size, labels: labels)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+                // 指をほとんど動かさずに離したときだけ、タップとみなす。
+                guard hypot(value.translation.width, value.translation.height) < 10 else { return }
+                if let hit = labels.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(value.location) }) {
+                    onMountainTap(hit.mountain)
+                } else {
+                    onBackgroundTap()
+                }
+            })
+        }
+    }
+
+    /// 札 1 枚。
+    private struct Label {
+        let mountain: Mountain
+        let name: String
+        let peak: CGPoint
+        let box: CGRect
+    }
+
+    private var font: UIFont { UIFont.systemFont(ofSize: 14 * textScale, weight: .medium) }
+
+    private func screen(_ size: CGSize) -> PanoramaScreen {
+        let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
+        let horizonY = PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
+                                               skylineDeg: image?.skylineDeg ?? .nan)
+        return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,
+                              verticalScale: verticalScale)
+    }
+
+    /// 画面に入る山の札を、出す順に測って並べる。
+    private func layout(_ size: CGSize) -> [Label] {
+        guard image != nil, size.width > 0 else { return [] }
+        let screen = screen(size)
+        let half = screen.fovDeg / 2 + 5
+        let shown = visible.filter { abs(Heading.delta(headingDeg, $0.peak.bearingDeg)) < half }
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let sizes = shown.map { ($0.peak.mountain.name as NSString).size(withAttributes: attributes) }
+        let candidates = zip(shown, sizes).map { (p, s) in
+            PanoramaLabels.Candidate(
+                x: screen.x(p.peak.bearingDeg),
+                bottom: screen.y(p.angleDeg) - Double(Self.leader),
+                width: Double(s.width + Self.padX * 2),
+                height: Double(s.height + Self.padY * 2)
+            )
+        }
+        // 札は上の方位の目盛りと、下のボタンに重ねない。
+        let placedLabels = PanoramaLabels.place(
+            candidates, widthPx: Double(size.width), maxCount: maxPeaks,
+            minTop: DialGeometry.chartTop, maxBottom: Double(size.height) - DialGeometry.originBottom
+        )
+        return placedLabels.map { placed in
+            let c = candidates[placed.index]
+            let p = shown[placed.index]
+            let bottom = c.bottom - Double(placed.level) * (c.height + 4)
+            return Label(
+                mountain: p.peak.mountain,
+                name: p.peak.mountain.name,
+                peak: CGPoint(x: c.x, y: screen.y(p.angleDeg)),
+                box: CGRect(x: c.x - c.width / 2, y: bottom - c.height, width: c.width, height: c.height)
+            )
+        }
+    }
+
+    private func draw(_ context: inout GraphicsContext, size: CGSize, labels: [Label]) {
+        let view = image?.view ?? PanoramaView()
+        // 画像の上より上は空の色で塗る。
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: PanoramaPalette.view.sky(view.topDeg) & 0xFFFFFF)))
+        defer { drawTape(context, size: size) }
+        guard let image else { return }
+        let screen = screen(size)
+        let scale = screen.pxPerDeg * view.degPerPx
+        let top = CGFloat(screen.y(view.topDeg)).rounded()
+        let bottom = CGFloat(screen.y(view.bottomDeg)).rounded()
+        let fullWidth = 360 * screen.pxPerDeg
+        var chunkStart = 0
+        for chunk in image.chunks {
+            let left0 = screen.x(Double(chunkStart) * view.degPerPx)
+            let resolved = context.resolve(Image(decorative: chunk, scale: 1).resizable().interpolation(.low))
+            for turn in -1...1 {
+                let left = (left0 + Double(turn) * fullWidth).rounded()
+                let right = (left0 + Double(turn) * fullWidth + Double(chunk.width) * scale).rounded()
+                if right < 0 || left > Double(size.width) { continue }
+                let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+                context.draw(resolved, in: rect)
+                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
+                if bottom < size.height, let row = chunk.cropping(to: CGRect(x: 0, y: chunk.height - 1, width: chunk.width, height: 1)) {
+                    let floor = context.resolve(Image(decorative: row, scale: 1).resizable().interpolation(.low))
+                    context.draw(floor, in: CGRect(x: left, y: bottom, width: right - left, height: size.height - bottom + 1))
+                }
+            }
+            chunkStart += chunk.width
+        }
+        // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
+        // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。
+        if bottom < size.height {
+            let foot = Color(hex: image.footColor & 0xFFFFFF)
+            let fadeEnd = bottom + Self.footFade
+            context.fill(
+                Path(CGRect(x: 0, y: bottom, width: size.width, height: Self.footFade)),
+                with: .linearGradient(Gradient(colors: [foot.opacity(0), foot]),
+                                      startPoint: CGPoint(x: 0, y: bottom), endPoint: CGPoint(x: 0, y: fadeEnd))
+            )
+            if fadeEnd < size.height {
+                context.fill(Path(CGRect(x: 0, y: fadeEnd, width: size.width, height: size.height - fadeEnd)), with: .color(foot))
+            }
+        }
+        for label in labels {
+            var leader = Path()
+            leader.move(to: label.peak)
+            leader.addLine(to: CGPoint(x: label.peak.x, y: label.box.maxY))
+            context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
+            context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
+                         with: .color(Self.labelText.opacity(0.8)))
+            context.fill(Path(roundedRect: label.box, cornerRadius: 4), with: .color(Color.white.opacity(0.85)))
+            let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium)).foregroundColor(Self.labelText)
+            context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)
+        }
+    }
+
+    /// ヘッダーの高さの下に、画面の幅と同じ方位の幅の目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
+    private func drawTape(_ context: GraphicsContext, size: CGSize) {
+        var tape = context
+        tape.translateBy(x: 0, y: CGFloat(DialGeometry.headerHeight))
+        let tapeHeight = CGFloat(DialGeometry.tapeHeight)
+        drawHeadingTape(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, spanDeg: screen(size).fovDeg)
+        drawHeadingReadout(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
+                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5)
+    }
+}
+
+/// 方位盤の状態(設定・地形データ・視点・「更新」の回数)を見て、眺望を作り直させる。画面には何も描かない。
+/// 地形データを選んでいるかを `DialModel.setPanorama` にも伝え、手動位置モードをやめさせ、山を見える遠さまで読ませる。
+struct PanoramaDriver: View {
+    @ObservedObject var model: DialModel
+    @ObservedObject var surface: SurfaceDataModel
+    @ObservedObject var panorama: PanoramaModel
+    let refresh: Int
+
+    /// 見えている山を選び直すきっかけ。画像か山の一覧が変わったとき。
+    private struct VisibleKey: Equatable {
+        let imageId: Int
+        let mountains: [Mountain]
+    }
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .task(id: active) { model.setPanorama(active) }
+            .task(id: request) { await panorama.update(request) }
+            .task(id: VisibleKey(imageId: panorama.imageId, mountains: model.mountains.map(\.mountain))) {
+                await panorama.updateVisible(model.mountains.map(\.mountain))
+            }
+    }
+
+    /// 眺望に使う地形データを取得済み。
+    private var active: Bool { request.file != nil }
+
+    /// 眺望に使う地形データ。選んでいるタイプで「眺望（3D）」をオンにしていればそのタイプの地形(カタログの terrain の
+    /// 役割)、開発用のアプリで地形データ(gsi-terrain)を直接選んでいればその種類。
+    private var dataset: SurfaceDataset? {
+        let settings = model.settings
+        guard settings.showSurface, settings.onlineSurface == nil else { return nil }
+        if let type = settings.surfaceType {
+            return settings.showPanorama ? surface.types.first { $0.type == type }?.terrain : nil
+        }
+        return settings.surfaceDataset.kind == .terrain ? settings.surfaceDataset : nil
+    }
+
+    /// 眺望の地面を森林・水域で塗り分ける地表データ。タイプを選んでいればそのタイプの地表、地形を直接選んでいれば
+    /// 取得済みのタイプの地表(細かい方)。無ければ標高だけで塗る。
+    private var coverDataset: SurfaceDataset? {
+        guard dataset != nil else { return nil }
+        let current: SurfaceDataset?
+        if let type = model.settings.surfaceType {
+            current = surface.types.first { $0.type == type }?.current
+        } else {
+            current = surface.types.last { $0.current != nil }?.current
+        }
+        return current?.kind == .surface ? current : nil
+    }
+
+    private var request: PanoramaModel.Request {
+        let dataset = self.dataset
+        let installed = dataset.flatMap { surface.installedData[$0] }
+        let cover = coverDataset
+        let coverInstalled = cover.flatMap { surface.installedData[$0] }
+        let observer = model.observer
+        return PanoramaModel.Request(
+            file: dataset.flatMap { d in installed.map { _ in surface.databaseFile(d) } },
+            datasetId: installed?.datasetId,
+            version: installed?.version,
+            surfaceFile: cover.flatMap { d in coverInstalled.map { _ in surface.databaseFile(d) } },
+            surfaceDatasetId: coverInstalled?.datasetId,
+            surfaceVersion: coverInstalled?.version,
+            latitude: observer?.latitude,
+            longitude: observer?.longitude,
+            groundM: model.viewpoint?.elevationM,
+            viewpointId: model.viewpoint?.id,
+            refresh: refresh,
+            gpu: model.settings.hardwareAcceleration,
+            distanceKm: model.settings.panoramaDistanceKm
+        )
+    }
+}

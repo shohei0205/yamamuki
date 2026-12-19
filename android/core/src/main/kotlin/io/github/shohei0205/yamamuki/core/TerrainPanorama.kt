@@ -1,0 +1,861 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+package io.github.shohei0205.yamamuki.core
+
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * 眺望の標高の格子の 1 段。視点を中心にした一辺 2×[halfKm] の正方形に、[samples] × [samples] の点を置く。
+ * 点の位置は、視点からの距離と方位で決める(東へ e km・北へ n km の点は、方位 atan2(e, n) へ hypot(e, n) km 進んだ地点)。
+ */
+data class PanoramaRing(val halfKm: Double, val samples: Int) {
+    init {
+        require(halfKm > 0 && samples >= 2) { "格子の段の大きさ $halfKm km・$samples 点が正しくない" }
+    }
+
+    /** 点の間隔(km)。 */
+    val stepKm: Double get() = halfKm * 2 / (samples - 1)
+}
+
+/**
+ * 眺望の画像の範囲。方位は北(x = 0)から時計回りに 360° を、仰角は [topDeg](y = 0)から [bottomDeg] までを、
+ * どちらも 1 画素 [degPerPx] 度で並べる。
+ */
+data class PanoramaView(val degPerPx: Double = 0.06, val topDeg: Double = 20.0, val bottomDeg: Double = -15.0) {
+    init {
+        require(degPerPx > 0 && topDeg > bottomDeg) { "眺望の範囲が正しくない" }
+    }
+
+    val width: Int get() = (360.0 / degPerPx).roundToInt()
+    val height: Int get() = ((topDeg - bottomDeg) / degPerPx).roundToInt()
+
+    /** 方位 [bearingDeg] の画素の列(小数)。 */
+    fun x(bearingDeg: Double): Double = Heading.normalize(bearingDeg) / degPerPx
+
+    /** 仰角 [elevationDeg] の画素の行(小数)。 */
+    fun y(elevationDeg: Double): Double = (topDeg - elevationDeg) / degPerPx
+}
+
+/**
+ * 視点のまわりの標高(m)。近いほど細かい段([rings]、細かい順)を重ね、各段の点の標高を [heights] に持つ
+ * ([TerrainPanorama.ringPoints] と同じ並び。求められない点は NaN)。
+ */
+class PanoramaGrid(val rings: List<PanoramaRing>, internal val heights: List<FloatArray>) {
+    init {
+        require(rings.isNotEmpty() && rings.size == heights.size) { "格子の段と標高の数が合わない" }
+        for (k in rings.indices) {
+            require(heights[k].size == rings[k].samples * rings[k].samples) { "${k} 段目の標高の数が合わない" }
+            if (k > 0) require(rings[k].halfKm > rings[k - 1].halfKm) { "格子の段は細かい(狭い)順に並べる" }
+        }
+    }
+
+    /** 格子の外側の端(km)。 */
+    val reachKm: Double get() = rings.last().halfKm
+
+    /**
+     * 視点から東へ [eastKm]・北へ [northKm] の地点の標高(m)。その地点を含む最も細かい段の、周りの 4 点から直線で求める。
+     * 重みが 0 の点(格子点の上ならその点以外)は使わない。周りに求められない点があれば粗い段で求め直し、最も粗い段でも
+     * 求められなければ、求められた点だけで重みを割り直す。格子の外か、周りのどの点も求められなければ NaN。
+     */
+    fun heightAt(eastKm: Double, northKm: Double): Double {
+        val r = max(abs(eastKm), abs(northKm))
+        for (k in rings.indices) {
+            val ring = rings[k]
+            if (r > ring.halfKm) continue
+            val n = ring.samples
+            val gx = (eastKm + ring.halfKm) / ring.stepKm
+            val gy = (ring.halfKm - northKm) / ring.stepKm
+            val a = floor(gx).toInt().coerceIn(0, n - 2)
+            val b = floor(gy).toInt().coerceIn(0, n - 2)
+            val fx = gx - a
+            val fy = gy - b
+            val h = heights[k]
+            val i = b * n + a
+            var sum = 0.0
+            var weight = 0.0
+            var missing = false
+            fun add(index: Int, w: Double) {
+                // 重みが 0 の点は、求められなくても結果に関わらない(NaN に 0 を掛けても NaN になるので外す)。
+                if (w <= 0) return
+                val v = h[index]
+                if (v.isNaN()) {
+                    missing = true
+                } else {
+                    sum += v * w
+                    weight += w
+                }
+            }
+            add(i, (1 - fx) * (1 - fy))
+            add(i + 1, fx * (1 - fy))
+            add(i + n, (1 - fx) * fy)
+            add(i + n + 1, fx * fy)
+            // 細かい段の端で求められない点があれば、粗い段で求め直す。
+            if (!missing) return sum / weight
+            if (k == rings.size - 1) return if (weight > 0) sum / weight else Double.NaN
+        }
+        return Double.NaN
+    }
+
+    /** [ring] 段目の点のうち、標高が求められた点の割合(0〜1)。 */
+    fun knownFraction(ring: Int): Double {
+        val h = heights[ring]
+        return h.count { !it.isNaN() }.toDouble() / h.size
+    }
+
+    /** [eastKm]・[northKm] を含む最も細かい段の点の間隔(km)。格子の外なら最も粗い段の間隔。 */
+    fun stepAt(eastKm: Double, northKm: Double): Double {
+        val r = max(abs(eastKm), abs(northKm))
+        return (rings.firstOrNull { r <= it.halfKm } ?: rings.last()).stepKm
+    }
+}
+
+/**
+ * 地形データの標高から、視点から見た 360° の眺望の画像を作る(試作)。
+ *
+ * 1. 視点のまわりの標高を、近いほど細かい格子([RINGS])で求めておく([ringPoints] の地点の標高を [PanoramaGrid] にする)。
+ * 2. 方位 1 列ごとに、視点から遠くへ向かって格子の標高をたどり、見上げる角度(地球の丸みと大気の屈折を考える)が
+ *    今までより高くなった所だけを塗る。手前の山に隠れる所は描かれない。
+ * 3. 色は標高の段彩(地表データがあれば森林・水域で塗り分ける)と、北西から光を当てた陰影。遠いほど空の色にかすませる。手前の尾根の上端と稜線には線を引く。
+ *
+ * 端末の向きを変えても描き直さず、画像を送って見せる前提。山が見えているかは [isVisible] で確かめる。
+ */
+object TerrainPanorama {
+    /** 標高を求める格子の段。半径 4 km を約 25 m、16 km を 100 m、48 km を 300 m、144 km を 1 km おき。 */
+    val RINGS = listOf(PanoramaRing(4.0, 321), PanoramaRing(16.0, 321), PanoramaRing(48.0, 321), PanoramaRing(144.0, 289))
+
+    /**
+     * 下書き(作るのに時間のかかる端末で、先に出す粗い眺望)を、本番より何倍粗くするか。格子の点の間隔と画像の 1 画素の角度に掛ける。
+     * 4 倍なら、PC での計算時間は本番の 2 割ほど(タイルを読む時間は点の数によらないので、1/16 にはならない)。
+     */
+    const val PREVIEW_COARSENESS = 4
+
+    /** 下書きの格子の段。[RINGS] と同じ広さで、点の間隔を [PREVIEW_COARSENESS] 倍にする。 */
+    val PREVIEW_RINGS = previewRings(RINGS)
+
+    /** [rings] と同じ広さで、点の間隔を [PREVIEW_COARSENESS] 倍にした下書きの段。 */
+    fun previewRings(rings: List<PanoramaRing>): List<PanoramaRing> =
+        rings.map { PanoramaRing(it.halfKm, (it.samples - 1) / PREVIEW_COARSENESS + 1) }
+
+    /** 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。 */
+    val DISTANCE_CHOICES_KM = listOf(30, 50, 140)
+
+    /** 眺望を描く最も遠い距離の既定(km)。[RINGS] の広さ。 */
+    const val DEFAULT_DISTANCE_KM = 140
+
+    /**
+     * 最も遠い距離 [distanceKm] km までの眺望を作る格子の段。[MAX_DISTANCE_KM] 以上なら [RINGS]。それより短ければ、
+     * [RINGS] の内側の 2 段(16 km まで)の外に、[distanceKm] km までの 1 段を置く(外側の 2 段の代わり)。
+     */
+    fun rings(distanceKm: Int): List<PanoramaRing> {
+        if (distanceKm >= MAX_DISTANCE_KM) return RINGS
+        val inner = RINGS.take(2)
+        return inner + PanoramaRing(max(distanceKm.toDouble(), inner.last().halfKm + 4), OUTER_RING_SAMPLES)
+    }
+
+    /** [rings] で、距離を短くしたときの外側の段の点の数(50 km で約 300 m おき)。 */
+    private const val OUTER_RING_SAMPLES = 321
+
+    /** 下書きの画像の範囲のもと。1 画素の角度を [PREVIEW_COARSENESS] 倍にする。 */
+    val PREVIEW_VIEW = PanoramaView(degPerPx = PanoramaView().degPerPx * PREVIEW_COARSENESS)
+
+    /** 眺望を描く最も遠い距離(km)。 */
+    const val MAX_DISTANCE_KM = 140.0
+
+    /** 地面に立つ人の目の高さ(m)。 */
+    const val EYE_HEIGHT_M = 1.6
+
+    /**
+     * 視点を目の高さより上げる高さ(m)。地形データは平滑化と補間で山頂や尾根が実際より低くなりやすく、目の高さちょうどだと
+     * 足もとの地面が手前の景色を隠しすぎるので、少し高い所から見たように描く。
+     */
+    const val EYE_LIFT_M = 2.0
+
+    /** 視点の、地面からの高さ(m)。目の高さに [EYE_LIFT_M] を足したもの。 */
+    const val EYE_ABOVE_GROUND_M = EYE_HEIGHT_M + EYE_LIFT_M
+
+    /** 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。 */
+    const val MIN_TERRAIN_FRACTION = 0.2
+
+    /** たどり始める距離(km)と、距離に対する 1 歩の割合。 */
+    internal const val START_KM = 0.03
+    internal const val STEP_RATIO = 0.005
+    internal const val MIN_STEP_KM = 0.01
+
+    /** 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。 */
+    private const val SELF_SLOPE_RATIO = 0.03
+    private const val SELF_SLOPE_MIN_KM = 0.3
+
+    /** 山頂のすぐ手前で見ない範囲(格子の点の間隔に対する倍率と最小、km)。補間した山頂付近の斜面を除くため。 */
+    private const val SUMMIT_STEPS = 1.5
+    private const val SUMMIT_MIN_KM = 0.05
+
+    /** 山頂が隠れているとみなす、手前の地形の見上げる角度の差(°)。[isVisible]。 */
+    private const val VISIBLE_TOLERANCE_DEG = 0.1
+
+    /** 山頂から視点の方へ下っていき、最も低い所からこれだけ(m)上り返したら、そこまでの最も低い地点を麓とみなす([apparentHeightDeg])。 */
+    private const val FOOT_RISE_M = 100.0
+
+    /** 眺望で山名の札を出す順の、タグ 1 つあたりの上乗せ(°)。[PanoramaPeak.priority]。 */
+    const val TAG_BONUS_DEG = 1.0
+
+    /** 山頂の手前の、山頂より高いとみなす標高の差(m)。補間の誤差の分。 */
+    private const val HIGHER_THAN_SUMMIT_M = 10.0
+
+    /** 画像の上端の仰角の上限(度)。急な斜面の山頂も入るように広げるが、画像が大きくなりすぎないようにする。 */
+    const val MAX_TOP_DEG = 45.0
+
+    /** 画像の下端の仰角の下限(度)。山頂から見下ろす斜面も入るように広げるが、画像が大きくなりすぎないようにする。 */
+    const val MIN_BOTTOM_DEG = -60.0
+
+    /** 陰影の、光の向き(北から時計回り、度)と高さ(度)。 */
+    internal const val LIGHT_AZIMUTH = 315.0
+    internal const val LIGHT_ALTITUDE = 45.0
+
+    /** 遠くがかすむ距離の目安(km)。この距離で約 63% 空の色に近づく。 */
+    internal const val HAZE_KM = 45.0
+
+    /** 水面に映る空の割合の最大と、その割合が約 37% に減る見下ろす角度(°)。 */
+    internal const val MAX_REFLECTION = 0.5
+    internal const val REFLECTION_DEG = 2.0
+
+    /** 稜線とみなす、手前の尾根と奥の地面の距離の差(km、距離に対する割合と最小)。 */
+    internal const val RIDGE_RATIO = 0.03
+    internal const val RIDGE_MIN_KM = 0.15
+
+    /**
+     * 段 [ring] の標高を求めるのに使うレベル。制御点の間隔が段の点の間隔より細かい段のうち最も粗い段
+     * (どの段も粗いときは最も細かい段)。段が無ければ null。
+     */
+    fun ringLevel(levels: List<TerrainLevel>, ring: PanoramaRing, lat: Double): TerrainLevel? {
+        val coarseFirst = levels.sortedBy { it.z }
+        return coarseFirst.firstOrNull { TerrainRaster.pointSpacing(it.z, lat) <= ring.stepKm * 1000 } ?: coarseFirst.lastOrNull()
+    }
+
+    /**
+     * 段 [ring] の点の緯度経度。北西の角から行ごとに並べ、点ごとに緯度・経度の順に入れる(長さは点の数の 2 乗の 2 倍)。
+     * [out] を渡すと、その [fromRow] 行目から [untilRow] 行目(含まない)だけを書く(行ごとに分けて並行に計算できる)。
+     */
+    fun ringPoints(
+        lat: Double,
+        lon: Double,
+        ring: PanoramaRing,
+        out: DoubleArray = DoubleArray(ring.samples * ring.samples * 2),
+        fromRow: Int = 0,
+        untilRow: Int = ring.samples,
+    ): DoubleArray {
+        val n = ring.samples
+        require(out.size == n * n * 2 && fromRow in 0..untilRow && untilRow <= n) { "点の配列の大きさか行の範囲が正しくない" }
+        for (b in fromRow until untilRow) {
+            for (a in 0 until n) {
+                val east = a * ring.stepKm - ring.halfKm
+                val north = ring.halfKm - b * ring.stepKm
+                val (pLat, pLon) = GeoMath.destination(lat, lon, hypot(east, north), Math.toDegrees(atan2(east, north)))
+                val k = (b * n + a) * 2
+                out[k] = pLat
+                out[k + 1] = pLon
+            }
+        }
+        return out
+    }
+
+    /**
+     * 格子の標高 [rawM] を、眺望の地面の高さ(m)にする。海(0 m 未満)とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
+     * 稜線の目安で同じ高さを使う。
+     */
+    fun surfaceM(rawM: Double): Double = if (rawM.isNaN() || rawM < 0) 0.0 else rawM
+
+    /**
+     * [grid] で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が [MIN_TERRAIN_FRACTION] 以上なら作れる。
+     * データの外(海外、収録の無い島など)は 0 m の海とみなして描くので、そのまま作ると海の上に山の札が並んでしまう。
+     * 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
+     */
+    fun hasTerrain(grid: PanoramaGrid): Boolean = grid.knownFraction(0) >= MIN_TERRAIN_FRACTION
+
+    /** 地面の高さ [groundM] に立つ人の視点の高さ(m、[EYE_ABOVE_GROUND_M] を足す)。地面が分からなければ 0 m に立つとみなす。 */
+    fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
+
+    /**
+     * 眺望の画像のうち、列 [fromX]〜[untilX](含まない)を [out](一辺 [PanoramaView.width] × [PanoramaView.height]、
+     * 0xAARRGGBB)に描く。視点の目の高さは [eyeM](m)。列ごとに分けて並行に描ける。
+     * [cover] があれば、地面を森林・水域で塗り分ける(無ければ標高だけで塗る)。
+     */
+    fun render(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        view: PanoramaView,
+        palette: PanoramaPalette,
+        out: IntArray,
+        fromX: Int = 0,
+        untilX: Int = view.width,
+        cover: PanoramaCover? = null,
+    ) {
+        val width = view.width
+        val height = view.height
+        require(out.size == width * height) { "画像の大きさが合わない" }
+        val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
+        val light = lightVector()
+        val sky = IntArray(height) { palette.sky(view.topDeg - (it + 0.5) * view.degPerPx) }
+        for (x in fromX until untilX) {
+            for (y in 0 until height) out[y * width + x] = sky[y]
+            val bearing = Math.toRadians((x + 0.5) * view.degPerPx)
+            val se = sin(bearing)
+            val ce = cos(bearing)
+            // 描いた中で最も上の行。これより上はまだ空。
+            var top = height
+            // 今までに見上げた最も高い角度と、それを更新した(地形が手前の尾根に隠れていなかった)最後の距離。
+            // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
+            var maxAngle = Double.NEGATIVE_INFINITY
+            var lastVisibleKm = 0.0
+            var d = START_KM
+            while (d <= maxKm) {
+                val east = d * se
+                val north = d * ce
+                val raw = grid.heightAt(east, north)
+                val ground = surfaceM(raw)
+                val angle = GeoMath.elevationAngleDeg(eyeM, ground, d)
+                if (angle >= maxAngle) {
+                    val row = floor(view.y(angle)).toInt()
+                    if (row < top) {
+                        val start = max(row, 0)
+                        // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
+                        if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
+                            for (r in top until min(top + 2, height)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
+                        }
+                        val color = palette.ground(
+                            ground, raw.isNaN() || ground <= 0, shade(grid, east, north, light), haze(d),
+                            forest = cover?.forestAt(east, north) ?: Double.NaN,
+                            water = cover?.waterAt(east, north) ?: 0.0,
+                            reflection = reflection(angle),
+                        )
+                        for (r in start until top) out[r * width + x] = color
+                        top = start
+                    }
+                    maxAngle = angle
+                    lastVisibleKm = d
+                    if (top == 0) break
+                }
+                d += max(MIN_STEP_KM, d * STEP_RATIO)
+            }
+            // 空との境(稜線)にも線を引く。
+            if (top in 1 until height) {
+                for (r in top until min(top + 2, height)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
+            }
+        }
+    }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から [distanceKm] 先・方位 [bearingDeg] の標高 [targetM] m の地点(山頂など)が、手前の地形に
+     * 隠れずに見えるか。山頂までの地形の見上げる角度の最大が、山頂の角度を [toleranceDeg] より超えたら隠れているとみなす
+     * (標高の補間の誤差の分)。地点のすぐ手前([distanceKm] の 3% か 0.3 km の大きい方)は、その山自体の斜面のことが
+     * 多いので、山頂より高い地形(手前の別の尾根)だけを数える。山頂の格子の点の間隔の 1.5 倍(最小 0.05 km)までは見ない。
+     */
+    fun isVisible(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        distanceKm: Double,
+        bearingDeg: Double,
+        targetM: Double,
+        toleranceDeg: Double = VISIBLE_TOLERANCE_DEG,
+    ): Boolean {
+        if (distanceKm > min(MAX_DISTANCE_KM, grid.reachKm)) return false
+        val target = GeoMath.elevationAngleDeg(eyeM, targetM, distanceKm)
+        val bearing = Math.toRadians(bearingDeg)
+        val se = sin(bearing)
+        val ce = cos(bearing)
+        val selfSlope = distanceKm - max(SELF_SLOPE_MIN_KM, distanceKm * SELF_SLOPE_RATIO)
+        val until = distanceKm - max(SUMMIT_MIN_KM, grid.stepAt(distanceKm * se, distanceKm * ce) * SUMMIT_STEPS)
+        var d = START_KM
+        while (d < until) {
+            val h = surfaceM(grid.heightAt(d * se, d * ce))
+            if (GeoMath.elevationAngleDeg(eyeM, h, d) > target + toleranceDeg && (d < selfSlope || h > targetM + HIGHER_THAN_SUMMIT_M)) {
+                return false
+            }
+            d += max(MIN_STEP_KM, d * STEP_RATIO)
+        }
+        return true
+    }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から方位 [bearingDeg]・距離 [distanceKm] km にある標高 [targetM] m の山が、眺望で山として
+     * 見えている高さ(°)。山頂の見上げる角度から、山の麓までの手前の地形(尾根や麓そのもの)を見る角度の最大を引く。
+     * 麓は、山頂から視点の方へ下っていき、最も低い所から [FOOT_RISE_M] m 上り返す手前の、最も低い地点とする。
+     * 目の前にそびえる山は大きく、遠くで頭だけ出ている山は小さくなる。山名の札を出す順([PanoramaPeak.priority])に使う。
+     * 麓より低く見える山は 0。
+     */
+    fun apparentHeightDeg(grid: PanoramaGrid, eyeM: Double, distanceKm: Double, bearingDeg: Double, targetM: Double): Double =
+        inspectPeak(grid, eyeM, distanceKm, bearingDeg, targetM, PeakRay(), checkVisible = false)
+
+    /** 1 つの山を調べるときの、道のりの地点ごとの標高と、そこまでの見上げる角度の最大。山ごとに作り直さずに使い回す。 */
+    private class PeakRay {
+        var heights = DoubleArray(1024)
+        var nearest = DoubleArray(1024)
+        var size = 0
+
+        fun add(heightM: Double, nearestDeg: Double) {
+            if (size == heights.size) {
+                heights = heights.copyOf(size * 2)
+                nearest = nearest.copyOf(size * 2)
+            }
+            heights[size] = heightM
+            nearest[size] = nearestDeg
+            size++
+        }
+    }
+
+    /**
+     * 山を 1 度たどるだけで、見えているか([isVisible] と同じ判定)と、見えている高さ([apparentHeightDeg])を求める。
+     * [checkVisible] で隠れていれば(または格子の外なら)NaN。道のりの記録には [ray] を使い回す。
+     */
+    private fun inspectPeak(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        distanceKm: Double,
+        bearingDeg: Double,
+        targetM: Double,
+        ray: PeakRay,
+        checkVisible: Boolean,
+    ): Double {
+        if (checkVisible && distanceKm > min(MAX_DISTANCE_KM, grid.reachKm)) return Double.NaN
+        val target = GeoMath.elevationAngleDeg(eyeM, targetM, distanceKm)
+        val bearing = Math.toRadians(bearingDeg)
+        val se = sin(bearing)
+        val ce = cos(bearing)
+        val selfSlope = distanceKm - max(SELF_SLOPE_MIN_KM, distanceKm * SELF_SLOPE_RATIO)
+        val until = distanceKm - max(SUMMIT_MIN_KM, grid.stepAt(distanceKm * se, distanceKm * ce) * SUMMIT_STEPS)
+        ray.size = 0
+        var highest = Double.NEGATIVE_INFINITY
+        var d = START_KM
+        while (d < until) {
+            val raw = grid.heightAt(d * se, d * ce)
+            val h = surfaceM(raw)
+            val angle = GeoMath.elevationAngleDeg(eyeM, h, d)
+            if (checkVisible && angle > target + VISIBLE_TOLERANCE_DEG && (d < selfSlope || h > targetM + HIGHER_THAN_SUMMIT_M)) {
+                return Double.NaN
+            }
+            // 見えている高さには、データのある地点だけを使う。
+            if (!raw.isNaN()) {
+                highest = max(highest, angle)
+                ray.add(h, highest)
+            }
+            d += max(MIN_STEP_KM, d * STEP_RATIO)
+        }
+        // 地形が無い(すぐそばの山・データの外)ときは、山頂の角度を大きさとみなす。
+        if (ray.size == 0) return max(0.0, target)
+        val heights = ray.heights
+        var foot = ray.size - 1
+        for (i in ray.size - 1 downTo 0) {
+            if (heights[i] < heights[foot]) foot = i
+            if (heights[i] > heights[foot] + FOOT_RISE_M) break
+        }
+        return max(0.0, target - ray.nearest[foot])
+    }
+
+    /**
+     * [peaks] のうち、視点(目の高さ [eyeM] m)から手前の地形に隠れずに見える山と、その見上げる角度。標高の分からない山、
+     * 眺望の外の山、視点のすぐそば(0.05 km 以内)の山は除く。山名を出す順([PanoramaPeak.priority] の高い順)に並べる。
+     * 山ごとに [isCancelled] を確かめ、取り消されたら残りの山を調べずに空の一覧を返す(山が多いと時間がかかるため)。
+     * [view] を渡すと、見上げる角度が眺望の画像の範囲の外になる山(足もとのすぐ近くの山など)も除く。
+     */
+    fun visiblePeaks(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        peaks: List<NearbyMountain>,
+        view: PanoramaView? = null,
+        isCancelled: () -> Boolean = { false },
+    ): List<PanoramaPeak> {
+        val out = ArrayList<PanoramaPeak>()
+        val ray = PeakRay()
+        for (p in peaks) {
+            if (isCancelled()) return emptyList()
+            val elevation = p.mountain.elevationM ?: continue
+            if (p.distanceKm < 0.05) continue
+            // 画像の範囲の外の山は、地形をたどる前に除く。
+            val angle = GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm)
+            if (view != null && angle !in view.bottomDeg..view.topDeg) continue
+            // 見えているかと見えている高さを、1 度たどるだけで求める(山ごとに 2 度たどると、見える山が多い山頂で時間がかかるため)。
+            val apparent = inspectPeak(grid, eyeM, p.distanceKm, p.bearingDeg, elevation, ray, checkVisible = true)
+            if (apparent.isNaN()) continue
+            out += PanoramaPeak(p, angle, apparent)
+        }
+        return out.sortedByDescending { it.priority }
+    }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から見た、空との境(稜線)の見上げる角度の目安(°)。方位 [stepDeg] 度ごとに、遠くへ向かって
+     * 地形を見上げる角度の最大を求め、低い方から [fraction] の位置の値を返す(一部の方位の近い斜面に引っ張られないため)。
+     * 画面の地平線の高さを決めるのに使う([PanoramaScreen.horizonY])。どの方位も地形が無ければ NaN。
+     */
+    fun skylineDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0, fraction: Double = 0.9): Double =
+        skylineDeg(skylineAngles(grid, eyeM, stepDeg), fraction)
+
+    /** [angles]([skylineAngles])の、低い方から [fraction] の位置の値。空なら NaN。 */
+    fun skylineDeg(angles: List<Double>, fraction: Double = 0.9): Double {
+        if (angles.isEmpty()) return Double.NaN
+        val sorted = angles.sorted()
+        return sorted[((sorted.size - 1) * fraction.coerceIn(0.0, 1.0)).roundToInt()]
+    }
+
+    /**
+     * 眺望の画像の範囲。[base] の上端より高い稜線([angles] の最大)があれば、その山頂が切れないように上端を広げる
+     * ([MAX_TOP_DEG] まで)。足もとの地面を見下ろす角度 [lowestDeg]([lowestGroundDeg])が [base] の下端より深ければ、
+     * 山頂から見下ろす斜面が切れないように下端を広げる([MIN_BOTTOM_DEG] まで)。
+     */
+    fun fitView(angles: List<Double>, base: PanoramaView = PanoramaView(), lowestDeg: Double = Double.NaN): PanoramaView {
+        val highest = angles.maxOrNull()
+        val top = if (highest == null) base.topDeg else kotlin.math.ceil(highest + 1).coerceIn(base.topDeg, max(base.topDeg, MAX_TOP_DEG))
+        val bottom = if (lowestDeg.isNaN()) base.bottomDeg else floor(lowestDeg - 1).coerceIn(min(base.bottomDeg, MIN_BOTTOM_DEG), base.bottomDeg)
+        return if (top == base.topDeg && bottom == base.bottomDeg) base else base.copy(topDeg = top, bottomDeg = bottom)
+    }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、いちばん近い地面(たどり始める距離)を見る角度のうち、最も深い角度(°)。
+     * 眺望で地面を描くのはこの角度より上だけなので、画像の下端をここまで広げれば足もとの斜面が切れない([fitView])。
+     * 地形データがまったく無ければ NaN。
+     */
+    fun lowestGroundDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0): Double {
+        var lowest = Double.NaN
+        var bearingDeg = 0.0
+        while (bearingDeg < 360.0) {
+            val bearing = Math.toRadians(bearingDeg)
+            val raw = grid.heightAt(START_KM * sin(bearing), START_KM * cos(bearing))
+            if (!raw.isNaN()) {
+                val angle = GeoMath.elevationAngleDeg(eyeM, surfaceM(raw), START_KM)
+                if (lowest.isNaN() || angle < lowest) lowest = angle
+            }
+            bearingDeg += stepDeg
+        }
+        return lowest
+    }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、遠くへ向かって地形を見上げる角度の最大(稜線の見上げる角度)。
+     * 地形データがまったく無い方位は除く。
+     */
+    fun skylineAngles(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0): List<Double> {
+        val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
+        val angles = ArrayList<Double>()
+        var bearingDeg = 0.0
+        while (bearingDeg < 360.0) {
+            val bearing = Math.toRadians(bearingDeg)
+            val se = sin(bearing)
+            val ce = cos(bearing)
+            var best = Double.NEGATIVE_INFINITY
+            var d = START_KM
+            var found = false
+            while (d <= maxKm) {
+                val raw = grid.heightAt(d * se, d * ce)
+                if (!raw.isNaN()) found = true
+                best = max(best, GeoMath.elevationAngleDeg(eyeM, surfaceM(raw), d))
+                d += max(MIN_STEP_KM, d * STEP_RATIO)
+            }
+            // 地形データがまったく無い方位は数えない(海やデータの外は 0 m とみなすが、どこにも無ければ目安にならない)。
+            if (found) angles += best
+            bearingDeg += stepDeg
+        }
+        return angles
+    }
+
+    /**
+     * 眺望の画像 [pixels](一辺 [PanoramaView.width] × [PanoramaView.height]、0xAARRGGBB)の、いちばん下の行の平均の色。
+     * 画面の下が画像の下端より下まであるとき、その部分を足もとの地面として一様に塗るのに使う(1 行を縦に引き伸ばすと、
+     * 列ごとの色の違いが縦縞になるため)。
+     */
+    fun footColor(pixels: IntArray, view: PanoramaView): Int {
+        val width = view.width
+        val row = (view.height - 1) * width
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (x in 0 until width) {
+            val c = pixels[row + x]
+            r += c shr 16 and 0xFF
+            g += c shr 8 and 0xFF
+            b += c and 0xFF
+        }
+        fun avg(sum: Long) = ((sum + width / 2) / width).toInt()
+        return (0xFF shl 24) or (avg(r) shl 16) or (avg(g) shl 8) or avg(b)
+    }
+
+    private fun lightVector(): DoubleArray {
+        val azimuth = Math.toRadians(LIGHT_AZIMUTH)
+        val altitude = Math.toRadians(LIGHT_ALTITUDE)
+        return doubleArrayOf(sin(azimuth) * cos(altitude), cos(azimuth) * cos(altitude), sin(altitude))
+    }
+
+    /** 地点の明るさ(平らな地面は 1)。斜面の向きは格子の点の間隔の幅で求める。 */
+    private fun shade(grid: PanoramaGrid, east: Double, north: Double, light: DoubleArray): Double {
+        val s = grid.stepAt(east, north)
+        val dx = (grid.heightAt(east + s, north) - grid.heightAt(east - s, north)) / (2 * s * 1000)
+        val dy = (grid.heightAt(east, north + s) - grid.heightAt(east, north - s)) / (2 * s * 1000)
+        if (dx.isNaN() || dy.isNaN()) return 1.0
+        val lambert = (-dx * light[0] - dy * light[1] + light[2]) / sqrt(dx * dx + dy * dy + 1)
+        return (lambert / light[2]).coerceIn(0.0, 1.6)
+    }
+
+    private fun haze(distanceKm: Double): Double = 1 - exp(-distanceKm / HAZE_KM)
+
+    /**
+     * 水面に映る空の割合(0〜[MAX_REFLECTION])。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
+     * [angleDeg] は水面を見る角度(見下ろすと負)。
+     */
+    private fun reflection(angleDeg: Double): Double = MAX_REFLECTION * exp(-max(0.0, -angleDeg) / REFLECTION_DEG)
+
+    private fun darken(color: Int, factor: Double): Int {
+        fun c(shift: Int) = ((color shr shift and 0xFF) * factor).roundToInt().coerceIn(0, 255)
+        return (color and 0xFF000000.toInt()) or (c(16) shl 16) or (c(8) shl 8) or c(0)
+    }
+}
+
+/**
+ * 眺望の色。地面は標高の段彩([stops]、標高(m)と 0xRRGGBB の組を低い順)に陰影を掛け、遠いほど [haze] に近づける。
+ * 地表データがあるときは、森林でない地面を [openStops]、森林を [forestStops] の段彩で塗り、森林の割合で混ぜる。
+ * 空は地平線の [skyHorizon] から上の [skyZenith] へ変える。海(標高 0 m 以下・データの外)と水域は [sea]。
+ */
+class PanoramaPalette(
+    internal val stops: List<Pair<Double, Int>>,
+    internal val sea: Int,
+    internal val haze: Int,
+    internal val skyHorizon: Int,
+    internal val skyZenith: Int,
+    /** 陰影の強さ(0 で陰影なし)。 */
+    internal val shadeStrength: Double = 0.55,
+    /** 稜線の線の濃さ(色に掛ける倍率)。 */
+    val ridgeShade: Double = 0.55,
+    internal val openStops: List<Pair<Double, Int>> = stops,
+    internal val forestStops: List<Pair<Double, Int>> = stops,
+) {
+    init {
+        for (s in listOf(stops, openStops, forestStops)) {
+            require(s.isNotEmpty() && s.zipWithNext().all { (a, b) -> a.first < b.first }) { "段彩の標高は低い順に並べる" }
+        }
+    }
+
+    /** 仰角 [elevationDeg] の空の色。 */
+    fun sky(elevationDeg: Double): Int = blend(skyHorizon, skyZenith, (elevationDeg / 25.0).coerceIn(0.0, 1.0))
+
+    /**
+     * 標高 [elevationM] の地面の色。[sea] なら海の色。[shade] は明るさ(平らで 1)、[haze] はかすみの割合(0〜1)。
+     * [forest] は森林の割合(0〜1、地表データが無ければ NaN で標高だけで塗る)、[water] は水面として塗る割合(0〜1)。
+     * 水面(海を含む)には陰影を掛けず、[reflection](0〜1)の割合で地平線の空の色を映す。
+     */
+    fun ground(
+        elevationM: Double,
+        sea: Boolean,
+        shade: Double,
+        haze: Double,
+        forest: Double = Double.NaN,
+        water: Double = 0.0,
+        reflection: Double = 0.0,
+    ): Int {
+        val waterColor = blend(this.sea, skyHorizon, reflection.coerceIn(0.0, 1.0))
+        if (sea) return blend(waterColor, this.haze, haze)
+        val base = if (forest.isNaN()) {
+            elevationColor(stops, elevationM)
+        } else {
+            blend(elevationColor(openStops, elevationM), elevationColor(forestStops, elevationM), forest.coerceIn(0.0, 1.0))
+        }
+        val lit = scale(base, 1 + (shade - 1) * shadeStrength)
+        val surface = if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
+        return blend(surface, this.haze, haze)
+    }
+
+    private fun elevationColor(stops: List<Pair<Double, Int>>, elevationM: Double): Int {
+        if (elevationM <= stops.first().first) return stops.first().second
+        for (i in 1 until stops.size) {
+            val (h1, c1) = stops[i]
+            if (elevationM <= h1) {
+                val (h0, c0) = stops[i - 1]
+                return blend(c0, c1, (elevationM - h0) / (h1 - h0))
+            }
+        }
+        return stops.last().second
+    }
+
+    private fun scale(rgb: Int, factor: Double): Int {
+        fun c(shift: Int) = ((rgb shr shift and 0xFF) * factor).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (c(16) shl 16) or (c(8) shl 8) or c(0)
+    }
+
+    private fun blend(a: Int, b: Int, t: Double): Int {
+        fun c(shift: Int) = ((a shr shift and 0xFF) * (1 - t) + (b shr shift and 0xFF) * t).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (c(16) shl 16) or (c(8) shl 8) or c(0)
+    }
+
+    companion object {
+        /** 方位盤の眺望の色。低い山は緑、2,000 m を超えると岩の茶、3,000 m を超えると雪の白に近づく。 */
+        val VIEW = PanoramaPalette(
+            stops = listOf(
+                0.0 to 0x7A9A6A,
+                800.0 to 0x6E8F60,
+                1600.0 to 0x7D8A64,
+                2300.0 to 0x8C7F6E,
+                2800.0 to 0xA59C96,
+                3300.0 to 0xEDEDF0,
+            ),
+            sea = 0x7FA3BE,
+            haze = 0xB4C6DA,
+            skyHorizon = 0xD8E6F2,
+            skyZenith = 0x8DB6E2,
+            // 森林でない地面: 低い所は畑や草地の黄緑、森林限界(2,500 m 付近)より上は岩の灰褐色から明るい灰色。
+            // 雪は季節で変わるので塗らない。
+            openStops = listOf(
+                0.0 to 0xA7AE7C,
+                1000.0 to 0x9CA673,
+                1900.0 to 0x97986F,
+                2500.0 to 0x938A7B,
+                3000.0 to 0xA19C95,
+                3700.0 to 0xC4C1BC,
+            ),
+            // 森林: 低い所は広葉樹の緑、高い所は針葉樹の濃い緑、森林限界の近くはハイマツの暗い緑。
+            forestStops = listOf(
+                0.0 to 0x62844C,
+                1000.0 to 0x587C46,
+                1800.0 to 0x4A6C40,
+                2500.0 to 0x566A47,
+            ),
+        )
+    }
+}
+
+/** 眺望で見えている山と、視点から見上げる角度([angleDeg]、°)。 */
+data class PanoramaPeak(val peak: NearbyMountain, val angleDeg: Double, val apparentDeg: Double) {
+    /**
+     * 山名を出す順。山として見えている高さ([TerrainPanorama.apparentHeightDeg])が大きいほど、タグ(「日本百名山」など)が
+     * 多いほど先にする。見上げる角度で決めると、山頂から見下ろす近くの山が、遠くで地平線に頭を出す山より後になるため。
+     * タグの上乗せは方位盤([PeakLayout.TAG_BONUS_DEG])より小さくし、遠くの有名な山が目の前の山より先にならないようにする。
+     */
+    val priority: Double get() = apparentDeg + TerrainPanorama.TAG_BONUS_DEG * peak.mountain.tagCount
+}
+
+/**
+ * 眺望を画面に出すときの位置。画面の中央が方位 [headingDeg]、地平線(仰角 0°)が上から [horizonY] 画素で、
+ * 横は 1° を [pxPerDeg] 画素、縦はその [verticalScale] 倍で描く。
+ */
+data class PanoramaScreen(
+    val widthPx: Double,
+    val headingDeg: Double,
+    val pxPerDeg: Double,
+    val horizonY: Double,
+    val verticalScale: Double = 1.0,
+) {
+    /** 方位 [bearingDeg] の横の位置(画素)。正面から ±180° の範囲で、画面の外にもなる。 */
+    fun x(bearingDeg: Double): Double = widthPx / 2 + Heading.delta(headingDeg, bearingDeg) * pxPerDeg
+
+    /** 仰角 [elevationDeg] の縦の位置(画素)。 */
+    fun y(elevationDeg: Double): Double = horizonY - elevationDeg * pxPerDeg * verticalScale
+
+    /** 画面の幅に入る方位の幅(°)。 */
+    val fovDeg: Double get() = widthPx / pxPerDeg
+
+    companion object {
+        /** 画面の幅に入れる方位の幅(°)の既定と範囲。既定は方位盤の目盛りと同じ 60°。 */
+        const val DEFAULT_FOV_DEG = 60.0
+        const val MIN_FOV_DEG = 15.0
+        const val MAX_FOV_DEG = 120.0
+
+        /** 稜線が分からないときに地平線を置く高さ(画面の上からの割合)。 */
+        const val HORIZON_RATIO = 0.6
+
+        /**
+         * 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
+         * 山の眺望図と同じように縦だけ伸ばす。画面のタップで切り替えると誤作動しやすいので、今は 1 倍(強調しない)に固定する。
+         */
+        const val VERTICAL_EXAGGERATION = 1.0
+
+        /**
+         * 試しに切り替えられる縦の強調の倍率(試作)。山岳帯では近くの山が大きく見えるので、写真と見比べて倍率を決めるために使う。
+         */
+        val EXAGGERATION_CHOICES = listOf(1.0, 2.0, 3.0)
+
+        /** [current] の次の倍率([EXAGGERATION_CHOICES] を順に回る)。選べる倍率でなければ最初の倍率。 */
+        fun nextExaggeration(current: Double): Double {
+            val i = EXAGGERATION_CHOICES.indexOf(current)
+            return EXAGGERATION_CHOICES[if (i < 0) 0 else (i + 1) % EXAGGERATION_CHOICES.size]
+        }
+
+        /** 稜線の目安([TerrainPanorama.skylineDeg])を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。 */
+        const val SKYLINE_RATIO = 0.45
+
+        /** 地平線を置ける高さの範囲(画面の上からの割合)。 */
+        const val MIN_HORIZON_RATIO = 0.35
+        const val MAX_HORIZON_RATIO = 0.8
+
+        /**
+         * 高さ [heightPx] の画面で、稜線の目安 [skylineDeg](°)が [SKYLINE_RATIO] の高さに来るような地平線の位置(画素)。
+         * 縦は 1° を [verticalPxPerDeg] 画素で描く。[MIN_HORIZON_RATIO]〜[MAX_HORIZON_RATIO] に収め、
+         * [skylineDeg] が NaN なら [HORIZON_RATIO] にする。
+         */
+        fun horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double): Double {
+            if (skylineDeg.isNaN()) return heightPx * HORIZON_RATIO
+            return (heightPx * SKYLINE_RATIO + skylineDeg * verticalPxPerDeg)
+                .coerceIn(heightPx * MIN_HORIZON_RATIO, heightPx * MAX_HORIZON_RATIO)
+        }
+
+        /** 画面の幅 [widthPx] に方位 [fovDeg] 度を入れるときの 1° あたりの画素。 */
+        fun pxPerDeg(widthPx: Double, fovDeg: Double): Double = widthPx / fovDeg.coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
+
+        /** ピンチの倍率 [zoom] を反映した方位の幅。指を広げる(zoom > 1)と狭くなる(拡大する)。 */
+        fun zoomedFov(fovDeg: Double, zoom: Float): Double {
+            if (zoom <= 0f || zoom.isNaN()) return fovDeg
+            return (fovDeg / zoom).coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
+        }
+    }
+}
+
+/**
+ * 眺望の山名の札を、重ならないように選んで段に並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす
+ * ([levels] 段まで)。どの段でも重なる札は出さない。
+ */
+object PanoramaLabels {
+    /** 札の大きさ。[x] は山頂の横の位置、[bottom] は 0 段目の札の下端、[width]・[height] は札の大きさ(画素)。 */
+    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double)
+
+    /** 出す札。[index] は候補の番号、[level] は段(0 が山頂のすぐ上)。 */
+    data class Placed(val index: Int, val level: Int)
+
+    /**
+     * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
+     * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収まる段だけを使う。
+     */
+    fun place(
+        candidates: List<Candidate>,
+        widthPx: Double,
+        maxCount: Int,
+        levels: Int = 3,
+        gap: Double = 4.0,
+        minTop: Double = Double.NEGATIVE_INFINITY,
+        maxBottom: Double = Double.POSITIVE_INFINITY,
+    ): List<Placed> {
+        val boxes = ArrayList<DoubleArray>()
+        val out = ArrayList<Placed>()
+        for ((index, c) in candidates.withIndex()) {
+            if (out.size >= maxCount) break
+            val left = c.x - c.width / 2
+            val right = c.x + c.width / 2
+            if (left < 0 || right > widthPx) continue
+            for (level in 0 until levels) {
+                val bottom = c.bottom - level * (c.height + gap)
+                val box = doubleArrayOf(left, bottom - c.height, right, bottom)
+                if (box[1] < minTop || box[3] > maxBottom) continue
+                val overlaps = boxes.any { it[0] < box[2] + gap && box[0] - gap < it[2] && it[1] < box[3] + gap && box[1] - gap < it[3] }
+                if (!overlaps) {
+                    boxes += box
+                    out += Placed(index, level)
+                    break
+                }
+            }
+        }
+        return out
+    }
+}

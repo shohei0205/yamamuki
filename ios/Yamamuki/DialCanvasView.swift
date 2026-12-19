@@ -48,10 +48,7 @@ extension Color {
 }
 
 /// 画面上部の方位目盛りに収める角度の幅。
-private let tapeSpanDeg = DialGeometry.tapeSpanDeg
-
-/// 描画原点(双眼鏡)の画面下端からの高さ。
-private let originBottom = CGFloat(DialGeometry.originBottom)
+let tapeSpanDeg = DialGeometry.tapeSpanDeg
 
 /// 山名の札の、文字の周りの余白。
 private let labelPadX: CGFloat = 7
@@ -98,6 +95,8 @@ struct DialCanvasView: View, Animatable {
     var viewFanAlpha: Double
     /// 画面下端の余白(ホームインジケーターなど)の高さ。視野の扇の外側の暗さだけを、ここまで描き足す。
     var bottomBleed: CGFloat = 0
+    /// 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。
+    var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
     var surface: SurfaceLayerImage?
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
@@ -139,7 +138,7 @@ struct DialCanvasView: View, Animatable {
         }
         .padding(.bottom, -bottomBleed)
         .overlay {
-            DialTouchSurface(onPan: onPan, onTransform: onTransform) { point in
+            DialTouchSurface(originBottom: Double(originBottom), onPan: onPan, onTransform: onTransform) { point in
                 if hitTargets.hitsObserver(point, slop: 8) {
                     onObserverTap()
                 } else if let peak = hitTargets.find(point, slop: 8) {
@@ -218,8 +217,9 @@ struct DialCanvasView: View, Animatable {
             var tapeContext = ctx
             tapeContext.clip(to: Path(CGRect(x: 0, y: headerHeight, width: size.width, height: max(0, size.height - headerHeight))))
             tapeContext.translateBy(x: 0, y: headerHeight - CGFloat(tapeHidden) * (chartTop - headerHeight) * 1.5)
-            drawTape(tapeContext, size: size, tapeHeight: tapeHeight)
-            drawReadout(tapeContext, size: size, tapeHeight: tapeHeight, styles: styles)
+            drawHeadingTape(tapeContext, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg)
+            drawHeadingReadout(tapeContext, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
+                               fontSize: styles.readout, panelOpacity: mapShown ? mapPanelOpacity : 0.5)
         }
     }
 
@@ -841,93 +841,100 @@ struct DialCanvasView: View, Animatable {
         let border: CGFloat = 2
         ctx.stroke(Path(ellipseIn: disc.insetBy(dx: border / 2, dy: border / 2)), with: .color(woodEdge), lineWidth: border)
     }
+}
 
-    /// 画面上部の方位目盛り。向いている方位が中央に来る。上端は高さが決まっているので文字の倍率を掛けない。
-    private func drawTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat) {
-        let center = size.width / 2
-        let half = tapeSpanDeg / 2
-        let baseline: CGFloat = 1.5
-        // 帯は中央ほど明るく、左右の端で背景に溶かす。帯の両端は視野の扇の縁と同じ方位なので、下端の線も扇の縁と同じ橙色にする。
-        // 上端も山並みに溶かし、ヘッダーとの境目に筋を作らない。横のぼかしに縦のぼかしを重ねるため、別の層に描いて上側を削る。
-        let band = Path(CGRect(x: 0, y: 0, width: size.width, height: tapeHeight))
-        ctx.drawLayer { layer in
-            layer.fill(
-                band,
-                with: .linearGradient(
-                    Gradient(colors: [.white.opacity(0), .white.opacity(0.55), .white.opacity(0)]),
-                    startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: size.width, y: 0)
-                )
-            )
-            layer.blendMode = .destinationIn
-            layer.fill(
-                band,
-                with: .linearGradient(
-                    Gradient(stops: [
-                        .init(color: .black.opacity(0), location: 0),
-                        .init(color: .black, location: HeaderScenery.tapeBandFadeFraction),
-                    ]),
-                    startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: tapeHeight)
-                )
-            )
-        }
-        ctx.fill(
-            Path(CGRect(x: 0, y: tapeHeight - baseline, width: size.width, height: baseline)),
+/// 画面上部の方位目盛り。向いている方位 `headingDeg` が中央に来る。上端は高さが決まっているので文字の倍率を掛けない。
+/// 画面の幅に方位 `spanDeg` 度を入れる(眺望ではピンチで変わる)。幅が 30° 以下のときは、1° ごとに線を引き、10° ごとに数字を出す。
+/// 方位盤と眺望(`PanoramaSceneView`)で使う。Android の drawTape と同じ。
+func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, spanDeg: Double = tapeSpanDeg) {
+    let center = size.width / 2
+    let half = spanDeg / 2
+    let fine = spanDeg <= 30
+    let baseline: CGFloat = 1.5
+    // 帯は中央ほど明るく、左右の端で背景に溶かす。帯の両端は視野の扇の縁と同じ方位なので、下端の線も扇の縁と同じ橙色にする。
+    // 上端も山並みに溶かし、ヘッダーとの境目に筋を作らない。横のぼかしに縦のぼかしを重ねるため、別の層に描いて上側を削る。
+    let band = Path(CGRect(x: 0, y: 0, width: size.width, height: tapeHeight))
+    ctx.drawLayer { layer in
+        layer.fill(
+            band,
             with: .linearGradient(
-                Gradient(colors: [fanEdge.opacity(0), fanEdge, fanEdge.opacity(0)]),
+                Gradient(colors: [.white.opacity(0), .white.opacity(0.55), .white.opacity(0)]),
                 startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: size.width, y: 0)
             )
         )
-        let labelBottom = tapeHeight - baseline - tapeMajorTick
-        for tick in DialGeometry.tapeTicks(headingDeg: headingDeg, spanDeg: tapeSpanDeg) {
-            let x = center + CGFloat(tick.offsetDeg / tapeSpanDeg) * size.width
-            // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
-            let edge = min(1, abs(tick.offsetDeg) / half)
-            let opacity = 1 - 0.4 * edge * edge
-            let major = tick.angleDeg % 10 == 0
-            let length = major ? tapeMajorTick : tapeMinorTick
-            ctx.stroke(
-                line(CGPoint(x: x, y: tapeHeight - baseline), CGPoint(x: x, y: tapeHeight - baseline - length)),
-                with: .color(tapeInk.opacity(opacity)),
-                style: StrokeStyle(lineWidth: major ? 2.5 : 1.5, lineCap: .round)
+        layer.blendMode = .destinationIn
+        layer.fill(
+            band,
+            with: .linearGradient(
+                Gradient(stops: [
+                    .init(color: .black.opacity(0), location: 0),
+                    .init(color: .black, location: HeaderScenery.tapeBandFadeFraction),
+                ]),
+                startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: tapeHeight)
             )
-            let label: MeasuredText
-            if let cardinal = DialGeometry.cardinalLabel(tick.angleDeg) {
-                label = measuredText(ctx, cardinal, size: cardinal.count == 1 ? 20 : 14, color: cardinal == "N" ? northRed : tapeInk)
-            } else if tick.angleDeg % 30 == 0 {
-                label = measuredText(ctx, String(tick.angleDeg), size: 11, color: tapeSubtle.opacity(opacity))
-            } else {
-                continue
-            }
-            ctx.draw(label.text, at: CGPoint(x: x - label.size.width / 2, y: (labelBottom - label.size.height) / 2 + 1), anchor: .topLeading)
-        }
-    }
-
-    /// 目盛りの中央を指す赤い印と、その下の淡い白の札に「北東 45°　標高 312m」(標高は分かるときだけ)。
-    private func drawReadout(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, styles: TextStyles) {
-        let center = size.width / 2
-        let caret: CGFloat = 5
-        ctx.fill(
-            polygon([
-                CGPoint(x: center, y: tapeHeight - 2 * caret),
-                CGPoint(x: center + caret, y: tapeHeight),
-                CGPoint(x: center - caret, y: tapeHeight),
-            ]),
-            with: .color(northRed)
         )
-        let parts = readoutParts(headingDeg: headingDeg, altitudeM: altitudeM)
-        let font = Font.system(size: styles.readout, weight: .bold)
-        let text = ctx.resolve(Text(parts.direction).font(font).foregroundColor(tapeInk)
-            + Text(parts.altitude).font(font).foregroundColor(tapeSubtle))
-        let textSize = text.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-        let padX: CGFloat = 12
-        let padY: CGFloat = 3
-        let pill = CGRect(x: center - textSize.width / 2 - padX, y: tapeHeight + 4,
-                          width: textSize.width + padX * 2, height: textSize.height + padY * 2)
-        let radius = pill.height / 2
-        // 札は目盛りの帯と同じくらいの淡い白にして、帯より目立たせない。同心円と重なっても文字が読める程度の濃さは残す。
-        ctx.fill(Path(roundedRect: pill, cornerRadius: radius), with: .color(.white.opacity(mapShown ? mapPanelOpacity : 0.5)))
-        ctx.draw(text, at: CGPoint(x: pill.minX + padX, y: pill.minY + padY), anchor: .topLeading)
     }
+    ctx.fill(
+        Path(CGRect(x: 0, y: tapeHeight - baseline, width: size.width, height: baseline)),
+        with: .linearGradient(
+            Gradient(colors: [fanEdge.opacity(0), fanEdge, fanEdge.opacity(0)]),
+            startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: size.width, y: 0)
+        )
+    )
+    let labelBottom = tapeHeight - baseline - tapeMajorTick
+    for tick in DialGeometry.tapeTicks(headingDeg: headingDeg, spanDeg: spanDeg, stepDeg: fine ? 1 : 5) {
+        let x = center + CGFloat(tick.offsetDeg / spanDeg) * size.width
+        // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
+        let edge = min(1, abs(tick.offsetDeg) / half)
+        let opacity = 1 - 0.4 * edge * edge
+        let major = tick.angleDeg % (fine ? 5 : 10) == 0
+        let length = major ? tapeMajorTick : tapeMinorTick
+        ctx.stroke(
+            line(CGPoint(x: x, y: tapeHeight - baseline), CGPoint(x: x, y: tapeHeight - baseline - length)),
+            with: .color(tapeInk.opacity(opacity)),
+            style: StrokeStyle(lineWidth: major ? 2.5 : 1.5, lineCap: .round)
+        )
+        let label: MeasuredText
+        if let cardinal = DialGeometry.cardinalLabel(tick.angleDeg) {
+            label = measuredText(ctx, cardinal, size: cardinal.count == 1 ? 20 : 14, color: cardinal == "N" ? northRed : tapeInk)
+        } else if tick.angleDeg % (fine ? 10 : 30) == 0 {
+            label = measuredText(ctx, String(tick.angleDeg), size: 11, color: tapeSubtle.opacity(opacity))
+        } else {
+            continue
+        }
+        ctx.draw(label.text, at: CGPoint(x: x - label.size.width / 2, y: (labelBottom - label.size.height) / 2 + 1), anchor: .topLeading)
+    }
+}
+
+/// 目盛りの中央を指す赤い印と、その下の淡い白の札に「北東 45°　標高 312m」(標高 `altitudeM` は分かるときだけ)。
+/// 文字の大きさは `fontSize`、札の白の濃さは `panelOpacity`。方位盤と眺望で使う。
+func drawHeadingReadout(
+    _ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, altitudeM: Double?, fontSize: CGFloat,
+    panelOpacity: Double
+) {
+    let center = size.width / 2
+    let caret: CGFloat = 5
+    ctx.fill(
+        polygon([
+            CGPoint(x: center, y: tapeHeight - 2 * caret),
+            CGPoint(x: center + caret, y: tapeHeight),
+            CGPoint(x: center - caret, y: tapeHeight),
+        ]),
+        with: .color(northRed)
+    )
+    let parts = readoutParts(headingDeg: headingDeg, altitudeM: altitudeM)
+    let font = Font.system(size: fontSize, weight: .bold)
+    let text = ctx.resolve(Text(parts.direction).font(font).foregroundColor(tapeInk)
+        + Text(parts.altitude).font(font).foregroundColor(tapeSubtle))
+    let textSize = text.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+    let padX: CGFloat = 12
+    let padY: CGFloat = 3
+    let pill = CGRect(x: center - textSize.width / 2 - padX, y: tapeHeight + 4,
+                      width: textSize.width + padX * 2, height: textSize.height + padY * 2)
+    let radius = pill.height / 2
+    // 札は目盛りの帯と同じくらいの淡い白にして、帯より目立たせない。同心円と重なっても文字が読める程度の濃さは残す。
+    ctx.fill(Path(roundedRect: pill, cornerRadius: radius), with: .color(.white.opacity(panelOpacity)))
+    ctx.draw(text, at: CGPoint(x: pill.minX + padX, y: pill.minY + padY), anchor: .topLeading)
 }
 
 /// 方位(「北東 45°」)と標高(「　標高 312m」、分からなければ空)に分けたもの。
@@ -1247,3 +1254,54 @@ private struct PeakIconSymbol: View {
         .tag(id)
     }
 }
+
+/// 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡かポイント)を、白い丸の代わりに
+/// 左上から光の当たった白い球に載せ、地面に落ちる影を添えて立体的に描く。大きさは方位盤と同じ。
+/// 形は方位盤(`DialCanvasView` の drawBinoculars・drawObserverPoint)と同じ。Android の drawGroundMarker と同じ。
+func drawGroundMarker(_ ctx: GraphicsContext, center: CGPoint, style: ObserverStyle) {
+    let radius: CGFloat = style == .point ? observerPointRadius : 23
+    // 地面に落ちる影。球の真下に、横長の楕円でぼかして描く。
+    let shadowCenter = CGPoint(x: center.x, y: center.y + radius * 0.95)
+    ctx.fill(
+        Path(ellipseIn: CGRect(x: shadowCenter.x - radius * 1.1, y: shadowCenter.y - radius * 0.35, width: radius * 2.2, height: radius * 0.7)),
+        with: .radialGradient(Gradient(colors: [Color.black.opacity(0.28), Color.black.opacity(0)]),
+                              center: shadowCenter, startRadius: 0, endRadius: radius * 1.1)
+    )
+    // 左上から光が当たった白い球。明るい点から右下の縁へ灰色にかげらせる。
+    let sphere = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+    ctx.fill(sphere, with: .radialGradient(
+        Gradient(stops: [.init(color: .white, location: 0), .init(color: sphereMid, location: 0.55), .init(color: sphereEdge, location: 1)]),
+        center: CGPoint(x: center.x - radius * 0.35, y: center.y - radius * 0.4), startRadius: 0, endRadius: radius * 1.45
+    ))
+    ctx.stroke(Path(ellipseIn: CGRect(x: center.x - radius + 0.5, y: center.y - radius + 0.5, width: radius * 2 - 1, height: radius * 2 - 1)),
+               with: .color(Color.black.opacity(0.2)), lineWidth: 1)
+    if style == .point {
+        let inner = radius * 22 / 46
+        ctx.fill(Path(ellipseIn: CGRect(x: center.x - inner, y: center.y - inner, width: inner * 2, height: inner * 2)), with: .color(observerDot))
+        return
+    }
+    let c = CGPoint(x: center.x, y: center.y + 1)
+    func part(x: CGFloat, top: CGFloat, width: CGFloat, bottom: CGFloat, corner: CGFloat, color: Color, grow: CGFloat) {
+        let rect = CGRect(x: c.x + x - width / 2 - grow, y: c.y + top - grow, width: width + grow * 2, height: bottom - top + grow * 2)
+        ctx.fill(Path(roundedRect: rect, cornerRadius: corner + grow), with: .color(color))
+    }
+    func body(_ color: Color, grow: CGFloat) {
+        for side: CGFloat in [-1, 1] {
+            part(x: side * 10, top: -13, width: 15, bottom: 3, corner: 5, color: color, grow: grow) // 対物部
+            part(x: side * 10, top: 1, width: 9, bottom: 12, corner: 3, color: color, grow: grow) // 接眼部
+        }
+        part(x: 0, top: -1, width: 8, bottom: 6, corner: 2, color: color, grow: grow) // ブリッジ
+    }
+    body(.white, grow: 2)
+    body(binocularBody, grow: 0)
+    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 3, y: c.y + 2.5 - 3, width: 6, height: 6)), with: .color(binocularHinge))
+    for side: CGFloat in [-1, 1] {
+        let lens = CGPoint(x: c.x + side * 10, y: c.y - 10.5)
+        ctx.fill(Path(ellipseIn: CGRect(x: lens.x - 5.5, y: lens.y - 2.5, width: 11, height: 5)), with: .color(lensBlue))
+        ctx.fill(Path(ellipseIn: CGRect(x: lens.x - 3.5, y: lens.y - 1.5, width: 3, height: 1.4)), with: .color(.white.opacity(0.8)))
+    }
+}
+
+/// 眺望の地点の印の球の、中ほどと縁の色。
+private let sphereMid = Color(hex: 0xE6EAED)
+private let sphereEdge = Color(hex: 0xAEB6BD)

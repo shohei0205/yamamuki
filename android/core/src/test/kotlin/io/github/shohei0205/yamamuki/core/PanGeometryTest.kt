@@ -210,6 +210,18 @@ class PanGeometryTest {
         }
     }
 
+    @Test fun originHeightFromTheAppIsUsedForCenteringAndVisibility() {
+        // 双眼鏡を下端から 120dp に置くとき。1km = 10dp になる表示範囲。
+        val origin = 120.0
+        val range = (800.0 - DialGeometry.chartInsetFor(origin)) / 10.0
+        val viewport = PanGeometry.centeredViewport(tokyo, 30.0, range, 800.0, origin)
+        assertEquals(400.0 - origin, PanGeometry.observerOffset(tokyo, viewport, 30.0).y * 10.0, 1e-6)
+        // 原点から 100dp 下は画面内(下端から 20dp)、150dp 下は画面の外。既定の高さ(68dp)なら 100dp 下でも外。
+        assertTrue(PanGeometry.isObserverVisible(tokyo, PanGeometry.drag(tokyo, 0.0, 100.0, 10.0, 0.0), 0.0, range, 360.0, 800.0, origin))
+        assertFalse(PanGeometry.isObserverVisible(tokyo, PanGeometry.drag(tokyo, 0.0, 150.0, 10.0, 0.0), 0.0, range, 360.0, 800.0, origin))
+        assertFalse(PanGeometry.isObserverVisible(tokyo, PanGeometry.drag(tokyo, 0.0, 100.0, 10.0, 0.0), 0.0, range800, 360.0, 800.0))
+    }
+
     @Test fun centeredViewportKeepsObserverWhenCanvasIsUnknown() {
         assertEquals(tokyo, PanGeometry.centeredViewport(tokyo, 30.0, range800, 0.0))
         assertEquals(tokyo, PanGeometry.centeredViewport(tokyo, 30.0, 0.0, 800.0))

@@ -201,16 +201,20 @@ private struct StepSlider: View {
     }
 }
 
-private struct Choice<T: Hashable>: View {
+struct Choice<T: Hashable>: View {
     let title: String
     let options: [T]
     let selected: T
     let label: (T) -> String
+    var description: String?
     let onSelect: (T) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
+            if let description {
+                Text(description).font(.footnote).foregroundStyle(.secondary)
+            }
             Picker(title, selection: Binding(get: { selected }, set: onSelect)) {
                 ForEach(options, id: \.self) { option in
                     Text(label(option)).tag(option)
