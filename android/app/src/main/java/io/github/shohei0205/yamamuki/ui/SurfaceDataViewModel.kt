@@ -401,6 +401,11 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         app.settings.update { it.copy(onlineSurface = surface) }
     }
 
+    /** 通信して取る地図を、Wi-Fi 接続時だけ取るかを変える。 */
+    fun setOnlineSurfaceWifiOnly(on: Boolean) {
+        app.settings.update { it.copy(onlineSurfaceWifiOnly = on) }
+    }
+
     /** オフラインデータ(地表データ)に陰影を重ねるかを変える。 */
     fun setHillshade(show: Boolean) {
         app.settings.update { it.copy(showHillshade = show) }

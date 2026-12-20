@@ -1255,6 +1255,28 @@
         }
       }
     },
+    "online_surface_wifi_only": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi接続時のみ読み込む"
+          }
+        }
+      }
+    },
+    "online_surface_wifi_only_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モバイル通信では地図を読み込まず、オフラインデータの地表を使います。"
+          }
+        }
+      }
+    },
     "osm_attribution": {
       "extractionState": "manual",
       "localizations": {

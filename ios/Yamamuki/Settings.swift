@@ -53,6 +53,8 @@ struct Settings: Codable, Equatable {
     /// 方位盤の背景と眺望の地面に、地表データの代わりに使う通信して取る地図。nil なら地表データ(`surfaceDataset`)を使う。
     /// `showSurface` がオフでも、方位盤の背景には描く(眺望には地形データが要るので、オンのときだけ)。
     var onlineSurface: OnlineSurface?
+    /// `onlineSurface` のタイルを、Wi-Fi(か有線)で通信しているときだけ取る。モバイル通信では取らない。
+    var onlineSurfaceWifiOnly = false
     /// `onlineSurface` を、オフラインデータと別々に選んだ記録がある。この項目が無い前の保存内容と見分けるため、いつも true で保存する。
     private var onlineSurfaceSeparate = true
     /// 地表データのタイプ(`surfaceType`)を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
@@ -101,6 +103,7 @@ struct Settings: Codable, Equatable {
         // 記録が残っていたので、そのまま読むと急に地図が出る。別々に選んだ記録が無ければ、表示していたときだけ引き継ぐ。
         let separate = try c.decodeIfPresent(Bool.self, forKey: .onlineSurfaceSeparate) ?? false
         onlineSurface = separate || showSurface ? (try? c.decodeIfPresent(OnlineSurface.self, forKey: .onlineSurface)) ?? nil : nil
+        onlineSurfaceWifiOnly = try c.decodeIfPresent(Bool.self, forKey: .onlineSurfaceWifiOnly) ?? d.onlineSurfaceWifiOnly
         showPanorama = try c.decodeIfPresent(Bool.self, forKey: .showPanorama) ?? d.showPanorama
     }
 }

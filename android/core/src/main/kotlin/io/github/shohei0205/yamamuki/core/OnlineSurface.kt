@@ -63,12 +63,15 @@ enum class OnlineSurface(val id: String, private val path: String, private val e
  * 取り直さないようにする。ファイルには保存しない(オフライン用のキャッシュは持たない)。
  *
  * @param maxCachedTiles メモリに覚えておくタイルの枚数の上限。古く使ったものから捨てる。
+ * @param allowed 今、通信してよいか(Wi-Fi 接続時だけ取る設定)。1 枚ごとに確かめる。false のあいだは、覚えているタイルだけを返し、
+ *   ほかは取れなかったものとして数える。
  */
 class OnlineSurfaceClient(
     private val http: HttpClient,
     private val userAgent: String,
     private val maxCachedTiles: Int = 256,
     parallelism: Int = 6,
+    private val allowed: () -> Boolean = { true },
 ) {
     /** 取ったタイルの画像。最後に使った順に並ぶ。タイルが無かった(404)ときは空の配列。 */
     private val cache = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
@@ -107,6 +110,7 @@ class OnlineSurfaceClient(
     private suspend fun fetchOne(surface: OnlineSurface, tile: SurfaceTile): ByteArray {
         val url = surface.url(tile)
         synchronized(cache) { cache[url] }?.let { return it }
+        if (!allowed()) throw IllegalStateException("今の回線では地図を取らない設定です")
         val response = http.get(url) { header(HttpHeaders.UserAgent, userAgent) }
         val bytes = when {
             response.status.isSuccess() -> response.readRawBytes()

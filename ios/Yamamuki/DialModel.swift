@@ -93,6 +93,8 @@ final class DialModel: ObservableObject {
     @Published private(set) var loading = false
     /// 端末が通信できる状態か。圏外や機内モードでは false になり、山データの取得を試さない。
     @Published private(set) var isConnected = true
+    /// Wi-Fi(か有線)で通信している。回線の状態が届くまでは false。
+    @Published private(set) var isOnWifi = false
     /// 取り込み済みの全国の山データ(設定で選んだ種類の)。まだ取得していなければ nil。
     @Published private(set) var peakData: InstalledPeakData?
     /// 全国の山データを取得している。
@@ -120,7 +122,11 @@ final class DialModel: ObservableObject {
     @Published private(set) var fetchErrorMessage: String?
     /// 範囲内に一度も取得できていない地域がある。
     @Published private(set) var incomplete = false
-    @Published private(set) var settings: Settings
+    @Published private(set) var settings: Settings {
+        didSet { onlineSurfaceGate.set(wifiOnly: settings.onlineSurfaceWifiOnly) }
+    }
+    /// Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていない。
+    var mapBlocked: Bool { settings.onlineSurfaceWifiOnly && !isOnWifi }
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     /// 山の検索画面の状態。開いていなければ nil。
     @Published private(set) var search: SearchState?
@@ -168,6 +174,7 @@ final class DialModel: ObservableObject {
     private let surfaceCatalogCache: PeakCatalogCache
     /// 方位盤の背景に描く、通信して取る地図(地理院タイル)のタイルを取る。取ったタイルはメモリにだけ覚える。
     let onlineSurfaceClient: OnlineSurfaceClient
+    private let onlineSurfaceGate: OnlineSurfaceGate
 
     /// 地表データ(方位盤の背景)の確認・ダウンロード・削除。使うとき(方位盤の背景・更新の自動確認・選択画面)に作る。
     @MainActor private(set) lazy var surface = SurfaceDataModel(
@@ -243,7 +250,10 @@ final class DialModel: ObservableObject {
         rangeKm = Double(saved.initialRangeKm)
         surfaceUserAgent = userAgent
         surfaceCatalogCache = catalogCache
-        onlineSurfaceClient = OnlineSurfaceClient(userAgent: userAgent)
+        let gate = OnlineSurfaceGate()
+        gate.set(wifiOnly: saved.onlineSurfaceWifiOnly)
+        onlineSurfaceGate = gate
+        onlineSurfaceClient = OnlineSurfaceClient(userAgent: userAgent, allowed: { gate.allowed })
         authorization = locationService.authorization
         preciseLocation = locationService.isPreciseLocation
         locationService.apply(saved.sensorPrecision)
@@ -252,6 +262,11 @@ final class DialModel: ObservableObject {
         locationService.onHeading = { [weak self] in self?.heading = $0 }
         locationService.onHeadingAccuracyLow = { [weak self] in self?.headingAccuracyLow = $0 }
         networkMonitor.onChange = { [weak self] in self?.onConnectivity($0) }
+        networkMonitor.onWifiChange = { [weak self] onWifi in
+            guard let self, onWifi != isOnWifi else { return }
+            onlineSurfaceGate.set(onWifi: onWifi)
+            isOnWifi = onWifi
+        }
         // 事前ダウンロードで現在地の周辺が埋まったり消えたりしたら、表示を読み直す。
         areaDownload.onCacheChanged = { [weak self] in
             self?.reloadFromCache()

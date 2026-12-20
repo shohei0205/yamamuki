@@ -74,6 +74,8 @@ data class Settings(
      * [showSurface] がオフでも、方位盤の背景には描く(眺望には地形データが要るので、オンのときだけ)。
      */
     val onlineSurface: OnlineSurface? = null,
+    /** [onlineSurface] のタイルを、Wi-Fi(か有線)で通信しているときだけ取る。モバイル通信では取らない。 */
+    val onlineSurfaceWifiOnly: Boolean = false,
     /**
      * 地表データのタイプ([surfaceType])を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
      * 役割)で眺望(3D)を出す。地形データを取得していないあいだは出さない(試作)。
@@ -152,6 +154,7 @@ class AppSettings(private val context: Context) {
             .putString(KEY_SURFACE_TYPE, next.surfaceType?.id.orEmpty())
             .putString(KEY_ONLINE_SURFACE, next.onlineSurface?.id)
             .putBoolean(KEY_ONLINE_SURFACE_SEPARATE, true)
+            .putBoolean(KEY_ONLINE_SURFACE_WIFI_ONLY, next.onlineSurfaceWifiOnly)
             .putBoolean(KEY_SHOW_PANORAMA, next.showPanorama)
             .apply()
         firstLaunchPrefs.edit().putBoolean(KEY_PEAK_DATA_ASKED, next.peakDataAsked).apply()
@@ -222,6 +225,7 @@ class AppSettings(private val context: Context) {
             surfaceDataset = SurfaceDataset.of(prefs.getString(KEY_SURFACE_DATASET, null)) ?: d.surfaceDataset,
             surfaceType = loadSurfaceType(),
             onlineSurface = loadOnlineSurface(),
+            onlineSurfaceWifiOnly = prefs.getBoolean(KEY_ONLINE_SURFACE_WIFI_ONLY, d.onlineSurfaceWifiOnly),
             showPanorama = prefs.getBoolean(KEY_SHOW_PANORAMA, d.showPanorama),
         )
     }
@@ -252,6 +256,7 @@ class AppSettings(private val context: Context) {
         private const val KEY_SURFACE_TYPE = "surface_type"
         private const val KEY_ONLINE_SURFACE = "online_surface"
         private const val KEY_ONLINE_SURFACE_SEPARATE = "online_surface_separate"
+        private const val KEY_ONLINE_SURFACE_WIFI_ONLY = "online_surface_wifi_only"
         private const val KEY_SHOW_PANORAMA = "show_panorama"
     }
 }

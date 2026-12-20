@@ -128,6 +128,7 @@ fun SurfaceDataSection(
     onHillshadeChange: (Boolean) -> Unit,
     onHardwareAccelerationChange: (Boolean) -> Unit,
     onPanoramaDistanceChange: (Int) -> Unit,
+    onOnlineSurfaceWifiOnlyChange: (Boolean) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
     onCancelCheck: () -> Unit,
@@ -252,6 +253,13 @@ fun SurfaceDataSection(
             HorizontalDivider()
             ChoiceRow(stringResource(surface.label), selected = settings.onlineSurface == surface, enabled = enabled) { onChooseOnline(surface) }
         }
+        HorizontalDivider()
+        SwitchRow(
+            title = stringResource(R.string.online_surface_wifi_only),
+            description = stringResource(R.string.online_surface_wifi_only_description),
+            checked = settings.onlineSurfaceWifiOnly,
+            onChange = onOnlineSurfaceWifiOnlyChange,
+        )
     }
 
     state.offer?.let { offer -> SurfaceOfferDialog(offer, onAnswerOffer) }
