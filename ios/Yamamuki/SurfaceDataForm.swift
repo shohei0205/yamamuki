@@ -112,12 +112,13 @@ struct SurfaceDataForm: View {
                 ForEach(types, id: \.type) { entry in
                     SurfaceDataRow(
                         label: entry.type.label,
-                        installed: entry.installed,
+                        installed: entry.installedSummary,
                         available: entry.available,
                         experimental: entry.experimental,
                         updateFound: entry.updateFound,
                         selected: choice == .type(entry.type),
                         enabled: surface.updating == nil,
+                        dataEnabled: !surface.dataLocked,
                         progress: surface.updating != nil && surface.updatingType == entry.type ? surface.progress : nil,
                         onChoose: { surface.chooseType(entry.type) },
                         onUpdate: { surface.offerTypeDownload(entry.type) },
@@ -129,9 +130,11 @@ struct SurfaceDataForm: View {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text(Strings.text("surface_data_checking")).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(Strings.text("surface_data_cancel")) { surface.cancelCheck() }.buttonStyle(.borderless)
                     }
                 } else if types.isEmpty && surface.entries.isEmpty {
-                    Text(Strings.text("surface_data_none")).foregroundStyle(.secondary)
+                    Text(Strings.text(surface.checkIncomplete ? "surface_data_unchecked" : "surface_data_none")).foregroundStyle(.secondary)
                 }
                 Toggle(isOn: Binding(get: { settings.showHillshade }, set: { surface.setHillshade($0) })) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -170,12 +173,15 @@ struct SurfaceDataForm: View {
                         ForEach(surface.entries, id: \.dataset) { entry in
                             SurfaceDataRow(
                                 label: entry.dataset.label,
-                                installed: entry.installed,
-                                available: entry.available,
+                                installed: SurfaceSetSummary(installed: [entry.installed].compactMap { $0 }),
+                                available: entry.available.map {
+                                    SurfaceSetSummary(sizeBytes: $0.sizeBytes, releaseDate: $0.releaseDate, experimental: $0.experimental)
+                                },
                                 experimental: entry.experimental,
                                 updateFound: entry.updateFound,
                                 selected: choice == .offline(entry.dataset),
                                 enabled: surface.updating == nil,
+                                dataEnabled: !surface.dataLocked,
                                 progress: surface.updating == entry.dataset && surface.updatingType == nil ? surface.progress : nil,
                                 onChoose: { surface.choose(entry.dataset) },
                                 onUpdate: { surface.offerDownload(entry.dataset) },
@@ -268,30 +274,27 @@ struct SurfaceDataForm: View {
     }
 }
 
-/// 地表データ(タイプの地形を含む)をダウンロードするかを聞く文。タイプの地形なら「低精細・地形」のように名前を出す。
+/// 地表データをダウンロードするかを聞く文。タイプなら、地表と地形の大きさの合計と、新しい方のリリース日を出す。
 /// データを作った日が版の文字列から読めなければ、大きさだけを出す。方位盤の 2D/3D の切り替えからも使う。
 func surfaceOfferMessage(_ offer: SurfaceOffer) -> String {
-    let label: String
-    if let t = offer.type {
-        label = offer.terrain ? Strings.format("surface_type_terrain", t.label) : t.label
-    } else {
-        label = offer.dataset.label
-    }
-    let size = byteSizeText(Int64(offer.manifest.sizeBytes))
-    let detail = offer.manifest.releaseDate.map { Strings.format("peak_data_offer_detail", $0, size) }
-        ?? Strings.format("peak_data_offer_size", size)
+    let label = offer.type?.label ?? offer.parts.first?.dataset.label ?? ""
+    let detail = SurfaceSetSummary(downloads: offer.parts).map { summary in
+        let size = byteSizeText(Int64(summary.sizeBytes))
+        return summary.releaseDate.map { Strings.format("peak_data_offer_detail", $0, size) } ?? Strings.format("peak_data_offer_size", size)
+    } ?? ""
     return Strings.format("surface_data_offer_message", label, detail)
 }
 
-/// タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日・取得日・大きさ、ダウンロード中は進み具合を出す。
+/// タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。
 private struct SurfaceDataRow: View {
     let label: String
-    let installed: InstalledSurfaceData?
-    let available: SurfaceManifest?
+    let installed: SurfaceSetSummary?
+    let available: SurfaceSetSummary?
     let experimental: Bool
     let updateFound: Bool
     let selected: Bool
     let enabled: Bool
+    let dataEnabled: Bool
     let progress: Double?
     let onChoose: () -> Void
     let onUpdate: () -> Void
@@ -299,6 +302,8 @@ private struct SurfaceDataRow: View {
     let onCancel: () -> Void
 
     private var inUse: Bool { selected && installed != nil }
+    /// 取得済みなら選ぶと表示を切り替えるだけ、まだならダウンロードするので、データを変えられないあいだは選べないようにする。
+    private var choosable: Bool { enabled && (installed != nil || dataEnabled) }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -328,8 +333,8 @@ private struct SurfaceDataRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!enabled)
-            .opacity(enabled || progress != nil ? 1 : 0.4)
+            .disabled(!choosable)
+            .opacity(choosable || progress != nil ? 1 : 0.4)
             .accessibilityAddTraits(inUse ? .isSelected : [])
             if progress != nil {
                 // ダウンロード中は、中止のボタンだけを出す。
@@ -341,7 +346,7 @@ private struct SurfaceDataRow: View {
                     }
                     Button(Strings.text("peak_data_list_delete"), role: .destructive, action: onDelete).buttonStyle(.borderless)
                 }
-                .disabled(!enabled)
+                .disabled(!dataEnabled)
             }
         }
     }
@@ -356,21 +361,10 @@ private struct SurfaceDataRow: View {
     }
 
     private var summary: String {
-        if let installed {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "ja_JP")
-            formatter.dateFormat = "yyyy/MM/dd"
-            let date = formatter.string(from: installed.installedAt)
-            let size = byteSizeText(Int64(installed.sizeBytes))
-            if let release = installed.releaseDate { return Strings.format("surface_data_summary_installed", release, date, size) }
-            return Strings.format("surface_data_summary_installed_no_release", date, size)
-        }
-        if let available {
-            let size = byteSizeText(Int64(available.sizeBytes))
-            if let release = available.releaseDate { return Strings.format("surface_data_summary_available", release, size) }
-            return Strings.format("peak_data_offer_size", size)
-        }
-        return ""
+        guard let shown = installed ?? available else { return "" }
+        let size = byteSizeText(Int64(shown.sizeBytes))
+        if let release = shown.releaseDate { return Strings.format("surface_data_summary", release, size) }
+        return Strings.format("peak_data_offer_size", size)
     }
 }
 

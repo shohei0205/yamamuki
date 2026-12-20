@@ -154,6 +154,31 @@ final class SurfaceDataUpdaterTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: files.database.path))
     }
 
+    func testConnectionFailureIsNotReportedAsASaveFailure() async throws {
+        /// 途中まで書いたところで、通信が切れる取得元。
+        struct DisconnectingSource: SurfaceDataSource {
+            let manifest: Data
+            let half: Data
+            func fetchManifest(etag: String?) async throws -> ManifestResponse? {
+                .fetched(body: manifest, etag: PeakData.sha256Hex(manifest))
+            }
+            func download(_ url: URL, to: URL, maxBytes: Int, onProgress: @escaping @Sendable (Int) -> Void) async throws {
+                try half.write(to: to)
+                throw URLError(.networkConnectionLost)
+            }
+        }
+        let updater = updater(DisconnectingSource(manifest: manifest(), half: data.prefix(data.count / 2)))
+        let offer = try await offer(updater)
+        do {
+            _ = try await updater.install(offer)
+            XCTFail("エラーになりませんでした")
+        } catch {
+            XCTAssertTrue(error is URLError, "\(error)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.partial.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.database.path))
+    }
+
     func testInstallsTheDataAndKeepsTheManifest() async throws {
         let source = FakeSurfaceSource(manifest: manifest(), body: data)
         let updater = updater(source)

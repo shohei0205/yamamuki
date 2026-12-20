@@ -192,6 +192,59 @@ class SurfaceTypesTest {
 
     // endregion
 
+    // region 地表と地形の 1 組
+
+    private val v1 = "20261001T000000Z-1-1"
+    private val v2 = "20261204T232102Z-2-1"
+
+    private fun download(dataset: SurfaceDataset, version: String, size: Long, terrain: Boolean = false) =
+        SurfaceDownload(dataset, SurfaceDataOffer(manifest(dataset, version).copy(sizeBytes = size, experimental = terrain), "{}", "etag"), terrain)
+
+    @Test
+    fun setSummaryHasTheTotalSizeAndTheNewerReleaseDate() {
+        val surface = download(z10, v1, 42)
+        val terrain = download(SurfaceDataset.GSI_TERRAIN_Z10, v2, 20, terrain = true)
+        val expected = SurfaceSetSummary(62, "2026/12/04", experimental = true)
+        assertEquals(expected, SurfaceSetSummary.ofDownloads(listOf(surface, terrain)))
+        assertEquals(expected, SurfaceSetSummary.ofDownloads(listOf(terrain, surface)))
+        assertEquals(
+            SurfaceSetSummary(200, "2026/12/04", experimental = false),
+            SurfaceSetSummary.ofInstalled(listOf(installed(v2), installed(v1))),
+        )
+        // 日付を読めない版が混ざっても、読めた方の日付を出す。
+        assertEquals("2026/10/01", SurfaceSetSummary.ofInstalled(listOf(installed("x"), installed(v1)))?.releaseDate)
+        assertNull(SurfaceSetSummary.ofInstalled(listOf(installed("x")))?.releaseDate)
+        assertNull(SurfaceSetSummary.ofInstalled(emptyList()))
+        assertNull(SurfaceSetSummary.ofDownloads(emptyList()))
+    }
+
+    @Test
+    fun downloadsAreTheMissingPartsOfTheSet() {
+        val surface = download(z10, v1, 42)
+        val terrain = download(SurfaceDataset.GSI_TERRAIN_Z10, v2, 20, terrain = true)
+        assertEquals(listOf(surface, terrain), SurfaceTypes.downloads(surfaceInstalled = false, surface, terrain))
+        assertEquals(listOf(surface, terrain), SurfaceTypes.downloads(surfaceInstalled = true, surface, terrain))
+        // どちらか片方だけが新しければ、その片方だけを取る。
+        assertEquals(listOf(terrain), SurfaceTypes.downloads(surfaceInstalled = true, null, terrain))
+        assertEquals(listOf(surface), SurfaceTypes.downloads(surfaceInstalled = true, surface, null))
+        assertEquals(emptyList(), SurfaceTypes.downloads(surfaceInstalled = true, null, null))
+        // 地表が無いのに、地形だけを取らない。
+        assertEquals(emptyList(), SurfaceTypes.downloads(surfaceInstalled = false, null, terrain))
+    }
+
+    @Test
+    fun overallProgressIsWeightedBySize() {
+        val sizes = listOf(300L, 100L)
+        assertEquals(0f, SurfaceTypes.overallProgress(sizes, 0, 0f))
+        assertEquals(0.375f, SurfaceTypes.overallProgress(sizes, 0, 0.5f))
+        assertEquals(0.75f, SurfaceTypes.overallProgress(sizes, 0, 1f))
+        assertEquals(0.75f, SurfaceTypes.overallProgress(sizes, 1, 0f))
+        assertEquals(1f, SurfaceTypes.overallProgress(sizes, 1, 1f))
+        assertEquals(0f, SurfaceTypes.overallProgress(listOf(0L), 0, 1f))
+    }
+
+    // endregion
+
     @Test
     fun sourceReadsTheCatalogOnce() = runTest {
         var requests = 0

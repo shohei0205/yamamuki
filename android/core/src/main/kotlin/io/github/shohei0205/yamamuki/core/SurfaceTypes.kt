@@ -51,6 +51,35 @@ data class SurfaceTypeCheck(
     val switchable: Boolean get() = target != null && target != current && targetInstalled != null && offer == null
 }
 
+/** タイプの地表か地形の、これからダウンロードする版。[terrain] なら眺望(3D)に使う地形。 */
+data class SurfaceDownload(val dataset: SurfaceDataset, val offer: SurfaceDataOffer, val terrain: Boolean = false)
+
+/** 地表と地形を 1 組として見せるときの、大きさの合計とリリース日(新しい方)。 */
+data class SurfaceSetSummary(
+    val sizeBytes: Long,
+    /** 「2026/10/07」の形。どの版からも読めなければ null。 */
+    val releaseDate: String?,
+    /** 試験版のデータを含む。 */
+    val experimental: Boolean,
+) {
+    companion object {
+        /** 取得済みの版をまとめる。1 つも無ければ null。 */
+        fun ofInstalled(parts: List<InstalledSurfaceData>): SurfaceSetSummary? =
+            of(parts.map { SurfaceSetSummary(it.sizeBytes, it.releaseDate, it.experimental) })
+
+        /** ダウンロードする版をまとめる。1 つも無ければ null。 */
+        fun ofDownloads(parts: List<SurfaceDownload>): SurfaceSetSummary? =
+            of(parts.map { it.offer.manifest }.map { SurfaceSetSummary(it.sizeBytes, it.releaseDate, it.experimental) })
+
+        private fun of(parts: List<SurfaceSetSummary>): SurfaceSetSummary? = if (parts.isEmpty()) {
+            null
+        } else {
+            // 日付は「年/月/日」で桁がそろっているので、文字列のまま比べられる。
+            SurfaceSetSummary(parts.sumOf { it.sizeBytes }, parts.mapNotNull { it.releaseDate }.maxOrNull(), parts.any { it.experimental })
+        }
+    }
+}
+
 object SurfaceTypes {
     /** カタログの最上位の、地表データのタイプの項目。 */
     const val CATALOG_KEY = "surfaceTypes"
@@ -119,6 +148,21 @@ object SurfaceTypes {
             // カタログに指す先の種類が無い(カタログの確認で防いでいる)。今のまま使う。
             SurfaceDataUpdater.Check.Unavailable -> SurfaceTypeCheck(current, installed, null, null, null)
         }
+    }
+
+    /**
+     * タイプを最新にするのにダウンロードする版。地表([surface])と地形([terrain])のうち、まだ取り込んでいないものを
+     * 1 組にする(地表が先)。地表を取得しておらず([surfaceInstalled] が false)、地表の版も分からないときは、地形だけを
+     * 取っても使えないので空にする。
+     */
+    fun downloads(surfaceInstalled: Boolean, surface: SurfaceDownload?, terrain: SurfaceDownload?): List<SurfaceDownload> =
+        if (surface == null && !surfaceInstalled) emptyList() else listOfNotNull(surface, terrain)
+
+    /** 続けてダウンロードするデータ([sizes] バイトずつ)の、[index] 番目が [progress](0〜1)まで進んだときの全体の進み具合。 */
+    fun overallProgress(sizes: List<Long>, index: Int, progress: Float): Float {
+        val total = sizes.sum()
+        if (total <= 0) return 0f
+        return ((sizes.take(index).sum() + sizes[index] * progress.toDouble()) / total).toFloat().coerceIn(0f, 1f)
     }
 
     /**

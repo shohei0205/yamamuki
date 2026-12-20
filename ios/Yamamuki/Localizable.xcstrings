@@ -2631,7 +2631,7 @@
         }
       }
     },
-    "surface_data_summary_available": {
+    "surface_data_summary": {
       "extractionState": "manual",
       "localizations": {
         "ja": {
@@ -2642,24 +2642,13 @@
         }
       }
     },
-    "surface_data_summary_installed": {
+    "surface_data_unchecked": {
       "extractionState": "manual",
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "リリース：%1$@・保存：%2$@・約 %3$@"
-          }
-        }
-      }
-    },
-    "surface_data_summary_installed_no_release": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存：%1$@・約 %2$@"
+            "value": "利用できる地表データを確認できていません。"
           }
         }
       }
@@ -2869,17 +2858,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "標準"
-          }
-        }
-      }
-    },
-    "surface_type_terrain": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@・地形"
           }
         }
       }
