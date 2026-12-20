@@ -271,11 +271,14 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         targets = catalog
         if (terrainCatalog != null) terrainTargets = terrainCatalog
         for (t in types) {
-            // 地表と地形を両方確かめてから反映する。途中で中止したときに、地表だけをダウンロードできる状態にしないため。
+            // 地表と地形を両方確かめてから反映する。途中で中止したときや、地形だけ確かめられなかったときに、地表だけを
+            // ダウンロードできる状態にしないため(カタログに地形が無いタイプは、確かめられたものとして扱う)。
             val surface = checkRole(t, catalog[t], records.current(t), "surface")
             val terrain = terrainCatalog?.let { checkRole(t, it[t], records.terrain(t), SurfaceTypes.ROLE_TERRAIN) }
             currentCoroutineContext().ensureActive()
-            if (surface != null) applyCheck(t, surface) else _state.update { it.copy(checkIncomplete = true) }
+            val terrainFailed = terrainCatalog != null && terrain == null
+            if (surface == null || terrainFailed) _state.update { it.copy(checkIncomplete = true) }
+            if (surface != null && !terrainFailed) applyCheck(t, surface)
             if (terrain != null) applyTerrainCheck(t, terrain)
         }
         saveUpdateFound()
