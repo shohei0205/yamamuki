@@ -273,6 +273,7 @@
     <string name="surface_attribution">© ESA WorldCover project 2021・地理院タイルを加工</string>
     <string name="terrain_attribution">地理院タイルを加工</string>
     <string name="surface_none">使用しない</string>
+    <string name="surface_selected">選択中</string>
     <string name="surface_offline_section_title">オフラインデータ</string>
     <string name="surface_offline_section_description">ダウンロードすると圏外でも表示できます。3D の眺望には、オフラインデータの選択が必要です。</string>
     <string name="online_surface_section_title">オンラインデータ（国土地理院）</string>

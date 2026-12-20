@@ -2829,6 +2829,17 @@
         }
       }
     },
+    "surface_selected": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択中"
+          }
+        }
+      }
+    },
     "surface_type_low": {
       "extractionState": "manual",
       "localizations": {

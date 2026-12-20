@@ -301,7 +301,7 @@ private fun DeleteDialog(label: String, onDismiss: () -> Unit, onDelete: () -> U
     )
 }
 
-/** タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。 */
+/** タイプ・種類ごとの行。名前と印(試験版・選択中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SurfaceDataRow(
@@ -338,7 +338,7 @@ private fun SurfaceDataRow(
                 Text(label, style = MaterialTheme.typography.bodyLarge)
                 val badges = listOfNotNull(
                     R.string.peak_data_list_experimental.takeIf { experimental },
-                    R.string.peak_data_list_in_use.takeIf { inUse },
+                    R.string.surface_selected.takeIf { inUse },
                     R.string.peak_data_list_update_found.takeIf { updateFound },
                 )
                 if (badges.isNotEmpty()) {
@@ -418,7 +418,7 @@ private fun CollapsibleHeading(title: String, description: String, expanded: Boo
     }
 }
 
-/** 名前だけの選択肢の行。選んでいれば「使用中」の印を付ける。 */
+/** 名前だけの選択肢の行。選んでいれば「選択中」の印を付ける。 */
 @Composable
 private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Row(
@@ -432,6 +432,6 @@ private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClic
     ) {
         RadioButton(selected = selected, onClick = null, enabled = enabled)
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        if (selected) Badge(stringResource(R.string.peak_data_list_in_use))
+        if (selected) Badge(stringResource(R.string.surface_selected))
     }
 }

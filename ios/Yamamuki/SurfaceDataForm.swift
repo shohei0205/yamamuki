@@ -282,7 +282,7 @@ func surfaceOfferMessage(_ offer: SurfaceOffer) -> String {
     return Strings.format("surface_data_offer_message", label, detail)
 }
 
-/// タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。
+/// タイプ・種類ごとの行。名前と印(試験版・選択中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。
 private struct SurfaceDataRow: View {
     let label: String
     let installed: SurfaceSetSummary?
@@ -345,11 +345,11 @@ private struct SurfaceDataRow: View {
         }
     }
 
-    /// 名前の下に出す印(試験版・使用中・更新あり)。
+    /// 名前の下に出す印(試験版・選択中・更新あり)。
     private var badges: [String] {
         var texts: [String] = []
         if experimental { texts.append(Strings.text("peak_data_list_experimental")) }
-        if inUse { texts.append(Strings.text("peak_data_list_in_use")) }
+        if inUse { texts.append(Strings.text("surface_selected")) }
         if updateFound { texts.append(Strings.text("peak_data_list_update_found")) }
         return texts
     }
@@ -378,7 +378,7 @@ private struct SurfaceBadge: View {
     }
 }
 
-/// 名前だけの選択肢の行。選んでいれば「使用中」の印を付ける。
+/// 名前だけの選択肢の行。選んでいれば「選択中」の印を付ける。
 private struct ChoiceRow: View {
     let label: String
     let selected: Bool
@@ -393,7 +393,7 @@ private struct ChoiceRow: View {
                     .font(.title3)
                 // ボタンの中は文字が強調色になるので、黒を指定する。
                 Text(label).foregroundStyle(Color.primary)
-                if selected { SurfaceBadge(text: Strings.text("peak_data_list_in_use")) }
+                if selected { SurfaceBadge(text: Strings.text("surface_selected")) }
                 Spacer()
             }
             .contentShape(Rectangle())
