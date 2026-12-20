@@ -134,7 +134,7 @@ struct SurfaceDataForm: View {
                         Button(Strings.text("surface_data_cancel")) { surface.cancelCheck() }.buttonStyle(.borderless)
                     }
                 } else if types.isEmpty && surface.entries.isEmpty {
-                    Text(Strings.text("surface_data_none")).foregroundStyle(.secondary)
+                    Text(Strings.text(surface.checkIncomplete ? "surface_data_unchecked" : "surface_data_none")).foregroundStyle(.secondary)
                 }
                 Toggle(isOn: Binding(get: { settings.showHillshade }, set: { surface.setHillshade($0) })) {
                     VStack(alignment: .leading, spacing: 4) {

@@ -254,6 +254,7 @@
     <string name="surface_data_summary">リリース：%1$s・約 %2$s</string>
     <string name="surface_data_checking">利用可能な地表データを確認しています…</string>
     <string name="surface_data_none">利用できる地表データはありません。</string>
+    <string name="surface_data_unchecked">利用できる地表データを確認できていません。</string>
     <string name="surface_data_update">更新</string>
     <string name="surface_data_cancel">中止</string>
     <string name="surface_data_fetching">ダウンロードしています… %1$d％</string>

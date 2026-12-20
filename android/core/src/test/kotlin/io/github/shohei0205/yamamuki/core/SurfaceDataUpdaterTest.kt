@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -99,6 +100,30 @@ class SurfaceDataUpdaterTest {
         job.cancelAndJoin()
         assertFalse(files.partial.exists(), "中止したあとに途中のファイルが残っています")
         assertFalse(files.database.exists())
+    }
+
+    @Test
+    fun connectionFailureIsNotReportedAsASaveFailure() = runTest {
+        val source = object : SurfaceDataSource {
+            override suspend fun fetchManifest(etag: String?) = FakeSource(manifest()).fetchManifest(etag)
+            override suspend fun download(url: String, to: File, maxBytes: Long, onProgress: (Long) -> Unit) {
+                // 途中まで書いたところで、通信が切れる。
+                to.writeBytes(data.copyOf(data.size / 2))
+                throw IOException("接続が切れました")
+            }
+        }
+        val updater = updater(source)
+        val offer = updater.offer()
+        assertFailsWith<IOException> { updater.install(offer) }
+        assertFalse(files.partial.exists())
+        assertFalse(files.database.exists())
+    }
+
+    @Test
+    fun writeFailureIsReportedAsASaveFailure() = runTest {
+        val source = CatalogSurfaceDataSource(HttpClient(MockEngine { respond(data) }), dataset, useDev = false)
+        // フォルダーには書けない。
+        assertFailsWith<SurfaceDataException> { source.download(dataUrl, directory, data.size.toLong()) {} }
     }
 
     @Test

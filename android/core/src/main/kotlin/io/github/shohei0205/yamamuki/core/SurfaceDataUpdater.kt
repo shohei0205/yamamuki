@@ -61,6 +61,7 @@ interface SurfaceDataSource {
     /**
      * データ本体を [to] に書く。山データと違って大きい(17 MB 以上)ので、メモリに載せずにファイルへ流す。
      * [maxBytes] を超えたら打ち切る。[onProgress] には受け取ったバイト数を渡す。
+     * 通信の失敗は [IOException] のまま、ファイルに書けないときは [SurfaceDataException] を投げる(知らせを分けるため)。
      */
     suspend fun download(url: String, to: File, maxBytes: Long, onProgress: (Long) -> Unit)
 }
@@ -158,17 +159,18 @@ class SurfaceDataUpdater(
             source.download(manifest.downloadUrl, files.partial, manifest.sizeBytes) { received ->
                 onProgress((received.toDouble() / manifest.sizeBytes).toFloat().coerceIn(0f, 1f))
             }
-            withContext(Dispatchers.IO) { SurfaceData.verify(files.partial, manifest) }
-            validate(files.partial, manifest)
-            withContext(Dispatchers.IO) {
-                if (!files.partial.renameTo(files.database)) {
-                    files.database.delete()
-                    if (!files.partial.renameTo(files.database)) throw SurfaceDataException("地表データを保存できませんでした")
+            // ここから先は端末の中だけの処理なので、IOException は保存の失敗として扱う(上の通信の失敗はそのまま投げる)。
+            savingToFile {
+                withContext(Dispatchers.IO) { SurfaceData.verify(files.partial, manifest) }
+                validate(files.partial, manifest)
+                withContext(Dispatchers.IO) {
+                    if (!files.partial.renameTo(files.database)) {
+                        files.database.delete()
+                        if (!files.partial.renameTo(files.database)) throw SurfaceDataException(SAVE_FAILED)
+                    }
+                    files.manifest.writeBytes(manifestBytes)
                 }
-                files.manifest.writeBytes(manifestBytes)
             }
-        } catch (e: IOException) {
-            throw SurfaceDataException("地表データを保存できませんでした", e)
         } finally {
             // 中止(取り消し)されたときも消す。取り消されたコルーチンでは、NonCancellable でないと withContext が始まらない。
             withContext(NonCancellable + Dispatchers.IO) { files.partial.delete() }
@@ -222,7 +224,7 @@ class CatalogSurfaceDataSource(
             requireSuccess(response, url)
             val channel = response.bodyAsChannel()
             withContext(Dispatchers.IO) {
-                to.outputStream().use { out ->
+                savingToFile { to.outputStream() }.use { out ->
                     val buffer = ByteArray(BUFFER_SIZE)
                     var received = 0L
                     while (true) {
@@ -231,7 +233,7 @@ class CatalogSurfaceDataSource(
                         if (read == 0) continue
                         received += read
                         if (received > maxBytes) throw SurfaceDataException("地表データが manifest のサイズ($maxBytes バイト)より大きいです")
-                        out.write(buffer, 0, read)
+                        savingToFile { out.write(buffer, 0, read) }
                         onProgress(received)
                     }
                 }
@@ -251,6 +253,15 @@ class CatalogSurfaceDataSource(
     private companion object {
         const val BUFFER_SIZE = 64 * 1024
     }
+}
+
+private const val SAVE_FAILED = "地表データを保存できませんでした"
+
+/** ファイルの読み書きの失敗を、通信の失敗([IOException] のまま)と区別できるように [SurfaceDataException] にする。 */
+private inline fun <T> savingToFile(block: () -> T): T = try {
+    block()
+} catch (e: IOException) {
+    throw SurfaceDataException(SAVE_FAILED, e)
 }
 
 /** カタログが指してよい manifest の置き場所。Release の manifest を書き換えずにコピーしたもの。 */

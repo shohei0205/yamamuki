@@ -48,6 +48,8 @@ data class SurfaceUiState(
     val installed: Map<SurfaceDataset, InstalledSurfaceData> = emptyMap(),
     /** カタログで取得できる版を確かめている。 */
     val checking: Boolean = false,
+    /** 取得できる版を確かめ終えていない(通信できなかった・中止した)。取得できるデータが無いとは言い切れない。 */
+    val checkIncomplete: Boolean = false,
     /** ダウンロードしている種類。していなければ null。 */
     val updating: SurfaceDataset? = null,
     /** タイプの行からダウンロードしているときの、そのタイプ。種類を直接選んでダウンロードしているときは null。 */
@@ -223,9 +225,9 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         offers.clear()
         refresh()
         if (_state.value.busy) return
-        _state.update { it.copy(checking = true) }
+        _state.update { it.copy(checking = true, checkIncomplete = false) }
         checkJob = viewModelScope.launch {
-            checkTypes(SurfaceType.entries)
+            if (!checkTypes(SurfaceType.entries)) _state.update { it.copy(checkIncomplete = true) }
             if (Features.SURFACE_DATASET_LIST) {
                 for (d in (Features.SURFACE_DATASETS + installedMap().keys).distinct()) checkDataset(d)
             }
@@ -239,7 +241,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     fun cancelCheck() {
         checkJob?.cancel()
         checkJob = null
-        _state.update { it.copy(checking = false) }
+        _state.update { it.copy(checking = false, checkIncomplete = true) }
     }
 
     /**
@@ -273,7 +275,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             val surface = checkRole(t, catalog[t], records.current(t), "surface")
             val terrain = terrainCatalog?.let { checkRole(t, it[t], records.terrain(t), SurfaceTypes.ROLE_TERRAIN) }
             currentCoroutineContext().ensureActive()
-            if (surface != null) applyCheck(t, surface)
+            if (surface != null) applyCheck(t, surface) else _state.update { it.copy(checkIncomplete = true) }
             if (terrain != null) applyTerrainCheck(t, terrain)
         }
         saveUpdateFound()

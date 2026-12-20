@@ -71,6 +71,8 @@ final class SurfaceDataModel: ObservableObject {
     @Published private(set) var installedData: [SurfaceDataset: InstalledSurfaceData] = [:]
     /// カタログで取得できる版を確かめている。
     @Published private(set) var checking = false
+    /// 取得できる版を確かめ終えていない(通信できなかった・中止した)。取得できるデータが無いとは言い切れない。
+    @Published private(set) var checkIncomplete = false
     /// ダウンロードしている種類。していなければ nil。
     @Published private(set) var updating: SurfaceDataset?
     /// データを変える操作(ダウンロード・更新・削除)を受け付けない。ダウンロード中のほか、取得できる版を確かめているあいだも
@@ -213,9 +215,13 @@ final class SurfaceDataModel: ObservableObject {
         refresh()
         guard updating == nil else { return }
         checking = true
+        checkIncomplete = false
         checkTask = Task { [weak self] in
             guard let self else { return }
-            _ = await self.checkTypes(SurfaceType.allCases)
+            let checked = await self.checkTypes(SurfaceType.allCases)
+            // 取り消されたあとに、開き直した画面の確認の状態を変えない。
+            if Task.isCancelled { return }
+            if !checked { self.checkIncomplete = true }
             if Features.surfaceDatasetList {
                 var seen = Set<SurfaceDataset>()
                 for d in (Features.surfaceDatasets + Array(self.installedData.keys)).filter({ seen.insert($0).inserted }) {
@@ -232,6 +238,7 @@ final class SurfaceDataModel: ObservableObject {
         checkTask?.cancel()
         checkTask = nil
         checking = false
+        checkIncomplete = true
     }
 
     /// `types` の更新を確かめる。カタログを読めなければ何もせず false を返す。確かめられたら、更新の有無を記録し
@@ -264,7 +271,7 @@ final class SurfaceDataModel: ObservableObject {
             }
             // 中止したか、利用者が頼んだ取得や消去が始まっていたら、古い結果で記録を上書きしない。
             if Task.isCancelled { return false }
-            if let surface { applyCheck(t, surface) }
+            if let surface { applyCheck(t, surface) } else { checkIncomplete = true }
             if let terrain { applyTerrainCheck(t, terrain) }
         }
         saveUpdateFound()
