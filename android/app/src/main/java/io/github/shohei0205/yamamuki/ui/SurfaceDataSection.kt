@@ -83,9 +83,9 @@ val OnlineSurface.label: Int
         OnlineSurface.GSI_PHOTO -> R.string.online_surface_gsi_photo
     }
 
-/** 地表データの選択画面で選んでいるもの。 */
+/** 地表データの選択画面の、オフラインデータで選んでいるもの。オンラインデータは別に選ぶ([Settings.onlineSurface])。 */
 sealed interface SurfaceChoice {
-    /** 表示しない。 */
+    /** 使用しない。 */
     data object None : SurfaceChoice
 
     /** オフラインデータ(yamamuki-data の地表データ)のタイプ。 */
@@ -94,14 +94,10 @@ sealed interface SurfaceChoice {
     /** オフラインデータの種類を直接選んだもの(開発用のアプリだけ)。 */
     data class Offline(val dataset: SurfaceDataset) : SurfaceChoice
 
-    /** オンラインデータ(地理院タイル)。 */
-    data class Online(val surface: OnlineSurface) : SurfaceChoice
-
     companion object {
-        /** 設定から、選んでいるものを決める。取得していない地表データは「表示しない」とする(方位盤にも描かない)。 */
+        /** 設定から、選んでいるものを決める。取得していない地表データは「使用しない」とする(方位盤にも描かない)。 */
         fun of(settings: Settings, state: SurfaceUiState): SurfaceChoice {
             if (!settings.showSurface) return None
-            settings.onlineSurface?.let { return Online(it) }
             settings.surfaceType?.let { t ->
                 return if (state.types.firstOrNull { it.type == t }?.installed != null) Type(t) else None
             }
@@ -111,8 +107,9 @@ sealed interface SurfaceChoice {
 }
 
 /**
- * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景に描くものを、「表示しない」、オフラインデータ
- * (yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から 1 つ選ぶ。
+ * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景と眺望に描くものを、オフラインデータ
+ * (yamamuki-data の地表データ)とオンラインデータ(地理院タイル)で別々に選ぶ。どちらも「使用しない」を選べる。
+ * 両方を選んでいるときは、オンラインデータを優先する。
  * オフラインデータはタイプ(「低精細」「標準」)を並べ、選ぶとそのタイプを表示する(取得していなければダウンロードするかを
  * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかと、3D の眺望を GPU で描くかもここで切り替える。開発用のアプリは、取得済みの種類と
  * カタログで取得できる種類も並べ、種類を直接選べる。
@@ -127,7 +124,7 @@ fun SurfaceDataSection(
     onUpdateType: (SurfaceType) -> Unit,
     onDeleteType: (SurfaceType) -> Unit,
     onChoose: (SurfaceDataset) -> Unit,
-    onChooseOnline: (OnlineSurface) -> Unit,
+    onChooseOnline: (OnlineSurface?) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
     onHardwareAccelerationChange: (Boolean) -> Unit,
     onPanoramaDistanceChange: (Int) -> Unit,
@@ -147,8 +144,6 @@ fun SurfaceDataSection(
     val types = state.types.filter { it.installed != null || it.available != null }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.surface_data_section_description), style = MaterialTheme.typography.bodySmall)
-        HorizontalDivider()
-        ChoiceRow(stringResource(R.string.surface_none), selected = choice == SurfaceChoice.None, enabled = enabled, onClick = onChooseNone)
 
         // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
         SectionHeading(
@@ -156,6 +151,8 @@ fun SurfaceDataSection(
             stringResource(R.string.surface_offline_section_description),
             badge = if (Features.SURFACE_EXPERIMENTAL_BADGE) stringResource(R.string.peak_data_list_experimental) else null,
         )
+        HorizontalDivider()
+        ChoiceRow(stringResource(R.string.surface_none), selected = choice == SurfaceChoice.None, enabled = enabled, onClick = onChooseNone)
         if (state.checking) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -240,9 +237,11 @@ fun SurfaceDataSection(
         )
 
         SectionHeading(stringResource(R.string.online_surface_section_title), stringResource(R.string.online_surface_section_description))
+        HorizontalDivider()
+        ChoiceRow(stringResource(R.string.surface_none), selected = settings.onlineSurface == null, enabled = enabled) { onChooseOnline(null) }
         OnlineSurface.entries.forEach { surface ->
             HorizontalDivider()
-            ChoiceRow(stringResource(surface.label), selected = choice == SurfaceChoice.Online(surface), enabled = enabled) { onChooseOnline(surface) }
+            ChoiceRow(stringResource(surface.label), selected = settings.onlineSurface == surface, enabled = enabled) { onChooseOnline(surface) }
         }
     }
 

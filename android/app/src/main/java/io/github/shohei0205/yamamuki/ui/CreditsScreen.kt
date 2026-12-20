@@ -70,7 +70,7 @@ fun CreditsScreen(
     modifier: Modifier = Modifier,
     /** 取得済みの地表データ(方位盤の背景)の出典を、端末に残した manifest から読む。地表データを出さないときは null。 */
     loadSurfaceCredits: (suspend () -> PeakDataCredits?)? = null,
-    /** 方位盤の背景に使っている、通信して取る地図。使っていなければ null。 */
+    /** 方位盤の背景と眺望の地面に使っている、通信して取る地図。使っていなければ null。 */
     onlineSurface: OnlineSurface? = null,
 ) {
     BackHandler(onBack = onBack)

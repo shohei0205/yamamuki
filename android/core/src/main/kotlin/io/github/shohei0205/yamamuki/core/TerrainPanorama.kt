@@ -189,6 +189,9 @@ object TerrainPanorama {
 
     /** たどり始める距離(km)と、距離に対する 1 歩の割合。 */
     internal const val START_KM = 0.03
+
+    /** 地図を貼った眺望の下端をなじませる行の数を、画像の高さのこの数分の 1 にする([fadeFoot])。 */
+    private const val FOOT_FADE_ROWS = 16
     internal const val STEP_RATIO = 0.005
     internal const val MIN_STEP_KM = 0.01
 
@@ -288,7 +291,8 @@ object TerrainPanorama {
     /**
      * 眺望の画像のうち、列 [fromX]〜[untilX](含まない)を [out](一辺 [PanoramaView.width] × [PanoramaView.height]、
      * 0xAARRGGBB)に描く。視点の目の高さは [eyeM](m)。列ごとに分けて並行に描ける。
-     * [cover] があれば、地面を森林・水域で塗り分ける(無ければ標高だけで塗る)。
+     * [cover] があれば、地面を森林・水域で塗り分ける(無ければ標高だけで塗る)。[texture] があれば、その上に地図を貼る
+     * (地図の無い所は、下の地面の色が見える)。
      */
     fun render(
         grid: PanoramaGrid,
@@ -299,6 +303,7 @@ object TerrainPanorama {
         fromX: Int = 0,
         untilX: Int = view.width,
         cover: PanoramaCover? = null,
+        texture: PanoramaTexture? = null,
     ) {
         val width = view.width
         val height = view.height
@@ -317,6 +322,8 @@ object TerrainPanorama {
             // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
             var maxAngle = Double.NEGATIVE_INFINITY
             var lastVisibleKm = 0.0
+            // 1 つ手前の点も見えていた(手前から斜面が続いている)。
+            var continued = false
             var d = START_KM
             while (d <= maxKm) {
                 val east = d * se
@@ -332,18 +339,38 @@ object TerrainPanorama {
                         if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
                             for (r in top until min(top + 2, height)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
                         }
-                        val color = palette.ground(
-                            ground, raw.isNaN() || ground <= 0, shade(grid, east, north, light), haze(d),
+                        val sea = raw.isNaN() || ground <= 0
+                        val shade = shade(grid, east, north, light)
+                        val base = palette.surface(
+                            ground, sea, shade,
                             forest = cover?.forestAt(east, north) ?: Double.NaN,
                             water = cover?.waterAt(east, north) ?: 0.0,
                             reflection = reflection(angle),
                         )
-                        for (r in start until top) out[r * width + x] = color
+                        if (texture == null) {
+                            val color = palette.hazed(base, haze(d))
+                            for (r in start until top) out[r * width + x] = color
+                        } else {
+                            for (r in start until top) {
+                                // 1 歩が何行にもなる足もとの斜面で地図が縦に伸びないよう、行ごとの距離を、手前の点との間で求める。
+                                val t = if (continued && angle > maxAngle) {
+                                    ((view.topDeg - (r + 0.5) * view.degPerPx - maxAngle) / (angle - maxAngle)).coerceIn(0.0, 1.0)
+                                } else {
+                                    1.0
+                                }
+                                val dr = lastVisibleKm + (d - lastVisibleKm) * t
+                                val map = texture.colorAt(dr * se, dr * ce)
+                                out[r * width + x] = palette.hazed(palette.draped(base, map, sea, shade, texture.shadeStrength), haze(d))
+                            }
+                        }
                         top = start
                     }
                     maxAngle = angle
                     lastVisibleKm = d
+                    continued = true
                     if (top == 0) break
+                } else {
+                    continued = false
                 }
                 d += max(MIN_STEP_KM, d * STEP_RATIO)
             }
@@ -587,6 +614,20 @@ object TerrainPanorama {
         return (0xFF shl 24) or (avg(r) shl 16) or (avg(g) shl 8) or avg(b)
     }
 
+    /**
+     * 眺望の画像 [pixels] の下端を、いちばん下の行の平均の色([footColor])へなじませる。地図を貼った眺望に使う。
+     * 画面には画像の下端より下もいちばん下の行を引き伸ばして描くので、地図の線や文字の色があると、はっきりした縦縞になるため。
+     */
+    fun fadeFoot(pixels: IntArray, view: PanoramaView) {
+        val foot = footColor(pixels, view)
+        val rows = max(1, view.height / FOOT_FADE_ROWS)
+        for (i in 1..rows) {
+            val t = i.toDouble() / rows
+            val start = (view.height - rows + i - 1) * view.width
+            for (p in start until start + view.width) pixels[p] = PanoramaPalette.VIEW.blend(pixels[p], foot, t * t * (3 - 2 * t))
+        }
+    }
+
     private fun lightVector(): DoubleArray {
         val azimuth = Math.toRadians(LIGHT_AZIMUTH)
         val altitude = Math.toRadians(LIGHT_ALTITUDE)
@@ -657,17 +698,32 @@ class PanoramaPalette(
         forest: Double = Double.NaN,
         water: Double = 0.0,
         reflection: Double = 0.0,
-    ): Int {
+    ): Int = hazed(surface(elevationM, sea, shade, forest, water, reflection), haze)
+
+    /** [color] を、かすみの割合 [haze](0〜1)だけかすませる。 */
+    internal fun hazed(color: Int, haze: Double): Int = blend(color, this.haze, haze)
+
+    /**
+     * 地面の色 [base] に、地図の色 [map](0xAARRGGBB)を透明度に合わせて重ねる。海でなければ、地図に強さ [strength] の
+     * 陰影([shade])を掛ける。
+     */
+    internal fun draped(base: Int, map: Int, sea: Boolean, shade: Double, strength: Double): Int {
+        val alpha = map ushr 24
+        if (alpha == 0) return base
+        return blend(base, if (sea) map else scale(map, 1 + (shade - 1) * strength), alpha / 255.0)
+    }
+
+    /** かすませる前の地面の色。引数は [ground] と同じ。 */
+    internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double): Int {
         val waterColor = blend(this.sea, skyHorizon, reflection.coerceIn(0.0, 1.0))
-        if (sea) return blend(waterColor, this.haze, haze)
+        if (sea) return waterColor
         val base = if (forest.isNaN()) {
             elevationColor(stops, elevationM)
         } else {
             blend(elevationColor(openStops, elevationM), elevationColor(forestStops, elevationM), forest.coerceIn(0.0, 1.0))
         }
         val lit = scale(base, 1 + (shade - 1) * shadeStrength)
-        val surface = if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
-        return blend(surface, this.haze, haze)
+        return if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
     }
 
     private fun elevationColor(stops: List<Pair<Double, Int>>, elevationM: Double): Int {
@@ -687,7 +743,7 @@ class PanoramaPalette(
         return (0xFF shl 24) or (c(16) shl 16) or (c(8) shl 8) or c(0)
     }
 
-    private fun blend(a: Int, b: Int, t: Double): Int {
+    internal fun blend(a: Int, b: Int, t: Double): Int {
         fun c(shift: Int) = ((a shr shift and 0xFF) * (1 - t) + (b shr shift and 0xFF) * t).roundToInt().coerceIn(0, 255)
         return (0xFF shl 24) or (c(16) shl 16) or (c(8) shl 8) or c(0)
     }

@@ -35,7 +35,8 @@ struct Settings: Codable, Equatable {
     var autoCheckPeakData = false
     /// 方位盤・検索・出典に使う山データの種類。設定の「山データ」で選ぶ。
     var peakDataset = PeakDataset.default
-    /// 方位盤の背景に地表(森林・水域)を描く。地表データを取得していないあいだは描かない。
+    /// オフラインの地表データを使う(方位盤の背景に地表(森林・水域)を描き、眺望も出せる)。地表データを取得していないあいだは
+    /// 描かない。`onlineSurface` とは別に選ぶ。
     var showSurface = false
     /// 地表の背景に、地形の起伏の陰影を重ねる。「地表を表示」がオンのときだけ働く。
     var showHillshade = false
@@ -49,8 +50,11 @@ struct Settings: Codable, Equatable {
     }
     /// 保存する形の `surfaceType`。nil(種類を直接選んだ)は空文字にして、1.0.0 までの保存内容(この項目が無い)と見分ける。
     private var surfaceTypeId = ""
-    /// 方位盤の背景に、地表データの代わりに使う通信して取る地図。nil なら地表データ(`surfaceDataset`)を使う。
+    /// 方位盤の背景と眺望の地面に、地表データの代わりに使う通信して取る地図。nil なら地表データ(`surfaceDataset`)を使う。
+    /// `showSurface` がオフでも、方位盤の背景には描く(眺望には地形データが要るので、オンのときだけ)。
     var onlineSurface: OnlineSurface?
+    /// `onlineSurface` を、オフラインデータと別々に選んだ記録がある。この項目が無い前の保存内容と見分けるため、いつも true で保存する。
+    private var onlineSurfaceSeparate = true
     /// 地表データのタイプ(`surfaceType`)を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
     /// 役割)で眺望(3D)を出す。地形データを取得していないあいだは出さない(試作)。
     var showPanorama = false
@@ -93,8 +97,10 @@ struct Settings: Codable, Equatable {
         } else if let saved = try? c.decodeIfPresent(SurfaceDataset.self, forKey: .surfaceDataset) {
             surfaceType = SurfaceTypes.legacy.first { $0.value == saved }?.key
         }
-        // 知らない種類なら、地表データを使う。
-        onlineSurface = (try? c.decodeIfPresent(OnlineSurface.self, forKey: .onlineSurface)) ?? nil
+        // 知らない種類なら、地表データを使う。オフラインデータと別々に選べるようになるまでは、「表示しない」を選んでも前の地図の
+        // 記録が残っていたので、そのまま読むと急に地図が出る。別々に選んだ記録が無ければ、表示していたときだけ引き継ぐ。
+        let separate = try c.decodeIfPresent(Bool.self, forKey: .onlineSurfaceSeparate) ?? false
+        onlineSurface = separate || showSurface ? (try? c.decodeIfPresent(OnlineSurface.self, forKey: .onlineSurface)) ?? nil : nil
         showPanorama = try c.decodeIfPresent(Bool.self, forKey: .showPanorama) ?? d.showPanorama
     }
 }

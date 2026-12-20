@@ -7,9 +7,12 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import io.github.shohei0205.yamamuki.core.InstalledPeakData
+import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.PeakDataset
 import io.github.shohei0205.yamamuki.data.PeakDataStore
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -68,6 +71,25 @@ class AppSettingsTest {
         shadowOf(context).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
 
         assertTrue(AppSettings(context).settings.value.peakDataAsked)
+    }
+
+    @Test
+    fun onlineSurfaceIsKeptWithoutOfflineSurface() {
+        // オフラインデータを「使用しない」にしても、オンラインデータの選択は残る。
+        AppSettings(context).update { it.copy(showSurface = false, onlineSurface = OnlineSurface.GSI_STD) }
+
+        assertEquals(OnlineSurface.GSI_STD, AppSettings(context).settings.value.onlineSurface)
+    }
+
+    @Test
+    fun hiddenOnlineSurfaceIsNotCarriedOver() {
+        // 別々に選べるようになる前の、「表示しない」を選んだ設定。前に選んだ地図の記録が残っている。
+        prefs(AppSettings.PREFS_NAME).edit().putBoolean("show_surface", false).putString("online_surface", "gsi-pale").commit()
+        assertNull(AppSettings(context).settings.value.onlineSurface)
+
+        // 地図を表示していた設定は、そのまま引き継ぐ。
+        prefs(AppSettings.PREFS_NAME).edit().putBoolean("show_surface", true).commit()
+        assertEquals(OnlineSurface.GSI_PALE, AppSettings(context).settings.value.onlineSurface)
     }
 
     private fun prefs(name: String) = context.getSharedPreferences(name, Context.MODE_PRIVATE)

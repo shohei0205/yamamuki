@@ -240,7 +240,7 @@ fun SettingsScreen(
             loadCredits = loadCredits,
             onBack = { showCredits = false },
             loadSurfaceCredits = surface?.let { it::credits },
-            onlineSurface = settings.onlineSurface.takeIf { surface != null && settings.showSurface },
+            onlineSurface = settings.onlineSurface.takeIf { surface != null },
         )
     }
     }

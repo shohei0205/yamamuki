@@ -352,7 +352,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /** 選択画面で「表示しない」を選んだ。方位盤の背景に地表を描かない。 */
+    /** 選択画面のオフラインデータで「使用しない」を選んだ。地表データを描かず、眺望も出さない。オンラインデータの選択は変えない。 */
     fun chooseNone() {
         if (_state.value.busy) return
         app.settings.update { it.copy(showSurface = false) }
@@ -363,7 +363,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         if (_state.value.busy) return
         val current = records.current(t)?.takeIf { store(it).load() != null }
         if (current != null) {
-            app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = current, onlineSurface = null) }
+            app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = current) }
         } else {
             offerTypeDownload(t)
         }
@@ -376,16 +376,19 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     fun choose(d: SurfaceDataset) {
         if (_state.value.busy) return
         if (store(d).load() != null) {
-            app.settings.update { it.copy(showSurface = true, surfaceType = null, surfaceDataset = d, onlineSurface = null) }
+            app.settings.update { it.copy(showSurface = true, surfaceType = null, surfaceDataset = d) }
         } else {
             offerDownload(d)
         }
     }
 
-    /** 選択画面で、通信して取る地図 [surface] を選んだ。ダウンロードはせず、方位盤が表示している周りのタイルだけを取る。 */
-    fun chooseOnline(surface: OnlineSurface) {
+    /**
+     * 選択画面で、通信して取る地図 [surface] を選んだ(null なら「使用しない」)。ダウンロードはせず、表示に要るタイルだけを取る。
+     * オフラインデータの選択は変えない。
+     */
+    fun chooseOnline(surface: OnlineSurface?) {
         if (_state.value.busy) return
-        app.settings.update { it.copy(showSurface = true, onlineSurface = surface) }
+        app.settings.update { it.copy(onlineSurface = surface) }
     }
 
     /** オフラインデータ(地表データ)に陰影を重ねるかを変える。 */
@@ -529,7 +532,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 if (select) {
                     val shown = t?.let(records::current) ?: offer.parts.first().dataset
-                    app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = shown, onlineSurface = null) }
+                    app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = shown) }
                 }
                 if (offer.panorama) app.settings.update { it.copy(showPanorama = true) }
             } catch (e: CancellationException) {
@@ -602,7 +605,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             records.set(t, null)
             records.setTerrain(t, null)
             val settings = app.settings.settings.value
-            if (settings.surfaceType == t && settings.onlineSurface == null) app.settings.update { it.copy(showSurface = false) }
+            if (settings.surfaceType == t) app.settings.update { it.copy(showSurface = false) }
             deleteUnused(listOfNotNull(current, terrain))
             // 行は「未取得」にしておき、カタログで指す先が分かっていれば選べるようにする。
             typeOffers.remove(t)
@@ -643,7 +646,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             SurfaceType.entries.filter { records.current(it) == d }.forEach { records.set(it, null) }
             SurfaceType.entries.filter { records.terrain(it) == d }.forEach { records.setTerrain(it, null) }
             val settings = app.settings.settings.value
-            if (settings.surfaceDataset == d && settings.onlineSurface == null) app.settings.update { it.copy(showSurface = false) }
+            if (settings.surfaceDataset == d) app.settings.update { it.copy(showSurface = false) }
             refresh()
             // 開いたときの確認で最新だった種類は版を覚えていないので、ダウンロードし直せるように確かめ直す。
             if (d !in offers) {

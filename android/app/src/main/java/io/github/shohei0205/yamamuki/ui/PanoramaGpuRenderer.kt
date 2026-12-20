@@ -128,7 +128,10 @@ class PanoramaGpuRenderer : AutoCloseable {
         upload(PanoramaGpuShader.BINDING_INTS, input.ints.size * 4) { it.asIntBuffer().put(input.ints) }
         upload(PanoramaGpuShader.BINDING_FLOATS, input.floats.size * 4) { it.asFloatBuffer().put(input.floats) }
         upload(PanoramaGpuShader.BINDING_HEIGHTS, input.heights.size * 4) { it.asFloatBuffer().put(input.heights) }
-        upload(PanoramaGpuShader.BINDING_COVER, input.cover.size * 4) { it.asIntBuffer().put(input.cover) }
+        upload(PanoramaGpuShader.BINDING_COVER, input.coverAndTextureSize * 4) { data ->
+            val ints = data.asIntBuffer().put(input.cover)
+            input.texture?.layers?.forEach { ints.put(it.pixels) }
+        }
         val size = out.size * 4
         val pixels = buffers[PanoramaGpuShader.BINDING_PIXELS]
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, pixels)
