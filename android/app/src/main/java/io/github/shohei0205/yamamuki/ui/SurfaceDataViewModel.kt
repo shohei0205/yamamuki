@@ -19,7 +19,9 @@ import io.github.shohei0205.yamamuki.core.SurfaceDataException
 import io.github.shohei0205.yamamuki.core.SurfaceDataOffer
 import io.github.shohei0205.yamamuki.core.SurfaceDataUpdater
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceDownload
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
+import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypeCheck
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
@@ -73,24 +75,24 @@ data class SurfaceTypeEntry(
     val current: SurfaceDataset? = null,
     /** [current] の取得済みの版。 */
     val installed: InstalledSurfaceData? = null,
-    /**
-     * カタログにある、まだ取り込んでいない版(同じ種類の新しい版か、タイプが指す先の別の種類)。地表が最新で、取得済みの
-     * 地形に新しい版があれば、その地形の版。
-     */
-    val available: SurfaceManifest? = null,
     /** 眺望(3D)に使う地形の種類(カタログの terrain の役割)。まだ取得していなければ null。 */
     val terrain: SurfaceDataset? = null,
     /** [terrain] の取得済みの版。 */
     val terrainInstalled: InstalledSurfaceData? = null,
-    /** カタログにある、地形のまだ取り込んでいない版。 */
-    val terrainAvailable: SurfaceManifest? = null,
+    /** 取得済みの地表と地形の、大きさの合計と新しい方のリリース日。地表をまだ取得していなければ null。 */
+    val installedSummary: SurfaceSetSummary? = null,
+    /**
+     * カタログにある、まだ取り込んでいない地表と地形(同じ種類の新しい版か、タイプが指す先の別の種類)の、大きさの合計と
+     * 新しい方のリリース日。どちらか片方だけが新しければ、その片方の分。無ければ null。
+     */
+    val available: SurfaceSetSummary? = null,
     /** カタログでこのタイプに地形がある(方位盤に 2D/3D の切り替えを出す)。 */
     val terrainOffered: Boolean = false,
 ) {
-    /** 取得済みで、新しいデータがある(地表か地形)。 */
+    /** 取得済みで、地表か地形に、端末のものと違うデータがある。 */
     val updateFound: Boolean get() = installed != null && available != null
 
-    val experimental: Boolean get() = available?.experimental ?: installed?.experimental ?: false
+    val experimental: Boolean get() = (available ?: installedSummary)?.experimental ?: false
 }
 
 /** 種類を直接選ぶ行(開発用のアプリだけ)。 */
@@ -107,13 +109,14 @@ data class SurfaceDataEntry(
     val experimental: Boolean get() = available?.experimental ?: installed?.experimental ?: false
 }
 
-/** ダウンロードするかを聞いている版。タイプの行からなら [type] が付き、タイプの地形(眺望に使う)なら [terrain]。 */
-data class SurfaceOffer(
-    val type: SurfaceType?,
-    val dataset: SurfaceDataset,
-    val manifest: SurfaceManifest,
-    val terrain: Boolean = false,
-)
+/**
+ * ダウンロードするかを聞いている版。タイプからなら [type] が付き、[parts] はそのタイプの地表と地形のうち取り込むもの。
+ * 種類を直接選んだときは、その種類だけ。[panorama] なら、取り込めたら眺望(3D)を出す。
+ */
+data class SurfaceOffer(val type: SurfaceType?, val parts: List<SurfaceDownload>, val panorama: Boolean = false) {
+    /** 大きさの合計と新しい方のリリース日。 */
+    val summary: SurfaceSetSummary get() = checkNotNull(SurfaceSetSummary.ofDownloads(parts))
+}
 
 /**
  * 地表データ(方位盤の背景に描く森林・水域・陰影)の確認・ダウンロード・削除。山データの選択画面と設定画面から使う。
@@ -123,8 +126,8 @@ data class SurfaceOffer(
  * 指す先が変わったら新しい種類をダウンロードして差し替え、使わなくなった種類を消す。開発用のアプリは、種類を直接選ぶ
  * こともできる。
  *
- * カタログでタイプに地形(terrain の役割)があれば、方位盤の 2D/3D の切り替えでその地形を取得し、方位盤の代わりに
- * 眺望を出す(試作)。地形も地表と同じく、指す先の変化と新しい版を確かめて差し替える。
+ * カタログでタイプに地形(terrain の役割)があれば、地表と 1 組にしてダウンロードし、方位盤の 2D/3D の切り替えで
+ * 方位盤の代わりに眺望を出す(試作)。地表か地形のどちらかに端末と違うデータがあれば、そのタイプに更新があるとする。
  */
 class SurfaceDataViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as YamamukiApp
@@ -165,13 +168,14 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         val types = SurfaceType.entries.map { t ->
             val current = records.current(t)?.takeIf { it in installed }
             val terrain = records.terrain(t)?.takeIf { it in installed }
-            val terrainAvailable = terrainOffers[t]?.second?.manifest
+            val surfaceInstalled = current?.let(installed::get)
+            val terrainInstalled = terrain?.let(installed::get)
             SurfaceTypeEntry(
-                t, current, current?.let(installed::get),
-                available = typeOffers[t]?.second?.manifest ?: terrainAvailable?.takeIf { current != null && terrain != null },
+                t, current, surfaceInstalled,
                 terrain = terrain,
-                terrainInstalled = terrain?.let(installed::get),
-                terrainAvailable = terrainAvailable,
+                terrainInstalled = terrainInstalled,
+                installedSummary = surfaceInstalled?.let { SurfaceSetSummary.ofInstalled(listOfNotNull(it, terrainInstalled)) },
+                available = SurfaceSetSummary.ofDownloads(downloads(t, surfaceInstalled != null)),
                 terrainOffered = terrain != null || terrainTargets?.get(t) != null,
             )
         }
@@ -187,6 +191,16 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         }
         return s.copy(types = types, entries = entries, installed = installed)
     }
+
+    /** タイプ [t] を最新にするのにダウンロードする、地表と地形の版。[surfaceInstalled] は、地表を取得済みか。 */
+    private fun downloads(t: SurfaceType, surfaceInstalled: Boolean): List<SurfaceDownload> = SurfaceTypes.downloads(
+        surfaceInstalled,
+        surface = typeOffers[t]?.let { (d, offer) -> SurfaceDownload(d, offer) },
+        terrain = terrainOffers[t]?.let { (d, offer) -> SurfaceDownload(d, offer, terrain = true) },
+    )
+
+    /** タイプ [t] の地表を取得済みか。 */
+    private fun typeInstalled(t: SurfaceType): Boolean = records.current(t)?.let { store(it).load() } != null
 
     private fun refresh() {
         _state.update(::localState)
@@ -294,10 +308,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
 
     /** 確かめて見つけた更新の有無を記録し、方位盤の印に出す。 */
     private fun saveUpdateFound() {
-        val found = SurfaceType.entries.any { t ->
-            (t in typeOffers && records.current(t)?.let { store(it).load() } != null) ||
-                (t in terrainOffers && records.terrain(t)?.let { store(it).load() } != null)
-        }
+        val found = SurfaceType.entries.any { t -> typeInstalled(t) && downloads(t, surfaceInstalled = true).isNotEmpty() }
         records.updateFound = found
         _state.update { it.copy(updateFound = found) }
     }
@@ -332,7 +343,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     fun autoCheck() {
         if (!app.settings.settings.value.autoCheckPeakData || _state.value.busy || autoCheckJob?.isActive == true) return
         if (checkJob?.isActive == true) return
-        val types = records.all().keys.filter { records.current(it)?.let { d -> store(d).load() } != null }
+        val types = records.all().keys.filter(::typeInstalled)
         if (types.isEmpty()) return
         if (!PeakData.autoCheckDue(records.autoCheckedAtMillis(), System.currentTimeMillis())) return
         autoCheckJob = viewModelScope.launch {
@@ -394,17 +405,14 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
 
     /**
      * タイプ [t] の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
-     * 地表が最新で、取得済みの地形に新しい版があれば、地形の版を聞く。
+     * 地表と地形は 1 組にし、大きさは合計を見せる。片方だけが新しければ、その片方だけを取る。
      */
-    fun offerTypeDownload(t: SurfaceType) {
+    fun offerTypeDownload(t: SurfaceType) = offerType(t, panorama = false)
+
+    private fun offerType(t: SurfaceType, panorama: Boolean) {
         if (_state.value.busy) return
-        typeOffers[t]?.let { (d, offer) ->
-            _state.update { it.copy(offer = SurfaceOffer(t, d, offer.manifest)) }
-            return
-        }
-        if (records.terrain(t)?.let { store(it).load() } == null) return
-        val (d, offer) = terrainOffers[t] ?: return
-        _state.update { it.copy(offer = SurfaceOffer(t, d, offer.manifest, terrain = true)) }
+        val parts = downloads(t, typeInstalled(t))
+        if (parts.isNotEmpty()) _state.update { it.copy(offer = SurfaceOffer(t, parts, panorama)) }
     }
 
     /**
@@ -443,8 +451,8 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             app.settings.update { it.copy(showPanorama = true) }
             return
         }
-        terrainOffers[t]?.let { (d, offer) ->
-            _state.update { it.copy(offer = SurfaceOffer(t, d, offer.manifest, terrain = true)) }
+        if (t in terrainOffers) {
+            offerType(t, panorama = true)
             return
         }
         // まだ確かめていない(選択画面を開いた直後・圏外だった)ときは、ここで確かめる。確かめられなければ理由を知らせる。
@@ -457,9 +465,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
                 if (target != null && check is SurfaceDataUpdater.Check.Available) {
                     terrainOffers[t] = target to check.offer
                     refresh()
-                    if (!_state.value.busy && app.settings.settings.value.surfaceType == t) {
-                        _state.update { it.copy(offer = SurfaceOffer(t, target, check.offer.manifest, terrain = true)) }
-                    }
+                    if (app.settings.settings.value.surfaceType == t) offerType(t, panorama = true)
                     null
                 } else {
                     app.getString(R.string.panorama_terrain_unavailable)
@@ -478,56 +484,54 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     fun offerDownload(d: SurfaceDataset) {
         if (_state.value.busy) return
         val offer = offers[d] ?: return
-        _state.update { it.copy(offer = SurfaceOffer(null, d, offer.manifest)) }
+        _state.update { it.copy(offer = SurfaceOffer(null, listOf(SurfaceDownload(d, offer)))) }
     }
 
     fun answerOffer(download: Boolean) {
         val offer = _state.value.offer ?: return
         _state.update { it.copy(offer = null) }
-        if (!download) return
-        val t = offer.type
-        if (t != null && offer.terrain) {
-            terrainOffers[t]?.let { (d, o) -> install(t, d, o, terrain = true) }
-        } else if (t != null) {
-            typeOffers[t]?.let { (d, o) -> install(t, d, o) }
-        } else {
-            offers[offer.dataset]?.let { install(null, offer.dataset, it) }
-        }
+        if (download) install(offer)
     }
 
     /**
-     * 確認した版のデータ本体を取得して端末に置く。タイプ [t] からなら、取り込めたらタイプをその種類に切り替え、
-     * 使わなくなった種類を消す。取得していなかったタイプなら、そのタイプを表示する。[terrain] ならタイプの地形を
-     * 差し替え、初めて取得したときは眺望を出す。
+     * 確認した版のデータ本体を順に取得して端末に置く。進み具合は、大きさの合計に対する割合で出す。
+     * タイプからなら、地表と地形を取り込めたものから順にタイプをその種類に切り替え、使わなくなった種類を消す。
+     * 途中で失敗・中止しても、取り込み終えた分は残す(残りは「更新」から取れる)。取得していなかったタイプは、
+     * 最後まで取り込めたら表示する。[SurfaceOffer.panorama] なら、取り込めたら眺望を出す。
      */
-    private fun install(t: SurfaceType?, d: SurfaceDataset, offer: SurfaceDataOffer, terrain: Boolean = false) {
+    private fun install(offer: SurfaceOffer) {
         if (_state.value.busy) return
         checkJob?.cancel()
         autoCheckJob?.cancel()
+        val t = offer.type
+        val sizes = offer.parts.map { it.offer.manifest.sizeBytes }
+        var d = offer.parts.first().dataset
         _state.update { it.copy(updating = d, updatingType = t, progress = 0f, checking = false) }
         installJob = viewModelScope.launch {
             try {
-                val installed = app.surfaceDataUpdater(d).install(offer) { p -> _state.update { it.copy(progress = p) } }
-                store(d).save(installed)
-                offers.remove(d)
-                if (t != null && terrain) {
-                    terrainOffers.remove(t)
-                    val select = records.terrain(t)?.let { store(it).load() } == null
-                    switchTerrain(t, d)
-                    if (select) app.settings.update { it.copy(showPanorama = true) }
-                    saveUpdateFound()
-                } else if (t != null) {
-                    typeOffers.remove(t)
-                    // 初めて取得したタイプは表示する。取得済みのタイプの更新なら、選んでいるときだけ背景が切り替わる。
-                    val select = records.current(t)?.let { store(it).load() } == null
-                    switchType(t, d)
-                    if (select) {
-                        app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = d, onlineSurface = null) }
+                // 初めて取得したタイプは表示する。取得済みのタイプの更新なら、選んでいるときだけ背景が切り替わる。
+                val select = t == null || !typeInstalled(t)
+                offer.parts.forEachIndexed { i, part ->
+                    d = part.dataset
+                    _state.update { it.copy(updating = part.dataset) }
+                    val installed = app.surfaceDataUpdater(part.dataset).install(part.offer) { p ->
+                        _state.update { it.copy(progress = SurfaceTypes.overallProgress(sizes, i, p)) }
                     }
-                    saveUpdateFound()
-                } else {
-                    app.settings.update { it.copy(showSurface = true, surfaceType = null, surfaceDataset = d, onlineSurface = null) }
+                    store(part.dataset).save(installed)
+                    offers.remove(part.dataset)
+                    if (t != null && part.terrain) {
+                        terrainOffers.remove(t)
+                        switchTerrain(t, part.dataset)
+                    } else if (t != null) {
+                        typeOffers.remove(t)
+                        switchType(t, part.dataset)
+                    }
                 }
+                if (select) {
+                    val shown = t?.let(records::current) ?: offer.parts.first().dataset
+                    app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = shown, onlineSurface = null) }
+                }
+                if (offer.panorama) app.settings.update { it.copy(showPanorama = true) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -540,6 +544,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
                 _state.update { it.copy(errorMessage = message) }
             } finally {
                 _state.update { it.copy(updating = null, updatingType = null) }
+                if (t != null) saveUpdateFound()
                 refresh()
             }
         }

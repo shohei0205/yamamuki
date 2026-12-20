@@ -41,17 +41,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.R
-import io.github.shohei0205.yamamuki.core.InstalledSurfaceData
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
-import io.github.shohei0205.yamamuki.core.SurfaceManifest
+import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.settings.Settings
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** 地表データの種類の名前。アプリが名前を知らない種類(カタログに足した新しい種類)は、カタログのキーを出す。 */
 @Composable
@@ -172,7 +168,7 @@ fun SurfaceDataSection(
             HorizontalDivider()
             SurfaceDataRow(
                 label = stringResource(entry.type.label),
-                installed = entry.installed,
+                installed = entry.installedSummary,
                 available = entry.available,
                 experimental = entry.experimental,
                 updateFound = entry.updateFound,
@@ -206,8 +202,8 @@ fun SurfaceDataSection(
             HorizontalDivider()
             SurfaceDataRow(
                 label = entry.dataset.labelText(),
-                installed = entry.installed,
-                available = entry.available,
+                installed = entry.installed?.let { SurfaceSetSummary(it.sizeBytes, it.releaseDate, it.experimental) },
+                available = entry.available?.let { SurfaceSetSummary(it.sizeBytes, it.releaseDate, it.experimental) },
                 experimental = entry.experimental,
                 updateFound = entry.updateFound,
                 selected = choice == SurfaceChoice.Offline(entry.dataset),
@@ -261,15 +257,14 @@ fun SurfaceDataSection(
     }
 }
 
-/** 地表データ(タイプの地形を含む)の大きさを見せて、ダウンロードするかを聞く。方位盤の 2D/3D の切り替えからも使う。 */
+/** 地表データの大きさ(タイプなら地表と地形の合計)を見せて、ダウンロードするかを聞く。方位盤の 2D/3D の切り替えからも使う。 */
 @Composable
 internal fun SurfaceOfferDialog(offer: SurfaceOffer, onAnswer: (Boolean) -> Unit) {
-    val size = byteSizeText(offer.manifest.sizeBytes)
-    val detail = offer.manifest.releaseDate?.let { stringResource(R.string.peak_data_offer_detail, it, size) }
+    val summary = offer.summary
+    val size = byteSizeText(summary.sizeBytes)
+    val detail = summary.releaseDate?.let { stringResource(R.string.peak_data_offer_detail, it, size) }
         ?: stringResource(R.string.peak_data_offer_size, size)
-    val label = offer.type?.let { t ->
-        if (offer.terrain) stringResource(R.string.surface_type_terrain, stringResource(t.label)) else stringResource(t.label)
-    } ?: offer.dataset.labelText()
+    val label = offer.type?.let { stringResource(it.label) } ?: offer.parts.first().dataset.labelText()
     AlertDialog(
         onDismissRequest = { onAnswer(false) },
         title = { Text(stringResource(R.string.surface_data_offer_title)) },
@@ -307,13 +302,13 @@ private fun DeleteDialog(label: String, onDismiss: () -> Unit, onDelete: () -> U
     )
 }
 
-/** タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日・取得日・大きさ、ダウンロード中は進み具合を出す。 */
+/** タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SurfaceDataRow(
     label: String,
-    installed: InstalledSurfaceData?,
-    available: SurfaceManifest?,
+    installed: SurfaceSetSummary?,
+    available: SurfaceSetSummary?,
     experimental: Boolean,
     updateFound: Boolean,
     selected: Boolean,
@@ -353,20 +348,11 @@ private fun SurfaceDataRow(
                     }
                 }
             }
-            val summary = when {
-                installed != null -> {
-                    val installedDate = SimpleDateFormat("yyyy/MM/dd", Locale.JAPAN).format(Date(installed.installedAtMillis))
-                    val size = byteSizeText(installed.sizeBytes)
-                    installed.releaseDate?.let { stringResource(R.string.surface_data_summary_installed, it, installedDate, size) }
-                        ?: stringResource(R.string.surface_data_summary_installed_no_release, installedDate, size)
-                }
-                available != null -> {
-                    val size = byteSizeText(available.sizeBytes)
-                    available.releaseDate?.let { stringResource(R.string.surface_data_summary_available, it, size) }
-                        ?: stringResource(R.string.peak_data_offer_size, size)
-                }
-                else -> ""
-            }
+            val summary = (installed ?: available)?.let {
+                val size = byteSizeText(it.sizeBytes)
+                it.releaseDate?.let { date -> stringResource(R.string.surface_data_summary, date, size) }
+                    ?: stringResource(R.string.peak_data_offer_size, size)
+            }.orEmpty()
             Text(summary, style = MaterialTheme.typography.bodyMedium)
             if (progress != null) {
                 Text(stringResource(R.string.surface_data_fetching, (progress * 100).toInt()), style = MaterialTheme.typography.bodyMedium)

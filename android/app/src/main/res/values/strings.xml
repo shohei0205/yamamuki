@@ -251,9 +251,7 @@
     <string name="surface_datasets_collapse">一覧を非表示</string>
     <string name="surface_datasets_expand">一覧を表示</string>
     <string name="surface_data_button_update_found">地表データ（更新あり）</string>
-    <string name="surface_data_summary_installed">リリース：%1$s・保存：%2$s・約 %3$s</string>
-    <string name="surface_data_summary_installed_no_release">保存：%1$s・約 %2$s</string>
-    <string name="surface_data_summary_available">リリース：%1$s・約 %2$s</string>
+    <string name="surface_data_summary">リリース：%1$s・約 %2$s</string>
     <string name="surface_data_checking">利用可能な地表データを確認しています…</string>
     <string name="surface_data_none">利用できる地表データはありません。</string>
     <string name="surface_data_update">更新</string>
@@ -268,7 +266,6 @@
     <string name="surface_data_error_network">通信に失敗しました。通信できる場所で再度お試しください。</string>
     <string name="settings_show_hillshade">陰影を表示</string>
     <string name="settings_show_hillshade_description">オフラインデータに、地形の起伏の陰影を重ねます。</string>
-    <string name="surface_type_terrain">%1$s・地形</string>
     <string name="panorama_terrain_unavailable">このタイプの地形データは、今はダウンロードできません。</string>
     <string name="credits_section_surface">地表データ</string>
     <string name="credits_section_online_surface">背景の地図</string>
