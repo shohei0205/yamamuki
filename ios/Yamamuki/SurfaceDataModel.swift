@@ -263,7 +263,8 @@ final class SurfaceDataModel: ObservableObject {
         targets = catalog
         if let terrainCatalog { terrainTargets = terrainCatalog }
         for t in types {
-            // 地表と地形を両方確かめてから反映する。途中で中止したときに、地表だけをダウンロードできる状態にしないため。
+            // 地表と地形を両方確かめてから反映する。途中で中止したときや、地形だけ確かめられなかったときに、地表だけを
+            // ダウンロードできる状態にしないため(カタログに地形が無いタイプは、確かめられたものとして扱う)。
             let surface = await checkRole(t, target: catalog[t], current: records.current(t), role: "surface")
             var terrain: SurfaceTypeCheck?
             if let terrainCatalog {
@@ -271,7 +272,9 @@ final class SurfaceDataModel: ObservableObject {
             }
             // 中止したか、利用者が頼んだ取得や消去が始まっていたら、古い結果で記録を上書きしない。
             if Task.isCancelled { return false }
-            if let surface { applyCheck(t, surface) } else { checkIncomplete = true }
+            let terrainFailed = terrainCatalog != nil && terrain == nil
+            if surface == nil || terrainFailed { checkIncomplete = true }
+            if let surface, !terrainFailed { applyCheck(t, surface) }
             if let terrain { applyTerrainCheck(t, terrain) }
         }
         saveUpdateFound()
