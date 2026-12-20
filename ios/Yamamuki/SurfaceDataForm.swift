@@ -116,6 +116,7 @@ struct SurfaceDataForm: View {
                         updateFound: entry.updateFound,
                         selected: choice == .type(entry.type),
                         enabled: surface.updating == nil,
+                        dataEnabled: !surface.dataLocked,
                         progress: surface.updating != nil && surface.updatingType == entry.type ? surface.progress : nil,
                         onChoose: { surface.chooseType(entry.type) },
                         onUpdate: { surface.offerTypeDownload(entry.type) },
@@ -176,6 +177,7 @@ struct SurfaceDataForm: View {
                                 updateFound: entry.updateFound,
                                 selected: choice == .offline(entry.dataset),
                                 enabled: surface.updating == nil,
+                                dataEnabled: !surface.dataLocked,
                                 progress: surface.updating == entry.dataset && surface.updatingType == nil ? surface.progress : nil,
                                 onChoose: { surface.choose(entry.dataset) },
                                 onUpdate: { surface.offerDownload(entry.dataset) },
@@ -291,6 +293,7 @@ private struct SurfaceDataRow: View {
     let updateFound: Bool
     let selected: Bool
     let enabled: Bool
+    let dataEnabled: Bool
     let progress: Double?
     let onChoose: () -> Void
     let onUpdate: () -> Void
@@ -298,6 +301,8 @@ private struct SurfaceDataRow: View {
     let onCancel: () -> Void
 
     private var inUse: Bool { selected && installed != nil }
+    /// 取得済みなら選ぶと表示を切り替えるだけ、まだならダウンロードするので、データを変えられないあいだは選べないようにする。
+    private var choosable: Bool { enabled && (installed != nil || dataEnabled) }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -327,8 +332,8 @@ private struct SurfaceDataRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!enabled)
-            .opacity(enabled || progress != nil ? 1 : 0.4)
+            .disabled(!choosable)
+            .opacity(choosable || progress != nil ? 1 : 0.4)
             .accessibilityAddTraits(inUse ? .isSelected : [])
             if progress != nil {
                 // ダウンロード中は、中止のボタンだけを出す。
@@ -340,7 +345,7 @@ private struct SurfaceDataRow: View {
                     }
                     Button(Strings.text("peak_data_list_delete"), role: .destructive, action: onDelete).buttonStyle(.borderless)
                 }
-                .disabled(!enabled)
+                .disabled(!dataEnabled)
             }
         }
     }
