@@ -165,7 +165,8 @@ fun SurfaceDataSection(
                 TextButton(onClick = onCancelCheck) { Text(stringResource(R.string.surface_data_cancel)) }
             }
         } else if (types.isEmpty() && state.entries.isEmpty()) {
-            Text(stringResource(R.string.surface_data_none), style = MaterialTheme.typography.bodyMedium)
+            val message = if (state.checkIncomplete) R.string.surface_data_unchecked else R.string.surface_data_none
+            Text(stringResource(message), style = MaterialTheme.typography.bodyMedium)
         }
         types.forEach { entry ->
             HorizontalDivider()

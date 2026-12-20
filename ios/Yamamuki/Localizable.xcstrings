@@ -2642,6 +2642,17 @@
         }
       }
     },
+    "surface_data_unchecked": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用できる地表データを確認できていません。"
+          }
+        }
+      }
+    },
     "surface_data_update": {
       "extractionState": "manual",
       "localizations": {
