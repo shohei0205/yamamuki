@@ -128,6 +128,8 @@ struct SurfaceDataForm: View {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text(Strings.text("surface_data_checking")).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(Strings.text("surface_data_cancel")) { surface.cancelCheck() }.buttonStyle(.borderless)
                     }
                 } else if types.isEmpty && surface.entries.isEmpty {
                     Text(Strings.text("surface_data_none")).foregroundStyle(.secondary)

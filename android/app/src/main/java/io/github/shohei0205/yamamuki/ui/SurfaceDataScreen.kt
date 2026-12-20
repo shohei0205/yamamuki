@@ -72,6 +72,7 @@ fun SurfaceDataScreen(
                 onPanoramaDistanceChange = surface::setPanoramaDistance,
                 onUpdate = surface::offerDownload,
                 onDelete = surface::delete,
+                onCancelCheck = surface::cancelCheck,
                 onCancelDownload = surface::cancelDownload,
                 onAnswerOffer = surface::answerOffer,
                 onDismissError = surface::dismissError,

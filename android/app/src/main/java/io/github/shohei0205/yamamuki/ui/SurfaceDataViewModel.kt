@@ -234,6 +234,15 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * 選択画面を開いたときの確認を中止する。確かめ終えたタイプの結果は残し、残りは次に画面を開いたときに確かめる。
+     */
+    fun cancelCheck() {
+        checkJob?.cancel()
+        checkJob = null
+        _state.update { it.copy(checking = false) }
+    }
+
+    /**
      * [types] の更新を確かめる。カタログを読めなければ何もせず false を返す。確かめられたら、更新の有無を記録し
      * (方位盤の印)、true を返す。
      */
@@ -260,37 +269,25 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         targets = catalog
         if (terrainCatalog != null) terrainTargets = terrainCatalog
         for (t in types) {
-            val check = try {
-                SurfaceTypes.check(catalog[t], records.current(t), { store(it).load() }) { d, installed ->
-                    app.surfaceDataUpdater(d).check(installed)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "地表データのタイプ(${t.id})の確認に失敗\n${e.stackTraceToString()}")
-                continue
-            }
+            // 地表と地形を両方確かめてから反映する。途中で中止したときに、地表だけをダウンロードできる状態にしないため。
+            val surface = checkRole(t, catalog[t], records.current(t), "surface")
+            val terrain = terrainCatalog?.let { checkRole(t, it[t], records.terrain(t), SurfaceTypes.ROLE_TERRAIN) }
             currentCoroutineContext().ensureActive()
-            applyCheck(t, check)
-        }
-        if (terrainCatalog != null) {
-            for (t in types) {
-                val check = try {
-                    SurfaceTypes.check(terrainCatalog[t], records.terrain(t), { store(it).load() }) { d, installed ->
-                        app.surfaceDataUpdater(d).check(installed)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "地表データのタイプ(${t.id})の地形の確認に失敗\n${e.stackTraceToString()}")
-                    continue
-                }
-                currentCoroutineContext().ensureActive()
-                applyTerrainCheck(t, check)
-            }
+            if (surface != null) applyCheck(t, surface)
+            if (terrain != null) applyTerrainCheck(t, terrain)
         }
         saveUpdateFound()
         return true
+    }
+
+    /** タイプ [t] の地表か地形([role])を、カタログの指す種類 [target] と比べて確かめる。確かめられなければ null。 */
+    private suspend fun checkRole(t: SurfaceType, target: SurfaceDataset?, current: SurfaceDataset?, role: String): SurfaceTypeCheck? = try {
+        SurfaceTypes.check(target, current, { store(it).load() }) { d, installed -> app.surfaceDataUpdater(d).check(installed) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "地表データのタイプ(${t.id}、$role)の確認に失敗\n${e.stackTraceToString()}")
+        null
     }
 
     /** タイプ [t] の地形を確かめた結果を、記録と行に反映する。 */
@@ -511,7 +508,8 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
      * 確認した版のデータ本体を順に取得して端末に置く。進み具合は、大きさの合計に対する割合で出す。
      * タイプからなら、地表と地形を取り込めたものから順にタイプをその種類に切り替え、使わなくなった種類を消す。
      * 途中で失敗・中止しても、取り込み終えた分は残す(残りは「更新」から取れる)。取得していなかったタイプは、
-     * 最後まで取り込めたら表示する。[SurfaceOffer.panorama] なら、取り込めたら眺望を出す。
+     * 地表を取り込めた時点で表示する(続く地形だけ失敗しても、地表は使えるように)。[SurfaceOffer.panorama] なら、
+     * 最後まで取り込めたら眺望を出す。
      */
     private fun install(offer: SurfaceOffer) {
         if (_state.value.busy) return
@@ -540,10 +538,11 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
                         typeOffers.remove(t)
                         switchType(t, part.dataset)
                     }
-                }
-                if (select) {
-                    val shown = t?.let(records::current) ?: offer.parts.first().dataset
-                    app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = shown) }
+                    if (select && !part.terrain) {
+                        app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = part.dataset) }
+                        // 続く地形を待たずに、取り込んだ地表を方位盤と行に出す。
+                        refresh()
+                    }
                 }
                 if (offer.panorama) app.settings.update { it.copy(showPanorama = true) }
             } catch (e: CancellationException) {
