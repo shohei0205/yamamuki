@@ -133,6 +133,7 @@ fun SurfaceDataSection(
     onPanoramaDistanceChange: (Int) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
+    onCancelCheck: () -> Unit,
     onCancelDownload: () -> Unit,
     onAnswerOffer: (Boolean) -> Unit,
     onDismissError: () -> Unit,
@@ -159,7 +160,12 @@ fun SurfaceDataSection(
         if (state.checking) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text(stringResource(R.string.surface_data_checking), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.surface_data_checking),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCancelCheck) { Text(stringResource(R.string.surface_data_cancel)) }
             }
         } else if (types.isEmpty() && state.entries.isEmpty()) {
             Text(stringResource(R.string.surface_data_none), style = MaterialTheme.typography.bodyMedium)
