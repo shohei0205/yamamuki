@@ -174,6 +174,7 @@ fun SurfaceDataSection(
                 updateFound = entry.updateFound,
                 selected = choice == SurfaceChoice.Type(entry.type),
                 enabled = enabled,
+                dataEnabled = !state.dataLocked,
                 progress = state.progress.takeIf { state.updatingType == entry.type },
                 onChoose = { onChooseType(entry.type) },
                 onUpdate = { onUpdateType(entry.type) },
@@ -208,6 +209,7 @@ fun SurfaceDataSection(
                 updateFound = entry.updateFound,
                 selected = choice == SurfaceChoice.Offline(entry.dataset),
                 enabled = enabled,
+                dataEnabled = !state.dataLocked,
                 progress = state.progress.takeIf { state.updating == entry.dataset && state.updatingType == null },
                 onChoose = { onChoose(entry.dataset) },
                 onUpdate = { onUpdate(entry.dataset) },
@@ -313,6 +315,7 @@ private fun SurfaceDataRow(
     updateFound: Boolean,
     selected: Boolean,
     enabled: Boolean,
+    dataEnabled: Boolean,
     progress: Float?,
     onChoose: () -> Unit,
     onUpdate: () -> Unit,
@@ -320,16 +323,18 @@ private fun SurfaceDataRow(
     onCancel: () -> Unit,
 ) {
     val inUse = selected && installed != null
+    // 取得済みなら選ぶと表示を切り替えるだけ、まだならダウンロードするので、データを変えられないあいだは選べないようにする。
+    val choosable = enabled && (installed != null || dataEnabled)
     Row(
         Modifier
             .fillMaxWidth()
-            .selectable(selected = inUse, enabled = enabled, role = Role.RadioButton, onClick = onChoose)
-            .alpha(if (enabled || progress != null) 1f else DISABLED_ALPHA)
+            .selectable(selected = inUse, enabled = choosable, role = Role.RadioButton, onClick = onChoose)
+            .alpha(if (choosable || progress != null) 1f else DISABLED_ALPHA)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        RadioButton(selected = inUse, onClick = null, enabled = enabled)
+        RadioButton(selected = inUse, onClick = null, enabled = choosable)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -364,8 +369,8 @@ private fun SurfaceDataRow(
             TextButton(onClick = onCancel) { Text(stringResource(R.string.surface_data_cancel)) }
         } else if (installed != null) {
             Column(horizontalAlignment = Alignment.End) {
-                if (updateFound) TextButton(onClick = onUpdate, enabled = enabled) { Text(stringResource(R.string.surface_data_update)) }
-                TextButton(onClick = onDelete, enabled = enabled) { Text(stringResource(R.string.peak_data_list_delete)) }
+                if (updateFound) TextButton(onClick = onUpdate, enabled = dataEnabled) { Text(stringResource(R.string.surface_data_update)) }
+                TextButton(onClick = onDelete, enabled = dataEnabled) { Text(stringResource(R.string.peak_data_list_delete)) }
             }
         }
     }

@@ -66,6 +66,13 @@ data class SurfaceUiState(
 
     /** ダウンロードしている。 */
     val busy: Boolean get() = updating != null
+
+    /**
+     * データを変える操作(ダウンロード・更新・削除)を受け付けない。ダウンロード中のほか、取得できる版を確かめているあいだも
+     * 受け付けない。地表だけ確かめた時点でダウンロードを始めると地形が抜け、確認の途中で消すと古い結果で記録が戻るため。
+     * 取得済みのデータの表示の切り替えは、確かめているあいだもできる。
+     */
+    val dataLocked: Boolean get() = busy || checking
 }
 
 /** タイプの行。 */
@@ -215,6 +222,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         checkJob?.cancel()
         offers.clear()
         refresh()
+        if (_state.value.busy) return
         _state.update { it.copy(checking = true) }
         checkJob = viewModelScope.launch {
             checkTypes(SurfaceType.entries)
@@ -407,7 +415,10 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
      * タイプ [t] の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
      * 地表と地形は 1 組にし、大きさは合計を見せる。片方だけが新しければ、その片方だけを取る。
      */
-    fun offerTypeDownload(t: SurfaceType) = offerType(t, panorama = false)
+    fun offerTypeDownload(t: SurfaceType) {
+        if (_state.value.dataLocked) return
+        offerType(t, panorama = false)
+    }
 
     private fun offerType(t: SurfaceType, panorama: Boolean) {
         if (_state.value.busy) return
@@ -482,7 +493,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
 
     /** 種類 [d] の新しい版(または、まだ取得していない版)の大きさを見せて、ダウンロードするかを聞く。 */
     fun offerDownload(d: SurfaceDataset) {
-        if (_state.value.busy) return
+        if (_state.value.dataLocked) return
         val offer = offers[d] ?: return
         _state.update { it.copy(offer = SurfaceOffer(null, listOf(SurfaceDownload(d, offer)))) }
     }
@@ -595,7 +606,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
 
     /** タイプ [t] のデータ(地形も)を端末から消す。使っているタイプなら、方位盤の背景は地表なしに戻る。 */
     fun deleteType(t: SurfaceType) {
-        if (_state.value.busy) return
+        if (_state.value.dataLocked) return
         val current = records.current(t) ?: return
         viewModelScope.launch {
             val terrain = records.terrain(t)
@@ -637,7 +648,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
      * 地表なしに戻る。その種類を使っていたタイプは、未取得に戻る。
      */
     fun delete(d: SurfaceDataset) {
-        if (_state.value.busy) return
+        if (_state.value.dataLocked) return
         viewModelScope.launch {
             store(d).clear()
             SurfaceType.entries.filter { records.current(it) == d }.forEach { records.set(it, null) }

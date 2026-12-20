@@ -73,6 +73,10 @@ final class SurfaceDataModel: ObservableObject {
     @Published private(set) var checking = false
     /// ダウンロードしている種類。していなければ nil。
     @Published private(set) var updating: SurfaceDataset?
+    /// データを変える操作(ダウンロード・更新・削除)を受け付けない。ダウンロード中のほか、取得できる版を確かめているあいだも
+    /// 受け付けない。地表だけ確かめた時点でダウンロードを始めると地形が抜け、確認の途中で消すと古い結果で記録が戻るため。
+    /// 取得済みのデータの表示の切り替えは、確かめているあいだもできる。
+    var dataLocked: Bool { updating != nil || checking }
     /// タイプの行からダウンロードしているときの、そのタイプ。種類を直接選んでダウンロードしているときは nil。
     @Published private(set) var updatingType: SurfaceType?
     /// ダウンロードの進み具合(0〜1)。
@@ -416,7 +420,10 @@ final class SurfaceDataModel: ObservableObject {
 
     /// タイプ `t` の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
     /// 地表と地形は 1 組にし、大きさは合計を見せる。片方だけが新しければ、その片方だけを取る。
-    func offerTypeDownload(_ t: SurfaceType) { offerType(t, panorama: false) }
+    func offerTypeDownload(_ t: SurfaceType) {
+        guard !dataLocked else { return }
+        offerType(t, panorama: false)
+    }
 
     private func offerType(_ t: SurfaceType, panorama: Bool) {
         guard updating == nil else { return }
@@ -494,7 +501,7 @@ final class SurfaceDataModel: ObservableObject {
 
     /// 種類 `d` の新しい版(または、まだ取得していない版)の大きさを見せて、ダウンロードするかを聞く。
     func offerDownload(_ d: SurfaceDataset) {
-        guard updating == nil, let found = offers[d] else { return }
+        guard !dataLocked, let found = offers[d] else { return }
         offer = SurfaceOffer(type: nil, parts: [SurfaceDownload(dataset: d, offer: found)])
     }
 
@@ -607,7 +614,7 @@ final class SurfaceDataModel: ObservableObject {
 
     /// タイプ `t` のデータ(地形も)を端末から消す。使っているタイプなら、方位盤の背景は地表なしに戻る。
     func deleteType(_ t: SurfaceType) {
-        guard updating == nil, let current = records.current(t) else { return }
+        guard !dataLocked, let current = records.current(t) else { return }
         let terrain = records.terrain(t)
         records.set(t, nil)
         records.setTerrain(t, nil)
@@ -648,7 +655,7 @@ final class SurfaceDataModel: ObservableObject {
     /// 種類 `d` の地表データを端末から消す(開発用のアプリの、種類を直接選ぶ行)。使っている種類なら、方位盤の背景は
     /// 地表なしに戻る。その種類を使っていたタイプは、未取得に戻る。
     func delete(_ d: SurfaceDataset) {
-        guard updating == nil else { return }
+        guard !dataLocked else { return }
         store(d).clear()
         for t in SurfaceType.allCases where records.current(t) == d { records.set(t, nil) }
         for t in SurfaceType.allCases where records.terrain(t) == d { records.setTerrain(t, nil) }
