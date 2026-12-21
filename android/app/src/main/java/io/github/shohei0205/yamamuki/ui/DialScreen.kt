@@ -137,9 +137,11 @@ import io.github.shohei0205.yamamuki.core.degreeText
 import io.github.shohei0205.yamamuki.core.distanceText
 import io.github.shohei0205.yamamuki.core.elevationText
 import io.github.shohei0205.yamamuki.sensor.headingAccuracyLowUpdates
+import io.github.shohei0205.yamamuki.sensor.isOnWifi
 import io.github.shohei0205.yamamuki.sensor.locationUpdates
 import io.github.shohei0205.yamamuki.sensor.magneticHeadingUpdates
 import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
+import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.util.Log
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
@@ -337,6 +339,11 @@ fun DialScreen(
     val onlineSurface = state.settings.onlineSurface?.takeIf { surfaceViewModel != null }
     val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
         ?.takeIf { state.settings.showSurface }
+    // Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、方位盤の背景を取得済みの地表データに替える。地表データが
+    // 無ければ地図のままにし、メモリに覚えているタイルだけで描く。眺望は途中で作り直さないよう、地図を選んだままにする。
+    val onWifi by remember { wifiUpdates(context) }.collectAsStateWithLifecycle(initialValue = remember { isOnWifi(context) })
+    val mapBlocked = state.settings.onlineSurfaceWifiOnly && !onWifi
+    val dialOnlineSurface = onlineSurface?.takeUnless { mapBlocked && surfaceInstalled != null }
     val app = context.applicationContext as YamamukiApp
     // タイプを選んでいて下部中央の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
     // 開発用のアプリで地形データ(gsi-terrain)を直接選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える
@@ -586,11 +593,11 @@ fun DialScreen(
             },
     ) {
         val hillshade = state.settings.showHillshade
-        val surfaceRenderer: SurfaceRenderer? = remember(onlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
+        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             when {
                 // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
                 panorama -> null
-                onlineSurface != null -> OnlineSurfaceRenderer(app.onlineSurfaceClient, onlineSurface)
+                dialOnlineSurface != null -> OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
                 surfaceInstalled != null ->
                     FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, surfaceInstalled.datasetId, hillshade)
                 else -> null
@@ -603,7 +610,7 @@ fun DialScreen(
             rangeKm = state.rangeKm,
         )
         // 地図(地理院タイル)を背景に描いているあいだは、地図の上で読みにくい文字に半透明の白い下地を敷く。
-        val mapShown = onlineSurface != null && surfaceImage != null
+        val mapShown = dialOnlineSurface != null && surfaceImage != null
         if (panorama) PanoramaScene(
             image = panoramaImage,
             headingDeg = compassHeading ?: 0.0,
@@ -644,7 +651,7 @@ fun DialScreen(
             viewportLongitude = state.location?.longitude,
             surface = surfaceImage,
             // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
-            surfaceShown = surfaceRenderer != null && (onlineSurface == null || surfaceImage != null),
+            surfaceShown = surfaceRenderer != null && (dialOnlineSurface == null || surfaceImage != null),
             mapShown = mapShown,
             originBottom = originBottom,
         )
@@ -664,7 +671,7 @@ fun DialScreen(
                 // 地面がすべて地図(地理院タイル)になったら、地表データの色は見えないので出さない。
                 val attribution = if (coverInstalled != null && panoramaImage?.mapOnly != true) R.string.surface_attribution else R.string.terrain_attribution
                 Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
-            } else if (onlineSurface != null) {
+            } else if (dialOnlineSurface != null) {
                 Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             } else if (surfaceInstalled != null) {
                 Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)

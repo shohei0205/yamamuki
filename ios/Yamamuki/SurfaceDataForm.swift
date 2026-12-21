@@ -220,6 +220,12 @@ struct SurfaceDataForm: View {
                         surface.chooseOnline(online)
                     }
                 }
+                Toggle(isOn: Binding(get: { settings.onlineSurfaceWifiOnly }, set: { surface.setOnlineSurfaceWifiOnly($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Strings.text("online_surface_wifi_only"))
+                        Text(Strings.text("online_surface_wifi_only_description")).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             } header: {
                 Text(Strings.text("online_surface_section_title"))
             } footer: {

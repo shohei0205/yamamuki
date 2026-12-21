@@ -109,4 +109,29 @@ final class OnlineSurfaceTests: XCTestCase {
         XCTAssertEqual(Set(second.tiles.keys), Set(first.tiles.keys))
         XCTAssertEqual(OnlineStubProtocol.requests.dropFirst(3).map(\.path), ["/xyz/pale/15/0/3.png"])
     }
+
+    func testClientUsesOnlyKnownTilesWhileNotAllowed() async throws {
+        final class Flag: @unchecked Sendable { var value = true }
+        let flag = Flag()
+        OnlineStubProtocol.requests = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OnlineStubProtocol.self]
+        let client = OnlineSurfaceClient(session: URLSession(configuration: config), userAgent: "test", allowed: { flag.value })
+        let known = SurfaceTile(z: 15, x: 0, y: 1)
+        // 通信すれば 404(失敗に数えない)になるタイル。
+        let unknown = SurfaceTile(z: 15, x: 0, y: 2)
+        _ = try await client.fetch(.gsiPale, tiles: [known])
+
+        flag.value = false
+        let blocked = try await client.fetch(.gsiPale, tiles: [known, unknown])
+        XCTAssertEqual(Set(blocked.tiles.keys), [known])
+        XCTAssertEqual(blocked.failed, 1)
+        XCTAssertEqual(OnlineStubProtocol.requests.count, 1)
+
+        // 通信してよくなったら、足りないタイルを取る。
+        flag.value = true
+        let resumed = try await client.fetch(.gsiPale, tiles: [known, unknown])
+        XCTAssertEqual(resumed.failed, 0)
+        XCTAssertEqual(OnlineStubProtocol.requests.count, 2)
+    }
 }

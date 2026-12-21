@@ -284,6 +284,8 @@
     <string name="online_surface_gsi_hillshade">陰影起伏図</string>
     <string name="online_surface_gsi_relief">色別標高図</string>
     <string name="online_surface_gsi_photo">写真</string>
+    <string name="online_surface_wifi_only">Wi-Fi接続時のみ読み込む</string>
+    <string name="online_surface_wifi_only_description">モバイル通信では地図を読み込まず、オフラインデータの地表を使います。</string>
     <string name="online_surface_attribution">地理院タイル</string>
     <string name="online_surface_credits_source">国土地理院</string>
 </resources>

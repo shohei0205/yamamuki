@@ -80,6 +80,7 @@ public actor OnlineSurfaceClient {
     private let userAgent: String
     private let maxCachedTiles: Int
     private let parallelism: Int
+    private let allowed: @Sendable () -> Bool
     /// 取ったタイルの画像。タイルが無かった(404)ときは空の Data。
     private var cache: [URL: Data] = [:]
     /// `cache` の URL を、最後に使った順に並べたもの。古く使ったものから捨てる。
@@ -87,12 +88,15 @@ public actor OnlineSurfaceClient {
 
     /// - Parameter session: ファイルに残さないよう、既定はディスクのキャッシュを持たない通信を使う。
     /// - Parameter maxCachedTiles: メモリに覚えておくタイルの枚数の上限。
+    /// - Parameter allowed: 今、通信してよいか(Wi-Fi 接続時だけ取る設定)。1 枚ごとに確かめる。false のあいだは、覚えているタイルだけを
+    ///   返し、ほかは取れなかったものとして数える。
     public init(session: URLSession = OnlineSurfaceClient.makeSession(), userAgent: String = "yamamuki-ios",
-                maxCachedTiles: Int = 256, parallelism: Int = 6) {
+                maxCachedTiles: Int = 256, parallelism: Int = 6, allowed: @escaping @Sendable () -> Bool = { true }) {
         self.session = session
         self.userAgent = userAgent
         self.maxCachedTiles = maxCachedTiles
         self.parallelism = parallelism
+        self.allowed = allowed
     }
 
     /// ディスクにもメモリにも、通信の仕組みのキャッシュを持たない通信。
@@ -120,13 +124,14 @@ public actor OnlineSurfaceClient {
         }
         let session = session
         let userAgent = userAgent
+        let allowed = allowed
         try await withThrowingTaskGroup(of: (SurfaceTile, URL, Data?).self) { group in
             var next = 0
             func addNext() {
                 guard next < pending.count else { return }
                 let (tile, url) = pending[next]
                 next += 1
-                group.addTask { (tile, url, await Self.fetchOne(session, url, userAgent: userAgent)) }
+                group.addTask { (tile, url, allowed() ? await Self.fetchOne(session, url, userAgent: userAgent) : nil) }
             }
             for _ in 0..<parallelism { addNext() }
             while let (tile, url, data) = try await group.next() {

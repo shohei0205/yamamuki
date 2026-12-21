@@ -409,6 +409,11 @@ final class SurfaceDataModel: ObservableObject {
         updateSettings { $0.onlineSurface = surface }
     }
 
+    /// 通信して取る地図を、Wi-Fi 接続時だけ取るかを変える。
+    func setOnlineSurfaceWifiOnly(_ on: Bool) {
+        updateSettings { $0.onlineSurfaceWifiOnly = on }
+    }
+
     /// オフラインデータ(地表データ)に陰影を重ねるかを変える。
     func setHillshade(_ show: Bool) {
         updateSettings { $0.showHillshade = show }

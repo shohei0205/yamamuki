@@ -25,6 +25,7 @@ import io.github.shohei0205.yamamuki.data.SavedAreas
 import io.github.shohei0205.yamamuki.data.SurfaceDataStores
 import io.github.shohei0205.yamamuki.data.SurfaceDatabaseValidator
 import io.github.shohei0205.yamamuki.data.SurfaceTypeRecords
+import io.github.shohei0205.yamamuki.sensor.isOnWifi
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -114,7 +115,9 @@ class YamamukiApp : Application() {
     private val surfaceDataUpdaters = ConcurrentHashMap<Pair<SurfaceDataset, SurfaceKind>, SurfaceDataUpdater>()
 
     /** 方位盤の背景に描く、通信して取る地図(地理院タイル)のタイルを取る。取ったタイルはメモリにだけ覚える。 */
-    val onlineSurfaceClient: OnlineSurfaceClient by lazy { OnlineSurfaceClient(http, userAgent = USER_AGENT) }
+    val onlineSurfaceClient: OnlineSurfaceClient by lazy {
+        OnlineSurfaceClient(http, userAgent = USER_AGENT, allowed = { !settings.settings.value.onlineSurfaceWifiOnly || isOnWifi(this) })
+    }
 
     /** yamamuki-data が配る [dataset] の地表データを取得して、端末に置く。どこから読むかは山データと同じ。 */
     fun surfaceDataUpdater(dataset: SurfaceDataset): SurfaceDataUpdater = surfaceDataUpdaters.getOrPut(dataset to dataset.kind) {

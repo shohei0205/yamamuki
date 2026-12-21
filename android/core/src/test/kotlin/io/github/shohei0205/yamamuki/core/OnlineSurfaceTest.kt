@@ -98,4 +98,30 @@ class OnlineSurfaceTest {
         assertEquals(first.tiles.keys, second.tiles.keys)
         assertEquals(listOf("/xyz/pale/15/0/3.png"), requested.drop(3))
     }
+
+    @Test
+    fun clientUsesOnlyKnownTilesWhileNotAllowed() = runTest {
+        var allowed = true
+        var requests = 0
+        val engine = MockEngine {
+            requests++
+            respond(byteArrayOf(1, 2, 3))
+        }
+        val client = OnlineSurfaceClient(HttpClient(engine), userAgent = "test", allowed = { allowed })
+        val known = SurfaceTile(15, 0, 1)
+        val unknown = SurfaceTile(15, 0, 2)
+        client.fetch(OnlineSurface.GSI_PALE, listOf(known))
+
+        allowed = false
+        val blocked = client.fetch(OnlineSurface.GSI_PALE, listOf(known, unknown))
+        assertEquals(setOf(known), blocked.tiles.keys)
+        assertEquals(1, blocked.failed)
+        assertEquals(1, requests)
+
+        // 通信してよくなったら、足りないタイルを取る。
+        allowed = true
+        val resumed = client.fetch(OnlineSurface.GSI_PALE, listOf(known, unknown))
+        assertEquals(setOf(known, unknown), resumed.tiles.keys)
+        assertEquals(2, requests)
+    }
 }

@@ -70,6 +70,7 @@ fun SurfaceDataScreen(
                 onHillshadeChange = surface::setHillshade,
                 onHardwareAccelerationChange = surface::setHardwareAcceleration,
                 onPanoramaDistanceChange = surface::setPanoramaDistance,
+                onOnlineSurfaceWifiOnlyChange = surface::setOnlineSurfaceWifiOnly,
                 onUpdate = surface::offerDownload,
                 onDelete = surface::delete,
                 onCancelCheck = surface::cancelCheck,
