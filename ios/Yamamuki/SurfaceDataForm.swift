@@ -45,22 +45,19 @@ extension OnlineSurface {
     }
 }
 
-/// 地表データの選択画面で選んでいるもの。
+/// 地表データの選択画面の、オフラインデータで選んでいるもの。オンラインデータは別に選ぶ(`Settings.onlineSurface`)。
 enum SurfaceChoice: Equatable {
-    /// 表示しない。
+    /// 使用しない。
     case none
     /// オフラインデータ(yamamuki-data の地表データ)のタイプ。
     case type(SurfaceType)
     /// オフラインデータの種類を直接選んだもの(開発用のアプリだけ)。
     case offline(SurfaceDataset)
-    /// オンラインデータ(地理院タイル)。
-    case online(OnlineSurface)
 
-    /// 設定から、選んでいるものを決める。取得していない地表データは「表示しない」とする(方位盤にも描かない)。
+    /// 設定から、選んでいるものを決める。取得していない地表データは「使用しない」とする(方位盤にも描かない)。
     @MainActor
     static func of(_ settings: Settings, surface: SurfaceDataModel) -> SurfaceChoice {
         guard settings.showSurface else { return .none }
-        if let online = settings.onlineSurface { return .online(online) }
         if let type = settings.surfaceType {
             return surface.types.first { $0.type == type }?.installed != nil ? .type(type) : .none
         }
@@ -68,8 +65,9 @@ enum SurfaceChoice: Equatable {
     }
 }
 
-/// 地表データの選択画面(`SurfaceDataView`)の一覧。方位盤の背景に描くものを、「表示しない」、オフラインデータ
-/// (yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から 1 つ選ぶ。
+/// 地表データの選択画面(`SurfaceDataView`)の一覧。方位盤の背景と眺望に描くものを、オフラインデータ
+/// (yamamuki-data の地表データ)とオンラインデータ(地理院タイル)で別々に選ぶ。どちらも「使用しない」を選べる。
+/// 両方を選んでいるときは、オンラインデータを優先する。
 /// オフラインデータはタイプ(「低精細」「標準」)を並べ、選ぶとそのタイプを表示する(取得していなければダウンロードするかを
 /// 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかもここで切り替える。開発用のアプリは、取得済みの種類と
 /// カタログで取得できる種類も並べ、種類を直接選べる。
@@ -98,9 +96,6 @@ struct SurfaceDataForm: View {
         // あるあいだ(小さい画面でオンラインデータの節が下に隠れているときなど)は出せない。
         Form {
             Section {
-                ChoiceRow(label: Strings.text("surface_none"), selected: choice == .none, enabled: surface.updating == nil) {
-                    surface.chooseNone()
-                }
             } header: {
                 // 説明は見出しの太い字にせず、フッターと同じ小さな字で出す。
                 Text(Strings.text("surface_data_section_description"))
@@ -109,6 +104,9 @@ struct SurfaceDataForm: View {
                     .textCase(nil)
             }
             Section {
+                ChoiceRow(label: Strings.text("surface_none"), selected: choice == .none, enabled: surface.updating == nil) {
+                    surface.chooseNone()
+                }
                 ForEach(types, id: \.type) { entry in
                     SurfaceDataRow(
                         label: entry.type.label,
@@ -214,8 +212,11 @@ struct SurfaceDataForm: View {
                 }
             }
             Section {
+                ChoiceRow(label: Strings.text("surface_none"), selected: settings.onlineSurface == nil, enabled: surface.updating == nil) {
+                    surface.chooseOnline(nil)
+                }
                 ForEach(OnlineSurface.allCases, id: \.self) { online in
-                    ChoiceRow(label: online.label, selected: choice == .online(online), enabled: surface.updating == nil) {
+                    ChoiceRow(label: online.label, selected: settings.onlineSurface == online, enabled: surface.updating == nil) {
                         surface.chooseOnline(online)
                     }
                 }
@@ -285,7 +286,7 @@ func surfaceOfferMessage(_ offer: SurfaceOffer) -> String {
     return Strings.format("surface_data_offer_message", label, detail)
 }
 
-/// タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。
+/// タイプ・種類ごとの行。名前と印(試験版・選択中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。
 private struct SurfaceDataRow: View {
     let label: String
     let installed: SurfaceSetSummary?
@@ -351,11 +352,11 @@ private struct SurfaceDataRow: View {
         }
     }
 
-    /// 名前の下に出す印(試験版・使用中・更新あり)。
+    /// 名前の下に出す印(試験版・選択中・更新あり)。
     private var badges: [String] {
         var texts: [String] = []
         if experimental { texts.append(Strings.text("peak_data_list_experimental")) }
-        if inUse { texts.append(Strings.text("peak_data_list_in_use")) }
+        if inUse { texts.append(Strings.text("surface_selected")) }
         if updateFound { texts.append(Strings.text("peak_data_list_update_found")) }
         return texts
     }
@@ -384,7 +385,7 @@ private struct SurfaceBadge: View {
     }
 }
 
-/// 名前だけの選択肢の行。選んでいれば「使用中」の印を付ける。
+/// 名前だけの選択肢の行。選んでいれば「選択中」の印を付ける。
 private struct ChoiceRow: View {
     let label: String
     let selected: Bool
@@ -399,7 +400,7 @@ private struct ChoiceRow: View {
                     .font(.title3)
                 // ボタンの中は文字が強調色になるので、黒を指定する。
                 Text(label).foregroundStyle(Color.primary)
-                if selected { SurfaceBadge(text: Strings.text("peak_data_list_in_use")) }
+                if selected { SurfaceBadge(text: Strings.text("surface_selected")) }
                 Spacer()
             }
             .contentShape(Rectangle())

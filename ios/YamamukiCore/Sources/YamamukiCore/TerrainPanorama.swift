@@ -187,6 +187,8 @@ public enum TerrainPanorama {
 
     /// たどり始める距離(km)と、距離に対する 1 歩の割合。
     static let startKm = 0.03
+    /// 地図を貼った眺望の下端をなじませる行の数を、画像の高さのこの数分の 1 にする(`fadeFoot`)。
+    private static let footFadeRows = 16
     static let stepRatio = 0.005
     static let minStepKm = 0.01
 
@@ -282,16 +284,18 @@ public enum TerrainPanorama {
 
     /// 眺望の画像全体(一辺 `view.width` × `view.height`、0xAARRGGBB)。
     public static func render(
-        _ grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil
+        _ grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil,
+        texture: PanoramaTexture? = nil
     ) -> [UInt32] {
         var out = [UInt32](repeating: 0, count: view.width * view.height)
-        out.withUnsafeMutableBufferPointer { render(grid, eyeM: eyeM, view: view, palette: palette, into: $0, cover: cover) }
+        out.withUnsafeMutableBufferPointer { render(grid, eyeM: eyeM, view: view, palette: palette, into: $0, cover: cover, texture: texture) }
         return out
     }
 
     /// 眺望の画像のうち、列 `fromX`〜`untilX`(含まない)を `out`(一辺 `view.width` × `view.height`、0xAARRGGBB)に描く。
     /// 視点の目の高さは `eyeM`(m)。列ごとに分けて並行に描ける。
-    /// `cover` があれば、地面を森林・水域で塗り分ける(無ければ標高だけで塗る)。
+    /// `cover` があれば、地面を森林・水域で塗り分ける(無ければ標高だけで塗る)。`texture` があれば、その上に地図を貼る
+    /// (地図の無い所は、下の地面の色が見える)。
     public static func render(
         _ grid: PanoramaGrid,
         eyeM: Double,
@@ -300,7 +304,8 @@ public enum TerrainPanorama {
         into out: UnsafeMutableBufferPointer<UInt32>,
         fromX: Int = 0,
         untilX: Int? = nil,
-        cover: PanoramaCover? = nil
+        cover: PanoramaCover? = nil,
+        texture: PanoramaTexture? = nil
     ) {
         let width = view.width
         let height = view.height
@@ -320,6 +325,8 @@ public enum TerrainPanorama {
             // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
             var maxAngle = -Double.infinity
             var lastVisibleKm = 0.0
+            // 1 つ手前の点も見えていた(手前から斜面が続いている)。
+            var continued = false
             var d = startKm
             while d <= maxKm {
                 let east = d * se
@@ -335,18 +342,39 @@ public enum TerrainPanorama {
                         if top < height && d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio) {
                             for r in top..<min(top + 2, height) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
                         }
-                        let color = palette.ground(
-                            ground, sea: raw.isNaN || ground <= 0, shade: shade(grid, east, north, light), haze: haze(d),
+                        let isSea = raw.isNaN || ground <= 0
+                        let shade = shade(grid, east, north, light)
+                        let base = palette.surface(
+                            ground, sea: isSea, shade: shade,
                             forest: cover?.forestAt(east, north) ?? .nan,
                             water: cover?.waterAt(east, north) ?? 0,
                             reflection: reflection(angle)
                         )
-                        for r in start..<top { out[r * width + x] = color }
+                        if let texture {
+                            for r in start..<top {
+                                // 1 歩が何行にもなる足もとの斜面で地図が縦に伸びないよう、行ごとの距離を、手前の点との間で求める。
+                                var t = 1.0
+                                if continued && angle > maxAngle {
+                                    let rowDeg = view.topDeg - (Double(r) + 0.5) * view.degPerPx
+                                    t = min(max((rowDeg - maxAngle) / (angle - maxAngle), 0), 1)
+                                }
+                                let dr = lastVisibleKm + (d - lastVisibleKm) * t
+                                let map = texture.colorAt(dr * se, dr * ce)
+                                let color = palette.draped(base, map: map, sea: isSea, shade: shade, strength: texture.shadeStrength)
+                                out[r * width + x] = palette.hazed(color, haze(d))
+                            }
+                        } else {
+                            let color = palette.hazed(base, haze(d))
+                            for r in start..<top { out[r * width + x] = color }
+                        }
                         top = start
                     }
                     maxAngle = angle
                     lastVisibleKm = d
+                    continued = true
                     if top == 0 { break }
+                } else {
+                    continued = false
                 }
                 d += max(minStepKm, d * stepRatio)
             }
@@ -550,6 +578,18 @@ public enum TerrainPanorama {
         return 0xFF00_0000 | avg(r) << 16 | avg(g) << 8 | avg(b)
     }
 
+    /// 眺望の画像 `pixels` の下端を、いちばん下の行の平均の色(`footColor`)へなじませる。地図を貼った眺望に使う。
+    /// 画面には画像の下端より下もいちばん下の行を引き伸ばして描くので、地図の線や文字の色があると、はっきりした縦縞になるため。
+    public static func fadeFoot(_ pixels: inout [UInt32], view: PanoramaView) {
+        let foot = footColor(pixels, view: view)
+        let rows = max(1, view.height / footFadeRows)
+        for i in 1...rows {
+            let t = Double(i) / Double(rows)
+            let start = (view.height - rows + i - 1) * view.width
+            for p in start..<(start + view.width) { pixels[p] = PanoramaPalette.blend(pixels[p], foot, t * t * (3 - 2 * t)) }
+        }
+    }
+
     /// 視点(目の高さ `eyeM` m)から方位 `stepDeg` 度ごとに、遠くへ向かって地形を見上げる角度の最大(稜線の見上げる角度)。
     /// 地形データがまったく無い方位は除く。
     public static func skylineAngles(_ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1) -> [Double] {
@@ -652,14 +692,29 @@ public struct PanoramaPalette: Sendable {
         _ elevationM: Double, sea isSea: Bool, shade: Double, haze: Double,
         forest: Double = .nan, water: Double = 0, reflection: Double = 0
     ) -> UInt32 {
+        hazed(surface(elevationM, sea: isSea, shade: shade, forest: forest, water: water, reflection: reflection), haze)
+    }
+
+    /// `color` を、かすみの割合 `haze`(0〜1)だけかすませる。
+    func hazed(_ color: UInt32, _ haze: Double) -> UInt32 { Self.blend(color, hazeColor, haze) }
+
+    /// 地面の色 `base` に、地図の色 `map`(0xAARRGGBB)を透明度に合わせて重ねる。海でなければ、地図に強さ `strength` の
+    /// 陰影(`shade`)を掛ける。
+    func draped(_ base: UInt32, map: UInt32, sea isSea: Bool, shade: Double, strength: Double) -> UInt32 {
+        let alpha = map >> 24
+        if alpha == 0 { return base }
+        return Self.blend(base, isSea ? map : Self.scale(map, 1 + (shade - 1) * strength), Double(alpha) / 255)
+    }
+
+    /// かすませる前の地面の色。引数は `ground` と同じ。
+    func surface(_ elevationM: Double, sea isSea: Bool, shade: Double, forest: Double, water: Double, reflection: Double) -> UInt32 {
         let waterColor = Self.blend(sea, skyHorizon, min(max(reflection, 0), 1))
-        if isSea { return Self.blend(waterColor, hazeColor, haze) }
+        if isSea { return waterColor }
         let base = forest.isNaN
             ? Self.elevationColor(stops, elevationM)
             : Self.blend(Self.elevationColor(openStops, elevationM), Self.elevationColor(forestStops, elevationM), min(max(forest, 0), 1))
         let lit = Self.scale(base, 1 + (shade - 1) * shadeStrength)
-        let surface = water > 0 ? Self.blend(lit, waterColor, min(water, 1)) : lit
-        return Self.blend(surface, hazeColor, haze)
+        return water > 0 ? Self.blend(lit, waterColor, min(water, 1)) : lit
     }
 
     private static func elevationColor(_ stops: [(elevation: Double, rgb: UInt32)], _ elevationM: Double) -> UInt32 {
@@ -677,7 +732,7 @@ public struct PanoramaPalette: Sendable {
         return 0xFF00_0000 | c(16) << 16 | c(8) << 8 | c(0)
     }
 
-    private static func blend(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
+    static func blend(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
         func c(_ shift: UInt32) -> UInt32 {
             let v = Double(a >> shift & 0xFF) * (1 - t) + Double(b >> shift & 0xFF) * t
             return UInt32(min(max(v.rounded(), 0), 255))

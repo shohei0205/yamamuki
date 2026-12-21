@@ -329,19 +329,20 @@ fun DialScreen(
     val currentHeading by rememberUpdatedState(heading ?: 0.0)
     val currentCompassHeading by rememberUpdatedState(compassHeading ?: heading ?: 0.0)
 
-    // 設定で地表を表示にしていて、通信して取る地図を選んでいるか、その地表データを取得済みなら、背景に貼る画像を作る。
+    // オンラインデータ(通信して取る地図)とオフラインデータ(地表データ)は別々に選ぶ。方位盤の背景には、地図を選んでいれば地図、
+    // 選んでいなければ取得済みの地表データを貼る。
     val surfaceViewModel: SurfaceDataViewModel? = if (Features.SURFACE) viewModel() else null
     val surfaceState = surfaceViewModel?.state?.collectAsStateWithLifecycle()?.value
     val surfaceDataset = state.settings.surfaceDataset
-    val onlineSurface = state.settings.onlineSurface?.takeIf { surfaceViewModel != null && state.settings.showSurface }
+    val onlineSurface = state.settings.onlineSurface?.takeIf { surfaceViewModel != null }
     val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
-        ?.takeIf { state.settings.showSurface && onlineSurface == null }
+        ?.takeIf { state.settings.showSurface }
     val app = context.applicationContext as YamamukiApp
     // タイプを選んでいて下部中央の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
     // 開発用のアプリで地形データ(gsi-terrain)を直接選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える
-    // 地形と山名(眺望)を出す。
+    // 地形と山名(眺望)を出す。通信して取る地図も選んでいれば、眺望の地面に貼る。
     val panoramaDataset: SurfaceDataset? = when {
-        !state.settings.showSurface || onlineSurface != null -> null
+        !state.settings.showSurface -> null
         state.settings.surfaceType != null ->
             surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }?.terrain?.takeIf { state.settings.showPanorama }
         surfaceDataset.kind == SurfaceKind.TERRAIN -> surfaceDataset
@@ -359,7 +360,7 @@ fun DialScreen(
     val coverInstalled = coverDataset?.let { surfaceState?.installed?.get(it) }
     // オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形があれば、下部中央に 2D/3D の切り替えを出す。
     val viewModeType = surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }
-        ?.takeIf { state.settings.showSurface && onlineSurface == null }
+        ?.takeIf { state.settings.showSurface }
     LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel?.checkTerrainOffered() }
     val viewModeShown = viewModeType?.terrainOffered == true
     LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
@@ -367,6 +368,7 @@ fun DialScreen(
     val panoramaCacheKey = listOf(
         panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
         coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId, state.settings.panoramaDistanceKm,
+        onlineSurface?.id,
     ).joinToString("|")
     val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
     val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
@@ -408,9 +410,9 @@ fun DialScreen(
     val currentObserver by rememberUpdatedState(state.observer)
     val currentViewpoint by rememberUpdatedState(state.viewpoint)
     val currentGpu by rememberUpdatedState(state.settings.hardwareAcceleration)
-    // 設定の「眺望の距離」を変えたら作り直す。
+    // 設定の「眺望の距離」と、地面に貼る地図を変えたら作り直す。
     val panoramaDistanceKm = state.settings.panoramaDistanceKm
-    LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest, panoramaDistanceKm) {
+    LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest, panoramaDistanceKm, onlineSurface) {
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
         // 「更新」を押したのでなく、前回と同じ視点(検索した山)・同じデータで、前回作った地点から 30m 以内なら、
@@ -432,7 +434,8 @@ fun DialScreen(
         val job = launch {
             try {
                 // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
-                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu, panoramaDistanceKm) { preview ->
+                val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
+                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu, panoramaDistanceKm, map) { preview ->
                     previewShown = true
                     panoramaFailed = false
                     panoramaImage = preview
@@ -585,9 +588,9 @@ fun DialScreen(
         val hillshade = state.settings.showHillshade
         val surfaceRenderer: SurfaceRenderer? = remember(onlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             when {
-                onlineSurface != null -> OnlineSurfaceRenderer(app.onlineSurfaceClient, onlineSurface)
-                // 地形データは眺望に使う([PanoramaBuilder])ので、方位盤の画像は作らない。
+                // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
                 panorama -> null
+                onlineSurface != null -> OnlineSurfaceRenderer(app.onlineSurfaceClient, onlineSurface)
                 surfaceInstalled != null ->
                     FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, surfaceInstalled.datasetId, hillshade)
                 else -> null
@@ -656,12 +659,13 @@ fun DialScreen(
             horizontalAlignment = Alignment.End,
         ) {
             // 地表を表示しているあいだは、地表データの出典も添える。
-            if (onlineSurface != null) {
-                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
-            } else if (panorama) {
+            if (panorama) {
                 // 地表データで地面を塗り分けているときは、ESA WorldCover の出典も出す(地表の出典に地理院タイルの加工も入っている)。
-                val attribution = if (coverInstalled != null) R.string.surface_attribution else R.string.terrain_attribution
+                // 地面がすべて地図(地理院タイル)になったら、地表データの色は見えないので出さない。
+                val attribution = if (coverInstalled != null && panoramaImage?.mapOnly != true) R.string.surface_attribution else R.string.terrain_attribution
                 Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+            } else if (onlineSurface != null) {
+                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             } else if (surfaceInstalled != null) {
                 Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             }

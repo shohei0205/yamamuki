@@ -55,7 +55,10 @@ data class Settings(
     val autoCheckPeakData: Boolean = false,
     /** 方位盤・検索・出典に使う山データの種類。設定の「山データ」で選ぶ。 */
     val peakDataset: PeakDataset = PeakDataset.DEFAULT,
-    /** 方位盤の背景に地表(森林・水域)を描く。地表データを取得していないあいだは描かない。 */
+    /**
+     * オフラインの地表データを使う(方位盤の背景に地表(森林・水域)を描き、眺望も出せる)。地表データを取得していないあいだは
+     * 描かない。[onlineSurface] とは別に選ぶ。
+     */
     val showSurface: Boolean = false,
     /** 地表の背景に、地形の起伏の陰影を重ねる。「地表を表示」がオンのときだけ働く。 */
     val showHillshade: Boolean = false,
@@ -66,7 +69,10 @@ data class Settings(
     val surfaceDataset: SurfaceDataset = SurfaceDataset.entries.first(),
     /** 地表データの選択画面で選んだタイプ(「低精細」「標準」)。開発用のアプリで種類を直接選んだときは null。 */
     val surfaceType: SurfaceType? = null,
-    /** 方位盤の背景に、地表データの代わりに使う通信して取る地図。null なら地表データ([surfaceDataset])を使う。 */
+    /**
+     * 方位盤の背景と眺望の地面に、地表データの代わりに使う通信して取る地図。null なら地表データ([surfaceDataset])を使う。
+     * [showSurface] がオフでも、方位盤の背景には描く(眺望には地形データが要るので、オンのときだけ)。
+     */
     val onlineSurface: OnlineSurface? = null,
     /**
      * 地表データのタイプ([surfaceType])を選んでいるときに、方位盤の代わりに、そのタイプの地形データ(カタログの terrain の
@@ -145,6 +151,7 @@ class AppSettings(private val context: Context) {
             .putString(KEY_SURFACE_DATASET, next.surfaceDataset.id)
             .putString(KEY_SURFACE_TYPE, next.surfaceType?.id.orEmpty())
             .putString(KEY_ONLINE_SURFACE, next.onlineSurface?.id)
+            .putBoolean(KEY_ONLINE_SURFACE_SEPARATE, true)
             .putBoolean(KEY_SHOW_PANORAMA, next.showPanorama)
             .apply()
         firstLaunchPrefs.edit().putBoolean(KEY_PEAK_DATA_ASKED, next.peakDataAsked).apply()
@@ -170,6 +177,16 @@ class AppSettings(private val context: Context) {
         if (prefs.contains(KEY_SURFACE_TYPE)) return SurfaceType.of(prefs.getString(KEY_SURFACE_TYPE, null))
         val dataset = SurfaceDataset.of(prefs.getString(KEY_SURFACE_DATASET, null)) ?: return null
         return SurfaceTypes.LEGACY.entries.firstOrNull { it.value == dataset }?.key
+    }
+
+    /**
+     * 選んでいる通信して取る地図。知らない種類なら null。オフラインデータと別々に選べるようになるまでは、「表示しない」を選んでも
+     * 前の地図の記録が残っていたので、そのまま読むと急に地図が出る。別々に選んだ記録が無ければ、表示していたときだけ引き継ぐ。
+     */
+    private fun loadOnlineSurface(): OnlineSurface? {
+        val separate = prefs.getBoolean(KEY_ONLINE_SURFACE_SEPARATE, false)
+        if (!separate && !prefs.getBoolean(KEY_SHOW_SURFACE, false)) return null
+        return OnlineSurface.of(prefs.getString(KEY_ONLINE_SURFACE, null))
     }
 
     /** この端末で使っていた跡がある(山データを取り込んだか、位置情報の許可に答えて許した)。 */
@@ -204,7 +221,7 @@ class AppSettings(private val context: Context) {
             showHillshade = prefs.getBoolean(KEY_SHOW_HILLSHADE, d.showHillshade),
             surfaceDataset = SurfaceDataset.of(prefs.getString(KEY_SURFACE_DATASET, null)) ?: d.surfaceDataset,
             surfaceType = loadSurfaceType(),
-            onlineSurface = OnlineSurface.of(prefs.getString(KEY_ONLINE_SURFACE, null)),
+            onlineSurface = loadOnlineSurface(),
             showPanorama = prefs.getBoolean(KEY_SHOW_PANORAMA, d.showPanorama),
         )
     }
@@ -234,6 +251,7 @@ class AppSettings(private val context: Context) {
         private const val KEY_SURFACE_DATASET = "surface_dataset"
         private const val KEY_SURFACE_TYPE = "surface_type"
         private const val KEY_ONLINE_SURFACE = "online_surface"
+        private const val KEY_ONLINE_SURFACE_SEPARATE = "online_surface_separate"
         private const val KEY_SHOW_PANORAMA = "show_panorama"
     }
 }

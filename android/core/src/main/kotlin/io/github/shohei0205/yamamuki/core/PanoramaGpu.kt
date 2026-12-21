@@ -11,14 +11,23 @@ import kotlin.math.sin
  * GPU は倍精度を使えない端末が多いので単精度にする。求められない標高(NaN)は [MISSING_M] にする(シェーダーでの NaN の
  * 扱いは端末によって違うため)。並びは [PanoramaGpuShader] のシェーダーと iOS の Metal のシェーダーに合わせる。
  *
- * - [ints]: 画像の幅・高さ、段の数、地表の有無、3 つの段彩の数、海・かすみ・空(地平線・天頂)の色([INT_HEADER] 個)、
- *   段ごとの点の数と [heights] の中の始まり、段彩の色(標高だけ・森林でない地面・森林の順)。
- * - [floats]: 画像の上端の仰角、1 画素の角度、目の高さ、描く最も遠い距離、陰影の強さ、稜線の濃さ([FLOAT_HEADER] 個)、
- *   段ごとの半径と点の間隔、段彩の標高([ints] の色と同じ順)。
+ * - [ints]: 画像の幅・高さ、段の数、地表の有無、3 つの段彩の数、海・かすみ・空(地平線・天頂)の色、地図の画像の数と、
+ *   その値の [ints]・[floats] の中の始まり([INT_HEADER] 個)、段ごとの点の数と [heights] の中の始まり、段彩の色(標高だけ・
+ *   森林でない地面・森林の順)、地図の画像ごとの一辺と始まり([cover] に続けて [texture] の画像を狭い順に並べた中での位置)。
+ * - [floats]: 画像の上端の仰角、1 画素の角度、目の高さ、描く最も遠い距離、陰影の強さ、稜線の濃さ、地図に掛ける陰影の強さ
+ *   ([FLOAT_HEADER] 個)、段ごとの半径と点の間隔、段彩の標高([ints] の色と同じ順)、地図の画像ごとの半径。
  * - [heights]: 段ごとの点の標高(m)を細かい段から順につないだもの。
  * - [cover]: [heights] と同じ並びの地表。下位 8 ビットが森林、次の 8 ビットが水域の濃さ(0〜255)。地表が無ければ 0 を 1 つ。
+ * - [texture]: 地面に貼る地図。シェーダーから使えるバッファの数が少ない端末があるので、[cover] と同じバッファに続けて入れる。
  */
-class PanoramaGpuInput(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = null) {
+class PanoramaGpuInput(
+    grid: PanoramaGrid,
+    eyeM: Double,
+    view: PanoramaView,
+    palette: PanoramaPalette,
+    cover: PanoramaCover? = null,
+    val texture: PanoramaTexture? = null,
+) {
     val width = view.width
     val height = view.height
     val ints: IntArray
@@ -31,18 +40,23 @@ class PanoramaGpuInput(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, pal
         val rings = grid.rings
         val stopLists = listOf(palette.stops, palette.openStops, palette.forestStops)
         val offsets = rings.runningFold(0) { sum, ring -> sum + ring.samples * ring.samples }
+        val layers = texture?.layers.orEmpty()
+        val stopCount = stopLists.sumOf { it.size }
+        val textureOffsets = layers.runningFold(if (cover == null) 1 else offsets.last()) { sum, layer -> sum + layer.pixels.size }
         ints = (
             listOf(
                 width, height, rings.size, if (cover != null) 1 else 0,
                 palette.stops.size, palette.openStops.size, palette.forestStops.size,
                 palette.sea, palette.haze, palette.skyHorizon, palette.skyZenith,
-            ) + rings.indices.flatMap { listOf(rings[it].samples, offsets[it]) } + stopLists.flatMap { s -> s.map { it.second } }
+                layers.size, INT_HEADER + rings.size * 2 + stopCount, FLOAT_HEADER + rings.size * 2 + stopCount,
+            ) + rings.indices.flatMap { listOf(rings[it].samples, offsets[it]) } + stopLists.flatMap { s -> s.map { it.second } } +
+                layers.indices.flatMap { listOf(layers[it].size, textureOffsets[it]) }
             ).toIntArray()
         floats = (
             listOf(
                 view.topDeg, view.degPerPx, eyeM, minOf(TerrainPanorama.MAX_DISTANCE_KM, grid.reachKm),
-                palette.shadeStrength, palette.ridgeShade,
-            ) + rings.flatMap { listOf(it.halfKm, it.stepKm) } + stopLists.flatMap { s -> s.map { it.first } }
+                palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?: 0.0,
+            ) + rings.flatMap { listOf(it.halfKm, it.stepKm) } + stopLists.flatMap { s -> s.map { it.first } } + layers.map { it.halfKm }
             ).map { it.toFloat() }.toFloatArray()
         heights = FloatArray(offsets.last())
         for (k in rings.indices) {
@@ -61,13 +75,16 @@ class PanoramaGpuInput(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, pal
         }
     }
 
+    /** [cover] と [texture] の画像を続けて並べた長さ。 */
+    val coverAndTextureSize: Int get() = cover.size + texture?.layers.orEmpty().sumOf { it.pixels.size }
+
     companion object {
         /** 求められない標高の代わりの値(m)。 */
         const val MISSING_M = -1.0e9f
 
         /** [ints]・[floats] の、段の値より前に置く値の数。 */
-        const val INT_HEADER = 11
-        const val FLOAT_HEADER = 6
+        const val INT_HEADER = 14
+        const val FLOAT_HEADER = 7
     }
 }
 
@@ -76,7 +93,7 @@ object PanoramaGpuShader {
     /** 1 つのワークグループのスレッドの数(列の数)。 */
     const val LOCAL_SIZE = 64
 
-    /** 入力の SSBO の結び付け先。[PanoramaGpuInput] の ints・floats・heights・cover の順で、画像の画素は [BINDING_PIXELS]。 */
+    /** 入力の SSBO の結び付け先。[PanoramaGpuInput] の ints・floats・heights・cover(続けて texture)の順で、画像の画素は [BINDING_PIXELS]。 */
     const val BINDING_INTS = 0
     const val BINDING_FLOATS = 1
     const val BINDING_HEIGHTS = 2
@@ -221,10 +238,41 @@ vec3 elevationColor(int fBase, int iBase, int count, float h) {
     return rgb(I[iBase + count - 1]);
 }
 
-vec3 ground(float h, bool sea, float shadeValue, float haze, float forest, float water, float reflection) {
+// 地図の色(0〜255)と透明度(0〜1)。透明なら次に広い画像で求め直し、どこにも無ければ透明度は 0。
+vec4 textureAt(float e, float n) {
+    float r = max(abs(e), abs(n));
+    int layers = I[11];
+    for (int k = 0; k < layers; k++) {
+        float halfKm = F[I[13] + k];
+        if (r > halfKm) continue;
+        int size = I[I[12] + 2 * k];
+        int offset = I[I[12] + 2 * k + 1];
+        float perKm = float(size) / (2.0 * halfKm);
+        float gx = (e + halfKm) * perKm - 0.5;
+        float gy = (halfKm - n) * perKm - 0.5;
+        int a = clamp(int(floor(gx)), 0, size - 2);
+        int b = clamp(int(floor(gy)), 0, size - 2);
+        float fx = clamp(gx - float(a), 0.0, 1.0);
+        float fy = clamp(gy - float(b), 0.0, 1.0);
+        float alpha = 0.0;
+        vec3 sum = vec3(0.0);
+        for (int j = 0; j < 4; j++) {
+            uint p = C[offset + (b + j / 2) * size + a + j % 2];
+            float w = (j % 2 == 0 ? 1.0 - fx : fx) * (j / 2 == 0 ? 1.0 - fy : fy) * float(p >> 24);
+            alpha += w;
+            sum += rgbu(p) * w;
+        }
+        float outAlpha = floor(alpha + 0.5);
+        if (outAlpha <= 0.0) continue;
+        return vec4(roundc(sum / alpha), outAlpha / 255.0);
+    }
+    return vec4(0.0);
+}
+
+// かすませる前の地面の色。
+vec3 ground(float h, bool sea, float shadeValue, float forest, float water, float reflection) {
     vec3 waterColor = blend(rgb(I[7]), rgb(I[9]), clamp(reflection, 0.0, 1.0));
-    vec3 hazeColor = rgb(I[8]);
-    if (sea) return blend(waterColor, hazeColor, haze);
+    if (sea) return waterColor;
     int rings = I[2];
     int nStops = I[4];
     int nOpen = I[5];
@@ -240,8 +288,7 @@ vec3 ground(float h, bool sea, float shadeValue, float haze, float forest, float
         base = blend(open, wood, clamp(forest, 0.0, 1.0));
     }
     vec3 lit = roundc(base * (1.0 + (shadeValue - 1.0) * F[4]));
-    vec3 surface = water > 0.0 ? blend(lit, waterColor, clamp(water, 0.0, 1.0)) : lit;
-    return blend(surface, hazeColor, haze);
+    return water > 0.0 ? blend(lit, waterColor, clamp(water, 0.0, 1.0)) : lit;
 }
 
 void darkenRows(int x, int width, int top, int height) {
@@ -274,6 +321,7 @@ void main() {
     int top = height;
     float maxAngle = -1.0e30;
     float lastVisibleKm = 0.0;
+    bool continued = false;
     float d = START_KM;
     while (d <= maxKm) {
         float e = d * se;
@@ -299,13 +347,38 @@ void main() {
                     }
                 }
                 float reflection = MAX_REFLECTION * exp(-max(0.0, -angle) / REFLECTION_DEG);
-                uint color = pack(ground(g, lacking || g <= 0.0, shade(e, n), 1.0 - exp(-d / HAZE_KM), forest, water, reflection));
-                for (int r = start; r < top; r++) P[r * width + x] = color;
+                bool sea = lacking || g <= 0.0;
+                float shadeValue = shade(e, n);
+                float haze = 1.0 - exp(-d / HAZE_KM);
+                vec3 base = ground(g, sea, shadeValue, forest, water, reflection);
+                if (I[11] == 0) {
+                    uint color = pack(blend(base, rgb(I[8]), haze));
+                    for (int r = start; r < top; r++) P[r * width + x] = color;
+                } else {
+                    for (int r = start; r < top; r++) {
+                        // 1 歩が何行にもなる足もとの斜面で地図が縦に伸びないよう、行ごとの距離を、手前の点との間で求める。
+                        float t = 1.0;
+                        if (continued && angle > maxAngle) {
+                            t = clamp((topDeg - (float(r) + 0.5) * degPerPx - maxAngle) / (angle - maxAngle), 0.0, 1.0);
+                        }
+                        float dr = lastVisibleKm + (d - lastVisibleKm) * t;
+                        vec4 map = textureAt(dr * se, dr * ce);
+                        vec3 color = base;
+                        if (map.a > 0.0) {
+                            vec3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * F[6]));
+                            color = blend(base, lit, map.a);
+                        }
+                        P[r * width + x] = pack(blend(color, rgb(I[8]), haze));
+                    }
+                }
                 top = start;
             }
             maxAngle = angle;
             lastVisibleKm = d;
+            continued = true;
             if (top == 0) break;
+        } else {
+            continued = false;
         }
         d += max(MIN_STEP_KM, d * STEP_RATIO);
     }

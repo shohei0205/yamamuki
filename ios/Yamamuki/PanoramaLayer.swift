@@ -22,6 +22,8 @@ struct PanoramaImage {
     let footColor: UInt32
     /// 本番の眺望ができるまで先に見せる、粗い下書きか。
     var preview = false
+    /// 地面をすべて通信して取った地図(`PanoramaMap`)で描けたか。地表データの色が見えないので、出典も地図だけにする。
+    var mapOnly = false
 }
 
 /// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
@@ -73,24 +75,25 @@ actor PanoramaBuilder {
     /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRings`・`previewView`)を作る。
     /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。`distanceKm` km より遠くは描かない
     /// (短いほど早く作れる。`TerrainPanorama.ringsFor(distanceKm:)`)。
+    /// `map` があれば、地面にその地図を貼る。取れなければ(圏外など)、地表データの色で描く。
     func build(
         lat: Double, lon: Double, groundM: Double?, preview: Bool = false, gpu: Bool = false,
-        distanceKm: Int = TerrainPanorama.defaultDistanceKm, progress: @escaping @Sendable (Double) -> Void
+        distanceKm: Int = TerrainPanorama.defaultDistanceKm, map: PanoramaMap? = nil, progress: @escaping @Sendable (Double) -> Void
     ) async -> PanoramaImage? {
         // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
         let stop = StopFlag()
         return await withTaskCancellationHandler {
-            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, gpu: gpu, distanceKm: distanceKm, stop: stop,
-                                progress: progress)
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, gpu: gpu, distanceKm: distanceKm, map: map,
+                                stop: stop, progress: progress)
         } onCancel: {
             stop.set()
         }
     }
 
     private func buildNow(
-        lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, distanceKm: Int, stop: StopFlag,
+        lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, distanceKm: Int, map: PanoramaMap?, stop: StopFlag,
         progress: @escaping @Sendable (Double) -> Void
-    ) -> PanoramaImage? {
+    ) async -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
         // 下書きから作り始めるときは、前の場所の準備を捨てて作り直す。
@@ -185,6 +188,8 @@ actor PanoramaBuilder {
         guard TerrainPanorama.hasTerrain(grid) else { return nil }
         let cover = readCover(lat: lat, lon: lon, rings: rings, ringPoints: ringPoints, shifts: shifts)
         if stop.isSet { return nil }
+        let loadedMap = await map?.loaded()
+        if stop.isSet { return nil }
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
@@ -198,7 +203,7 @@ actor PanoramaBuilder {
         let started = Date()
         var onGpu = false
         if gpu, let renderer = gpuRendererIfAvailable() {
-            let input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover)
+            let input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover, texture: loadedMap?.texture)
             onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0) }
             if !onGpu {
                 Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
@@ -217,11 +222,12 @@ actor PanoramaBuilder {
                     let until = min(width, (worker + 1) * columnsPerWorker)
                     if stop.isSet || from >= until { return }
                     TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                        fromX: from, untilX: until, cover: cover)
+                        fromX: from, untilX: until, cover: cover, texture: loadedMap?.texture)
                     progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
                 }
             }
         }
+        if loadedMap != nil { TerrainPanorama.fadeFoot(&pixels, view: view) }
         let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
         Self.logger.debug("眺望を\(onGpu ? "GPU" : "CPU", privacy: .public)で描きました: \(width)×\(height) 画素、\(elapsedMs) ms")
         if stop.isSet { return nil }
@@ -236,7 +242,8 @@ actor PanoramaBuilder {
             chunks.append(image)
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
-                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view), preview: preview)
+                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view), preview: preview,
+                             mapOnly: loadedMap?.complete == true)
     }
 
     /// GPU で描く準備。初めて呼ばれたときに作る。使えなければ nil。
@@ -365,8 +372,11 @@ final class PanoramaModel: ObservableObject {
     @Published private(set) var visible: [PanoramaPeak] = []
     /// 画像を作り直すたびに変わる番号。見えている山を選び直すきっかけにする。
     @Published private(set) var imageId = 0
-    /// 地表データ(森林・水域)で地面を塗り分けている。出典に地表データも添える。
-    @Published private(set) var withSurface = false
+    /// 地表データ(森林・水域)で地面を塗り分けている。出典に地表データも添える。地面がすべて地図(地理院タイル)になったら、
+    /// 地表データの色は見えないので添えない。
+    var withSurface: Bool { surfaceUsed && image?.mapOnly != true }
+    /// 地面を塗り分ける地表データがある。
+    @Published private var surfaceUsed = false
 
     /// 眺望を作るのに要る、今の画面の状態。
     struct Request: Equatable {
@@ -391,11 +401,13 @@ final class PanoramaModel: ObservableObject {
         var gpu = false
         /// 眺望を描く最も遠い距離(km、設定の「眺望の距離」)。変えたら作り直す。
         var distanceKm = TerrainPanorama.defaultDistanceKm
+        /// 地面に貼る、通信して取る地図。無ければ nil(地表データの色で塗る)。変えたら作り直す。
+        var online: OnlineSurface?
 
         /// 作り直すきっかけ。歩いて位置が変わっただけでは作り直さないよう、位置そのものは入れない。
         fileprivate var trigger: [String?] {
             [file?.path, datasetId, version, surfaceFile?.path, surfaceDatasetId, surfaceVersion, viewpointId, String(refresh),
-             latitude == nil ? nil : "located", String(distanceKm)]
+             latitude == nil ? nil : "located", String(distanceKm), online?.id]
         }
 
         /// きっかけが同じなら同じとみなす(位置が変わるたびに、作っている途中の眺望を取り消さない)。
@@ -412,7 +424,7 @@ final class PanoramaModel: ObservableObject {
     private var userCancelled = false
     /// 最後に作り終えた眺望と、そのときの地形・地表データ、検索した山、「更新」の回数。
     /// 2D と 3D を行き来したとき、近くなら作り直さずに使う。
-    private var cached: (key: [String?], viewpointId: String?, refresh: Int, distanceKm: Int, image: PanoramaImage)?
+    private var cached: (key: [String?], viewpointId: String?, refresh: Int, distanceKm: Int, online: OnlineSurface?, image: PanoramaImage)?
     /// 前の眺望をそのまま使う、視点のずれの上限(m)。Android と同じ。
     private static let reuseM = 30.0
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaLayer")
@@ -438,7 +450,8 @@ final class PanoramaModel: ObservableObject {
     }
 
     /// 画面の状態が変わるたびに呼ぶ。作り直すきっかけが変わったときだけ作る。呼び出し元のタスクが取り消されたらやめる。
-    func update(_ request: Request) async {
+    /// - Parameter onlineClient: 通信して取る地図のタイルを取るもの。
+    func update(_ request: Request, onlineClient: OnlineSurfaceClient) async {
         let key = [request.file?.path, request.datasetId, request.version, request.surfaceFile?.path, request.surfaceDatasetId,
                    request.surfaceVersion]
         if key != builderKey {
@@ -448,7 +461,7 @@ final class PanoramaModel: ObservableObject {
             visible = []
             failed = false
             lastTrigger = []
-            withSurface = request.file != nil && request.surfaceFile != nil
+            surfaceUsed = request.file != nil && request.surfaceFile != nil
             if let file = request.file, let datasetId = request.datasetId {
                 builder = PanoramaBuilder(file: file, datasetId: datasetId, surfaceFile: request.surfaceFile,
                                           surfaceDatasetId: request.surfaceDatasetId)
@@ -461,7 +474,7 @@ final class PanoramaModel: ObservableObject {
         // 2D から戻ったときなど、同じデータ・同じ山で「更新」も押しておらず、前に作った地点から 30m 以内なら、
         // 前の眺望をそのまま出す。
         if let cached, cached.key == key, cached.viewpointId == request.viewpointId, cached.refresh == request.refresh,
-           cached.distanceKm == request.distanceKm,
+           cached.distanceKm == request.distanceKm, cached.online == request.online,
            GeoMath.distanceKm(cached.image.latitude, cached.image.longitude, lat, lon) * 1000 <= Self.reuseM {
             generation += 1
             progress = nil
@@ -478,6 +491,12 @@ final class PanoramaModel: ObservableObject {
         // 時間のかかる端末でも早めに見られるよう、粗い下書きを先に作って出し、本番ができたら差し替える。
         // 進み具合は、下書きに 15 % を当てる(PC で測った計算時間の比の目安)。Android と同じ。
         let previewShare = 0.15
+        // 下書きは地図を待たずに地表データの色で描き、そのあいだに本番の地面に貼る地図を取る。
+        let map = request.online.map { online in
+            PanoramaMap(client: onlineClient, surface: online, lat: lat, lon: lon,
+                        reachKm: TerrainPanorama.ringsFor(distanceKm: request.distanceKm).map(\.halfKm).max() ?? 0)
+        }
+        defer { map?.cancel() }
         var built = await run {
             await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true, gpu: request.gpu,
                                 distanceKm: request.distanceKm) { value in
@@ -493,7 +512,8 @@ final class PanoramaModel: ObservableObject {
             failed = false
             previewShown = true
             built = await run {
-                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpu: request.gpu, distanceKm: request.distanceKm) { value in
+                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpu: request.gpu,
+                                    distanceKm: request.distanceKm, map: map) { value in
                     Task { @MainActor [weak self] in
                         if self?.generation == current, let now = self?.progress {
                             self?.progress = max(now, previewShare + (1 - previewShare) * value)
@@ -525,7 +545,7 @@ final class PanoramaModel: ObservableObject {
             image = built
             imageId += 1
             failed = false
-            cached = (key, request.viewpointId, request.refresh, request.distanceKm, built)
+            cached = (key, request.viewpointId, request.refresh, request.distanceKm, request.online, built)
         } else if previewShown {
             // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
             // 「地形データがありません」は出さない。Android と同じ。
@@ -741,7 +761,7 @@ struct PanoramaDriver: View {
         Color.clear
             .allowsHitTesting(false)
             .task(id: active) { model.setPanorama(active) }
-            .task(id: request) { await panorama.update(request) }
+            .task(id: request) { await panorama.update(request, onlineClient: model.onlineSurfaceClient) }
             .task(id: VisibleKey(imageId: panorama.imageId, mountains: model.mountains.map(\.mountain))) {
                 await panorama.updateVisible(model.mountains.map(\.mountain))
             }
@@ -754,7 +774,7 @@ struct PanoramaDriver: View {
     /// 役割)、開発用のアプリで地形データ(gsi-terrain)を直接選んでいればその種類。
     private var dataset: SurfaceDataset? {
         let settings = model.settings
-        guard settings.showSurface, settings.onlineSurface == nil else { return nil }
+        guard settings.showSurface else { return nil }
         if let type = settings.surfaceType {
             return settings.showPanorama ? surface.types.first { $0.type == type }?.terrain : nil
         }
@@ -793,7 +813,8 @@ struct PanoramaDriver: View {
             viewpointId: model.viewpoint?.id,
             refresh: refresh,
             gpu: model.settings.hardwareAcceleration,
-            distanceKm: model.settings.panoramaDistanceKm
+            distanceKm: model.settings.panoramaDistanceKm,
+            online: model.settings.onlineSurface
         )
     }
 }

@@ -84,18 +84,28 @@ final class PanoramaGpuTests: XCTestCase {
             return largest
         }
         let eye = TerrainPanorama.eyeAltitude(Double(grid.heightAt(0, 0)))
-        for withCover in [false, true] {
+        // 地面に貼る地図。細かい市松模様に、取れなかったタイル(透明)のある狭い画像と、広い画像。
+        let texture = PanoramaTexture(layers: [(2.0, 256), (40.0, 512)].map { halfKm, size in
+            PanoramaTexture.Layer(halfKm: halfKm, size: size, pixels: (0..<(size * size)).map { i -> UInt32 in
+                let x = i % size
+                let y = i / size
+                if halfKm < 10 && x < size / 4 { return 0 }
+                return (x / 16 + y / 16) % 2 == 0 ? 0xFFE0D0A0 : 0xFF406080
+            })
+        }, shadeStrength: 0.5)
+        for (withCover, withTexture) in [(false, false), (true, false), (false, true), (true, true)] {
+            let t = withTexture ? texture : nil
             let view = PanoramaView(degPerPx: 0.2, topDeg: 25, bottomDeg: -30)
             let c = withCover ? cover : nil
-            let cpu = TerrainPanorama.render(grid, eyeM: eye, view: view, palette: .view, cover: c)
+            let cpu = TerrainPanorama.render(grid, eyeM: eye, view: view, palette: .view, cover: c, texture: t)
             var gpu = [UInt32](repeating: 0, count: cpu.count)
             let drawn = gpu.withUnsafeMutableBufferPointer {
-                renderer.render(PanoramaGpuInput(grid: grid, eyeM: eye, view: view, palette: .view, cover: c), into: $0)
+                renderer.render(PanoramaGpuInput(grid: grid, eyeM: eye, view: view, palette: .view, cover: c, texture: t), into: $0)
             }
             XCTAssertTrue(drawn)
             var different = 0
             for i in cpu.indices where difference(cpu[i], gpu[i]) > 8 { different += 1 }
-            XCTAssertLessThan(Double(different) / Double(cpu.count), 0.002, "地表 \(withCover): 色が大きく違う画素が多すぎる")
+            XCTAssertLessThan(Double(different) / Double(cpu.count), withTexture ? 0.01 : 0.002, "地表 \(withCover)・地図 \(withTexture): 色が大きく違う画素が多すぎる")
             XCTAssertGreaterThan(Set(gpu).count, 100, "地面と空が描けている")
         }
     }

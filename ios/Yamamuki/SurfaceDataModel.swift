@@ -367,7 +367,7 @@ final class SurfaceDataModel: ObservableObject {
         }
     }
 
-    /// 選択画面で「表示しない」を選んだ。方位盤の背景に地表を描かない。
+    /// 選択画面のオフラインデータで「使用しない」を選んだ。地表データを描かず、眺望も出さない。オンラインデータの選択は変えない。
     func chooseNone() {
         guard updating == nil else { return }
         updateSettings { $0.showSurface = false }
@@ -381,7 +381,6 @@ final class SurfaceDataModel: ObservableObject {
                 $0.showSurface = true
                 $0.surfaceType = t
                 $0.surfaceDataset = current
-                $0.onlineSurface = nil
             }
         } else {
             offerTypeDownload(t)
@@ -397,20 +396,17 @@ final class SurfaceDataModel: ObservableObject {
                 $0.showSurface = true
                 $0.surfaceType = nil
                 $0.surfaceDataset = d
-                $0.onlineSurface = nil
             }
         } else {
             offerDownload(d)
         }
     }
 
-    /// 選択画面で、通信して取る地図 `surface` を選んだ。ダウンロードはせず、方位盤が表示している周りのタイルだけを取る。
-    func chooseOnline(_ surface: OnlineSurface) {
+    /// 選択画面で、通信して取る地図 `surface` を選んだ(nil なら「使用しない」)。ダウンロードはせず、表示に要るタイルだけを取る。
+    /// オフラインデータの選択は変えない。
+    func chooseOnline(_ surface: OnlineSurface?) {
         guard updating == nil else { return }
-        updateSettings {
-            $0.showSurface = true
-            $0.onlineSurface = surface
-        }
+        updateSettings { $0.onlineSurface = surface }
     }
 
     /// オフラインデータ(地表データ)に陰影を重ねるかを変える。
@@ -566,7 +562,6 @@ final class SurfaceDataModel: ObservableObject {
                             $0.showSurface = true
                             $0.surfaceType = t
                             $0.surfaceDataset = part.dataset
-                            $0.onlineSurface = nil
                         }
                         // 続く地形を待たずに、取り込んだ地表を方位盤と行に出す。
                         self.refresh()
@@ -631,7 +626,7 @@ final class SurfaceDataModel: ObservableObject {
         records.set(t, nil)
         records.setTerrain(t, nil)
         let now = settings()
-        if now.surfaceType == t && now.onlineSurface == nil { updateSettings { $0.showSurface = false } }
+        if now.surfaceType == t { updateSettings { $0.showSurface = false } }
         deleteUnused([current] + (terrain.map { [$0] } ?? []))
         // 行は「未取得」にしておき、カタログで指す先が分かっていれば選べるようにする。
         typeOffers[t] = nil
@@ -672,7 +667,7 @@ final class SurfaceDataModel: ObservableObject {
         for t in SurfaceType.allCases where records.current(t) == d { records.set(t, nil) }
         for t in SurfaceType.allCases where records.terrain(t) == d { records.setTerrain(t, nil) }
         let now = settings()
-        if now.surfaceDataset == d && now.onlineSurface == nil { updateSettings { $0.showSurface = false } }
+        if now.surfaceDataset == d { updateSettings { $0.showSurface = false } }
         refresh()
         Task { [weak self] in
             guard let self else { return }

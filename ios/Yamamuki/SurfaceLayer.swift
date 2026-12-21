@@ -93,45 +93,45 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
         guard let pixels = try? SurfaceRaster.renderImage(frame, level: level, size: size, tile: { tile in
-            fetched.tiles[tile].flatMap(Self.decode)
+            fetched.tiles[tile].flatMap(decodeOnlineTile)
         }), let image = makeImage(pixels, size: size) else { return nil }
         return RenderedSurface(image: image, complete: fetched.failed == 0)
     }
+}
 
-    /// タイルの画像(PNG か JPEG)を、透明度を掛けていない 0xAARRGGBB の画素にする。読めない、大きさが違うときは nil。
-    private static func decode(_ data: Data) -> [UInt32]? {
-        let tilePixels = OnlineSurface.tilePixels
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              image.width == tilePixels, image.height == tilePixels
-        else { return nil }
-        var pixels = [UInt32](repeating: 0, count: tilePixels * tilePixels)
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress, width: tilePixels, height: tilePixels, bitsPerComponent: 8, bytesPerRow: tilePixels * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo
-            ) else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: tilePixels, height: tilePixels))
-            return true
-        }
-        guard drawn else { return nil }
-        // CGContext は色に透明度を掛けた形で描くので、掛けない形に戻す。
-        for index in pixels.indices {
-            let pixel = pixels[index]
-            let alpha = pixel >> 24
-            if alpha == 255 { continue }
-            if alpha == 0 {
-                pixels[index] = 0
-                continue
-            }
-            let r = min((pixel >> 16 & 0xFF) * 255 / alpha, 255)
-            let g = min((pixel >> 8 & 0xFF) * 255 / alpha, 255)
-            let b = min((pixel & 0xFF) * 255 / alpha, 255)
-            pixels[index] = alpha << 24 | r << 16 | g << 8 | b
-        }
-        return pixels
+/// 通信して取る地図のタイルの画像(PNG か JPEG)を、透明度を掛けていない 0xAARRGGBB の画素にする。読めない、大きさが違うときは nil。
+func decodeOnlineTile(_ data: Data) -> [UInt32]? {
+    let tilePixels = OnlineSurface.tilePixels
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          image.width == tilePixels, image.height == tilePixels
+    else { return nil }
+    var pixels = [UInt32](repeating: 0, count: tilePixels * tilePixels)
+    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+        guard let context = CGContext(
+            data: buffer.baseAddress, width: tilePixels, height: tilePixels, bitsPerComponent: 8, bytesPerRow: tilePixels * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo
+        ) else { return false }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: tilePixels, height: tilePixels))
+        return true
     }
+    guard drawn else { return nil }
+    // CGContext は色に透明度を掛けた形で描くので、掛けない形に戻す。
+    for index in pixels.indices {
+        let pixel = pixels[index]
+        let alpha = pixel >> 24
+        if alpha == 255 { continue }
+        if alpha == 0 {
+            pixels[index] = 0
+            continue
+        }
+        let r = min((pixel >> 16 & 0xFF) * 255 / alpha, 255)
+        let g = min((pixel >> 8 & 0xFF) * 255 / alpha, 255)
+        let b = min((pixel & 0xFF) * 255 / alpha, 255)
+        pixels[index] = alpha << 24 | r << 16 | g << 8 | b
+    }
+    return pixels
 }
 
 /// 方位盤の背景に貼る地表の画像を持つ。画面の基準の位置と表示範囲に合わせて作り、大きく動かしたり拡縮したりしたときだけ作り直す。
@@ -242,8 +242,9 @@ struct SurfaceLayerDriver: View {
 
     private var request: SurfaceLayerModel.Request {
         let dataset = model.settings.surfaceDataset
-        // 設定で地表を表示にしていて、通信して取る地図を選んでいるか、その地表データを取得済みなら、背景に貼る画像を作る。
-        let online = model.settings.showSurface ? model.settings.onlineSurface : nil
+        // オンラインデータ(通信して取る地図)とオフラインデータ(地表データ)は別々に選ぶ。背景には、地図を選んでいれば地図、
+        // 選んでいなければ取得済みの地表データを貼る。眺望を出しているあいだは、地図は眺望の地面に貼る(`PanoramaModel`)。
+        let online = model.panorama ? nil : model.settings.onlineSurface
         let installed = model.settings.showSurface && online == nil ? surface.installedData[dataset] : nil
         return SurfaceLayerModel.Request(
             file: installed.map { _ in surface.databaseFile(dataset) },

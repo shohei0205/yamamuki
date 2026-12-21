@@ -30,8 +30,8 @@ import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.settings.Settings
 
 /**
- * 地表データの選択画面。方位盤の左下の地表データのボタンから開く。方位盤の背景に描くものを、「表示しない」、
- * オフラインデータ(yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から選ぶ([SurfaceDataSection])。
+ * 地表データの選択画面。方位盤の左下の地表データのボタンから開く。方位盤の背景と眺望に描くものを、
+ * オフラインデータ(yamamuki-data の地表データ)とオンラインデータ(地理院タイル)で別々に選ぶ([SurfaceDataSection])。
  */
 @Composable
 fun SurfaceDataScreen(

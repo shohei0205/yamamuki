@@ -834,7 +834,7 @@ private struct ViewModeControl: View {
     let alertsEnabled: Bool
 
     private var entry: SurfaceTypeEntry? {
-        guard settings.showSurface, settings.onlineSurface == nil, let t = settings.surfaceType else { return nil }
+        guard settings.showSurface, let t = settings.surfaceType else { return nil }
         return surface.types.first { $0.type == t }
     }
 

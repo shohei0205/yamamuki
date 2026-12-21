@@ -16,14 +16,17 @@ public struct PanoramaGpuInput: Sendable {
     public let floats: [Float]
     public let heights: [Float]
     public let cover: [UInt32]
+    /// 地面に貼る地図。`cover` と同じバッファに続けて入れる。
+    public let texture: PanoramaTexture?
 
     /// 求められない標高の代わりの値(m)。
     public static let missingM: Float = -1.0e9
     /// `ints`・`floats` の、段の値より前に置く値の数。
-    public static let intHeader = 11
-    public static let floatHeader = 6
+    public static let intHeader = 14
+    public static let floatHeader = 7
 
-    public init(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil) {
+    public init(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil,
+                texture: PanoramaTexture? = nil) {
         let rings = grid.rings
         if let cover {
             precondition(cover.rings.map(\.halfKm) == rings.map(\.halfKm) && cover.rings.map(\.samples) == rings.map(\.samples),
@@ -34,15 +37,19 @@ public struct PanoramaGpuInput: Sendable {
         let stopLists = [palette.stops, palette.openStops, palette.forestStops]
         var offsets = [0]
         for ring in rings { offsets.append(offsets[offsets.count - 1] + ring.samples * ring.samples) }
+        let layers = texture?.layers ?? []
+        let beforeTexture = rings.count * 2 + stopLists.reduce(0) { $0 + $1.count }
+        self.texture = texture
         var ints: [Int32] = [
             Int32(width), Int32(height), Int32(rings.count), cover == nil ? 0 : 1,
             Int32(palette.stops.count), Int32(palette.openStops.count), Int32(palette.forestStops.count),
             Int32(bitPattern: palette.sea), Int32(bitPattern: palette.hazeColor),
             Int32(bitPattern: palette.skyHorizon), Int32(bitPattern: palette.skyZenith),
+            Int32(layers.count), Int32(Self.intHeader + beforeTexture), Int32(Self.floatHeader + beforeTexture),
         ]
         var floats: [Double] = [
             view.topDeg, view.degPerPx, eyeM, min(TerrainPanorama.maxDistanceKm, grid.reachKm),
-            palette.shadeStrength, palette.ridgeShade,
+            palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?? 0,
         ]
         for (k, ring) in rings.enumerated() {
             ints += [Int32(ring.samples), Int32(offsets[k])]
@@ -51,6 +58,12 @@ public struct PanoramaGpuInput: Sendable {
         for stops in stopLists {
             ints += stops.map { Int32(bitPattern: $0.rgb) }
             floats += stops.map(\.elevation)
+        }
+        var textureOffset = cover == nil ? 1 : offsets[offsets.count - 1]
+        for layer in layers {
+            ints += [Int32(layer.size), Int32(textureOffset)]
+            floats += [layer.halfKm]
+            textureOffset += layer.pixels.count
         }
         self.ints = ints
         self.floats = floats.map { Float($0) }
@@ -117,7 +130,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             values.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         }
         guard let ints = buffer(input.ints), let floats = buffer(input.floats), let heights = buffer(input.heights),
-              let cover = buffer(input.cover),
+              let cover = coverBuffer(input),
               let pixels = device.makeBuffer(length: out.count * 4, options: .storageModeShared),
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder()
         else { return false }
@@ -134,6 +147,19 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
         guard commands.status == .completed else { return false }
         memcpy(out.baseAddress!, pixels.contents(), out.count * 4)
         return true
+    }
+
+    /// 地表に続けて、地図の画像を狭い順に並べたバッファ。
+    private func coverBuffer(_ input: PanoramaGpuInput) -> MTLBuffer? {
+        let parts = [input.cover] + (input.texture?.layers.map(\.pixels) ?? [])
+        let stride = MemoryLayout<UInt32>.stride
+        guard let buffer = device.makeBuffer(length: parts.reduce(0) { $0 + $1.count } * stride, options: .storageModeShared) else { return nil }
+        var offset = 0
+        for part in parts {
+            part.withUnsafeBytes { buffer.contents().advanced(by: offset).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+            offset += part.count * stride
+        }
+        return buffer
     }
 
     /// シェーダーに埋め込む定数。Android の PanoramaGpuShader.constants と同じ。
@@ -273,10 +299,41 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             return rgb(d.I[iBase + count - 1]);
         }
 
-        float3 ground(thread const Data& d, float h, bool sea, float shadeValue, float haze, float forest, float water, float reflection) {
+        // 地図の色(0〜255)と透明度(0〜1)。透明なら次に広い画像で求め直し、どこにも無ければ透明度は 0。
+        float4 textureAt(thread const Data& d, float e, float n) {
+            float r = max(abs(e), abs(n));
+            int layers = d.I[11];
+            for (int k = 0; k < layers; k++) {
+                float halfKm = d.F[d.I[13] + k];
+                if (r > halfKm) continue;
+                int size = d.I[d.I[12] + 2 * k];
+                int offset = d.I[d.I[12] + 2 * k + 1];
+                float perKm = float(size) / (2.0 * halfKm);
+                float gx = (e + halfKm) * perKm - 0.5;
+                float gy = (halfKm - n) * perKm - 0.5;
+                int a = clamp(int(floor(gx)), 0, size - 2);
+                int b = clamp(int(floor(gy)), 0, size - 2);
+                float fx = clamp(gx - float(a), 0.0, 1.0);
+                float fy = clamp(gy - float(b), 0.0, 1.0);
+                float alpha = 0.0;
+                float3 sum = float3(0.0);
+                for (int j = 0; j < 4; j++) {
+                    uint p = d.C[offset + (b + j / 2) * size + a + j % 2];
+                    float w = (j % 2 == 0 ? 1.0f - fx : fx) * (j / 2 == 0 ? 1.0f - fy : fy) * float(p >> 24);
+                    alpha += w;
+                    sum += rgbu(p) * w;
+                }
+                float outAlpha = floor(alpha + 0.5);
+                if (outAlpha <= 0.0) continue;
+                return float4(roundc(sum / alpha), outAlpha / 255.0);
+            }
+            return float4(0.0);
+        }
+
+        // かすませる前の地面の色。
+        float3 ground(thread const Data& d, float h, bool sea, float shadeValue, float forest, float water, float reflection) {
             float3 waterColor = blend(rgb(d.I[7]), rgb(d.I[9]), clamp(reflection, 0.0, 1.0));
-            float3 hazeColor = rgb(d.I[8]);
-            if (sea) return blend(waterColor, hazeColor, haze);
+            if (sea) return waterColor;
             int rings = d.I[2];
             int nStops = d.I[4];
             int nOpen = d.I[5];
@@ -292,8 +349,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                 base = blend(open, wood, clamp(forest, 0.0, 1.0));
             }
             float3 lit = roundc(base * (1.0 + (shadeValue - 1.0) * d.F[4]));
-            float3 surface = water > 0.0 ? blend(lit, waterColor, clamp(water, 0.0, 1.0)) : lit;
-            return blend(surface, hazeColor, haze);
+            return water > 0.0 ? blend(lit, waterColor, clamp(water, 0.0, 1.0)) : lit;
         }
 
         void darkenRows(thread const Data& d, device uint* P, int x, int width, int top, int height) {
@@ -334,6 +390,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             int top = height;
             float maxAngle = -1.0e30;
             float lastVisibleKm = 0.0;
+            bool continued = false;
             float dist = START_KM;
             while (dist <= maxKm) {
                 float e = dist * se;
@@ -361,13 +418,38 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                             }
                         }
                         float reflection = MAX_REFLECTION * exp(-max(0.0, -angle) / REFLECTION_DEG);
-                        uint color = pack(ground(d, g, lacking || g <= 0.0, shade(d, e, n), 1.0 - exp(-dist / HAZE_KM), forest, water, reflection));
-                        for (int r = start; r < top; r++) P[r * width + x] = color;
+                        bool sea = lacking || g <= 0.0;
+                        float shadeValue = shade(d, e, n);
+                        float haze = 1.0 - exp(-dist / HAZE_KM);
+                        float3 base = ground(d, g, sea, shadeValue, forest, water, reflection);
+                        if (d.I[11] == 0) {
+                            uint color = pack(blend(base, rgb(d.I[8]), haze));
+                            for (int r = start; r < top; r++) P[r * width + x] = color;
+                        } else {
+                            for (int r = start; r < top; r++) {
+                                // 1 歩が何行にもなる足もとの斜面で地図が縦に伸びないよう、行ごとの距離を、手前の点との間で求める。
+                                float t = 1.0;
+                                if (continued && angle > maxAngle) {
+                                    t = clamp((topDeg - (float(r) + 0.5) * degPerPx - maxAngle) / (angle - maxAngle), 0.0, 1.0);
+                                }
+                                float dr = lastVisibleKm + (dist - lastVisibleKm) * t;
+                                float4 map = textureAt(d, dr * se, dr * ce);
+                                float3 color = base;
+                                if (map.a > 0.0) {
+                                    float3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * d.F[6]));
+                                    color = blend(base, lit, map.a);
+                                }
+                                P[r * width + x] = pack(blend(color, rgb(d.I[8]), haze));
+                            }
+                        }
                         top = start;
                     }
                     maxAngle = angle;
                     lastVisibleKm = dist;
+                    continued = true;
                     if (top == 0) break;
+                } else {
+                    continued = false;
                 }
                 dist += max(MIN_STEP_KM, dist * STEP_RATIO);
             }

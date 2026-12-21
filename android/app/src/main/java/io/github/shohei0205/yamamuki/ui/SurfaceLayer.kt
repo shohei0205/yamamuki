@@ -85,27 +85,27 @@ class OnlineSurfaceRenderer(private val client: OnlineSurfaceClient, private val
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
-            val pixels = SurfaceRaster.renderImage(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decode) }
+            val pixels = SurfaceRaster.renderImage(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
         }
     }
+}
 
-    /** タイルの画像(PNG か JPEG)を、透明度を掛けていない 0xAARRGGBB の画素にする。読めない、大きさが違うときは null。 */
-    private fun decode(bytes: ByteArray): IntArray? {
-        val options = BitmapFactory.Options().apply {
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-            inPremultiplied = false
-        }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
-        try {
-            val tilePixels = OnlineSurface.TILE_PIXELS
-            if (bitmap.width != tilePixels || bitmap.height != tilePixels) return null
-            val pixels = IntArray(tilePixels * tilePixels)
-            bitmap.getPixels(pixels, 0, tilePixels, 0, 0, tilePixels, tilePixels)
-            return pixels
-        } finally {
-            bitmap.recycle()
-        }
+/** 通信して取る地図のタイルの画像(PNG か JPEG)を、透明度を掛けていない 0xAARRGGBB の画素にする。読めない、大きさが違うときは null。 */
+internal fun decodeOnlineTile(bytes: ByteArray): IntArray? {
+    val options = BitmapFactory.Options().apply {
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inPremultiplied = false
+    }
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    try {
+        val tilePixels = OnlineSurface.TILE_PIXELS
+        if (bitmap.width != tilePixels || bitmap.height != tilePixels) return null
+        val pixels = IntArray(tilePixels * tilePixels)
+        bitmap.getPixels(pixels, 0, tilePixels, 0, 0, tilePixels, tilePixels)
+        return pixels
+    } finally {
+        bitmap.recycle()
     }
 }
 
