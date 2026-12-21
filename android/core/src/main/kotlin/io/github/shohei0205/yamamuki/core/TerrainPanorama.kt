@@ -861,6 +861,15 @@ data class PanoramaScreen(
         /** 画面の幅 [widthPx] に方位 [fovDeg] 度を入れるときの 1° あたりの画素。 */
         fun pxPerDeg(widthPx: Double, fovDeg: Double): Double = widthPx / fovDeg.coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
 
+        /**
+         * 手動モードで、横に [dxPx] 画素スワイプしたあとの向き。画面の幅 [widthPx] が方位の幅 [fovDeg] に当たる。
+         * 指を右へ動かすと景色も右へ動き、左(反時計回り)の方角を向く。
+         */
+        fun swipedHeading(headingDeg: Double, dxPx: Double, widthPx: Double, fovDeg: Double): Double {
+            if (widthPx <= 0 || !dxPx.isFinite()) return Heading.normalize(headingDeg)
+            return Heading.normalize(headingDeg - dxPx / pxPerDeg(widthPx, fovDeg))
+        }
+
         /** ピンチの倍率 [zoom] を反映した方位の幅。指を広げる(zoom > 1)と狭くなる(拡大する)。 */
         fun zoomedFov(fovDeg: Double, zoom: Float): Double {
             if (zoom <= 0f || zoom.isNaN()) return fovDeg

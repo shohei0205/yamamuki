@@ -839,6 +839,13 @@ public struct PanoramaScreen: Equatable, Sendable {
         widthPx / min(max(fovDeg, minFovDeg), maxFovDeg)
     }
 
+    /// 手動モードで、横に `dxPx` 画素スワイプしたあとの向き。画面の幅 `widthPx` が方位の幅 `fovDeg` に当たる。
+    /// 指を右へ動かすと景色も右へ動き、左(反時計回り)の方角を向く。
+    public static func swipedHeading(_ headingDeg: Double, dxPx: Double, widthPx: Double, fovDeg: Double) -> Double {
+        guard widthPx > 0, dxPx.isFinite else { return Heading.normalize(headingDeg) }
+        return Heading.normalize(headingDeg - dxPx / pxPerDeg(widthPx: widthPx, fovDeg: fovDeg))
+    }
+
     /// ピンチの倍率 `zoom` を反映した方位の幅。指を広げる(zoom > 1)と狭くなる(拡大する)。
     public static func zoomedFov(_ fovDeg: Double, zoom: Double) -> Double {
         guard zoom > 0, !zoom.isNaN else { return fovDeg }

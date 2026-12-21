@@ -284,6 +284,10 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(screen.y(5), 250, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 2), 30, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 0.1), PanoramaScreen.maxFovDeg, accuracy: 1e-9)
+        // 幅 800 画素に 60° なので、右へ 200 画素で 15° 左を向く。北をまたいでも 0〜360° に収める。
+        XCTAssertEqual(PanoramaScreen.swipedHeading(10, dxPx: 200, widthPx: 800, fovDeg: 60), 355, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaScreen.swipedHeading(350, dxPx: -400, widthPx: 800, fovDeg: 60), 20, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaScreen.swipedHeading(10, dxPx: 200, widthPx: 0, fovDeg: 60), 10, accuracy: 1e-9)
         // 縦を強調すると、縦の位置だけが伸びる
         let tall = PanoramaScreen(widthPx: 600, headingDeg: 350, pxPerDeg: 10, horizonY: 300, verticalScale: 2.5)
         XCTAssertEqual(tall.y(5), 175, accuracy: 1e-9)

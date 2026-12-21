@@ -1311,6 +1311,72 @@
         }
       }
     },
+    "panorama_leave_viewpoint": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在地へ戻ります"
+          }
+        }
+      }
+    },
+    "panorama_viewpoint_current": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在地から表示"
+          }
+        }
+      }
+    },
+    "panorama_mode_compass": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方位モード"
+          }
+        }
+      }
+    },
+    "panorama_mode_manual": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動モード"
+          }
+        }
+      }
+    },
+    "panorama_mode_to_manual": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左右のスワイプで向きを変えます"
+          }
+        }
+      }
+    },
+    "panorama_mode_to_compass": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末の向きに合わせます"
+          }
+        }
+      }
+    },
     "panorama_no_terrain": {
       "extractionState": "manual",
       "localizations": {

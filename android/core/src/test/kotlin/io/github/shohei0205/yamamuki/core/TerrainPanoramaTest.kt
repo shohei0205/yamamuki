@@ -299,6 +299,10 @@ class TerrainPanoramaTest {
         assertEquals(250.0, screen.y(5.0), 1e-9)
         assertEquals(30.0, PanoramaScreen.zoomedFov(60.0, 2f), 1e-9)
         assertEquals(PanoramaScreen.MAX_FOV_DEG, PanoramaScreen.zoomedFov(60.0, 0.1f), 1e-9)
+        // 幅 800 画素に 60° なので、右へ 200 画素で 15° 左を向く。北をまたいでも 0〜360° に収める。
+        assertEquals(355.0, PanoramaScreen.swipedHeading(10.0, 200.0, 800.0, 60.0), 1e-9)
+        assertEquals(20.0, PanoramaScreen.swipedHeading(350.0, -400.0, 800.0, 60.0), 1e-9)
+        assertEquals(10.0, PanoramaScreen.swipedHeading(10.0, 200.0, 0.0, 60.0), 1e-9)
         // 縦を強調すると、縦の位置だけが伸びる
         val tall = screen.copy(verticalScale = 2.5)
         assertEquals(175.0, tall.y(5.0), 1e-9)
