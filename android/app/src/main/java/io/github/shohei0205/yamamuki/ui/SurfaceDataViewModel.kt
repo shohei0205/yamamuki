@@ -20,6 +20,7 @@ import io.github.shohei0205.yamamuki.core.SurfaceDataOffer
 import io.github.shohei0205.yamamuki.core.SurfaceDataUpdater
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceDownload
+import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
 import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
@@ -75,6 +76,12 @@ data class SurfaceUiState(
      * 取得済みのデータの表示の切り替えは、確かめているあいだもできる。
      */
     val dataLocked: Boolean get() = busy || checking
+
+    /**
+     * 眺望(3D)に使う地形を、取得済みかカタログで取得できる。どれも無ければ、選択画面に眺望の設定と説明を出さない
+     * (配布用のアプリが読む stable に地形が無いあいだは、眺望を出せないため)。
+     */
+    val panoramaOffered: Boolean get() = types.any { it.terrainOffered } || entries.any { it.dataset.kind == SurfaceKind.TERRAIN }
 }
 
 /** タイプの行。 */

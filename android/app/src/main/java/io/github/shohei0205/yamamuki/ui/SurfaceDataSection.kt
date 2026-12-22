@@ -114,6 +114,7 @@ sealed interface SurfaceChoice {
  * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかと、3D の眺望を GPU で描くかもここで切り替える。開発用のアプリは、取得済みの種類と
  * カタログで取得できる種類も並べ、種類を直接選べる。
  * オンラインデータはダウンロードせず、選ぶとすぐ表示する。
+ * 眺望の設定と説明は、眺望に使う地形があるときだけ出す([SurfaceUiState.panoramaOffered])。
  */
 @Composable
 fun SurfaceDataSection(
@@ -145,12 +146,15 @@ fun SurfaceDataSection(
     // 取得済みか、カタログで取得できるタイプだけを並べる。
     val types = state.types.filter { it.installed != null || it.available != null }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(R.string.surface_data_section_description), style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(if (state.panoramaOffered) R.string.surface_data_section_description else R.string.surface_data_section_description_2d),
+            style = MaterialTheme.typography.bodySmall,
+        )
 
         // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
         SectionHeading(
             stringResource(R.string.surface_offline_section_title),
-            stringResource(R.string.surface_offline_section_description),
+            stringResource(if (state.panoramaOffered) R.string.surface_offline_section_description else R.string.surface_offline_section_description_2d),
             badge = if (Features.SURFACE_EXPERIMENTAL_BADGE) stringResource(R.string.peak_data_list_experimental) else null,
         )
         HorizontalDivider()
@@ -229,24 +233,29 @@ fun SurfaceDataSection(
             checked = settings.showHillshade,
             onChange = onHillshadeChange,
         )
-        HorizontalDivider()
-        SwitchRow(
-            title = stringResource(R.string.settings_hardware_acceleration),
-            description = stringResource(R.string.settings_hardware_acceleration_description),
-            checked = settings.hardwareAcceleration,
-            onChange = onHardwareAccelerationChange,
-        )
-        HorizontalDivider()
-        Choice(
-            title = stringResource(R.string.settings_panorama_distance),
-            description = stringResource(R.string.settings_panorama_distance_description),
-            options = TerrainPanorama.DISTANCE_CHOICES_KM,
-            selected = settings.panoramaDistanceKm,
-            label = { stringResource(R.string.settings_panorama_distance_km, it) },
-            onSelect = onPanoramaDistanceChange,
-        )
+        if (state.panoramaOffered) {
+            HorizontalDivider()
+            SwitchRow(
+                title = stringResource(R.string.settings_hardware_acceleration),
+                description = stringResource(R.string.settings_hardware_acceleration_description),
+                checked = settings.hardwareAcceleration,
+                onChange = onHardwareAccelerationChange,
+            )
+            HorizontalDivider()
+            Choice(
+                title = stringResource(R.string.settings_panorama_distance),
+                description = stringResource(R.string.settings_panorama_distance_description),
+                options = TerrainPanorama.DISTANCE_CHOICES_KM,
+                selected = settings.panoramaDistanceKm,
+                label = { stringResource(R.string.settings_panorama_distance_km, it) },
+                onSelect = onPanoramaDistanceChange,
+            )
+        }
 
-        SectionHeading(stringResource(R.string.online_surface_section_title), stringResource(R.string.online_surface_section_description))
+        SectionHeading(
+            stringResource(R.string.online_surface_section_title),
+            stringResource(if (state.panoramaOffered) R.string.online_surface_section_description else R.string.online_surface_section_description_2d),
+        )
         HorizontalDivider()
         ChoiceRow(stringResource(R.string.surface_none), selected = settings.onlineSurface == null, enabled = enabled) { onChooseOnline(null) }
         OnlineSurface.entries.forEach { surface ->

@@ -242,6 +242,7 @@
     <!-- 地表データ(方位盤の背景) -->
     <string name="surface_data_section_title">地表データ</string>
     <string name="surface_data_section_description">方位盤と 3D の眺望に使う地表を、オフラインとオンラインでそれぞれ選択します。両方を選択すると、オンラインデータを優先します。表示すると、バッテリー消費が増える場合があります。</string>
+    <string name="surface_data_section_description_2d">方位盤の背景に使う地表を、オフラインとオンラインでそれぞれ選択します。両方を選択すると、オンラインデータを優先します。表示すると、バッテリー消費が増える場合があります。</string>
     <string name="surface_dataset_esa_worldcover_z9">ESA WorldCover（低精細）</string>
     <string name="surface_dataset_esa_worldcover_z10">ESA WorldCover（標準）</string>
     <string name="surface_dataset_esa_worldcover_z11">ESA WorldCover（高精細）</string>
@@ -284,8 +285,10 @@
     <string name="surface_selected">選択中</string>
     <string name="surface_offline_section_title">オフラインデータ</string>
     <string name="surface_offline_section_description">ダウンロードすると圏外でも表示できます。3D の眺望には、オフラインデータの選択が必要です。</string>
+    <string name="surface_offline_section_description_2d">ダウンロードすると圏外でも表示できます。</string>
     <string name="online_surface_section_title">オンラインデータ（国土地理院）</string>
     <string name="online_surface_section_description">地理院タイルを方位盤の背景と 3D の眺望に表示します。通信できるときに表示範囲の地図を読み込みます。端末には保存しないため、圏外では表示されません。「使用しない」を選択すると、オフラインデータの地表を使います。</string>
+    <string name="online_surface_section_description_2d">地理院タイルを方位盤の背景に表示します。通信できるときに表示範囲の地図を読み込みます。端末には保存しないため、圏外では表示されません。「使用しない」を選択すると、オフラインデータの地表を使います。</string>
     <string name="online_surface_gsi_pale">淡色地図</string>
     <string name="online_surface_gsi_std">標準地図</string>
     <string name="online_surface_gsi_hillshade">陰影起伏図</string>

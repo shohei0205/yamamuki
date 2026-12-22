@@ -72,6 +72,7 @@ enum SurfaceChoice: Equatable {
 /// 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかもここで切り替える。開発用のアプリは、取得済みの種類と
 /// カタログで取得できる種類も並べ、種類を直接選べる。
 /// オンラインデータはダウンロードせず、選ぶとすぐ表示する。
+/// 眺望の設定と説明は、眺望に使う地形があるときだけ出す(`SurfaceDataModel.panoramaOffered`)。
 struct SurfaceDataForm: View {
     @ObservedObject var surface: SurfaceDataModel
     let settings: Settings
@@ -98,7 +99,7 @@ struct SurfaceDataForm: View {
             Section {
             } header: {
                 // 説明は見出しの太い字にせず、フッターと同じ小さな字で出す。
-                Text(Strings.text("surface_data_section_description"))
+                Text(Strings.text(surface.panoramaOffered ? "surface_data_section_description" : "surface_data_section_description_2d"))
                     .font(.footnote)
                     .fontWeight(.regular)
                     .textCase(nil)
@@ -140,19 +141,21 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_show_hillshade_description")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(Strings.text("settings_hardware_acceleration"))
-                        Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
+                if surface.panoramaOffered {
+                    Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(Strings.text("settings_hardware_acceleration"))
+                            Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
+                    Choice(
+                        title: Strings.text("settings_panorama_distance"),
+                        options: TerrainPanorama.distanceChoicesKm,
+                        selected: settings.panoramaDistanceKm,
+                        label: { Strings.format("settings_panorama_distance_km", $0) },
+                        description: Strings.text("settings_panorama_distance_description")
+                    ) { surface.setPanoramaDistance($0) }
                 }
-                Choice(
-                    title: Strings.text("settings_panorama_distance"),
-                    options: TerrainPanorama.distanceChoicesKm,
-                    selected: settings.panoramaDistanceKm,
-                    label: { Strings.format("settings_panorama_distance_km", $0) },
-                    description: Strings.text("settings_panorama_distance_description")
-                ) { surface.setPanoramaDistance($0) }
             } header: {
                 // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
                 HStack(spacing: 8) {
@@ -162,7 +165,7 @@ struct SurfaceDataForm: View {
                     }
                 }
             } footer: {
-                Text(Strings.text("surface_offline_section_description"))
+                Text(Strings.text(surface.panoramaOffered ? "surface_offline_section_description" : "surface_offline_section_description_2d"))
             }
             if Features.surfaceDatasetList && !surface.entries.isEmpty {
                 // 個別のデータは、使っているときかダウンロードしているときだけ開いて出し、それ以外は見出しだけにする(見出しで開け閉めできる)。
@@ -229,7 +232,7 @@ struct SurfaceDataForm: View {
             } header: {
                 Text(Strings.text("online_surface_section_title"))
             } footer: {
-                Text(Strings.text("online_surface_section_description"))
+                Text(Strings.text(surface.panoramaOffered ? "online_surface_section_description" : "online_surface_section_description_2d"))
             }
         }
         .onAppear {

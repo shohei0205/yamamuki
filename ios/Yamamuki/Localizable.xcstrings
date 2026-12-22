@@ -1244,6 +1244,17 @@
         }
       }
     },
+    "online_surface_section_description_2d": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地理院タイルを方位盤の背景に表示します。通信できるときに表示範囲の地図を読み込みます。端末には保存しないため、圏外では表示されません。「使用しない」を選択すると、オフラインデータの地表を使います。"
+          }
+        }
+      }
+    },
     "online_surface_section_title": {
       "extractionState": "manual",
       "localizations": {
@@ -2719,6 +2730,17 @@
         }
       }
     },
+    "surface_data_section_description_2d": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方位盤の背景に使う地表を、オフラインとオンラインでそれぞれ選択します。両方を選択すると、オンラインデータを優先します。表示すると、バッテリー消費が増える場合があります。"
+          }
+        }
+      }
+    },
     "surface_data_section_title": {
       "extractionState": "manual",
       "localizations": {
@@ -2924,6 +2946,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "ダウンロードすると圏外でも表示できます。3D の眺望には、オフラインデータの選択が必要です。"
+          }
+        }
+      }
+    },
+    "surface_offline_section_description_2d": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダウンロードすると圏外でも表示できます。"
           }
         }
       }

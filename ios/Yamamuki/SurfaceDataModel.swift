@@ -79,6 +79,9 @@ final class SurfaceDataModel: ObservableObject {
     /// 受け付けない。地表だけ確かめた時点でダウンロードを始めると地形が抜け、確認の途中で消すと古い結果で記録が戻るため。
     /// 取得済みのデータの表示の切り替えは、確かめているあいだもできる。
     var dataLocked: Bool { updating != nil || checking }
+    /// 眺望(3D)に使う地形を、取得済みかカタログで取得できる。どれも無ければ、選択画面に眺望の設定と説明を出さない
+    /// (配布用のアプリが読む stable に地形が無いあいだは、眺望を出せないため)。
+    var panoramaOffered: Bool { types.contains { $0.terrainOffered } || entries.contains { $0.dataset.kind == .terrain } }
     /// タイプの行からダウンロードしているときの、そのタイプ。種類を直接選んでダウンロードしているときは nil。
     @Published private(set) var updatingType: SurfaceType?
     /// ダウンロードの進み具合(0〜1)。
