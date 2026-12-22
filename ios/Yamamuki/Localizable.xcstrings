@@ -1355,6 +1355,28 @@
         }
       }
     },
+    "panorama_to_landscape": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "横画面で表示"
+          }
+        }
+      }
+    },
+    "panorama_to_portrait": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "縦画面に戻る"
+          }
+        }
+      }
+    },
     "panorama_mode_to_compass": {
       "extractionState": "manual",
       "localizations": {

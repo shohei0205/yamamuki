@@ -20,6 +20,9 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
+    /// 眺望の左上のボタンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
+    @State private var landscapeRequested = false
+    @State private var landscapeFov: Double?
     /// 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
     private let panoramaExaggeration = PanoramaScreen.verticalExaggeration
     /// 眺望の手動モードで見ている向き。nil なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
@@ -73,27 +76,32 @@ struct DialView: View {
                         imageId: panorama.imageId,
                         visible: panorama.visible,
                         headingDeg: panoramaHeading,
-                        fovDeg: panoramaFov ?? panoramaInitialFov(geometry),
+                        fovDeg: shownFov(geometry),
                         verticalScale: panoramaExaggeration,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
                         altitudeM: model.viewpoint == nil ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale,
+                        chrome: landscape ? previewChrome(geometry) : .portrait,
                         onSwipe: { dx in
                             // 向きを変えるのは手動モードだけ。
                             guard let heading = panoramaManualHeading else { return }
                             panoramaManualHeading = PanoramaScreen.swipedHeading(
-                                heading, dxPx: dx, widthPx: Double(geometry.size.width),
-                                fovDeg: panoramaFov ?? panoramaInitialFov(geometry))
+                                heading, dxPx: dx, widthPx: Double(landscape ? fullSize(geometry).width : geometry.size.width),
+                                fovDeg: shownFov(geometry))
                         },
-                        onZoom: { panoramaFov = PanoramaScreen.zoomedFov(panoramaFov ?? panoramaInitialFov(geometry), zoom: $0) },
+                        onZoom: {
+                            let zoomed = PanoramaScreen.zoomedFov(shownFov(geometry), zoom: $0)
+                            if landscape { landscapeFov = zoomed } else { panoramaFov = zoomed }
+                        },
                         onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id
                         }
                     )
-                    .ignoresSafeArea(edges: .bottom)
+                    // 横画面プレビューは画面いっぱいに描く。
+                    .ignoresSafeArea(edges: landscape ? .all : .bottom)
                 } else {
                     DialCanvasView(
                         headingDeg: model.displayHeading,
@@ -139,7 +147,8 @@ struct DialView: View {
                 }
 
                 // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す(Ads.enabled)。
-                if Ads.enabled {
+                // 横画面プレビューは、低い画面で眺望を広く見せるため、広告を出さない。
+                if Ads.enabled && !landscape {
                     VStack {
                         AdBanner()
                             .frame(width: 320, height: 50)
@@ -148,252 +157,238 @@ struct DialView: View {
                     }
                 }
 
-                if model.settings.peakDataAsked && !model.hasLocationPermission {
-                    PermissionRequest(denied: model.authorization == .denied || model.authorization == .restricted) {
-                        model.requestLocationPermission()
-                    }
-                } else if model.hasLocationPermission {
-                    VStack {
-                        // 方位センサーの精度が低いと、方位が数十度ずれたまま別の山の名前を出してしまうので、上部で知らせる。
-                        StatusLine(
-                            // 方位が無効なあいだは方位の値が届かないので、値の有無にかかわらず出す。
-                            message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil,
-                            // 距離の円が文字の後ろを通っても読めるよう、方位の札と同じ淡い白の札にする。
-                            labeled: true,
-                            mapShown: mapShown
-                        )
-                        // 「正確な位置情報」がオフだと位置が数 km ずれて近くの山の名前を取り違えるので、上部で知らせる。
-                        // 検索位置モードでは現在地を使わないので出さない。
-                        if !model.preciseLocation && model.viewpoint == nil {
-                            StatusLine(message: Strings.text("dial_location_approximate"), labeled: true, mapShown: mapShown)
-                            PeakDataLabel(
-                                text: Strings.text("dial_location_precise_enable"),
-                                identifier: "preciseLocationLabel",
-                                systemImage: "location.fill"
-                            ) {
-                                // 断られたあとは許可の画面が出ないことがあるので、設定アプリの「正確な位置情報」へ案内する。
-                                if model.preciseLocationDeclined {
-                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                                } else {
-                                    model.requestPreciseLocation()
-                                }
-                            }
+                if landscape {
+                    // 横画面プレビューには、設定・検索・更新・2D/3D の切り替えなどのボタンを出さない。
+                    previewOverlay(geometry)
+                } else {
+                    if model.settings.peakDataAsked && !model.hasLocationPermission {
+                        PermissionRequest(denied: model.authorization == .denied || model.authorization == .restricted) {
+                            model.requestLocationPermission()
                         }
-                        StatusLine(message: statusMessage, labeled: mapShown || model.panorama, mapShown: mapShown)
-                        // 下書きを出している間も、本番を作っていることを知らせる。山名の札(白)と見分けられるよう、青地に白い字で
-                        // 進み具合も出す。
-                        if model.panorama, let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
-                            ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
-                        } else if model.panorama && panorama.failed && panorama.progress == nil {
-                            StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)
-                        }
-                        // 古いデータのままでも使えるので、自動では取り直さず、いつ取りに行くかは利用者に任せる。
-                        // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
-                        if model.peakDataMissing {
-                            // 初回のダウンロードを「あとで」にしたときに、設定画面を探さなくても取得できるようにする。
-                            StatusLine(message: Strings.text("dial_peak_data_missing"), labeled: mapShown, mapShown: mapShown)
-                            PeakDataLabel(text: Strings.text("dial_peak_data_download"), identifier: "peakDataDownloadLabel") {
-                                model.updatePeakData()
-                            }
-                        } else if model.peakDataRefreshNeeded {
-                            PeakDataLabel(text: Strings.text("peak_data_refresh_needed"), identifier: "peakDataRefreshLabel") {
-                                model.updatePeakData()
-                            }
-                        } else if model.peakDataUpdateLabelShown {
-                            // 設定で自動の確認をオンにしたときに、新しい版が見つかったら出す。
-                            PeakDataLabel(text: Strings.text("peak_data_update_found"), identifier: "peakDataUpdateLabel") {
-                                model.updatePeakData()
-                            }
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, statusTop)
-                    // 眺望では、右上の方位モードと手動モードの切り替えに重ならない幅にする(中央からずれないよう左右とも空ける)。
-                    .padding(.horizontal, model.panorama ? Self.panoramaButtonMargin + Self.panoramaButtonSize + 8 : 16)
-                }
-
-                // 手動位置モードでは、方位目盛りの代わりに左上の向きの表示と右上のコンパスを左右から出す。どちらもヘッダーの下に置く。
-                VStack {
-                    HStack(alignment: .top) {
-                        // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaSceneView)ので、左上には検索した山だけを出す。
-                        // 眺望では、検索した山の標識は下部中央に出す。
-                        if manualChrome {
-                            // 検索位置モードでは、手動位置モードと見分けられるよう、向きの代わりに選んだ山の札を出す。
-                            Group {
-                                if let viewpoint = model.viewpoint {
-                                    ViewpointLabel(mountain: viewpoint, headingDeg: model.heading, textScale: model.settings.textScale)
-                                        .background(GeometryReader { proxy in
-                                            Color.clear.preference(key: ViewpointLabelHeightKey.self, value: proxy.size.height)
-                                        })
-                                } else {
-                                    headingLabel
-                                }
-                            }
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-                        }
-                        Spacer()
-                        if manualChrome {
-                            // 北が上なら地図を端末の向きに合わせ、それ以外なら北を上にする。方位が未取得なら北を上にするだけ。
-                            let tapFacesDevice = model.heading != nil
-                                && PanGeometry.compassTapFacesDevice(heading: model.displayHeading)
-                            Button {
-                                let width = Double(geometry.size.width), height = Double(geometry.size.height)
-                                if tapFacesDevice {
-                                    model.faceDevice(canvasWidth: width, canvasHeight: height)
-                                } else {
-                                    model.faceNorth(canvasWidth: width, canvasHeight: height)
-                                }
-                            } label: {
-                                CompassIndicator(heading: model.lockedHeading ?? model.heading)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(model.location == nil || Double(geometry.size.height) <= DialGeometry.chartInsetFor(originBottom: Double(originBottom)))
-                            .accessibilityLabel(Strings.text(tapFacesDevice ? "compass_face_device" : "compass_face_north"))
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                        }
-                    }
-                    Spacer()
-                }
-                // 眺望では、方位目盛りと方位の札の下に置く。
-                .padding(.top, viewpointLabelTop)
-                .padding(.horizontal, 8)
-                .animation(modeAnimation, value: manualChrome)
-                .onPreferenceChange(ViewpointLabelHeightKey.self) { viewpointLabelHeight = $0 }
-
-                // 眺望の方位モードと手動モードの切り替え。右上の、方位目盛りの下に置く。2D のコンパスと同じく、右端から出し入れする。
-                VStack {
-                    HStack {
-                        Spacer()
-                        if model.panorama {
-                            panoramaModeButton
-                                .transition(.move(edge: .trailing).combined(with: .opacity))
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(.top, Self.panoramaButtonTop)
-                .animation(modeAnimation, value: model.panorama)
-
-                VStack(spacing: 0) {
-                    Spacer()
-                    HStack(alignment: .bottom) {
-                        bottomButtons
-                            .padding(.leading, 8)
-                        Spacer()
-                        // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
-                        // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
-                        // 検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
-                        // 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
-                        // 縦の強調の倍率を、その上に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
-                        // その下に、方位盤(2D)と眺望(3D)の切り替えを、左右の下の段のボタンと下端をそろえて置く
-                        // (印の中心が方位盤の双眼鏡の位置のあたりに来る)。
-                        VStack(spacing: 0) {
-                            if model.panorama, panorama.image != nil {
-                                VStack(spacing: 6) {
-                                    if let viewpoint = model.viewpoint {
-                                        // 左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
-                                        ViewpointLabel(mountain: viewpoint, headingDeg: nil, textScale: model.settings.textScale,
-                                                       width: min(260, geometry.size.width - 160), showHeading: false)
-                                            .contentShape(Rectangle())
-                                            .onTapGesture { showViewpointDetail = true }
-                                            .accessibilityAddTraits(.isButton)
+                    } else if model.hasLocationPermission {
+                        VStack {
+                            // 方位センサーの精度が低いと、方位が数十度ずれたまま別の山の名前を出してしまうので、上部で知らせる。
+                            StatusLine(
+                                // 方位が無効なあいだは方位の値が届かないので、値の有無にかかわらず出す。
+                                message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil,
+                                // 距離の円が文字の後ろを通っても読めるよう、方位の札と同じ淡い白の札にする。
+                                labeled: true,
+                                mapShown: mapShown
+                            )
+                            // 「正確な位置情報」がオフだと位置が数 km ずれて近くの山の名前を取り違えるので、上部で知らせる。
+                            // 検索位置モードでは現在地を使わないので出さない。
+                            if !model.preciseLocation && model.viewpoint == nil {
+                                StatusLine(message: Strings.text("dial_location_approximate"), labeled: true, mapShown: mapShown)
+                                PeakDataLabel(
+                                    text: Strings.text("dial_location_precise_enable"),
+                                    identifier: "preciseLocationLabel",
+                                    systemImage: "location.fill"
+                                ) {
+                                    // 断られたあとは許可の画面が出ないことがあるので、設定アプリの「正確な位置情報」へ案内する。
+                                    if model.preciseLocationDeclined {
+                                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                                     } else {
-                                        PanoramaOriginMarker(style: model.settings.observerStyle) {
-                                            showPanoramaOrigin = true
-                                        }
+                                        model.requestPreciseLocation()
                                     }
                                 }
-                                // 2D/3D の切り替えとの間をあけ、押し間違えにくくする。
-                                .padding(.bottom, viewModeHeight > 0 ? 14 : 0)
                             }
-                            if Features.surface {
-                                ViewModeControl(
-                                    surface: model.surface,
-                                    settings: model.settings,
-                                    panorama: model.panorama,
-                                    alertsEnabled: !sheetShown
-                                )
+                            StatusLine(message: statusMessage, labeled: mapShown || model.panorama, mapShown: mapShown)
+                            // 下書きを出している間も、本番を作っていることを知らせる。山名の札(白)と見分けられるよう、青地に白い字で
+                            // 進み具合も出す。
+                            if model.panorama, let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
+                                ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
+                            } else if model.panorama && panorama.failed && panorama.progress == nil {
+                                StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)
                             }
+                            // 古いデータのままでも使えるので、自動では取り直さず、いつ取りに行くかは利用者に任せる。
+                            // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
+                            if model.peakDataMissing {
+                                // 初回のダウンロードを「あとで」にしたときに、設定画面を探さなくても取得できるようにする。
+                                StatusLine(message: Strings.text("dial_peak_data_missing"), labeled: mapShown, mapShown: mapShown)
+                                PeakDataLabel(text: Strings.text("dial_peak_data_download"), identifier: "peakDataDownloadLabel") {
+                                    model.updatePeakData()
+                                }
+                            } else if model.peakDataRefreshNeeded {
+                                PeakDataLabel(text: Strings.text("peak_data_refresh_needed"), identifier: "peakDataRefreshLabel") {
+                                    model.updatePeakData()
+                                }
+                            } else if model.peakDataUpdateLabelShown {
+                                // 設定で自動の確認をオンにしたときに、新しい版が見つかったら出す。
+                                PeakDataLabel(text: Strings.text("peak_data_update_found"), identifier: "peakDataUpdateLabel") {
+                                    model.updatePeakData()
+                                }
+                            }
+                            Spacer()
                         }
-                        // 下端は左右の下の段のボタンとそろう。双眼鏡の高さを決めるため、画面下端からの高さを測る。
-                        .background(GeometryReader { proxy in
-                            Color.clear.preference(key: ButtonsBottomKey.self,
-                                                   value: geometry.size.height - proxy.frame(in: .named(dialSpace)).maxY)
-                        })
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 12) {
-                            // 山の検索。どちらのモードからでも使える。
-                            RoundButton(label: Strings.text("search_open"), iconColor: searchButtonIconColor) {
-                                Image(systemName: "magnifyingglass")
-                            } action: {
-                                viewpointCanvasHeight = Double(geometry.size.height)
-                                model.openSearch()
-                            }
-                            .disabled(Double(geometry.size.height) <= DialGeometry.chartInsetFor(originBottom: Double(originBottom)))
-                            .padding(.trailing, 8)
+                        .padding(.top, statusTop)
+                        // 眺望では、右上の方位モードと手動モードの切り替えに重ならない幅にする(中央からずれないよう左右とも空ける)。
+                        .padding(.horizontal, model.panorama ? Self.panoramaButtonMargin + Self.panoramaButtonSize + 8 : 16)
+                    }
 
-                            if model.panorama {
-                                panoramaActionButton
-                            } else {
-                                Button {
-                                    // 検索位置モードは手動位置モードへ、手動位置モードはヘディングアップへ、ヘディングアップは手動位置モードへ。
-                                    if model.viewpoint != nil {
-                                        model.leaveViewpoint()
-                                    } else if model.exploring {
-                                        model.resetCenter()
+                    // 手動位置モードでは、方位目盛りの代わりに左上の向きの表示と右上のコンパスを左右から出す。どちらもヘッダーの下に置く。
+                    VStack {
+                        HStack(alignment: .top) {
+                            // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaSceneView)ので、左上には検索した山だけを出す。
+                            // 眺望では、検索した山の標識は下部中央に出す。
+                            if manualChrome {
+                                // 検索位置モードでは、手動位置モードと見分けられるよう、向きの代わりに選んだ山の札を出す。
+                                Group {
+                                    if let viewpoint = model.viewpoint {
+                                        ViewpointLabel(mountain: viewpoint, headingDeg: model.heading, textScale: model.settings.textScale)
+                                            .background(GeometryReader { proxy in
+                                                Color.clear.preference(key: ViewpointLabelHeightKey.self, value: proxy.size.height)
+                                            })
                                     } else {
-                                        model.enterManual()
+                                        headingLabel
+                                    }
+                                }
+                                .transition(.move(edge: .leading).combined(with: .opacity))
+                            }
+                            Spacer()
+                            if manualChrome {
+                                // 北が上なら地図を端末の向きに合わせ、それ以外なら北を上にする。方位が未取得なら北を上にするだけ。
+                                let tapFacesDevice = model.heading != nil
+                                    && PanGeometry.compassTapFacesDevice(heading: model.displayHeading)
+                                Button {
+                                    let width = Double(geometry.size.width), height = Double(geometry.size.height)
+                                    if tapFacesDevice {
+                                        model.faceDevice(canvasWidth: width, canvasHeight: height)
+                                    } else {
+                                        model.faceNorth(canvasWidth: width, canvasHeight: height)
                                     }
                                 } label: {
-                                    Image(systemName: model.exploring ? "scope" : "location.north.fill")
-                                        .font(.system(size: 26, weight: .medium))
-                                        .foregroundStyle(modeButtonEnabled(geometry) ? modeButtonIconColor : Color.gray.opacity(0.4))
-                                        .frame(width: 56, height: 56)
-                                        .background(Circle().fill(Color.white))
-                                        .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!modeButtonEnabled(geometry))
-                            .accessibilityLabel(Strings.text(model.exploring ? "map_mode_to_heading_up" : "map_mode_to_manual"))
-                            .accessibilityValue(Strings.text(model.viewpoint != nil ? "map_mode_search"
-                                : model.exploring ? "map_mode_manual" : "map_mode_heading_up"))
-                            .padding(.trailing, 8)
-                            }
-
-                        }
-                    }
-                    HStack {
-                        Spacer(minLength: 0)
-                        // 出典が 1 行のときも 2 行分の高さをとる。画面の幅が狭く出典が折り返しても、ボタンの段の下に置くので、
-                        // 左下・下部中央・右下のボタンがそろって上へずれる(右下だけがずれない)。出典は画面の幅いっぱいまで使う。
-                        ZStack(alignment: .bottomTrailing) {
-                            attributionSpace
-                            VStack(alignment: .trailing, spacing: 0) {
-                                // 地表を表示しているあいだは、地表データの出典も添える。
-                                if surfaceLayer.online {
-                                    Text(Strings.text("online_surface_attribution"))
-                                } else if surfaceLayer.shown {
-                                    // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
-                                    // (地表の出典に地理院タイルの加工も入っている)。
-                                    Text(Strings.text(surfaceLayer.terrain && !panorama.withSurface
-                                        ? "terrain_attribution" : "surface_attribution"))
+                                    CompassIndicator(heading: model.lockedHeading ?? model.heading)
                                 }
-                                Text(model.dataset.attribution)
+                                .buttonStyle(.plain)
+                                .disabled(model.location == nil || Double(geometry.size.height) <= DialGeometry.chartInsetFor(originBottom: Double(originBottom)))
+                                .accessibilityLabel(Strings.text(tapFacesDevice ? "compass_face_device" : "compass_face_north"))
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
                             }
-                            .font(.caption2)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, mapShown ? 4 : 0)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapShown ? mapPanelOpacity : 0)))
                         }
+                        Spacer()
                     }
-                    .padding(.top, 12)
+                    // 眺望では、方位目盛りと方位の札の下に置く。
+                    .padding(.top, viewpointLabelTop)
+                    .padding(.horizontal, 8)
+                    .animation(modeAnimation, value: manualChrome)
+                    .onPreferenceChange(ViewpointLabelHeightKey.self) { viewpointLabelHeight = $0 }
+
+                    // 眺望の方位モードと手動モードの切り替え。右上の、方位目盛りの下に置く。2D のコンパスと同じく、右端から出し入れする。
+                    // 左上には、横画面プレビューを開くボタンを対に置く。
+                    VStack {
+                        HStack {
+                            if model.panorama {
+                                orientationButton
+                                    .transition(.move(edge: .leading).combined(with: .opacity))
+                            }
+                            Spacer()
+                            if model.panorama {
+                                panoramaModeButton
+                                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, Self.panoramaButtonTop)
+                    .animation(modeAnimation, value: model.panorama)
+
+                    VStack(spacing: 0) {
+                        Spacer()
+                        HStack(alignment: .bottom) {
+                            bottomButtons
+                                .padding(.leading, 8)
+                            Spacer()
+                            // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
+                            // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
+                            // 検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
+                            // 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
+                            // 縦の強調の倍率を、その上に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
+                            // その下に、方位盤(2D)と眺望(3D)の切り替えを、左右の下の段のボタンと下端をそろえて置く
+                            // (印の中心が方位盤の双眼鏡の位置のあたりに来る)。
+                            VStack(spacing: 0) {
+                                if model.panorama, panorama.image != nil {
+                                    // 左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
+                                    panoramaOrigin(labelWidth: min(260, geometry.size.width - 160))
+                                    // 2D/3D の切り替えとの間をあけ、押し間違えにくくする。
+                                    .padding(.bottom, viewModeHeight > 0 ? 14 : 0)
+                                }
+                                if Features.surface {
+                                    ViewModeControl(
+                                        surface: model.surface,
+                                        settings: model.settings,
+                                        panorama: model.panorama,
+                                        alertsEnabled: !sheetShown
+                                    )
+                                }
+                            }
+                            // 下端は左右の下の段のボタンとそろう。双眼鏡の高さを決めるため、画面下端からの高さを測る。
+                            .background(GeometryReader { proxy in
+                                Color.clear.preference(key: ButtonsBottomKey.self,
+                                                       value: geometry.size.height - proxy.frame(in: .named(dialSpace)).maxY)
+                            })
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 12) {
+                                // 山の検索。どちらのモードからでも使える。
+                                RoundButton(label: Strings.text("search_open"), iconColor: searchButtonIconColor) {
+                                    Image(systemName: "magnifyingglass")
+                                } action: {
+                                    viewpointCanvasHeight = Double(geometry.size.height)
+                                    model.openSearch()
+                                }
+                                .disabled(Double(geometry.size.height) <= DialGeometry.chartInsetFor(originBottom: Double(originBottom)))
+                                .padding(.trailing, 8)
+
+                                if model.panorama {
+                                    panoramaActionButton
+                                } else {
+                                    Button {
+                                        // 検索位置モードは手動位置モードへ、手動位置モードはヘディングアップへ、ヘディングアップは手動位置モードへ。
+                                        if model.viewpoint != nil {
+                                            model.leaveViewpoint()
+                                        } else if model.exploring {
+                                            model.resetCenter()
+                                        } else {
+                                            model.enterManual()
+                                        }
+                                    } label: {
+                                        Image(systemName: model.exploring ? "scope" : "location.north.fill")
+                                            .font(.system(size: 26, weight: .medium))
+                                            .foregroundStyle(modeButtonEnabled(geometry) ? modeButtonIconColor : Color.gray.opacity(0.4))
+                                            .frame(width: 56, height: 56)
+                                            .background(Circle().fill(Color.white))
+                                            .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!modeButtonEnabled(geometry))
+                                .accessibilityLabel(Strings.text(model.exploring ? "map_mode_to_heading_up" : "map_mode_to_manual"))
+                                .accessibilityValue(Strings.text(model.viewpoint != nil ? "map_mode_search"
+                                    : model.exploring ? "map_mode_manual" : "map_mode_heading_up"))
+                                .padding(.trailing, 8)
+                                }
+
+                            }
+                        }
+                        HStack {
+                            Spacer(minLength: 0)
+                            // 出典が 1 行のときも 2 行分の高さをとる。画面の幅が狭く出典が折り返しても、ボタンの段の下に置くので、
+                            // 左下・下部中央・右下のボタンがそろって上へずれる(右下だけがずれない)。出典は画面の幅いっぱいまで使う。
+                            ZStack(alignment: .bottomTrailing) {
+                                attributionSpace
+                                attributionText
+                                    .padding(.horizontal, mapShown ? 4 : 0)
+                                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(mapShown ? mapPanelOpacity : 0)))
+                            }
+                        }
+                        .padding(.top, 12)
+                    }
+                    .padding(8)
                 }
-                .padding(8)
             }
             .coordinateSpace(name: dialSpace)
             .onPreferenceChange(ButtonsBottomKey.self) { buttonsBottomInset = $0 }
             .onPreferenceChange(ViewModeHeightKey.self) { viewModeHeight = $0 }
+            // 画面が回り終えたら、方位を測る基準の辺を合わせる。
+            .onChange(of: geometry.size.width > geometry.size.height) { _ in model.updateHeadingOrientation() }
         }
         .onChange(of: originBottom) { model.originBottom = Double($0) }
         .onChange(of: model.panorama) { on in
@@ -401,7 +396,9 @@ struct DialView: View {
             panoramaReturnTask?.cancel()
             panoramaReturnHeading = nil
             panoramaManualHeading = nil
+            landscapeRequested = false
         }
+        .onChange(of: landscape) { ScreenOrientation.setLandscape($0) }
         .onAppear {
             model.start()
             autoCheckSurface()
@@ -433,10 +430,11 @@ struct DialView: View {
             AreaDownloadView(model: model, download: model.areaDownload).peakDataAlerts(model)
         }
         .sheet(item: selectedMountain) { nearby in
-            MountainDetailView(nearby: nearby, viewpoint: model.viewpoint, current: model.gpsLocation) {
+            // 横画面プレビューは見るだけの画面なので、別の山頂へは移らない。
+            MountainDetailView(nearby: nearby, viewpoint: model.viewpoint, current: model.gpsLocation, onGoToSummit: landscape ? nil : {
                 selectedId = nil
                 goToSummit(nearby.mountain)
-            }
+            })
             .peakDataAlerts(model)
         }
         .sheet(isPresented: showGroup) {
@@ -454,7 +452,7 @@ struct DialView: View {
             if let viewpoint = model.viewpoint {
                 // 選んだ山頂そのものなので、山頂からの距離と「山頂へ移動」は出さず、現在地からの距離を出す。
                 MountainDetailView(nearby: NearbyMountain(mountain: viewpoint, distanceKm: 0, bearingDeg: 0), viewpoint: viewpoint,
-                                   current: model.gpsLocation) {}
+                                   current: model.gpsLocation, onGoToSummit: nil)
                     .peakDataAlerts(model)
             }
         }
@@ -661,10 +659,143 @@ struct DialView: View {
     private func panoramaInitialFov(_ geometry: GeometryProxy) -> Double {
         guard let image = panorama.image else { return PanoramaScreen.defaultFovDeg }
         let bleed = Double(geometry.safeAreaInsets.bottom)
+        if landscape {
+            // 横画面プレビューは広く見せるため、縦画面の既定の幅より狭めない。
+            let size = fullSize(geometry)
+            return PanoramaScreen.initialFov(
+                widthPx: Double(size.width), heightPx: Double(size.height),
+                bottomInsetPx: bleed + Double(Self.previewMargin + Self.previewOriginCenter),
+                skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg, verticalScale: panoramaExaggeration,
+                minDeg: PanoramaScreen.defaultFovDeg, maxDeg: PanoramaScreen.maxFovDeg)
+        }
         return PanoramaScreen.initialFov(
             widthPx: Double(geometry.size.width), heightPx: Double(geometry.size.height) + bleed,
             bottomInsetPx: Double(originBottom) + bleed, skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg,
             verticalScale: panoramaExaggeration)
+    }
+
+    /// 今の画面の向きでの、眺望の方位の幅(°)。
+    private func shownFov(_ geometry: GeometryProxy) -> Double {
+        (landscape ? landscapeFov : panoramaFov) ?? panoramaInitialFov(geometry)
+    }
+
+    /// 横画面プレビューを出している。
+    private var landscape: Bool { model.panorama && landscapeRequested }
+
+    /// 余白(カメラの切り欠きやホームバーの裏)も入れた画面の大きさ。
+    private func fullSize(_ geometry: GeometryProxy) -> CGSize {
+        let insets = geometry.safeAreaInsets
+        return CGSize(width: geometry.size.width + insets.leading + insets.trailing,
+                      height: geometry.size.height + insets.top + insets.bottom)
+    }
+
+    /// 横画面プレビューの寸法。Android と同じ。
+    private static let previewMargin: CGFloat = 8
+    /// 下部中央に出す、眺望の地点の印の中心の高さ。
+    private static let previewOriginCenter: CGFloat = 30
+
+    private var previewLabelTop: CGFloat { Self.previewMargin + 28 * CGFloat(model.settings.textScale) }
+
+    private func previewChrome(_ geometry: GeometryProxy) -> PanoramaChrome {
+        let insets = geometry.safeAreaInsets
+        return PanoramaChrome(
+            tape: false, readoutTop: insets.top + Self.previewMargin, labelTop: insets.top + previewLabelTop,
+            buttonTop: insets.top + Self.previewMargin, insetLeading: insets.leading, insetTrailing: insets.trailing,
+            insetBottom: insets.bottom)
+    }
+
+    /// 横画面プレビューで眺望の上に重ねる部品。左上に縦画面へ戻るボタン、右上に方位モードと手動モードの切り替え、上部の札の下に案内、
+    /// 下部中央に眺望の地点、右下に出典を置く。Android と同じ。
+    @ViewBuilder private func previewOverlay(_ geometry: GeometryProxy) -> some View {
+        VStack {
+            StatusLine(message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil, labeled: true, mapShown: false)
+            if let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
+                ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
+            } else if panorama.failed && panorama.progress == nil {
+                StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)
+            }
+            Spacer()
+        }
+        .padding(.top, previewLabelTop)
+        .padding(.horizontal, 80)
+        VStack {
+            HStack {
+                orientationButton
+                Spacer()
+                panoramaModeButton
+            }
+            Spacer()
+        }
+        .padding(.top, Self.previewMargin)
+        ZStack(alignment: .bottom) {
+            Color.clear.allowsHitTesting(false)
+            if panorama.image != nil {
+                // 低い画面で眺望を隠さないよう、山の標識は出さず、現在地と同じ大きさの印にする。
+                panoramaOrigin(labelWidth: nil)
+            }
+            HStack {
+                Spacer(minLength: 0)
+                // 下部中央の地点の印に重ならない幅で折り返す。
+                attributionText
+                    .frame(maxWidth: max(120, geometry.size.width / 2 - 32 - Self.previewMargin * 2), alignment: .trailing)
+            }
+            .padding(.trailing, Self.previewMargin)
+        }
+        .padding(.bottom, Self.previewMargin)
+    }
+
+    /// 眺望を作った地点。検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
+    /// 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
+    /// 標識の幅 `labelWidth` が nil のとき(横画面プレビュー)は、標識の代わりに、同じ大きさの山の印を描く。
+    @ViewBuilder private func panoramaOrigin(labelWidth: CGFloat?) -> some View {
+        if let viewpoint = model.viewpoint, labelWidth == nil {
+            PanoramaOriginMarker(style: model.settings.observerStyle, label: viewpoint.name, searched: true) { showViewpointDetail = true }
+        } else if let viewpoint = model.viewpoint, let labelWidth {
+            ViewpointLabel(mountain: viewpoint, headingDeg: nil, textScale: model.settings.textScale,
+                           width: labelWidth, showHeading: false)
+                .contentShape(Rectangle())
+                .onTapGesture { showViewpointDetail = true }
+                .accessibilityAddTraits(.isButton)
+        } else {
+            PanoramaOriginMarker(style: model.settings.observerStyle) { showPanoramaOrigin = true }
+        }
+    }
+
+    /// 右下の出典。
+    private var attributionText: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            // 地表を表示しているあいだは、地表データの出典も添える。
+            if surfaceLayer.online {
+                Text(Strings.text("online_surface_attribution"))
+            } else if surfaceLayer.shown {
+                // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
+                // (地表の出典に地理院タイルの加工も入っている)。
+                Text(Strings.text(surfaceLayer.terrain && !panorama.withSurface ? "terrain_attribution" : "surface_attribution"))
+            }
+            Text(model.dataset.attribution)
+        }
+        .font(.caption2)
+        .multilineTextAlignment(.trailing)
+        .foregroundStyle(.black)
+    }
+
+    /// 眺望の左上に置く、横画面プレビューとの切り替え。アイコンは、押したあとの画面の向きの端末を描く。
+    private var orientationButton: some View {
+        Button {
+            // 2D にした直後の、消えていく途中のボタンは押しても何もしない。
+            guard model.panorama else { return }
+            landscapeRequested.toggle()
+        } label: {
+            PhoneIcon(landscape: !landscape)
+                .frame(width: 22, height: 22)
+                .foregroundStyle(modeButtonIconColor)
+                .frame(width: Self.panoramaButtonSize, height: Self.panoramaButtonSize)
+                .background(Circle().fill(Color.white))
+                .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Strings.text(landscape ? "panorama_to_portrait" : "panorama_to_landscape"))
+        .padding(.leading, Self.panoramaButtonMargin)
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。
@@ -843,6 +974,28 @@ private struct CompassIcon: View {
             south.closeSubpath()
             context.fill(north, with: .foreground)
             context.stroke(south, with: .foreground, lineWidth: 1.5 * u)
+        }
+    }
+}
+
+/// 山を映した端末のアイコン。`landscape` なら横長、違えば縦長。Android と同じ形。色は前景の色を使う。
+private struct PhoneIcon: View {
+    let landscape: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let u = size.width / 28
+            let left: CGFloat = landscape ? 2 : 6
+            let top: CGFloat = landscape ? 6 : 2
+            let frame = CGRect(x: left * u, y: top * u, width: (28 - 2 * left) * u, height: (28 - 2 * top) * u)
+            context.stroke(Path(roundedRect: frame, cornerRadius: 3 * u), with: .foreground, lineWidth: 2 * u)
+            let points: [(CGFloat, CGFloat)] = landscape
+                ? [(5, 19), (11, 10), (14.5, 15), (17, 12), (23, 19)]
+                : [(8.5, 20), (12.5, 11.5), (14.8, 15.5), (16.3, 13.5), (19.5, 20)]
+            var mountains = Path()
+            mountains.addLines(points.map { CGPoint(x: $0.0 * u, y: $0.1 * u) })
+            mountains.closeSubpath()
+            context.fill(mountains, with: .foreground)
         }
     }
 }
@@ -1136,7 +1289,8 @@ private struct MountainDetailView: View {
     let nearby: NearbyMountain
     let viewpoint: Mountain?
     let current: GeoPoint?
-    let onGoToSummit: () -> Void
+    /// 「山頂へ移動」。nil なら出さない。
+    let onGoToSummit: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1162,7 +1316,7 @@ private struct MountainDetailView: View {
                 DetailRow(label: Strings.text("detail_distance"), value: distanceText(nearby.distanceKm))
             }
             // 選んだ山頂にいるときは、移る先が今の場所と同じなので出さない。
-            if viewpoint?.id != m.id {
+            if let onGoToSummit, viewpoint?.id != m.id {
                 Button(Strings.text("detail_go_to_summit"), action: onGoToSummit)
             }
             Spacer()
@@ -1353,18 +1507,21 @@ private extension View {
 /// タップ(`onTap`)で眺望の地点の詳細を開く。Android と同じ。
 private struct PanoramaOriginMarker: View {
     let style: ObserverStyle
+    var label = Strings.text("panorama_origin")
+    /// 検索した山の印にする。
+    var searched = false
     let onTap: () -> Void
 
     var body: some View {
         Canvas { context, size in
             // 下に落ちる影の分だけ、印は少し上に置く。
-            drawGroundMarker(context, center: CGPoint(x: size.width / 2, y: size.height / 2 - 2), style: style)
+            drawGroundMarker(context, center: CGPoint(x: size.width / 2, y: size.height / 2 - 2), style: style, searched: searched)
         }
         .frame(width: 64, height: 56)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         .accessibilityElement()
-        .accessibilityLabel(Strings.text("panorama_origin"))
+        .accessibilityLabel(label)
         .accessibilityAddTraits(.isButton)
     }
 }

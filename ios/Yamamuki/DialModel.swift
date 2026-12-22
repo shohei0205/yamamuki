@@ -301,6 +301,11 @@ final class DialModel: ObservableObject {
         locationService.stop()
     }
 
+    /// 画面の向きが変わったときに、方位を測る基準の辺を合わせる。
+    @MainActor func updateHeadingOrientation() {
+        locationService.updateHeadingOrientation()
+    }
+
     func requestLocationPermission() {
         locationService.requestAuthorization()
     }

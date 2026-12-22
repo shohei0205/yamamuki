@@ -21,7 +21,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -122,6 +124,45 @@ fun PanoramaModeButton(manual: Boolean, onClick: () -> Unit, modifier: Modifier 
         size = PANORAMA_BUTTON_SIZE,
     ) {
         if (manual) SwipeIcon(PANORAMA_ICON_SIZE) else CompassIcon(PANORAMA_ICON_SIZE)
+    }
+}
+
+/** 眺望(3D)の左上に置く、横画面プレビューとの切り替え。アイコンは、押したあとの画面の向きの端末を描く。 */
+@Composable
+fun PanoramaOrientationButton(landscape: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val action = stringResource(if (landscape) R.string.panorama_to_portrait else R.string.panorama_to_landscape)
+    RoundMapButton(
+        onClick = onClick,
+        modifier = modifier.semantics { contentDescription = action },
+        size = PANORAMA_BUTTON_SIZE,
+    ) {
+        PhoneIcon(PANORAMA_ICON_SIZE, landscape = !landscape)
+    }
+}
+
+/** 山を映した端末のアイコン。[landscape] なら横長、違えば縦長。iOS と同じ形。 */
+@Composable
+private fun PhoneIcon(iconSize: Dp, landscape: Boolean) {
+    Canvas(Modifier.size(iconSize)) {
+        val u = size.width / 28f
+        val (left, top) = if (landscape) 2f to 6f else 6f to 2f
+        drawRoundRect(
+            MODE_BUTTON_ICON_COLOR,
+            topLeft = Offset(left * u, top * u),
+            size = Size((28 - 2 * left) * u, (28 - 2 * top) * u),
+            cornerRadius = CornerRadius(3 * u),
+            style = Stroke(2 * u),
+        )
+        val points = if (landscape) {
+            listOf(5f to 19f, 11f to 10f, 14.5f to 15f, 17f to 12f, 23f to 19f)
+        } else {
+            listOf(8.5f to 20f, 12.5f to 11.5f, 14.8f to 15.5f, 16.3f to 13.5f, 19.5f to 20f)
+        }
+        val mountains = Path().apply {
+            points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(x * u, y * u) else lineTo(x * u, y * u) }
+            close()
+        }
+        drawPath(mountains, MODE_BUTTON_ICON_COLOR)
     }
 }
 

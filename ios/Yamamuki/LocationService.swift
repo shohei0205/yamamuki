@@ -90,6 +90,17 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         manager.stopUpdatingHeading()
     }
 
+    /// 横画面で表示しているときは、画面の上に当たる端末の辺を基準に方位を測る。基準が変わったら true。
+    /// 端末が動いていないと新しい方位が届かないので、測り始めからやり直す。
+    @MainActor @discardableResult func updateHeadingOrientation() -> Bool {
+        let orientation = ScreenOrientation.headingOrientation
+        guard manager.headingOrientation != orientation else { return false }
+        manager.headingOrientation = orientation
+        manager.stopUpdatingHeading()
+        if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
+        return true
+    }
+
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         if let last = locations.last { send(last) }
     }
@@ -109,6 +120,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             onHeadingAccuracyLow?(low)
         }
         guard newHeading.headingAccuracy >= 0 else { return }
+        // 左右の横画面を入れ替えたときなど、基準の辺が変わっていたら、前の基準で測った値なので捨てる。
+        // (位置情報の管理はメインスレッドで作るので、この通知もメインスレッドに届く。)
+        if MainActor.assumeIsolated({ updateHeadingOrientation() }) { return }
         // trueHeading は現在地が分かるまで負の値になる。その間は磁北基準で代用する。
         onHeading?(newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading)
     }

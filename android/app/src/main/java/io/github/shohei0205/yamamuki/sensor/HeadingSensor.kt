@@ -8,6 +8,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.Surface
 import io.github.shohei0205.yamamuki.core.Heading
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -17,13 +20,22 @@ import kotlinx.coroutines.flow.callbackFlow
  * 端末を向けている方位角(磁北基準、0〜360°)を流す。
  * 回転ベクトルセンサーを優先し、無い端末では加速度+地磁気センサーから求める。
  * どちらも無い端末では何も流さない。[samplingPeriodUs] はセンサーの値を受け取る間隔の目安(マイクロ秒)で、
- * 長いほど電池の消費が減る。
+ * 長いほど電池の消費が減る。横画面で表示しているときは、画面の上に当たる辺を基準にする。
  */
 fun magneticHeadingUpdates(context: Context, samplingPeriodUs: Int): Flow<Double> = callbackFlow {
     val sensorManager = context.getSystemService(SensorManager::class.java)
     val rotationVector = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
     val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     val magnetometer = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+
+    // 左右の横画面を入れ替えても構成の変更は届かないので、画面の向きは値が届くたびに見る。
+    val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+    fun screenRotationDeg() = when (display?.rotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
 
     val matrix = FloatArray(9)
     val gravity = FloatArray(3)
@@ -50,7 +62,7 @@ fun magneticHeadingUpdates(context: Context, samplingPeriodUs: Int): Flow<Double
                 }
                 else -> false
             }
-            if (ok) Heading.azimuthFromRotationMatrix(matrix)?.let { trySend(it) }
+            if (ok) Heading.azimuthFromRotationMatrix(matrix, screenRotationDeg())?.let { trySend(it) }
         }
 
         override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
