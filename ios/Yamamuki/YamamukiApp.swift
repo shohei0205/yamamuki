@@ -5,6 +5,7 @@ import SwiftUI
 
 @main
 struct YamamukiApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = DialModel()
 
     init() {

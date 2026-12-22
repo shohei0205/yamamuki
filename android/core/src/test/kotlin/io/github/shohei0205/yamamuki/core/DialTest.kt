@@ -54,6 +54,17 @@ class HeadingTest {
     }
 
     @Test
+    fun azimuthFollowsScreenRotation() {
+        // 北を向いて端末を立てたまま、反時計回り(90)・時計回り(270)に倒して横画面にする。どちらも北のまま。
+        assertEquals(0.0, Heading.azimuthFromRotationMatrix(floatArrayOf(0f, -1f, 0f, 0f, 0f, -1f, 1f, 0f, 0f), 90)!!, 1e-6)
+        assertEquals(0.0, Heading.azimuthFromRotationMatrix(floatArrayOf(0f, 1f, 0f, 0f, 0f, -1f, -1f, 0f, 0f), 270)!!, 1e-6)
+        // 水平に置き、画面の上を東へ向ける。
+        assertEquals(90.0, Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), 90)!!, 1e-6)
+        assertEquals(270.0, Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), 270)!!, 1e-6)
+        assertEquals(180.0, Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), 180)!!, 1e-6)
+    }
+
+    @Test
     fun filterFollowsAcrossNorth() {
         val filter = HeadingFilter(alpha = 0.5)
         assertEquals(350.0, filter.update(350.0), 1e-9)

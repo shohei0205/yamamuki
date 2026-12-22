@@ -41,6 +41,8 @@
     <string name="panorama_mode_manual">手動モード</string>
     <string name="panorama_mode_to_manual">左右のスワイプで向きを変えます</string>
     <string name="panorama_mode_to_compass">端末の向きに合わせます</string>
+    <string name="panorama_to_landscape">横画面で表示</string>
+    <string name="panorama_to_portrait">縦画面に戻る</string>
     <string name="panorama_refresh">眺望を更新</string>
     <string name="panorama_cancel">眺望の作成を中止</string>
     <string name="panorama_origin">眺望の地点</string>

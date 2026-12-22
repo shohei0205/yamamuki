@@ -47,7 +47,7 @@
 |---|---|
 | Mac + Xcode | Xcode 26 以上（CI は 26.6、手元は 27.2 で動作確認） |
 | XcodeGen | `brew install xcodegen` で入れる |
-| 実行する端末 | iOS 15 以上の iPhone（縦向き固定） |
+| 実行する端末 | iOS 15 以上の iPhone（縦向き固定。眺望の横画面プレビューだけ横向き） |
 
 - iOS アプリのビルドと iPhone への転送には Mac が必要。Mac が無くても、ビルドが通るかは GitHub Actions（`.github/workflows/ios.yml`）で確認できる。
 - シミュレーターでも起動できるが、方位センサーが無いので方位盤は回らない。現在地はシミュレーターのメニュー（Features > Location）で指定する。

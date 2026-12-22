@@ -638,11 +638,35 @@ final class PanoramaModel: ObservableObject {
     }
 }
 
+/// 眺望の上に重ねる部品の置き方。Android の PanoramaChrome と同じ。
+struct PanoramaChrome {
+    /// 方位目盛りを出すか。
+    let tape: Bool
+    /// 方位と標高の札の上端。
+    let readoutTop: CGFloat
+    /// 山名の札を置ける上端。
+    let labelTop: CGFloat
+    /// 左上と右上の丸いボタンの上端。
+    let buttonTop: CGFloat
+    /// 画面の左右の端からの、カメラの切り欠きなどの幅。
+    var insetLeading: CGFloat = 0
+    var insetTrailing: CGFloat = 0
+
+    /// 方位目盛りの下端から、方位と標高の札までの間(`drawHeadingReadout` が空ける)。
+    static let readoutGap: CGFloat = 4
+
+    /// 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。
+    static let portrait = PanoramaChrome(
+        tape: true, readoutTop: CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + readoutGap,
+        labelTop: CGFloat(DialGeometry.chartTop), buttonTop: DialView.panoramaButtonTop)
+}
+
 /// 眺望の画像を、端末の向き `headingDeg` が画面の中央に来るように描き、見えている山に山名の札を付ける。
 /// 画面の幅に入る方位の幅は `fovDeg`。縦は `verticalScale` 倍に強調し、地平線は稜線の目安が
 /// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。札の外をタップすると `onBackgroundTap` を呼ぶ。
 /// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
-/// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。Android 版の PanoramaScene と同じ。
+/// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。これらの置き方は `chrome` で決める(横画面プレビューでは
+/// 目盛りを出さない)。Android 版の PanoramaScene と同じ。
 struct PanoramaSceneView: View {
     let image: PanoramaImage?
     /// `image` に重ねる、拡大して見えている範囲の細かい画像。
@@ -656,6 +680,7 @@ struct PanoramaSceneView: View {
     let altitudeM: Double?
     let maxPeaks: Int
     let textScale: Double
+    var chrome = PanoramaChrome.portrait
     /// 一本指で横に動かした量。一度ピンチしたら、全部の指を離すまで呼ばない(Android と同じ)。
     let onSwipe: (Double) -> Void
     /// ピンチの、直前からの倍率。
@@ -758,16 +783,18 @@ struct PanoramaSceneView: View {
                 height: Double(s.height + Self.padY * 2)
             )
         }
-        // 札は上の方位の目盛りと、右上のモードの切り替え、下のボタンに重ねない。
+        // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
+        let buttonTop = Double(chrome.buttonTop)
+        let buttonBottom = buttonTop + Double(DialView.panoramaButtonSize)
+        let buttonSide = DialView.panoramaButtonMargin + DialView.panoramaButtonSize
         let placedLabels = PanoramaLabels.place(
             candidates, widthPx: Double(size.width), maxCount: maxPeaks,
-            minTop: DialGeometry.chartTop, maxBottom: Double(size.height) - DialGeometry.originBottom,
-            avoid: [PanoramaLabels.Area(
-                left: Double(size.width - DialView.panoramaButtonMargin - DialView.panoramaButtonSize),
-                top: Double(DialView.panoramaButtonTop),
-                right: Double(size.width),
-                bottom: Double(DialView.panoramaButtonTop + DialView.panoramaButtonSize)
-            )]
+            minTop: Double(chrome.labelTop), maxBottom: Double(size.height) - DialGeometry.originBottom,
+            avoid: [
+                PanoramaLabels.Area(left: 0, top: buttonTop, right: Double(chrome.insetLeading + buttonSide), bottom: buttonBottom),
+                PanoramaLabels.Area(left: Double(size.width - chrome.insetTrailing - buttonSide), top: buttonTop,
+                                    right: Double(size.width), bottom: buttonBottom),
+            ]
         )
         return placedLabels.map { placed in
             let c = candidates[placed.index]
@@ -846,14 +873,16 @@ struct PanoramaSceneView: View {
         }
     }
 
-    /// ヘッダーの高さの下に、画面の幅と同じ方位の幅の目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
+    /// `chrome` の位置に、画面の幅と同じ方位の幅の目盛り(出すときだけ)と、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
     private func drawTape(_ context: GraphicsContext, size: CGSize) {
         var tape = context
-        tape.translateBy(x: 0, y: CGFloat(DialGeometry.headerHeight))
-        let tapeHeight = CGFloat(DialGeometry.tapeHeight)
-        drawHeadingTape(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, spanDeg: screen(size).fovDeg)
+        let tapeHeight = chrome.tape ? CGFloat(DialGeometry.tapeHeight) : 0
+        tape.translateBy(x: 0, y: chrome.readoutTop - PanoramaChrome.readoutGap - tapeHeight)
+        if chrome.tape {
+            drawHeadingTape(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, spanDeg: screen(size).fovDeg)
+        }
         drawHeadingReadout(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
-                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5)
+                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5, pointer: chrome.tape)
     }
 }
 

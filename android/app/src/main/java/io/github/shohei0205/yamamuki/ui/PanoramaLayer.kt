@@ -442,12 +442,38 @@ private const val DETAIL_DELAY_MS = 120L
 private val LABEL_LEADER = 10.dp
 
 /**
+ * 眺望の上に重ねる部品の置き方。方位目盛りを出すか([tape])、方位と標高の札の上端([readoutTop])、山名の札を置ける上端([labelTop])、
+ * 左上と右上の丸いボタンの上端([buttonTop])と、画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
+ */
+data class PanoramaChrome(
+    val tape: Boolean,
+    val readoutTop: Dp,
+    val labelTop: Dp,
+    val buttonTop: Dp,
+    val insetLeft: Dp = 0.dp,
+    val insetRight: Dp = 0.dp,
+) {
+    companion object {
+        /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。 */
+        val Portrait = PanoramaChrome(
+            tape = true,
+            readoutTop = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + READOUT_GAP,
+            labelTop = DialGeometry.CHART_TOP_DP.dp,
+            buttonTop = PANORAMA_BUTTON_TOP,
+        )
+    }
+}
+
+/** 方位目盛りの下端から、方位と標高の札までの間([drawReadout] が空ける)。 */
+private val READOUT_GAP = 4.dp
+
+/**
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
  * 画面の幅に入る方位の幅は [fovDeg]。縦は [verticalScale] 倍に強調し、地平線は稜線の目安が
  * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。札の外をタップすると [onBackgroundTap] を呼ぶ。
  * 足もとの地面は、画面下端の余白(ナビゲーションバーなど)の高さ [bottomBleed] だけ下まで描き足す。
  * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
- * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。
+ * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。これらの置き方は [chrome] で決める(横画面プレビューでは目盛りを出さない)。
  * 拡大して 360° の画像が粗く見えるときは、見えている範囲を [renderDetail] で細かく描き直して重ねる(描けなければ null を返す)。
  * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
  */
@@ -465,6 +491,7 @@ fun PanoramaScene(
     renderDetail: suspend (PanoramaImage, PanoramaView) -> PanoramaDetailImage?,
     onBackgroundTap: () -> Unit = {},
     bottomBleed: Dp = 0.dp,
+    chrome: PanoramaChrome = PanoramaChrome.Portrait,
     modifier: Modifier = Modifier,
 ) {
     // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
@@ -531,7 +558,7 @@ fun PanoramaScene(
         drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
         if (image == null) {
             synchronized(placedLabels) { placedLabels.clear() }
-            drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
+            drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
             return@Canvas
         }
         val scale = pxPerDeg * view.degPerPx
@@ -604,18 +631,17 @@ fun PanoramaScene(
                 height = text.size.height + padY * 2.0,
             )
         }
-        // 札は上の方位の目盛りと、右上のモードの切り替え、下のボタンに重ねない。
+        // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
+        val buttonTop = chrome.buttonTop.toPx().toDouble()
+        val buttonBottom = buttonTop + PANORAMA_BUTTON_SIZE.toPx()
+        val buttonSide = PANORAMA_BUTTON_MARGIN + PANORAMA_BUTTON_SIZE
         val placed = PanoramaLabels.place(
             candidates, size.width.toDouble(), maxPeaks,
-            minTop = DialGeometry.CHART_TOP_DP.dp.toPx().toDouble(),
+            minTop = chrome.labelTop.toPx().toDouble(),
             maxBottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx().toDouble(),
             avoid = listOf(
-                PanoramaLabels.Area(
-                    left = size.width - (PANORAMA_BUTTON_MARGIN + PANORAMA_BUTTON_SIZE).toPx().toDouble(),
-                    top = PANORAMA_BUTTON_TOP.toPx().toDouble(),
-                    right = size.width.toDouble(),
-                    bottom = (PANORAMA_BUTTON_TOP + PANORAMA_BUTTON_SIZE).toPx().toDouble(),
-                ),
+                PanoramaLabels.Area(0.0, buttonTop, (chrome.insetLeft + buttonSide).toPx().toDouble(), buttonBottom),
+                PanoramaLabels.Area(size.width - (chrome.insetRight + buttonSide).toPx().toDouble(), buttonTop, size.width.toDouble(), buttonBottom),
             ),
         )
         val hits = ArrayList<Pair<Rect, Mountain>>()
@@ -636,7 +662,7 @@ fun PanoramaScene(
             placedLabels.clear()
             placedLabels.addAll(hits)
         }
-        drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
+        drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
     }
 }
 
@@ -654,8 +680,9 @@ private fun panoramaScreen(
     return PanoramaScreen(widthPx, headingDeg, pxPerDeg, horizonY, verticalScale)
 }
 
-/** ヘッダーの高さの下に、幅 [spanDeg] 度の方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。 */
+/** [chrome] の位置に、幅 [spanDeg] 度の方位目盛り(出すときだけ)と、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。 */
 private fun DrawScope.drawHeadingTape(
+    chrome: PanoramaChrome,
     headingDeg: Double,
     altitudeM: Double?,
     spanDeg: Double,
@@ -663,10 +690,10 @@ private fun DrawScope.drawHeadingTape(
     styles: DialTextStyles,
     texts: DialTexts,
 ) {
-    val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
-    translate(top = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()) {
-        drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg)
-        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts)
+    val tapeHeight = if (chrome.tape) DialGeometry.TAPE_HEIGHT_DP.dp.toPx() else 0f
+    translate(top = (chrome.readoutTop - READOUT_GAP).toPx() - tapeHeight) {
+        if (chrome.tape) drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg)
+        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts, pointer = chrome.tape)
     }
 }
 
