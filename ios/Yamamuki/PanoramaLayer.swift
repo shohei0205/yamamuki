@@ -815,7 +815,10 @@ struct PanoramaSceneView: View {
         let view = image?.view ?? PanoramaView()
         // 画像の上より上は空の色で塗る。
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: PanoramaPalette.view.sky(view.topDeg) & 0xFFFFFF)))
-        defer { drawTape(context, size: size) }
+        defer {
+            if chrome.tape { drawSkyBand(context, size: size, view: view) }
+            drawTape(context, size: size)
+        }
         guard let image else { return }
         let screen = screen(size)
         let scale = screen.pxPerDeg * view.degPerPx
@@ -873,6 +876,17 @@ struct PanoramaSceneView: View {
             let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium)).foregroundColor(Self.labelText)
             context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)
         }
+    }
+
+    /// 縦画面の最上部、方位盤のヘッダーと同じ高さに敷く、空の色だけの不透明な帯。配布版ではこの上に広告を出し、眺望は帯の下から見せる。
+    /// ステータスバーの裏の色から、帯のすぐ下に見える空の色へなだらかにつなぎ、境目を目立たせない。Android の drawSkyBand と同じ。
+    private func drawSkyBand(_ context: GraphicsContext, size: CGSize, view: PanoramaView) {
+        let height = CGFloat(DialGeometry.headerHeight)
+        let screen = screen(size)
+        let belowDeg = (screen.horizonY - Double(height)) / (screen.pxPerDeg * screen.verticalScale)
+        let below = Color(hex: PanoramaPalette.view.sky(min(belowDeg, view.topDeg)) & 0xFFFFFF)
+        context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: height)),
+                     with: .linearGradient(Gradient(colors: [headerSkyTop, below]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
     }
 
     /// `chrome` の位置に、画面の幅と同じ方位の幅の目盛り(出すときだけ)と、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。

@@ -560,6 +560,7 @@ fun PanoramaScene(
         drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
         if (image == null) {
             synchronized(placedLabels) { placedLabels.clear() }
+            if (chrome.tape) drawSkyBand(screen, view, palette)
             drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
             return@Canvas
         }
@@ -664,8 +665,20 @@ fun PanoramaScene(
             placedLabels.clear()
             placedLabels.addAll(hits)
         }
+        if (chrome.tape) drawSkyBand(screen, view, palette)
         drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
     }
+}
+
+/**
+ * 縦画面の最上部、方位盤のヘッダーと同じ高さに敷く、空の色だけの不透明な帯。配布版ではこの上に広告を出し、眺望は帯の下から見せる。
+ * ステータスバーの裏の色から、帯のすぐ下に見える空の色へなだらかにつなぎ、境目を目立たせない。
+ */
+private fun DrawScope.drawSkyBand(screen: PanoramaScreen, view: PanoramaView, palette: PanoramaPalette) {
+    val height = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()
+    val belowDeg = (screen.horizonY - height) / (screen.pxPerDeg * screen.verticalScale)
+    val below = Color(palette.sky(minOf(belowDeg, view.topDeg)))
+    drawRect(Brush.verticalGradient(listOf(HeaderSkyTop, below), startY = 0f, endY = height), size = Size(size.width, height))
 }
 
 /** 幅 [widthPx]・高さ [heightPx] の画面に [image] の眺望を出すときの位置。 */
