@@ -1322,17 +1322,6 @@
         }
       }
     },
-    "panorama_viewpoint_current": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "現在地から表示"
-          }
-        }
-      }
-    },
     "panorama_mode_compass": {
       "extractionState": "manual",
       "localizations": {

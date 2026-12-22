@@ -215,7 +215,8 @@ struct DialView: View {
                         Spacer()
                     }
                     .padding(.top, statusTop)
-                    .padding(.horizontal, 16)
+                    // 眺望では、右上の方位モードと手動モードの切り替えに重ならない幅にする(中央からずれないよう左右とも空ける)。
+                    .padding(.horizontal, model.panorama ? Self.panoramaButtonMargin + Self.panoramaButtonSize + 8 : 16)
                 }
 
                 // 手動位置モードでは、方位目盛りの代わりに左上の向きの表示と右上のコンパスを左右から出す。どちらもヘッダーの下に置く。
@@ -266,6 +267,20 @@ struct DialView: View {
                 .animation(modeAnimation, value: manualChrome)
                 .onPreferenceChange(ViewpointLabelHeightKey.self) { viewpointLabelHeight = $0 }
 
+                // 眺望の方位モードと手動モードの切り替え。右上の、方位目盛りの下に置く。2D のコンパスと同じく、右端から出し入れする。
+                VStack {
+                    HStack {
+                        Spacer()
+                        if model.panorama {
+                            panoramaModeButton
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.top, CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + 8)
+                .animation(modeAnimation, value: model.panorama)
+
                 VStack(spacing: 0) {
                     Spacer()
                     HStack(alignment: .bottom) {
@@ -296,32 +311,15 @@ struct DialView: View {
                                     }
                                 }
                                 // 2D/3D の切り替えとの間をあけ、押し間違えにくくする。
-                                .padding(.bottom, viewModeHeight > 0 || model.panorama ? 14 : 0)
+                                .padding(.bottom, viewModeHeight > 0 ? 14 : 0)
                             }
-                            // 眺望では、その左に方位モードと手動モードの切り替え、右に「更新」を小さな丸いボタンで置き、左右対称にする。
-                            // 3D にすると切り替えの後ろから左右へ出てきて、2D にすると切り替えの後ろへ戻って消える(Android と同じ)。
-                            ZStack(alignment: .bottom) {
-                                panoramaModeButton
-                                    .offset(x: model.panorama ? -panoramaSideDistance : 0, y: panoramaSideDrop)
-                                    .opacity(model.panorama ? 1 : 0)
-                                    .allowsHitTesting(model.panorama)
-                                    .accessibilityHidden(!model.panorama)
-                                    .animation(modeAnimation, value: model.panorama)
-                                panoramaRefreshButton
-                                    .offset(x: model.panorama ? panoramaSideDistance : 0, y: panoramaSideDrop)
-                                    .opacity(model.panorama ? 1 : 0)
-                                    .allowsHitTesting(model.panorama)
-                                    .accessibilityHidden(!model.panorama)
-                                    .animation(modeAnimation, value: model.panorama)
-                                // 切り替えは、左右のボタンより手前に描く(ボタンが後ろから出てくるように見せる)。
-                                if Features.surface {
-                                    ViewModeControl(
-                                        surface: model.surface,
-                                        settings: model.settings,
-                                        panorama: model.panorama,
-                                        alertsEnabled: !sheetShown
-                                    )
-                                }
+                            if Features.surface {
+                                ViewModeControl(
+                                    surface: model.surface,
+                                    settings: model.settings,
+                                    panorama: model.panorama,
+                                    alertsEnabled: !sheetShown
+                                )
                             }
                         }
                         // 下端は左右の下の段のボタンとそろう。双眼鏡の高さを決めるため、画面下端からの高さを測る。
@@ -342,7 +340,7 @@ struct DialView: View {
                             .padding(.trailing, 8)
 
                             if model.panorama {
-                                panoramaLeaveButton
+                                panoramaActionButton
                             } else {
                                 Button {
                                     // 検索位置モードは手動位置モードへ、手動位置モードはヘディングアップへ、ヘディングアップは手動位置モードへ。
@@ -503,15 +501,21 @@ struct DialView: View {
     /// 手動位置モードの表示(上部の目盛りを隠し、向きの表示とコンパスを出す)。現在地へ戻り始めたらすぐ戻す。眺望では出さない。
     private var manualChrome: Bool { model.exploring && !model.returning && !model.panorama }
 
-    /// 眺望を今の視点から作り直すボタン。下部中央の 2D/3D の切り替えの右に、小さな丸いボタンで置く。作っているあいだは
-    /// 進み具合を輪で出す。検索した山から見ているときは、その山から作り直す。
-    private var panoramaRefreshButton: some View {
-        // 作っている間は、押すと作るのをやめる(時間のかかる端末向け)。Android と同じ。
+    /// 眺望の右下のボタン。方位盤のモード切替と同じ位置に置き、そのときにできることを 1 つだけ出す。
+    /// - 作っているあいだ: 進み具合を輪で出し、輪の中に停止の印を描く。押すと作るのをやめる(時間のかかる端末向け)。
+    /// - 検索した山から見ているとき: 照準マーク。押すと現在地へ戻る(山は動かないので、作り直す必要が無い)。
+    /// - 現在地から見ているとき: 丸い矢印。押すと今の現在地から作り直す。
+    ///
+    /// Android と同じ。
+    private var panoramaActionButton: some View {
         let building = panorama.progress != nil
-        let enabled = building || model.viewpoint != nil || model.gpsLocation != nil
+        let searching = model.viewpoint != nil
+        let enabled = building || searching || model.gpsLocation != nil
         return Button {
             if building {
                 panorama.cancel()
+            } else if searching {
+                model.leaveViewpoint()
             } else {
                 panoramaRefresh += 1
             }
@@ -522,69 +526,32 @@ struct DialView: View {
                         Circle().stroke(modeButtonIconColor.opacity(0.25), lineWidth: 3)
                         Circle().trim(from: 0, to: progress).stroke(modeButtonIconColor, lineWidth: 3).rotationEffect(.degrees(-90))
                         // 停止の印。押すと作るのをやめる。
-                        RoundedRectangle(cornerRadius: 2).fill(modeButtonIconColor).frame(width: 8, height: 8)
+                        RoundedRectangle(cornerRadius: 2).fill(modeButtonIconColor).frame(width: 10, height: 10)
                     }
-                    .frame(width: 22, height: 22)
+                    .frame(width: 26, height: 26)
                 } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: Self.panoramaIconSize, weight: .medium))
+                    Image(systemName: searching ? "scope" : "arrow.clockwise")
+                        .font(.system(size: 26, weight: .medium))
                         .foregroundStyle(enabled ? modeButtonIconColor : Color.gray.opacity(0.4))
                 }
             }
-            .frame(width: Self.panoramaButtonSize, height: Self.panoramaButtonSize)
+            .frame(width: 56, height: 56)
             .background(Circle().fill(Color.white))
             .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .accessibilityLabel(Strings.text(building ? "panorama_cancel" : "panorama_refresh"))
-    }
-
-    /// 眺望の下部中央の、2D/3D の切り替えの左右に置く小さな丸いボタンの大きさ(Android と同じ)。
-    private static let panoramaButtonSize: CGFloat = 44
-    private static let panoramaIconSize: CGFloat = 20
-    /// 下部中央の 2D/3D の切り替えと、左右の小さなボタンの間。
-    private static let panoramaButtonGap: CGFloat = 12
-    /// 下部中央の 2D/3D の切り替えの幅(「2D」「3D」の 40pt ずつと、周りの 3pt。`ViewModeControl`)。
-    private static let viewModeWidth: CGFloat = 86
-
-    /// 開ききったときの、左右の小さなボタンの中心の、切り替えの中心からの距離。切り替えが無ければ、ボタンどうしの間だけをあける。
-    private var panoramaSideDistance: CGFloat {
-        viewModeHeight > 0
-            ? Self.viewModeWidth / 2 + Self.panoramaButtonGap + Self.panoramaButtonSize / 2
-            : (Self.panoramaButtonGap + Self.panoramaButtonSize) / 2
-    }
-
-    /// 小さなボタン(切り替えより背が高い)の中心を、切り替えの中心にそろえるために下げる量。
-    private var panoramaSideDrop: CGFloat {
-        viewModeHeight > 0 ? (Self.panoramaButtonSize - viewModeHeight) / 2 : 0
-    }
-
-    /// 眺望の右下に出す、どこから見ているかを示すボタン。方位盤のモード切替と同じ位置で、アイコンも同じ考え方にする。
-    /// 検索した山から見ているときは照準マークで、押すと現在地へ戻って眺望を作り直す。現在地から見ているときは青い矢印を
-    /// 押せない灰色で出す(戻る先が無いため)。Android と同じ。
-    private var panoramaLeaveButton: some View {
-        let searching = model.viewpoint != nil
-        return Button {
-            model.leaveViewpoint()
-        } label: {
-            Image(systemName: searching ? "scope" : "location.north.fill")
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(searching ? modeButtonIconColor : Color.gray.opacity(0.4))
-                .frame(width: 56, height: 56)
-                .background(Circle().fill(Color.white))
-                .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
-        }
-        .buttonStyle(.plain)
-        .disabled(!searching)
-        .accessibilityLabel(Strings.text("panorama_leave_viewpoint"))
-        .accessibilityValue(Strings.text(searching ? "map_mode_search" : "panorama_viewpoint_current"))
+        .accessibilityLabel(Strings.text(building ? "panorama_cancel" : searching ? "panorama_leave_viewpoint" : "panorama_refresh"))
         .padding(.trailing, 8)
     }
 
+    /// 眺望の右上に置く、方位モードと手動モードの切り替えの大きさと、画面の右端からの間(右下のボタンと右端をそろえる)。Android と同じ。
+    private static let panoramaButtonSize: CGFloat = 44
+    private static let panoramaButtonMargin: CGFloat = 16
+
     /// 眺望の、方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
-    /// 下部中央の 2D/3D の切り替えの左に、小さな丸いボタンで置く。右下の、どこから見ているかを示す矢印と照準マークと見分け
-    /// られるよう、方位盤のモード切替とは違うアイコンにする。手動モードは、切り替えたときの端末の向きから始める。
+    /// 右上(方位目盛りの下)に、小さな丸いボタンで置く。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
+    /// 違うアイコンにする。手動モードは、切り替えたときの端末の向きから始める。
     private var panoramaModeButton: some View {
         let manual = panoramaManualHeading != nil
         return Button {
@@ -605,6 +572,7 @@ struct DialView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Strings.text(manual ? "panorama_mode_to_compass" : "panorama_mode_to_manual"))
         .accessibilityValue(Strings.text(manual ? "panorama_mode_manual" : "panorama_mode_compass"))
+        .padding(.trailing, Self.panoramaButtonMargin)
     }
 
     /// ヘディングアップと手動位置モードを切り替えるときの、方位目盛り・コンパス・視野の扇の動き。

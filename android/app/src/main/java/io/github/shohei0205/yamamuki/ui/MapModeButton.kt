@@ -36,7 +36,7 @@ import io.github.shohei0205.yamamuki.R
 
 /**
  * 方位盤の下の角に置く丸いボタン。白地に影を付け、地図の上でも見分けやすくする。屋外で押しやすいよう 56dp にする
- * (眺望の下部中央の小さなボタンは [size] で小さくする)。アイコンはボタンごとに色を変える([iconColor])。
+ * (眺望の右上の小さなボタンは [size] で小さくする)。アイコンはボタンごとに色を変える([iconColor])。
  */
 @Composable
 fun RoundMapButton(
@@ -105,8 +105,8 @@ fun MapModeButton(manual: Boolean, enabled: Boolean, onClick: () -> Unit, modifi
 
 /**
  * 眺望(3D)の、方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
- * 下部中央の 2D/3D の切り替えの左に、小さな丸いボタンで置く。右下の、どこから見ているかを示す矢印と照準マークと見分けられる
- * よう、方位盤のモード切替とは違うアイコンにする。
+ * 右上(方位目盛りの下)に、小さな丸いボタンで置く。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
+ * 違うアイコンにする。
  */
 @Composable
 fun PanoramaModeButton(manual: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -170,35 +170,14 @@ private fun CompassIcon(iconSize: Dp) {
     }
 }
 
-/**
- * 眺望(3D)の右下に出す、どこから見ているかを示すボタン。方位盤のモード切替と同じ位置で、アイコンも同じ考え方にする。
- * 検索した山から見ているとき([searching])は照準マークで、押すと現在地へ戻る。現在地から見ているときは青い矢印を
- * 押せない灰色で出す(戻る先が無いため)。
- */
-@Composable
-fun PanoramaLeaveButton(searching: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val state = stringResource(if (searching) R.string.map_mode_search else R.string.panorama_viewpoint_current)
-    val action = stringResource(R.string.panorama_leave_viewpoint)
-    RoundMapButton(
-        onClick = onClick,
-        enabled = searching,
-        modifier = modifier.semantics {
-            stateDescription = state
-            contentDescription = action
-        },
-    ) {
-        ModeIcon(manual = searching, enabled = searching)
-    }
-}
-
-/** 眺望の下部中央の、2D/3D の切り替えの左右に置く小さな丸いボタンの大きさ。 */
+/** 眺望の右上に置く、方位モードと手動モードの切り替えの大きさ。 */
 val PANORAMA_BUTTON_SIZE = 44.dp
 private val PANORAMA_ICON_SIZE = 22.dp
 
 /** モード切替のアイコン。手動なら照準マーク、そうでなければ青い矢印。 */
 @Composable
-private fun ModeIcon(manual: Boolean, enabled: Boolean, iconSize: Dp = 28.dp) {
-    Canvas(Modifier.size(iconSize)) {
+private fun ModeIcon(manual: Boolean, enabled: Boolean) {
+    Canvas(Modifier.size(28.dp)) {
         val color = if (!enabled) Color.LightGray else MODE_BUTTON_ICON_COLOR
         val u = size.width / 28f
         if (manual) {
@@ -220,37 +199,48 @@ private fun ModeIcon(manual: Boolean, enabled: Boolean, iconSize: Dp = 28.dp) {
 }
 
 /**
- * 眺望を今の視点から作り直すボタン。下部中央の 2D/3D の切り替えの右に、小さな丸いボタンで置く。作っているあいだは進み具合([progress]、0〜1)を
- * 輪で出し、輪の中に停止の印を描く。そのあいだに押すと作るのをやめる(押したときの動きは呼び出し側が決める)。
+ * 眺望(3D)の右下のボタン。方位盤のモード切替と同じ位置に置き、そのときにできることを 1 つだけ出す。
+ * - 作っているあいだ([progress]、0〜1): 進み具合を輪で出し、輪の中に停止の印を描く。押すと作るのをやめる。
+ * - 検索した山から見ているとき([searching]): 照準マーク。押すと現在地へ戻る(山は動かないので、作り直す必要が無い)。
+ * - 現在地から見ているとき: 丸い矢印。押すと今の現在地から作り直す。
+ *
+ * 押したときの動きは呼び出し側が決める。
  */
 @Composable
-fun PanoramaRefreshButton(progress: Float?, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val description = stringResource(if (progress != null) R.string.panorama_cancel else R.string.panorama_refresh)
+fun PanoramaActionButton(progress: Float?, searching: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val description = stringResource(
+        when {
+            progress != null -> R.string.panorama_cancel
+            searching -> R.string.panorama_leave_viewpoint
+            else -> R.string.panorama_refresh
+        },
+    )
     RoundMapButton(
         onClick = onClick,
         enabled = enabled,
         iconColor = MODE_BUTTON_ICON_COLOR,
         modifier = modifier.semantics { contentDescription = description },
-        size = PANORAMA_BUTTON_SIZE,
     ) {
         if (progress != null) {
             Box(contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     progress = { progress },
-                    modifier = Modifier.size(PANORAMA_ICON_SIZE),
+                    modifier = Modifier.size(28.dp),
                     color = MODE_BUTTON_ICON_COLOR,
                     strokeWidth = 3.dp,
                     // 進みの少ないうちも輪の形が見えるよう、下地を描く。
                     trackColor = MODE_BUTTON_ICON_COLOR.copy(alpha = 0.25f),
                 )
-                Box(Modifier.size(8.dp).background(MODE_BUTTON_ICON_COLOR, RoundedCornerShape(2.dp)))
+                Box(Modifier.size(10.dp).background(MODE_BUTTON_ICON_COLOR, RoundedCornerShape(2.dp)))
             }
+        } else if (searching) {
+            ModeIcon(manual = true, enabled = enabled)
         } else {
             Icon(
                 Icons.Filled.Refresh,
                 contentDescription = null,
                 tint = if (enabled) MODE_BUTTON_ICON_COLOR else Color.LightGray,
-                modifier = Modifier.size(PANORAMA_ICON_SIZE),
+                modifier = Modifier.size(28.dp),
             )
         }
     }
