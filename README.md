@@ -49,7 +49,7 @@
 | XcodeGen | `brew install xcodegen` で入れる |
 | 実行する端末 | iOS 15 以上の iPhone（縦向き固定） |
 
-- iOS アプリのビルドと iPhone への転送には Mac が必要。Mac が無くても、ビルドが通るかは GitHub Actions（`.github/workflows/ios.yml`）で確認できる。
+- iOS アプリのビルドと iPhone への転送には Mac が必要。Mac が無くても、ビルドが通るかは GitHub Actions の「iOS」（`.github/workflows/ios.yml`）をブランチを選んで手動で動かすと確認できる（PR では自動で動かない）。
 - シミュレーターでも起動できるが、方位センサーが無いので方位盤は回らない。現在地はシミュレーターのメニュー（Features > Location）で指定する。
 
 ## ビルドと実行

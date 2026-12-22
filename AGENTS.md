@@ -108,7 +108,7 @@ feat: 山データを都道府県単位で事前ダウンロードできるよ�
 検証:
 - 成功: ./gradlew -p core test（android/ で実行）
 - 成功: ./gradlew :app:assembleDebug（android/ で実行）
-- 環境上実行できず: swift test（Swift の無い環境のため、PR の CI で確認する）
+- 環境上実行できず: swift test（Swift の無い環境のため、CI の「iOS」を手動で動かして確認する）
 - 未実施: 実機での動作確認
 
 Co-authored-by: Codex GPT-6
@@ -134,7 +134,7 @@ Android 版の山データの DB（Room）は、配布したあとも端末に�
 
 ## 変更の確かめ方
 
-コミットの前に、変えた部分に応じて次を通す。CI（`.github/workflows/`）でも同じものを動かしている。
+コミットの前に、変えた部分に応じて次を通す。CI（`.github/workflows/`）でも同じものを動かしているが、iOS は PR では動かないので、手元の Mac で通す（Mac が無いときは CI の「iOS」を手動で動かす）。
 
 ```bash
 # すべて: 改行コードと BOM の確認、画面の文言が文字列リソースにまとまっているかの確認、ソースコードの先頭の著作権とライセンスの表示の確認
@@ -165,8 +165,9 @@ git fetch origin main && .github/scripts/peak_data.py check --base origin/main
 - CI の「Build」（Android）は、配布版のビルド（広告入り、署名なし）、アプリの単体テストと DB のスキーマの確認（スキーマのコミット漏れと、既にある版のスキーマの書き換え）も行う。
 - CI の「Text format」は、画面の文言の確認（コードに直接書いた日本語、iOS のキーの過不足、両 OS のキーと文言のずれ）と、ソースコードの先頭の著作権とライセンスの表示の確認も行う。
 - CI の「山データの確認」は、カタログ・参照先ファイルと manifest のコピーが yamamuki-data の Release と合っているか（参照先ファイルがカタログの osm-peaks の stable と同じか、コピーが Release と同じか、`manifests/` が追加だけか、osm-peaks のデータ本体の大きさと SHA-256、`stable` の件数の減り方）を確かめる。カタログに入れた地表データ（`esa-worldcover-z9`〜`z12`）と地形データ（`gsi-terrain-z9`〜`z13`）は、manifest の形、コピーが Release と同じか、データ本体の大きさと SHA-256、`stable` が Pre-release でないかを確かめる。カタログの `surfaceTypes`（地表データのタイプ）が `datasets` の地表・地形の種類を正しく指しているかも確かめる。参照先の manifest をアプリの読み込み処理で読めるかは、core の単体テスト（`SitePeakDataTest`）で確かめる。
-- CI の「Build」（Android）と「Text format」はすべての PR で、「iOS」は `ios/` か `.github/workflows/ios.yml` を変えた PR だけで、「山データの確認」は `site/data/` か山データのスクリプト・ワークフローを変えた PR だけで動く。
-- 手元で動かせないもの（Mac が無いときの iOS ビルドなど）は、PR の CI で確かめ、PR の説明に「CI で確認」と書く。
+- CI の「Build」（Android）と「Text format」はすべての PR で、「山データの確認」は `site/data/` か山データのスクリプト・ワークフローを変えた PR だけで動く。
+- CI の「iOS」は PR では動かない（macOS のランナーの割り当てを待つうちにキャンセルされることが多いため）。`ios/` か `.github/workflows/ios.yml` の変更が main に入ったときと、手動で動かしたとき（`gh workflow run ios.yml --ref <ブランチ名>`）に動く。
+- 手元で動かせないものは CI で確かめ、PR の説明に「CI で確認」と書く。Mac が無いときの iOS のテストとビルドは、作業ブランチを push してから CI の「iOS」を手動で動かして確かめる。
 - ロジックを変えたら単体テストを足す。テストを消したり飛ばしたりして通すことはしない。
 - 画面を変えたら、変更前と変更後のスクリーンショットを PR に貼る（撮れないときはそう書く）。
 
