@@ -54,9 +54,13 @@ final class PanoramaDetailTests: XCTestCase {
 
     private func hills() -> PanoramaGrid {
         let ring = PanoramaRing(halfKm: 10, samples: 201)
-        return PanoramaGrid(rings: [ring], heights: [(0..<(201 * 201)).map { i in
-            Float(500 + 300 * sin(Double(i % 201) / 9) * cos(Double(i / 201) / 7))
-        }])
+        // 古い Xcode でも型の推論が時間切れにならないよう、式を分けて型を書く。
+        let heights: [Float] = (0..<(201 * 201)).map { (i: Int) -> Float in
+            let east: Double = sin(Double(i % 201) / 9)
+            let north: Double = cos(Double(i / 201) / 7)
+            return Float(500 + 300 * east * north)
+        }
+        return PanoramaGrid(rings: [ring], heights: [heights])
     }
 
     func testPartOfTheViewMatchesTheWholeImage() {
@@ -71,7 +75,11 @@ final class PanoramaDetailTests: XCTestCase {
         XCTAssertEqual(part.x(355), 10, accuracy: 1e-9)
         var different = 0
         for y in 0..<part.height {
-            for x in 0..<part.width where b[y * part.width + x] != a[(y + 20) * whole.width + (700 + x) % 720] { different += 1 }
+            for x in 0..<part.width {
+                let inPart: Int = y * part.width + x
+                let inWhole: Int = (y + 20) * whole.width + (700 + x) % 720
+                if b[inPart] != a[inWhole] { different += 1 }
+            }
         }
         // 北をまたぐと角度の端数が変わるので、ごく一部の画素は違ってよい。
         XCTAssertLessThan(Double(different) / Double(b.count), 0.01)
@@ -80,7 +88,11 @@ final class PanoramaDetailTests: XCTestCase {
     func testSlopeIsNotPaintedInFlatBands() {
         // 1 歩(10 m)が 10 行ほどになる急な斜面でも、行ごとの標高の色で塗る。1 歩ごとの色なら 91 色までしか出ない。
         let ring = PanoramaRing(halfKm: 4, samples: 321)
-        let slope = PanoramaGrid(rings: [ring], heights: [(0..<(321 * 321)).map { i in Float(max(0, 160 - i / 321) * 20) }])
+        let heights: [Float] = (0..<(321 * 321)).map { (i: Int) -> Float in
+            let steps: Int = max(0, 160 - i / 321)
+            return Float(steps * 20)
+        }
+        let slope = PanoramaGrid(rings: [ring], heights: [heights])
         let gray = PanoramaPalette([(0, 0x000000), (1100, 0xFFFFFF)], sea: 0, haze: 0, skyHorizon: 0, skyZenith: 0, shadeStrength: 0)
         let view = PanoramaView(degPerPx: 0.015, topDeg: 36, bottomDeg: 30, leftDeg: 0, spanDeg: 0.15)
         let image = TerrainPanorama.render(slope, eyeM: 100, view: view, palette: gray)
@@ -117,10 +129,17 @@ final class PanoramaDetailTests: XCTestCase {
         XCTAssertTrue(gpu.withUnsafeMutableBufferPointer {
             renderer.render(PanoramaGpuInput(grid: grid, eyeM: eye, view: part, palette: .view), into: $0)
         })
-        let different = cpu.indices.filter { i in
-            [0, 8, 16].contains { (shift: UInt32) in abs(Int(cpu[i] >> shift & 0xFF) - Int(gpu[i] >> shift & 0xFF)) > 8 }
+        var different = 0
+        for i in cpu.indices {
+            var largest = 0
+            for shift: UInt32 in [0, 8, 16] {
+                let x = Int((cpu[i] >> shift) & 0xFF)
+                let y = Int((gpu[i] >> shift) & 0xFF)
+                largest = max(largest, abs(x - y))
+            }
+            if largest > 8 { different += 1 }
         }
-        XCTAssertLessThan(Double(different.count) / Double(cpu.count), 0.005)
+        XCTAssertLessThan(Double(different) / Double(cpu.count), 0.005)
     }
     #endif
 }
