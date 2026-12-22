@@ -194,7 +194,7 @@ private val ORIGIN_ABOVE_VIEW_MODE = 42.dp
 private val VIEW_MODE_GAP = 14.dp
 
 /** 眺望の右上に置く、方位モードと手動モードの切り替えの、画面の右端からの間(右下のボタンと右端をそろえる)。 */
-private val PANORAMA_BUTTON_MARGIN = 16.dp
+internal val PANORAMA_BUTTON_MARGIN = 16.dp
 
 /**
  * 影の付いたボタンを [alpha] で薄くする。ふつうの alpha は別の画像に描いてから重ねるので、ボタンの外に出る影が四角く切れる。
@@ -851,7 +851,9 @@ fun DialScreen(
         if (modeButtonShown > 0f) {
             PanoramaModeButton(
                 manual = panoramaManualHeading != null,
-                onClick = {
+                onClick = onClick@{
+                    // 2D にした直後の、消えていく途中のボタンは押しても何もしない(次に 3D にしたとき手動モードで始まってしまうため)。
+                    if (!panorama) return@onClick
                     panoramaReturnJob?.cancel()
                     val start = panoramaManualHeading
                     if (start == null) {
@@ -874,7 +876,7 @@ fun DialScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + 8.dp, end = PANORAMA_BUTTON_MARGIN)
+                    .padding(top = PANORAMA_BUTTON_TOP, end = PANORAMA_BUTTON_MARGIN)
                     .offset(x = (PANORAMA_BUTTON_SIZE + PANORAMA_BUTTON_MARGIN) * (1f - modeButtonShown))
                     .fadeWithShadow(modeButtonShown),
             )

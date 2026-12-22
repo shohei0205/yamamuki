@@ -382,4 +382,20 @@ class TerrainPanoramaTest {
         )
         assertEquals(listOf(PanoramaLabels.Placed(0, 1)), shifted)
     }
+
+    @Test
+    fun keepsLabelsAwayFromAvoidedArea() {
+        val c = { x: Double -> PanoramaLabels.Candidate(x, 200.0, 80.0, 20.0) }
+        // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
+        val button = listOf(PanoramaLabels.Area(540.0, 170.0, 600.0, 210.0))
+        assertEquals(
+            listOf(PanoramaLabels.Placed(0, 2), PanoramaLabels.Placed(1, 0)),
+            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 5, avoid = button),
+        )
+        // どの段も使えなければ出さず、数にも入れない。
+        assertEquals(
+            listOf(PanoramaLabels.Placed(1, 0)),
+            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 1, minTop = 140.0, avoid = button),
+        )
+    }
 }

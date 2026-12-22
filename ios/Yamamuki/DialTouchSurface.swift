@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 import YamamukiCore
 
-/// Canvasと同じ座標系でタップと複数指を扱う。上に重なるボタンは通常のSwiftUI操作を保つ。
+/// 方位盤(2D)と眺望(3D)で、Canvasと同じ座標系でタップと複数指を扱う。上に重なるボタンは通常のSwiftUI操作を保つ。
 struct DialTouchSurface: UIViewRepresentable {
     /// 描画原点(双眼鏡)の画面下端からの高さ。
     let originBottom: Double

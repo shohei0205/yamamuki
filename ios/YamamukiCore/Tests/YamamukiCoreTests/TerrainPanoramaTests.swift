@@ -363,4 +363,17 @@ final class TerrainPanoramaTests: XCTestCase {
                                            widthPx: 600, maxCount: 5, minTop: 150, maxBottom: 210)
         XCTAssertEqual(shifted, [PanoramaLabels.Placed(index: 0, level: 1)])
     }
+
+    func testKeepsLabelsAwayFromAvoidedArea() {
+        let c = { (x: Double) in PanoramaLabels.Candidate(x: x, bottom: 200, width: 80, height: 20) }
+        // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
+        let button = [PanoramaLabels.Area(left: 540, top: 170, right: 600, bottom: 210)]
+        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 5, avoid: button), [
+            PanoramaLabels.Placed(index: 0, level: 2), PanoramaLabels.Placed(index: 1, level: 0),
+        ])
+        // どの段も使えなければ出さず、数にも入れない。
+        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 1, minTop: 140, avoid: button), [
+            PanoramaLabels.Placed(index: 1, level: 0),
+        ])
+    }
 }

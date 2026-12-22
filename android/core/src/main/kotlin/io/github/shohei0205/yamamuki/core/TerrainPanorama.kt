@@ -889,9 +889,13 @@ object PanoramaLabels {
     /** 出す札。[index] は候補の番号、[level] は段(0 が山頂のすぐ上)。 */
     data class Placed(val index: Int, val level: Int)
 
+    /** 札を重ねない範囲(画素)。上に重ねて置くボタンなど。 */
+    data class Area(val left: Double, val top: Double, val right: Double, val bottom: Double)
+
     /**
      * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
      * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収まる段だけを使う。
+     * [avoid] の範囲からも [gap] 画素以上離す。
      */
     fun place(
         candidates: List<Candidate>,
@@ -901,8 +905,9 @@ object PanoramaLabels {
         gap: Double = 4.0,
         minTop: Double = Double.NEGATIVE_INFINITY,
         maxBottom: Double = Double.POSITIVE_INFINITY,
+        avoid: List<Area> = emptyList(),
     ): List<Placed> {
-        val boxes = ArrayList<DoubleArray>()
+        val boxes = avoid.mapTo(ArrayList()) { doubleArrayOf(it.left, it.top, it.right, it.bottom) }
         val out = ArrayList<Placed>()
         for ((index, c) in candidates.withIndex()) {
             if (out.size >= maxCount) break

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.R
+import io.github.shohei0205.yamamuki.core.DialGeometry
 
 /**
  * 方位盤の下の角に置く丸いボタン。白地に影を付け、地図の上でも見分けやすくする。屋外で押しやすいよう 56dp にする
@@ -172,6 +173,9 @@ private fun CompassIcon(iconSize: Dp) {
 
 /** 眺望の右上に置く、方位モードと手動モードの切り替えの大きさ。 */
 val PANORAMA_BUTTON_SIZE = 44.dp
+
+/** その切り替えの、画面の上端からの位置(方位目盛りのすぐ下)。眺望の山名の札も、ここを避けて並べる。 */
+val PANORAMA_BUTTON_TOP = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + 8.dp
 private val PANORAMA_ICON_SIZE = 22.dp
 
 /** モード切替のアイコン。手動なら照準マーク、そうでなければ青い矢印。 */

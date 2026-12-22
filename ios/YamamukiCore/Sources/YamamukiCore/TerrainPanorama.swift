@@ -882,13 +882,29 @@ public enum PanoramaLabels {
         }
     }
 
+    /// 札を重ねない範囲(画素)。上に重ねて置くボタンなど。
+    public struct Area: Equatable, Sendable {
+        public let left: Double
+        public let top: Double
+        public let right: Double
+        public let bottom: Double
+
+        public init(left: Double, top: Double, right: Double, bottom: Double) {
+            self.left = left
+            self.top = top
+            self.right = right
+            self.bottom = bottom
+        }
+    }
+
     /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
     /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収まる段だけを使う。
+    /// `avoid` の範囲からも `gap` 画素以上離す。
     public static func place(
         _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4,
-        minTop: Double = -.infinity, maxBottom: Double = .infinity
+        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = []
     ) -> [Placed] {
-        var boxes: [(Double, Double, Double, Double)] = []
+        var boxes = avoid.map { ($0.left, $0.top, $0.right, $0.bottom) }
         var out: [Placed] = []
         for (index, c) in candidates.enumerated() {
             if out.count >= maxCount { break }
