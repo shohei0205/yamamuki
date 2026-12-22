@@ -25,6 +25,9 @@ struct DialView: View {
     @State private var pinchStartFov: Double?
     /// 眺望の手動モードで見ている向き。nil なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
     @State private var panoramaManualHeading: Double?
+    /// 手動モードから方位モードへ戻す途中の向き。戻していなければ nil。
+    @State private var panoramaReturnHeading: Double?
+    @State private var panoramaReturnTask: Task<Void, Never>?
     /// 手動モードで、スワイプを始めたときの向き。
     @State private var swipeStartHeading: Double?
     /// 選んだ山は ID で持ち、表示中の一覧から引く。歩いて現在地が変わると距離も更新される。
@@ -70,7 +73,7 @@ struct DialView: View {
                     PanoramaSceneView(
                         image: panorama.image,
                         visible: panorama.visible,
-                        headingDeg: panoramaManualHeading ?? model.heading ?? 0,
+                        headingDeg: panoramaHeading,
                         fovDeg: panoramaFov,
                         verticalScale: panoramaExaggeration,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
@@ -403,7 +406,12 @@ struct DialView: View {
             .onPreferenceChange(ViewModeHeightKey.self) { viewModeHeight = $0 }
         }
         .onChange(of: originBottom) { model.originBottom = Double($0) }
-        .onChange(of: model.panorama) { if !$0 { panoramaManualHeading = nil } }
+        .onChange(of: model.panorama) { on in
+            guard !on else { return }
+            panoramaReturnTask?.cancel()
+            panoramaReturnHeading = nil
+            panoramaManualHeading = nil
+        }
         .onAppear {
             model.start()
             autoCheckSurface()
@@ -549,13 +557,38 @@ struct DialView: View {
     private static let panoramaButtonSize: CGFloat = 44
     private static let panoramaButtonMargin: CGFloat = 16
 
+    /// 眺望で今見ている向き。
+    private var panoramaHeading: Double { panoramaManualHeading ?? panoramaReturnHeading ?? model.heading ?? 0 }
+
+    /// 眺望の方位モードと手動モードを切り替える。手動モードは、切り替えたときに見えている向き(ふだんは端末の向き)から始める。
+    /// 方位モードへは急に切り替えず、見ていた向きから端末の向きまで、近い方へ約 0.5 秒で回す(2D で現在地へ戻るときと同じ)。
+    private func togglePanoramaMode() {
+        panoramaReturnTask?.cancel()
+        guard let start = panoramaManualHeading else {
+            panoramaManualHeading = panoramaHeading
+            panoramaReturnHeading = nil
+            return
+        }
+        panoramaReturnHeading = start
+        panoramaManualHeading = nil
+        swipeStartHeading = nil
+        panoramaReturnTask = Task { @MainActor in
+            var turn = HeadingTurn(start: start, target: model.heading ?? 0)
+            _ = await DialModel.animateTurn { progress in
+                let heading = turn.heading(target: model.heading ?? 0, progress: progress)
+                panoramaReturnHeading = progress < 1 ? heading : nil
+                return true
+            }
+        }
+    }
+
     /// 眺望の、方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
     /// 右上(方位目盛りの下)に、小さな丸いボタンで置く。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
-    /// 違うアイコンにする。手動モードは、切り替えたときの端末の向きから始める。
+    /// 違うアイコンにする。
     private var panoramaModeButton: some View {
         let manual = panoramaManualHeading != nil
         return Button {
-            panoramaManualHeading = manual ? nil : (model.heading ?? 0)
+            togglePanoramaMode()
         } label: {
             Group {
                 if manual {

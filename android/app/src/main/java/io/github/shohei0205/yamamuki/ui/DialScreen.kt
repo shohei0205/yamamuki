@@ -81,6 +81,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -148,6 +150,7 @@ import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.util.Log
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.HeadingTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -156,6 +159,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
 
 /** これより小さい方位の変化は画面に反映しない。 */
 /**
@@ -208,6 +212,9 @@ private const val MIN_HEADING_CHANGE_DEG = 0.1
 
 /** ヘディングアップと手動位置モードを切り替えるときの、方位目盛り・コンパス・視野の扇の動きの長さ。 */
 private const val MODE_ANIMATION_MS = 350
+
+/** 眺望の手動モードから方位モードへ戻すときに、向きを回す時間(0.5 秒、ナノ秒)。 */
+private const val PANORAMA_RETURN_NANOS = 500_000_000.0
 
 private val LOCATION_PERMISSIONS = arrayOf(
     Manifest.permission.ACCESS_FINE_LOCATION,
@@ -426,7 +433,19 @@ fun DialScreen(
     var panoramaFov by rememberSaveable { mutableStateOf(PanoramaScreen.DEFAULT_FOV_DEG) }
     // 眺望の手動モードで見ている向き。null なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
     var panoramaManualHeading by rememberSaveable { mutableStateOf<Double?>(null) }
-    LaunchedEffect(panorama) { if (!panorama) panoramaManualHeading = null }
+    // 手動モードから方位モードへ戻す途中の向き。戻していなければ null。
+    var panoramaReturnHeading by remember { mutableStateOf<Double?>(null) }
+    var panoramaReturnJob by remember { mutableStateOf<Job?>(null) }
+    val panoramaReturnScope = rememberCoroutineScope()
+    val panoramaDeviceHeading by rememberUpdatedState(compassHeading ?: 0.0)
+    val panoramaHeading = panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading
+    LaunchedEffect(panorama) {
+        if (!panorama) {
+            panoramaReturnJob?.cancel()
+            panoramaReturnHeading = null
+            panoramaManualHeading = null
+        }
+    }
     // 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
     val panoramaExaggeration = PanoramaScreen.VERTICAL_EXAGGERATION
     // 眺望は、入ったとき・検索した山を選んだとき(と山から現在地へ戻ったとき)・最初に現在地が分かったとき・「更新」を押したときに作る。
@@ -652,7 +671,7 @@ fun DialScreen(
         val mapShown = dialOnlineSurface != null && surfaceImage != null
         if (panorama) PanoramaScene(
             image = panoramaImage,
-            headingDeg = panoramaManualHeading ?: compassHeading ?: 0.0,
+            headingDeg = panoramaHeading,
             fovDeg = panoramaFov,
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
@@ -832,8 +851,27 @@ fun DialScreen(
         if (modeButtonShown > 0f) {
             PanoramaModeButton(
                 manual = panoramaManualHeading != null,
-                // 手動モードは、切り替えたときの端末の向きから始める。
-                onClick = { panoramaManualHeading = if (panoramaManualHeading == null) compassHeading ?: 0.0 else null },
+                onClick = {
+                    panoramaReturnJob?.cancel()
+                    val start = panoramaManualHeading
+                    if (start == null) {
+                        // 手動モードは、切り替えたときに見えている向き(ふだんは端末の向き)から始める。
+                        panoramaManualHeading = panoramaHeading
+                        panoramaReturnHeading = null
+                    } else {
+                        // 方位モードへは急に切り替えず、見ていた向きから端末の向きまで、近い方へ約 0.5 秒で回す(2D で現在地へ戻るときと同じ)。
+                        panoramaReturnHeading = start
+                        panoramaManualHeading = null
+                        panoramaReturnJob = panoramaReturnScope.launch {
+                            val turn = HeadingTurn(start, panoramaDeviceHeading)
+                            val began = withFrameNanos { it }
+                            do {
+                                val progress = withFrameNanos { ((it - began) / PANORAMA_RETURN_NANOS).coerceAtMost(1.0) }
+                                panoramaReturnHeading = if (progress < 1.0) turn.headingAt(panoramaDeviceHeading, progress) else null
+                            } while (progress < 1.0)
+                        }
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + 8.dp, end = PANORAMA_BUTTON_MARGIN)
