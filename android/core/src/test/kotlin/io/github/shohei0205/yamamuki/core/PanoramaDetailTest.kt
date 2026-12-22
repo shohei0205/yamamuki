@@ -59,6 +59,25 @@ class PanoramaDetailTest {
         assertNull(PanoramaDetail.view(base, screen(60.0), 1334.0, view))
     }
 
+    @Test
+    fun limitsPixelsOnLargeScreens() {
+        // 折りたたみ端末やタブレットでも、画素数の上限に収め、画面を覆う。
+        for ((width, height) in listOf(2076.0 to 2152.0, 1848.0 to 2960.0, 2960.0 to 1848.0)) {
+            for (step in 0..42) {
+                for (bottomDeg in listOf(-15.0, -60.0)) {
+                    val fov = 15 + step * 2.5
+                    val large = PanoramaScreen(width, 100.0, PanoramaScreen.pxPerDeg(width, fov), horizonY = height * 0.5)
+                    val view = PanoramaDetail.view(PanoramaView(topDeg = 45.0, bottomDeg = bottomDeg), large, height) ?: continue
+                    assertTrue(view.width * view.height <= PanoramaDetail.MAX_PIXELS * 1.01, "$width $fov°: ${view.width}×${view.height}")
+                    val center = Heading.delta(view.leftDeg + view.spanDeg / 2, 100.0)
+                    assertTrue(abs(center) + fov / 2 <= view.spanDeg / 2, "$width $fov°")
+                }
+            }
+        }
+        val fold = assertNotNull(PanoramaDetail.view(base, screen(60.0, width = 2076.0), 2152.0), "拡大しなくても粗く見える画面では描き直す")
+        assertEquals(0.03, fold.degPerPx, 1e-12)
+    }
+
     private fun hills(): PanoramaGrid = PanoramaGrid(
         listOf(PanoramaRing(10.0, 201)),
         listOf(FloatArray(201 * 201) { (500 + 300 * sin(it % 201 / 9.0) * cos(it / 201 / 7.0)).toFloat() }),

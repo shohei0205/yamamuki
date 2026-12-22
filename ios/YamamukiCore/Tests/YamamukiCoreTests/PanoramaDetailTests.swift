@@ -52,6 +52,26 @@ final class PanoramaDetailTests: XCTestCase {
         XCTAssertNil(PanoramaDetail.view(base: base, screen: screen(60), heightPx: 1334, current: view))
     }
 
+    func testLimitsPixelsOnLargeScreens() {
+        // 折りたたみ端末やタブレットでも、画素数の上限に収め、画面を覆う。
+        let sizes: [(width: Double, height: Double)] = [(2076, 2152), (1848, 2960), (2960, 1848)]
+        for size in sizes {
+            for fov in stride(from: 15.0, through: 120, by: 2.5) {
+                for bottomDeg in [-15.0, -60] {
+                    let large = PanoramaScreen(widthPx: size.width, headingDeg: 100,
+                                               pxPerDeg: PanoramaScreen.pxPerDeg(widthPx: size.width, fovDeg: fov), horizonY: size.height * 0.5)
+                    let base = PanoramaView(topDeg: 45, bottomDeg: bottomDeg)
+                    guard let view = PanoramaDetail.view(base: base, screen: large, heightPx: size.height) else { continue }
+                    XCTAssertLessThanOrEqual(Double(view.width * view.height), PanoramaDetail.maxPixels * 1.01, "\(size) \(fov)°")
+                    let center = Heading.delta(view.leftDeg + view.spanDeg / 2, 100)
+                    XCTAssertLessThanOrEqual(abs(center) + fov / 2, view.spanDeg / 2, "\(size) \(fov)°")
+                }
+            }
+        }
+        let fold = screen(60, width: 2076)
+        XCTAssertEqual(PanoramaDetail.view(base: base, screen: fold, heightPx: 2152)?.degPerPx, 0.03, "拡大しなくても粗く見える画面では描き直す")
+    }
+
     private func hills() -> PanoramaGrid {
         let ring = PanoramaRing(halfKm: 10, samples: 201)
         // 古い Xcode でも型の推論が時間切れにならないよう、式を分けて型を書く。

@@ -113,8 +113,8 @@ class PanoramaImage(
     val mapOnly: Boolean = false,
 )
 
-/** 拡大したときに、画面に見えている範囲([view])だけを細かく描き直した画像。360° の画像([PanoramaImage])に重ねる。 */
-class PanoramaDetailImage(val image: ImageBitmap, val view: PanoramaView)
+/** 拡大したときに、画面に見えている範囲([view])だけを細かく描き直した画像。360° の画像([PanoramaImage])に重ね、同じ幅ずつに分けて持つ。 */
+class PanoramaDetailImage(val chunks: List<ImageBitmap>, val view: PanoramaView)
 
 /** 眺望の地面を塗り分けるのに使う地表データ(esa-worldcover)の SQLite と、その中のデータセットの ID。 */
 data class PanoramaSurface(val file: File, val datasetId: String)
@@ -270,14 +270,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
         // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
         val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.lowestGroundDeg(grid, eyeM))
-        val width = view.width
-        val height = view.height
         val pixels = draw(grid, eyeM, view, cover, texture, gpu) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
         if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
-        val chunks = (0 until width step CHUNK_WIDTH).map { x ->
-            Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
-        }
-        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
+        PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
             cover, texture, preview, mapOnly = loadedMap?.complete == true)
     }
 
@@ -289,8 +284,13 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         withContext(Dispatchers.Default) {
             val pixels = draw(panorama.grid, panorama.eyeM, view, panorama.cover, panorama.texture, gpu)
             if (panorama.texture != null) TerrainPanorama.fadeFoot(pixels, view, panorama.view, panorama.footColor)
-            PanoramaDetailImage(Bitmap.createBitmap(pixels, view.width, view.height, Bitmap.Config.ARGB_8888).asImageBitmap(), view)
+            PanoramaDetailImage(toChunks(pixels, view), view)
         }
+    }
+
+    /** [view] の範囲の画像 [pixels] を、横に [CHUNK_WIDTH] 画素ずつに分ける。 */
+    private fun toChunks(pixels: IntArray, view: PanoramaView): List<ImageBitmap> = (0 until view.width step CHUNK_WIDTH).map { x ->
+        Bitmap.createBitmap(pixels, x, view.width, minOf(CHUNK_WIDTH, view.width - x), view.height, Bitmap.Config.ARGB_8888).asImageBitmap()
     }
 
     /** [view] の範囲の画像(0xAARRGGBB)を描く。[gpu] なら GPU で描き、使えなければ CPU で並行に描く。[onProgress] には割合(0〜1)を渡す。 */
@@ -561,11 +561,16 @@ fun PanoramaScene(
         // 拡大しているときは、細かく描き直した範囲を重ねる。
         detail?.let { d ->
             val left = screen.x(d.view.leftDeg + d.view.spanDeg / 2) - d.view.spanDeg / 2 * pxPerDeg
-            val l = left.roundToInt()
             val t = screen.y(d.view.topDeg).roundToInt()
-            drawImage(d.image, dstOffset = IntOffset(l, t),
-                dstSize = IntSize((left + d.view.spanDeg * pxPerDeg).roundToInt() - l, screen.y(d.view.bottomDeg).roundToInt() - t),
-                filterQuality = FilterQuality.Low)
+            val b = screen.y(d.view.bottomDeg).roundToInt()
+            var x = 0
+            for (chunk in d.chunks) {
+                val l = (left + x * d.view.degPerPx * pxPerDeg).roundToInt()
+                x += chunk.width
+                val r = (left + x * d.view.degPerPx * pxPerDeg).roundToInt()
+                if (r < 0 || l > size.width) continue
+                drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), filterQuality = FilterQuality.Low)
+            }
         }
         // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
         // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。
