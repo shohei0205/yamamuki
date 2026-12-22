@@ -1,13 +1,14 @@
 name: iOS
 
+# macOS のランナーが混んでいて、割り当てを待つうちにキャンセルされることが多いので、PR では動かさない。
+# PR の前に手元の Mac で確かめる。Mac が無いときは、Actions の画面でブランチを選んで手動で動かす。
 on:
   push:
     branches: [main]
     paths: ["ios/**", ".github/workflows/ios.yml"]
-  pull_request:
-    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
 
-# 外部からの PR でも動くので、トークンはリポジトリの読み取りだけに絞る。
+# トークンはリポジトリの読み取りだけに絞る。
 permissions:
   contents: read
 
