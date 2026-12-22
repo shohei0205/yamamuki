@@ -84,6 +84,10 @@ public enum DialGeometry {
         return ticks
     }
 
+    /// 画面の幅に入れる方位の幅 [spanDeg] に応じた目盛りの刻み(°)。30° 以下なら 1°、広ければ 5°。
+    /// 幅は画面の画素数から割り戻すので、30° のつもりでも 30.000000000000004 になることがある。その誤差は見逃す。
+    public static func tapeStepDeg(_ spanDeg: Double) -> Int { spanDeg <= 30.01 ? 1 : 5 }
+
     /// 目盛りの角度に対応する方位記号(N, NE, E, …)。45° の倍数以外は nil。
     public static func cardinalLabel(_ angleDeg: Int) -> String? {
         switch floorMod(angleDeg, 360) {

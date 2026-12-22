@@ -1276,7 +1276,8 @@ private fun DrawScope.drawSearchedDisc(center: Offset) {
 internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasurer: TextMeasurer, spanDeg: Double = TAPE_SPAN_DEG) {
     val center = size.width / 2
     val half = spanDeg / 2
-    val fine = spanDeg <= 30.0
+    val stepDeg = DialGeometry.tapeStepDeg(spanDeg)
+    val fine = stepDeg == 1
     val baseline = 1.5.dp.toPx()
     // 帯は中央ほど明るく、左右の端で背景に溶かす。帯の両端は視野の扇の縁と同じ方位なので、下端の線も扇の縁と同じ橙色にする。
     // 上端も山並みに溶かし、ヘッダーとの境目に筋を作らない。横のぼかしに縦のぼかしを重ねるため、別の層に描いて上側を削る。
@@ -1303,7 +1304,7 @@ internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasu
         size = Size(size.width, baseline),
     )
     val labelBottom = tapeHeight - baseline - TAPE_MAJOR_TICK_DP.dp.toPx()
-    for (tick in DialGeometry.tapeTicks(headingDeg, spanDeg, stepDeg = if (fine) 1 else 5)) {
+    for (tick in DialGeometry.tapeTicks(headingDeg, spanDeg, stepDeg)) {
         val x = center + (tick.offsetDeg / spanDeg * size.width).toFloat()
         // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
         val edge = (kotlin.math.abs(tick.offsetDeg) / half).toFloat().coerceAtMost(1f)

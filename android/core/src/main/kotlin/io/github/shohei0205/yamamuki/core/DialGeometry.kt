@@ -97,6 +97,12 @@ object DialGeometry {
         return ticks
     }
 
+    /**
+     * 画面の幅に入れる方位の幅 [spanDeg] に応じた目盛りの刻み(°)。30° 以下なら 1°、広ければ 5°。
+     * 幅は画面の画素数から割り戻すので、30° のつもりでも 30.000000000000004 になることがある。その誤差は見逃す。
+     */
+    fun tapeStepDeg(spanDeg: Double): Int = if (spanDeg <= 30.01) 1 else 5
+
     /** 目盛りの角度に対応する方位記号(N, NE, E, …)。45° の倍数以外は null。 */
     fun cardinalLabel(angleDeg: Int): String? = when (Math.floorMod(angleDeg, 360)) {
         0 -> "N"
