@@ -14,8 +14,8 @@ import kotlin.math.sin
  * - [ints]: 画像の幅・高さ、段の数、地表の有無、3 つの段彩の数、海・かすみ・空(地平線・天頂)の色、地図の画像の数と、
  *   その値の [ints]・[floats] の中の始まり([INT_HEADER] 個)、段ごとの点の数と [heights] の中の始まり、段彩の色(標高だけ・
  *   森林でない地面・森林の順)、地図の画像ごとの一辺と始まり([cover] に続けて [texture] の画像を狭い順に並べた中での位置)。
- * - [floats]: 画像の上端の仰角、1 画素の角度、目の高さ、描く最も遠い距離、陰影の強さ、稜線の濃さ、地図に掛ける陰影の強さ
- *   ([FLOAT_HEADER] 個)、段ごとの半径と点の間隔、段彩の標高([ints] の色と同じ順)、地図の画像ごとの半径。
+ * - [floats]: 画像の上端の仰角、1 画素の角度、目の高さ、描く最も遠い距離、陰影の強さ、稜線の濃さ、地図に掛ける陰影の強さ、
+ *   画像の左端の方位([FLOAT_HEADER] 個)、段ごとの半径と点の間隔、段彩の標高([ints] の色と同じ順)、地図の画像ごとの半径。
  * - [heights]: 段ごとの点の標高(m)を細かい段から順につないだもの。
  * - [cover]: [heights] と同じ並びの地表。下位 8 ビットが森林、次の 8 ビットが水域の濃さ(0〜255)。地表が無ければ 0 を 1 つ。
  * - [texture]: 地面に貼る地図。シェーダーから使えるバッファの数が少ない端末があるので、[cover] と同じバッファに続けて入れる。
@@ -55,7 +55,7 @@ class PanoramaGpuInput(
         floats = (
             listOf(
                 view.topDeg, view.degPerPx, eyeM, minOf(TerrainPanorama.MAX_DISTANCE_KM, grid.reachKm),
-                palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?: 0.0,
+                palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?: 0.0, view.leftDeg,
             ) + rings.flatMap { listOf(it.halfKm, it.stepKm) } + stopLists.flatMap { s -> s.map { it.first } } + layers.map { it.halfKm }
             ).map { it.toFloat() }.toFloatArray()
         heights = FloatArray(offsets.last())
@@ -84,7 +84,7 @@ class PanoramaGpuInput(
 
         /** [ints]・[floats] の、段の値より前に置く値の数。 */
         const val INT_HEADER = 14
-        const val FLOAT_HEADER = 7
+        const val FLOAT_HEADER = 8
     }
 }
 
@@ -315,20 +315,18 @@ void main() {
         float deg = topDeg - (float(y) + 0.5) * degPerPx;
         P[y * width + x] = pack(blend(skyHorizon, skyZenith, clamp(deg / 25.0, 0.0, 1.0)));
     }
-    float bearing = radians((float(x) + 0.5) * degPerPx);
+    float bearing = radians(F[7] + (float(x) + 0.5) * degPerPx);
     float se = sin(bearing);
     float ce = cos(bearing);
     int top = height;
     float maxAngle = -1.0e30;
     float lastVisibleKm = 0.0;
-    bool continued = false;
+    float previousKm = 0.0;
+    float previousAngle = -1.0e30;
     float d = START_KM;
     while (d <= maxKm) {
-        float e = d * se;
-        float n = d * ce;
-        float raw = heightAt(e, n);
-        bool lacking = missing(raw);
-        float g = (lacking || raw < 0.0) ? 0.0 : raw;
+        float raw = heightAt(d * se, d * ce);
+        float g = (missing(raw) || raw < 0.0) ? 0.0 : raw;
         float dm = d * 1000.0;
         float drop = dm * dm / (2.0 * EARTH_RADIUS_M) * (1.0 - REFRACTION);
         float angle = degrees(atan(g - eyeM - drop, dm));
@@ -336,50 +334,52 @@ void main() {
             int row = int(floor(clamp((topDeg - angle) / degPerPx, -1.0, float(height) + 1.0)));
             if (row < top) {
                 int start = max(row, 0);
-                if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) darkenRows(x, width, top, height);
-                float forest = hasCover ? coverAt(e, n, 0u) : -1.0;
-                float water = 0.0;
-                if (hasCover) {
-                    float w = coverAt(e, n, 8u);
-                    if (w >= 0.0) {
-                        float t = clamp((w - WATER_LOW) / (WATER_HIGH - WATER_LOW), 0.0, 1.0);
-                        water = t * t * (3.0 - 2.0 * t);
-                    }
+                if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
+                    darkenRows(x, width, top, height);
                 }
-                float reflection = MAX_REFLECTION * exp(-max(0.0, -angle) / REFLECTION_DEG);
-                bool sea = lacking || g <= 0.0;
-                float shadeValue = shade(e, n);
-                float haze = 1.0 - exp(-d / HAZE_KM);
-                vec3 base = ground(g, sea, shadeValue, forest, water, reflection);
-                if (I[11] == 0) {
-                    uint color = pack(blend(base, rgb(I[8]), haze));
-                    for (int r = start; r < top; r++) P[r * width + x] = color;
-                } else {
-                    for (int r = start; r < top; r++) {
-                        // 1 歩が何行にもなる足もとの斜面で地図が縦に伸びないよう、行ごとの距離を、手前の点との間で求める。
-                        float t = 1.0;
-                        if (continued && angle > maxAngle) {
-                            t = clamp((topDeg - (float(r) + 0.5) * degPerPx - maxAngle) / (angle - maxAngle), 0.0, 1.0);
+                for (int r = start; r < top; r++) {
+                    // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で求め、
+                    // その地点の色で塗る。
+                    float rowKm = d;
+                    float rowDeg = angle;
+                    if (previousAngle > -1.0e29 && angle > previousAngle) {
+                        rowDeg = clamp(topDeg - (float(r) + 0.5) * degPerPx, previousAngle, angle);
+                        rowKm = previousKm + (d - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle);
+                    }
+                    float e = rowKm * se;
+                    float n = rowKm * ce;
+                    float rowRaw = heightAt(e, n);
+                    bool sea = missing(rowRaw) || rowRaw <= 0.0;
+                    float ground0 = sea ? 0.0 : rowRaw;
+                    float forest = hasCover ? coverAt(e, n, 0u) : -1.0;
+                    float water = 0.0;
+                    if (hasCover) {
+                        float w = coverAt(e, n, 8u);
+                        if (w >= 0.0) {
+                            float t = clamp((w - WATER_LOW) / (WATER_HIGH - WATER_LOW), 0.0, 1.0);
+                            water = t * t * (3.0 - 2.0 * t);
                         }
-                        float dr = lastVisibleKm + (d - lastVisibleKm) * t;
-                        vec4 map = textureAt(dr * se, dr * ce);
-                        vec3 color = base;
+                    }
+                    float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
+                    float shadeValue = shade(e, n);
+                    vec3 color = ground(ground0, sea, shadeValue, forest, water, reflection);
+                    if (I[11] > 0) {
+                        vec4 map = textureAt(e, n);
                         if (map.a > 0.0) {
                             vec3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * F[6]));
-                            color = blend(base, lit, map.a);
+                            color = blend(color, lit, map.a);
                         }
-                        P[r * width + x] = pack(blend(color, rgb(I[8]), haze));
                     }
+                    P[r * width + x] = pack(blend(color, rgb(I[8]), 1.0 - exp(-rowKm / HAZE_KM)));
                 }
                 top = start;
             }
             maxAngle = angle;
             lastVisibleKm = d;
-            continued = true;
             if (top == 0) break;
-        } else {
-            continued = false;
         }
+        previousKm = d;
+        previousAngle = angle;
         d += max(MIN_STEP_KM, d * STEP_RATIO);
     }
     if (top >= 1 && top < height) darkenRows(x, width, top, height);

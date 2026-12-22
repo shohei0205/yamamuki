@@ -20,10 +20,19 @@ struct PanoramaImage {
     let skylineDeg: Double
     /// 画像のいちばん下の行の平均の色(`TerrainPanorama.footColor`)。画像より下の足もとを塗るのに使う。
     let footColor: UInt32
+    /// 地面の塗り分けと、貼った地図。拡大したときに細かく描き直す(`PanoramaBuilder.renderDetail`)のに使う。
+    let cover: PanoramaCover?
+    let texture: PanoramaTexture?
     /// 本番の眺望ができるまで先に見せる、粗い下書きか。
     var preview = false
     /// 地面をすべて通信して取った地図(`PanoramaMap`)で描けたか。地表データの色が見えないので、出典も地図だけにする。
     var mapOnly = false
+}
+
+/// 拡大したときに、画面に見えている範囲(`view`)だけを細かく描き直した画像。360° の画像(`PanoramaImage`)に重ねる。
+struct PanoramaDetailImage {
+    let image: CGImage
+    let view: PanoramaView
 }
 
 /// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
@@ -199,37 +208,9 @@ actor PanoramaBuilder {
                                            lowestDeg: TerrainPanorama.lowestGroundDeg(grid, eyeM: eyeM))
         let width = view.width
         let height = view.height
-        var pixels = [UInt32](repeating: 0, count: width * height)
-        let started = Date()
-        var onGpu = false
-        if gpu, let renderer = gpuRendererIfAvailable() {
-            let input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover, texture: loadedMap?.texture)
-            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0) }
-            if !onGpu {
-                Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
-                gpuUnavailable = true
-            }
-        }
-        if onGpu {
-            progress(1)
-        } else {
-            let columnsPerWorker = (width + workers - 1) / workers
-            let rendered = ProgressCounter()
-            pixels.withUnsafeMutableBufferPointer { buffer in
-                let out = buffer
-                DispatchQueue.concurrentPerform(iterations: workers) { worker in
-                    let from = worker * columnsPerWorker
-                    let until = min(width, (worker + 1) * columnsPerWorker)
-                    if stop.isSet || from >= until { return }
-                    TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                        fromX: from, untilX: until, cover: cover, texture: loadedMap?.texture)
-                    progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
-                }
-            }
-        }
+        guard var pixels = draw(grid: grid, eyeM: eyeM, view: view, cover: cover, texture: loadedMap?.texture, gpu: gpu, stop: stop,
+                                progress: progress) else { return nil }
         if loadedMap != nil { TerrainPanorama.fadeFoot(&pixels, view: view) }
-        let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
-        Self.logger.debug("眺望を\(onGpu ? "GPU" : "CPU", privacy: .public)で描きました: \(width)×\(height) 画素、\(elapsedMs) ms")
         if stop.isSet { return nil }
         var chunks: [CGImage] = []
         for x in stride(from: 0, to: width, by: Self.chunkWidth) {
@@ -242,8 +223,67 @@ actor PanoramaBuilder {
             chunks.append(image)
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
-                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view), preview: preview,
+                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view),
+                             cover: cover, texture: loadedMap?.texture, preview: preview,
                              mapOnly: loadedMap?.complete == true)
+    }
+
+    /// 眺望 `panorama` のうち `view` の範囲だけを、眺望を作ったときの格子から細かく描き直す(`PanoramaDetail`)。
+    /// 取り消されたら nil。
+    func renderDetail(_ panorama: PanoramaImage, view: PanoramaView, gpu: Bool) async -> PanoramaDetailImage? {
+        let stop = StopFlag()
+        return await withTaskCancellationHandler {
+            guard var pixels = draw(grid: panorama.grid, eyeM: panorama.eyeM, view: view, cover: panorama.cover, texture: panorama.texture,
+                                    gpu: gpu, stop: stop) else { return nil }
+            if panorama.texture != nil {
+                TerrainPanorama.fadeFoot(&pixels, view: view, base: panorama.view, foot: panorama.footColor)
+            }
+            return Self.makeOpaqueImage(pixels, width: view.width, height: view.height).map { PanoramaDetailImage(image: $0, view: view) }
+        } onCancel: {
+            stop.set()
+        }
+    }
+
+    /// `view` の範囲の画像(0xAARRGGBB)を描く。`gpu` なら GPU で描き、使えなければ CPU で並行に描く。取り消されたら nil。
+    private func draw(
+        grid: PanoramaGrid, eyeM: Double, view: PanoramaView, cover: PanoramaCover?, texture: PanoramaTexture?, gpu: Bool, stop: StopFlag,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) -> [UInt32]? {
+        if stop.isSet { return nil }
+        let width = view.width
+        let height = view.height
+        var pixels = [UInt32](repeating: 0, count: width * height)
+        let started = Date()
+        var onGpu = false
+        if gpu, let renderer = gpuRendererIfAvailable() {
+            let input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover, texture: texture)
+            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0) }
+            if !onGpu {
+                Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
+                gpuUnavailable = true
+            }
+        }
+        if onGpu {
+            progress(1)
+        } else {
+            let workers = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers)
+            let columnsPerWorker = (width + workers - 1) / workers
+            let rendered = ProgressCounter()
+            pixels.withUnsafeMutableBufferPointer { buffer in
+                let out = buffer
+                DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                    let from = worker * columnsPerWorker
+                    let until = min(width, (worker + 1) * columnsPerWorker)
+                    if stop.isSet || from >= until { return }
+                    TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
+                        fromX: from, untilX: until, cover: cover, texture: texture)
+                    progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
+                }
+            }
+        }
+        let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+        Self.logger.debug("眺望を\(onGpu ? "GPU" : "CPU", privacy: .public)で描きました: \(width)×\(height) 画素、\(elapsedMs) ms")
+        return stop.isSet ? nil : pixels
     }
 
     /// GPU で描く準備。初めて呼ばれたときに作る。使えなければ nil。
@@ -363,7 +403,13 @@ private final class ProgressCounter: @unchecked Sendable {
 @MainActor
 final class PanoramaModel: ObservableObject {
     /// 眺望の画像。作るまでは nil(作り直している間は前の画像を残す)。
-    @Published private(set) var image: PanoramaImage?
+    @Published private(set) var image: PanoramaImage? {
+        didSet { detail = nil }
+    }
+    /// 拡大しているときに、`image` に重ねる細かい画像。拡大していなければ nil。
+    @Published private(set) var detail: PanoramaDetailImage?
+    /// 細かく描き直したい範囲。描いているあいだに拡大をやめたら nil になり、できた画像を使わない。
+    private var detailView: PanoramaView?
     /// 作っている途中の進み具合(0〜1)。作っていなければ nil。
     @Published private(set) var progress: Double?
     /// この場所の地形データが無く、眺望を作れなかった。
@@ -557,6 +603,19 @@ final class PanoramaModel: ObservableObject {
         }
     }
 
+    /// 拡大して見えている範囲 `view` を細かく描き直して `detail` に入れる。nil なら `detail` を捨てる。
+    func updateDetail(_ view: PanoramaView?, gpu: Bool) async {
+        detailView = view
+        guard let view, let image, let builder else {
+            if detail != nil { detail = nil }
+            return
+        }
+        if detail?.view == view { return }
+        let id = imageId
+        guard let built = await builder.renderDetail(image, view: view, gpu: gpu) else { return }
+        if id == imageId, detailView != nil { detail = built }
+    }
+
     /// 画像を作った場所から見て、地形に隠れていない山を選び直す。
     func updateVisible(_ mountains: [Mountain]) async {
         guard let image else {
@@ -586,6 +645,10 @@ final class PanoramaModel: ObservableObject {
 /// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。Android 版の PanoramaScene と同じ。
 struct PanoramaSceneView: View {
     let image: PanoramaImage?
+    /// `image` に重ねる、拡大して見えている範囲の細かい画像。
+    let detail: PanoramaDetailImage?
+    /// `image` を作り直すたびに変わる番号。
+    let imageId: Int
     let visible: [PanoramaPeak]
     let headingDeg: Double
     let fovDeg: Double
@@ -597,9 +660,22 @@ struct PanoramaSceneView: View {
     let onSwipe: (Double) -> Void
     /// ピンチの、直前からの倍率。
     let onZoom: (Double) -> Void
+    /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
+    let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
+
+    @Environment(\.displayScale) private var displayScale
+
+    /// 細かく描き直すきっかけ。
+    private struct DetailKey: Equatable {
+        let imageId: Int
+        let view: PanoramaView?
+    }
+
+    /// ピンチやスワイプが落ち着くまで、細かく描き直すのを待つ時間(ナノ秒)。Android と同じ。
+    private static let detailDelay: UInt64 = 120_000_000
 
     private static let labelText = Color(hex: 0x2E3A40)
     private static let leader: CGFloat = 10
@@ -628,7 +704,24 @@ struct PanoramaSceneView: View {
                     }
                 }
             }
+            .task(id: DetailKey(imageId: imageId, view: detailView(size))) {
+                let view = detailView(size)
+                if view != nil {
+                    do { try await Task.sleep(nanoseconds: Self.detailDelay) } catch { return }
+                }
+                await onDetail(view)
+            }
         }
+    }
+
+    /// 今の向きと拡大に合わせて細かく描く範囲。拡大していない・粗い下書きのときは nil。
+    private func detailView(_ size: CGSize) -> PanoramaView? {
+        guard let image, !image.preview else { return nil }
+        let s = screen(size)
+        let scale = Double(displayScale)
+        let pixels = PanoramaScreen(widthPx: s.widthPx * scale, headingDeg: s.headingDeg, pxPerDeg: s.pxPerDeg * scale,
+                                    horizonY: s.horizonY * scale, verticalScale: s.verticalScale)
+        return PanoramaDetail.view(base: image.view, screen: pixels, heightPx: Double(size.height) * scale, current: detail?.view)
     }
 
     /// 札 1 枚。
@@ -717,6 +810,14 @@ struct PanoramaSceneView: View {
                 }
             }
             chunkStart += chunk.width
+        }
+        // 拡大しているときは、細かく描き直した範囲を重ねる。
+        if let detail {
+            let left = screen.x(detail.view.leftDeg + detail.view.spanDeg / 2) - detail.view.spanDeg / 2 * screen.pxPerDeg
+            let detailTop = screen.y(detail.view.topDeg)
+            let rect = CGRect(x: left, y: detailTop, width: detail.view.spanDeg * screen.pxPerDeg,
+                              height: screen.y(detail.view.bottomDeg) - detailTop)
+            context.draw(context.resolve(Image(decorative: detail.image, scale: 1).resizable().interpolation(.low)), in: rect)
         }
         // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
         // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。
