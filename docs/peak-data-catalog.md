@@ -44,7 +44,7 @@ yamamuki-data は 2026-11 から、生成した版を下書き（Draft）→ 試
 
 - カタログの種類は `gsi-terrain-z9`・`z10`・`z11`・`z12`・`z13`。yamamuki-data の Release（タグ `gsi-terrain-<版>`）に添付された SQLite と manifest（`gsi-terrain-z9.manifest.json` など）を使う。
 - manifest のコピーの置き場所、Pre-release の扱い、手で書き換える PR、CI の確認は地表データと同じ。違うのは、manifest の `datasets` に地形のデータセット（`kind` が `terrain`）が 1 つあることを確かめる点だけ。
-- 2026-12-08 から、Pre-release `gsi-terrain-20261204T232102Z-47445993359-1` の 5 構成を `dev` に置いている。`stable` には置いていない。
+- 2026-12-18 から、正式版 `gsi-terrain-20261211T112641Z-48773067234-1` の 5 構成を `dev` に置いている（それまでは Pre-release `gsi-terrain-20261204T232102Z-47445993359-1`）。`stable` には置いていない。
 - アプリはまだカタログから地形データを取らない（ダウンロードと画面での使い道は未定）。今の版のアプリは、カタログの知らない種類として読み飛ばす。
 
 ## 地表データのタイプ
@@ -55,10 +55,11 @@ yamamuki-data は 2026-11 から、生成した版を下書き（Draft）→ 試
 - `low`・`standard` の両方を置く。タイプごとに `stable`（必須）と `dev`（省略可）を置き、それぞれに「役割 → `datasets` のキー」を書く。manifest の URL と SHA-256 は `datasets` の側にだけ書く。
   - 役割は使い道で決める。`surface` は方位盤の背景（地表データ）で、`stable`・`dev` とも必ず書く。`terrain` は 3D の眺望（地形データ。PR #242 で試作中）で、`surface` に付け足す。1.1.0 は `surface` だけを読み、知らないタイプ・役割は読み飛ばす。眺望の試作は `terrain` も読み、役割と中身の合わない種類（`terrain` が地表の種類を指すなど）は読み飛ばす。
   - タイプが指す種類は、1.1.0 のアプリが名前を知らない新しいキーでもよい（キーからファイル名 `<キー>.sqlite3` と manifest の置き場所を決める）。
-  - `stable` は両方のタイプとも `surface` だけで、`low` が `esa-worldcover-z9`、`standard` が `esa-worldcover-z10` を指す（配布用の 1.0.0 が直接読む種類と同じ）。`dev` は、`stable` と違う組み合わせを開発用のアプリで試すときだけ置く（無ければ開発用のアプリも `stable` を読む）。`terrain` は `dev` だけに書き（`low` が `gsi-terrain-z9`、`standard` が `gsi-terrain-z10`。眺望の試作 PR #242 で使う）、配布版の `stable` には十分に試してから入れる。1.1.0 のアプリは `terrain` を読み飛ばすので、`dev` に書いても動きは変わらない。
+  - `stable` は両方のタイプとも `surface` だけで、`low` が `esa-worldcover-z9`、`standard` が `esa-worldcover-z10` を指す（配布用の 1.0.0 が直接読む種類と同じ）。`dev` は、`stable` と違う組み合わせを開発用のアプリで試すときだけ置く（無ければ開発用のアプリも `stable` を読む）。`terrain` は `dev` だけに書き（`low` が `gsi-terrain-z9`、`standard` が `gsi-terrain-z11`。眺望の試作 PR #242 で使う）、配布版の `stable` には十分に試してから入れる。1.1.0 のアプリは `terrain` を読み飛ばすので、`dev` に書いても動きは変わらない。
 - 1.0.0 は `surfaceTypes` を読まず、`datasets` の地表の種類を直接読む（配布用の 1.0.0 は `esa-worldcover-z9`・`z10`、開発用は `z11`・`z12` も）。そのため次を守る。
   - カタログの `schemaVersion` は 1 のままにする（上げると 1.0.0 は山データも読めなくなる）。
   - `esa-worldcover-z9`・`z10` の `stable` は消さない（配布用の 1.0.0 が取り直せなくなる）。1.0.0 が読める形（manifest 版 6、コンテナ版 1、地表の形式の版 1）のデータだけを置く。1.0.0 が読めない形のデータは新しい種類として `datasets` に入れ、タイプだけをそちらに向ける。
   - `esa-worldcover-z9`・`z10` の `stable` は、タイルの中身が変わったときだけ差し替える。版の文字列や収録範囲などの付帯情報だけが変わった Release で差し替えると、1.0.0 の利用者に同じ中身を取り直させてしまう。
+    - 例外として、端末でファイルを開けない不具合を直した Release は、タイルの中身が同じでも差し替える。2026-12 に、古い OS（Android 13 以前、iOS 15.0〜15.3）の SQLite で開けなかった 11-12 の版（STRICT テーブルを使っていた）を、開ける 12-11 の版 `esa-worldcover-20261211T113108Z-48773139790-1` に差し替えた（Issue #252）。今のデータを問題なく使えている利用者にも、z9 で約 17 MB、z10 で約 42 MB の更新が出る。
 - `surfaceTypes` は手で書き換える PR で変える。「山データの差し替え PR を作る」はカタログを書き直すが、`surfaceTypes` はそのまま残す。
 - PR の CI「山データの確認」は、タイプが `low`・`standard` の両方だけか、各タイプに `stable` があるか、`stable`・`dev` に `surface` があるか、チャンネルが `stable`・`dev` だけか、役割が `surface`・`terrain` だけか、指す種類が `datasets` にあって役割に合う種類（`surface` は地表、`terrain` は地形）か、タイプの `stable` が指す種類に `datasets` の `stable` があるか（タイプの `dev` は `datasets` の `dev` か `stable`）を確かめる。
