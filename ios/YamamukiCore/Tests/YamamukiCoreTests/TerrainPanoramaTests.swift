@@ -294,6 +294,43 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(tall.x(0), 400, accuracy: 1e-9)
     }
 
+    func testInitialFovPutsImageBottomAtIcons() {
+        // 画像の下端が、画面の下端から inset の高さに来る。
+        func bottomY(_ fov: Double, _ width: Double, _ height: Double, _ skyline: Double, _ bottom: Double) -> Double {
+            let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: width, fovDeg: fov)
+            let horizon = PanoramaScreen.horizonY(heightPx: height, verticalPxPerDeg: pxPerDeg, skylineDeg: skyline)
+            return horizon - bottom * pxPerDeg
+        }
+        func fov(_ width: Double, _ height: Double, _ inset: Double, _ skyline: Double, _ bottom: Double) -> Double {
+            PanoramaScreen.initialFov(widthPx: width, heightPx: height, bottomInsetPx: inset, skylineDeg: skyline, bottomDeg: bottom)
+        }
+        // iPhone SE の大きさ
+        let small = fov(375, 647, 146, 2.5, -15)
+        XCTAssertGreaterThan(small, 30)
+        XCTAssertLessThan(small, 35)
+        XCTAssertEqual(bottomY(small, 375, 647, 2.5, -15), 501, accuracy: 0.01)
+        // 地平線が上限・下限に当たるとき、稜線が分からないとき
+        for skyline in [-8.0, 12, .nan] {
+            let f = fov(400, 800, 100, skyline, -20)
+            if f > 30 && f < 60 {
+                XCTAssertEqual(bottomY(f, 400, 800, skyline, -20), 700, accuracy: 0.01, "\(skyline)")
+            } else {
+                XCTAssertTrue(f == 30 || f == 60)
+            }
+        }
+        // 縦に長い画面の平地では下限で止める。足もとまで描いた山頂では広げたままにする。
+        XCTAssertEqual(fov(411, 870, 140, 1, -15), 30, accuracy: 1e-9)
+        XCTAssertEqual(fov(411, 870, 140, 1, -60), 60, accuracy: 1e-9)
+        // 横画面など、範囲を変えられる。
+        let wide = PanoramaScreen.initialFov(widthPx: 870, heightPx: 411, bottomInsetPx: 60, skylineDeg: 1, bottomDeg: -15,
+                                             maxDeg: PanoramaScreen.maxFovDeg)
+        XCTAssertGreaterThan(wide, 60)
+        XCTAssertLessThan(wide, 120)
+        XCTAssertEqual(bottomY(wide, 870, 411, 1, -15), 351, accuracy: 0.01)
+        // 大きさが決まる前は既定の幅
+        XCTAssertEqual(fov(0, 0, 0, 1, -15), 60, accuracy: 1e-9)
+    }
+
     func testSkylineFollowsTerrain() {
         // 北の山の方位だけ高く、ほかの方位は平地なので地平線(0° のわずか下)
         let peak = GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 1100, distanceKm: 10)

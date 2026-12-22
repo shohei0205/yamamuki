@@ -116,6 +116,18 @@ class DialGeometryTest {
     }
 
     @Test
+    fun tapeStepIsFineUpTo30Degrees() {
+        assertEquals(1, DialGeometry.tapeStepDeg(15.0))
+        assertEquals(5, DialGeometry.tapeStepDeg(31.0))
+        assertEquals(5, DialGeometry.tapeStepDeg(60.0))
+        // 画素数から割り戻した幅は、30° をわずかに超えることがある。
+        assertTrue(1344.0 / (1344.0 / 30.0) > 30.0)
+        for (widthPx in 300..3000) {
+            assertEquals(1, DialGeometry.tapeStepDeg(widthPx / (widthPx / 30.0)))
+        }
+    }
+
+    @Test
     fun tapeTicksWrapAroundNorth() {
         val ticks = DialGeometry.tapeTicks(headingDeg = 3.0, spanDeg = 20.0)
         assertEquals(listOf(355, 0, 5, 10), ticks.map { it.angleDeg })

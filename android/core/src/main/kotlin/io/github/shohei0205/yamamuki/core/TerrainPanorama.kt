@@ -830,6 +830,9 @@ data class PanoramaScreen(
         const val MIN_FOV_DEG = 15.0
         const val MAX_FOV_DEG = 120.0
 
+        /** 縦画面で最初に出すときの、方位の幅(°)の下限([initialFov])。狭すぎると見える山が減るため。 */
+        const val MIN_INITIAL_FOV_DEG = 30.0
+
         /** 稜線が分からないときに地平線を置く高さ(画面の上からの割合)。 */
         const val HORIZON_RATIO = 0.6
 
@@ -866,6 +869,38 @@ data class PanoramaScreen(
             if (skylineDeg.isNaN()) return heightPx * HORIZON_RATIO
             return (heightPx * SKYLINE_RATIO + skylineDeg * verticalPxPerDeg)
                 .coerceIn(heightPx * MIN_HORIZON_RATIO, heightPx * MAX_HORIZON_RATIO)
+        }
+
+        /**
+         * 眺望を最初に出すときの方位の幅(°)。画像の下端(仰角 [bottomDeg])が、画面の下端から [bottomInsetPx] の高さに来る幅を
+         * [minDeg]〜[maxDeg] に収める。平地では、山が細い帯になって足もとの一様な地面ばかりが見えるのを防ぐ。
+         * 地平線の高さは [horizonY] と同じ決め方で、拡大すると動く分も入れる。
+         */
+        fun initialFov(
+            widthPx: Double,
+            heightPx: Double,
+            bottomInsetPx: Double,
+            skylineDeg: Double,
+            bottomDeg: Double,
+            verticalScale: Double = 1.0,
+            minDeg: Double = MIN_INITIAL_FOV_DEG,
+            maxDeg: Double = DEFAULT_FOV_DEG,
+        ): Double {
+            val target = heightPx - bottomInsetPx
+            // 方位の幅が狭いほど画像の下端は下がるので、下端が target を越えない最も狭い幅を二分探索で求める。
+            fun fits(fov: Double): Boolean {
+                val vertical = widthPx / fov * verticalScale
+                return horizonY(heightPx, vertical, skylineDeg) - bottomDeg * vertical <= target
+            }
+            if (widthPx <= 0 || heightPx <= 0 || !fits(maxDeg)) return maxDeg
+            if (fits(minDeg)) return minDeg
+            var narrow = minDeg
+            var wide = maxDeg
+            repeat(30) {
+                val mid = (narrow + wide) / 2
+                if (fits(mid)) wide = mid else narrow = mid
+            }
+            return wide
         }
 
         /** 画面の幅 [widthPx] に方位 [fovDeg] 度を入れるときの 1° あたりの画素。 */

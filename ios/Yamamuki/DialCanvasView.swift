@@ -849,7 +849,8 @@ struct DialCanvasView: View, Animatable {
 func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, spanDeg: Double = tapeSpanDeg) {
     let center = size.width / 2
     let half = spanDeg / 2
-    let fine = spanDeg <= 30
+    let stepDeg = DialGeometry.tapeStepDeg(spanDeg)
+    let fine = stepDeg == 1
     let baseline: CGFloat = 1.5
     // 帯は中央ほど明るく、左右の端で背景に溶かす。帯の両端は視野の扇の縁と同じ方位なので、下端の線も扇の縁と同じ橙色にする。
     // 上端も山並みに溶かし、ヘッダーとの境目に筋を作らない。横のぼかしに縦のぼかしを重ねるため、別の層に描いて上側を削る。
@@ -882,7 +883,7 @@ func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, 
         )
     )
     let labelBottom = tapeHeight - baseline - tapeMajorTick
-    for tick in DialGeometry.tapeTicks(headingDeg: headingDeg, spanDeg: spanDeg, stepDeg: fine ? 1 : 5) {
+    for tick in DialGeometry.tapeTicks(headingDeg: headingDeg, spanDeg: spanDeg, stepDeg: stepDeg) {
         let x = center + CGFloat(tick.offsetDeg / spanDeg) * size.width
         // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
         let edge = min(1, abs(tick.offsetDeg) / half)
