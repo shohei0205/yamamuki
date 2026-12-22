@@ -39,8 +39,11 @@ final class MainScreenUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5))
         // 設定の一覧は画面に入った行だけが作られるので、見つかるまで上へめくる。
         let update = app.buttons.matching(NSPredicate(format: "label == '山データを更新' OR label == '更新を確認'")).firstMatch
-        for _ in 0..<4 where !update.exists {
-            app.swipeUp()
+        // 画面の中央をなぞるとスライダーに当たってめくれないことがあるので、一覧の右の余白をなぞる。
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.8))
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.3))
+        for _ in 0..<8 where !update.exists {
+            bottom.press(forDuration: 0.05, thenDragTo: top)
         }
         XCTAssertTrue(update.exists)
         attachScreenshot("設定の山データ")
