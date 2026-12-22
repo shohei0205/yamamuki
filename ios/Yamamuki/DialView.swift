@@ -146,12 +146,13 @@ struct DialView: View {
                     .animation(modeAnimation, value: model.exploring)
                 }
 
-                // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す(Ads.enabled)。横画面プレビューでは画面の最上部に出す。
-                if Ads.enabled {
+                // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す(Ads.enabled)。
+                // 横画面プレビューは、低い画面で眺望を広く見せるため、広告を出さない。
+                if Ads.enabled && !landscape {
                     VStack {
                         AdBanner()
                             .frame(width: 320, height: 50)
-                            .padding(.top, landscape ? Self.previewAdTop : (CGFloat(DialGeometry.headerHeight) - 50) / 2)
+                            .padding(.top, (CGFloat(DialGeometry.headerHeight) - 50) / 2)
                         Spacer()
                     }
                 }
@@ -690,19 +691,17 @@ struct DialView: View {
 
     /// 横画面プレビューの寸法。Android と同じ。
     private static let previewMargin: CGFloat = 8
-    /// 広告の上端と、その下に置く方位と標高の札の上端。広告を出さないビルドでも同じ位置にする。
-    private static let previewAdTop: CGFloat = 4
-    private static let previewReadoutTop = previewAdTop + 50 + 6
     /// 下部中央に出す、眺望の地点の印の中心の高さ。
     private static let previewOriginCenter: CGFloat = 30
 
-    private var previewLabelTop: CGFloat { Self.previewReadoutTop + 28 * CGFloat(model.settings.textScale) }
+    private var previewLabelTop: CGFloat { Self.previewMargin + 28 * CGFloat(model.settings.textScale) }
 
     private func previewChrome(_ geometry: GeometryProxy) -> PanoramaChrome {
         let insets = geometry.safeAreaInsets
         return PanoramaChrome(
-            tape: false, readoutTop: insets.top + Self.previewReadoutTop, labelTop: insets.top + previewLabelTop,
-            buttonTop: insets.top + Self.previewMargin, insetLeading: insets.leading, insetTrailing: insets.trailing)
+            tape: false, readoutTop: insets.top + Self.previewMargin, labelTop: insets.top + previewLabelTop,
+            buttonTop: insets.top + Self.previewMargin, insetLeading: insets.leading, insetTrailing: insets.trailing,
+            insetBottom: insets.bottom)
     }
 
     /// 横画面プレビューで眺望の上に重ねる部品。左上に縦画面へ戻るボタン、右上に方位モードと手動モードの切り替え、上部の札の下に案内、

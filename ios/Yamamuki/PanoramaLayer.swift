@@ -651,6 +651,8 @@ struct PanoramaChrome {
     /// 画面の左右の端からの、カメラの切り欠きなどの幅。
     var insetLeading: CGFloat = 0
     var insetTrailing: CGFloat = 0
+    /// 下部の地点の印を、画面下端の余白(ホームバーなど)の分だけ上げるときの高さ。山名の札の下限も同じだけ上げる。
+    var insetBottom: CGFloat = 0
 
     /// 方位目盛りの下端から、方位と標高の札までの間(`drawHeadingReadout` が空ける)。
     static let readoutGap: CGFloat = 4
@@ -789,7 +791,7 @@ struct PanoramaSceneView: View {
         let buttonSide = DialView.panoramaButtonMargin + DialView.panoramaButtonSize
         let placedLabels = PanoramaLabels.place(
             candidates, widthPx: Double(size.width), maxCount: maxPeaks,
-            minTop: Double(chrome.labelTop), maxBottom: Double(size.height) - DialGeometry.originBottom,
+            minTop: Double(chrome.labelTop), maxBottom: Double(size.height - chrome.insetBottom) - DialGeometry.originBottom,
             avoid: [
                 PanoramaLabels.Area(left: 0, top: buttonTop, right: Double(chrome.insetLeading + buttonSide), bottom: buttonBottom),
                 PanoramaLabels.Area(left: Double(size.width - chrome.insetTrailing - buttonSide), top: buttonTop,

@@ -217,10 +217,6 @@ private fun Modifier.fadeWithShadow(alpha: Float): Modifier = graphicsLayer {
 /** 横画面プレビューの、画面の上下の端から部品までの間。 */
 private val PREVIEW_MARGIN = 8.dp
 
-/** 横画面プレビューの広告の上端と、その下に置く方位と標高の札の上端。広告を入れないビルドでも同じ位置にする。 */
-private val PREVIEW_AD_TOP = 4.dp
-private val PREVIEW_READOUT_TOP = PREVIEW_AD_TOP + 50.dp + 6.dp
-
 /** 横画面プレビューの下部中央に出す、眺望の地点の印の中心の高さ。 */
 private val PREVIEW_ORIGIN_CENTER = 30.dp
 
@@ -633,11 +629,12 @@ fun DialScreen(
         val top = safeDrawing.getTop(this).toDp()
         PanoramaChrome(
             tape = false,
-            readoutTop = top + PREVIEW_READOUT_TOP,
-            labelTop = top + PREVIEW_READOUT_TOP + 28.dp * state.settings.textScale,
+            readoutTop = top + PREVIEW_MARGIN,
+            labelTop = top + PREVIEW_MARGIN + 28.dp * state.settings.textScale,
             buttonTop = top + PREVIEW_MARGIN,
             insetLeft = safeDrawing.getLeft(this, direction).toDp(),
             insetRight = safeDrawing.getRight(this, direction).toDp(),
+            insetBottom = safeDrawing.getBottom(this).toDp(),
         )
     } else null
     Box(
@@ -801,13 +798,10 @@ fun DialScreen(
             originBottom = originBottom,
         )
         // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す。広告を入れないビルドでは何も出さない(build.gradle.kts の ads)。
-        // 横画面プレビューでは画面の最上部に出す。同じ場所から呼び、切り替えても広告を読み直さない。
-        AdBanner(
-            Modifier
-                .align(Alignment.TopCenter)
-                .then(if (landscape) Modifier.windowInsetsPadding(safeDrawing.only(WindowInsetsSides.Top)) else Modifier)
-                .padding(top = if (landscape) PREVIEW_AD_TOP else ((DialGeometry.HEADER_HEIGHT_DP - 50) / 2).dp),
-        )
+        // 横画面プレビューは、低い画面で眺望を広く見せるため、広告を出さない。
+        if (!landscape) {
+            AdBanner(Modifier.align(Alignment.TopCenter).padding(top = ((DialGeometry.HEADER_HEIGHT_DP - 50) / 2).dp))
+        }
         Column(
             Modifier
                 .align(Alignment.BottomEnd)

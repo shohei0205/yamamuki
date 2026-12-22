@@ -444,6 +444,7 @@ private val LABEL_LEADER = 10.dp
 /**
  * 眺望の上に重ねる部品の置き方。方位目盛りを出すか([tape])、方位と標高の札の上端([readoutTop])、山名の札を置ける上端([labelTop])、
  * 左上と右上の丸いボタンの上端([buttonTop])と、画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
+ * [insetBottom] は、下部の地点の印を画面下端の余白(ナビゲーションバーなど)の分だけ上げるときの高さで、山名の札の下限も同じだけ上げる。
  */
 data class PanoramaChrome(
     val tape: Boolean,
@@ -452,6 +453,7 @@ data class PanoramaChrome(
     val buttonTop: Dp,
     val insetLeft: Dp = 0.dp,
     val insetRight: Dp = 0.dp,
+    val insetBottom: Dp = 0.dp,
 ) {
     companion object {
         /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。 */
@@ -638,7 +640,7 @@ fun PanoramaScene(
         val placed = PanoramaLabels.place(
             candidates, size.width.toDouble(), maxPeaks,
             minTop = chrome.labelTop.toPx().toDouble(),
-            maxBottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx().toDouble(),
+            maxBottom = size.height - (DialGeometry.ORIGIN_BOTTOM_DP.dp + chrome.insetBottom).toPx().toDouble(),
             avoid = listOf(
                 PanoramaLabels.Area(0.0, buttonTop, (chrome.insetLeft + buttonSide).toPx().toDouble(), buttonBottom),
                 PanoramaLabels.Area(size.width - (chrome.insetRight + buttonSide).toPx().toDouble(), buttonTop, size.width.toDouble(), buttonBottom),
