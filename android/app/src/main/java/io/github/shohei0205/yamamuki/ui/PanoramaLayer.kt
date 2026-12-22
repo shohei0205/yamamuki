@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
@@ -46,6 +47,7 @@ import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PanoramaCover
+import io.github.shohei0205.yamamuki.core.PanoramaDetail
 import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
 import io.github.shohei0205.yamamuki.core.PanoramaLabels
@@ -54,6 +56,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaPeak
 import io.github.shohei0205.yamamuki.core.PanoramaRing
 import io.github.shohei0205.yamamuki.core.PanoramaRingShift
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.PanoramaTexture
 import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -69,6 +72,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
@@ -91,7 +95,8 @@ import kotlin.math.roundToInt
  * [skylineDeg] は稜線の見上げる角度の目安([TerrainPanorama.skylineDeg])で、画面の地平線の高さを決めるのに使う。
  * [footColor] は画像のいちばん下の行の平均の色([TerrainPanorama.footColor])で、画像より下の足もとを塗るのに使う。
  * [preview] は、本番の眺望ができるまで先に見せる粗い下書きか。[mapOnly] は、地面をすべて通信して取った地図([PanoramaMap])で
- * 描けたか(地表データの色が見えないので、出典も地図だけにする)。
+ * 描けたか(地表データの色が見えないので、出典も地図だけにする)。[cover] と [texture] は地面の塗り分けと貼った地図で、
+ * 拡大したときに細かく描き直す([PanoramaBuilder.renderDetail])のに使う。
  */
 class PanoramaImage(
     val chunks: List<ImageBitmap>,
@@ -102,9 +107,14 @@ class PanoramaImage(
     val longitude: Double,
     val skylineDeg: Double,
     val footColor: Int,
+    val cover: PanoramaCover?,
+    val texture: PanoramaTexture?,
     val preview: Boolean = false,
     val mapOnly: Boolean = false,
 )
+
+/** 拡大したときに、画面に見えている範囲([view])だけを細かく描き直した画像。360° の画像([PanoramaImage])に重ね、同じ幅ずつに分けて持つ。 */
+class PanoramaDetailImage(val chunks: List<ImageBitmap>, val view: PanoramaView)
 
 /** 眺望の地面を塗り分けるのに使う地表データ(esa-worldcover)の SQLite と、その中のデータセットの ID。 */
 data class PanoramaSurface(val file: File, val datasetId: String)
@@ -260,14 +270,47 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
         // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
         val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.lowestGroundDeg(grid, eyeM))
+        val pixels = draw(grid, eyeM, view, cover, texture, gpu) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
+        if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
+        PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
+            cover, texture, preview, mapOnly = loadedMap?.complete == true)
+    }
+
+    /**
+     * 眺望 [panorama] のうち [view] の範囲だけを、眺望を作ったときの格子から細かく描き直す([PanoramaDetail])。
+     * [gpu] なら GPU で描く(使えなければ CPU で描く)。
+     */
+    suspend fun renderDetail(panorama: PanoramaImage, view: PanoramaView, gpu: Boolean): PanoramaDetailImage = mutex.withLock {
+        withContext(Dispatchers.Default) {
+            val pixels = draw(panorama.grid, panorama.eyeM, view, panorama.cover, panorama.texture, gpu)
+            if (panorama.texture != null) TerrainPanorama.fadeFoot(pixels, view, panorama.view, panorama.footColor)
+            PanoramaDetailImage(toChunks(pixels, view), view)
+        }
+    }
+
+    /** [view] の範囲の画像 [pixels] を、横に [CHUNK_WIDTH] 画素ずつに分ける。 */
+    private fun toChunks(pixels: IntArray, view: PanoramaView): List<ImageBitmap> = (0 until view.width step CHUNK_WIDTH).map { x ->
+        Bitmap.createBitmap(pixels, x, view.width, minOf(CHUNK_WIDTH, view.width - x), view.height, Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+
+    /** [view] の範囲の画像(0xAARRGGBB)を描く。[gpu] なら GPU で描き、使えなければ CPU で並行に描く。[onProgress] には割合(0〜1)を渡す。 */
+    private suspend fun draw(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        view: PanoramaView,
+        cover: PanoramaCover?,
+        texture: PanoramaTexture?,
+        gpu: Boolean,
+        onProgress: (Float) -> Unit = {},
+    ): IntArray = coroutineScope {
         val width = view.width
-        val height = view.height
-        val pixels = IntArray(width * height)
+        val pixels = IntArray(width * view.height)
         val started = SystemClock.elapsedRealtime()
         val onGpu = gpu && renderOnGpu(PanoramaGpuInput(grid, eyeM, view, PanoramaPalette.VIEW, cover, texture), pixels)
         if (onGpu) {
-            setProgress(progressTo)
+            onProgress(1f)
         } else {
+            val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_PANORAMA_WORKERS)
             val columnsPerWorker = (width + workers - 1) / workers
             val doneWorkers = AtomicInteger()
             (0 until workers).map { worker ->
@@ -275,17 +318,12 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                     ensureActive()
                     TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels,
                         worker * columnsPerWorker, minOf(width, (worker + 1) * columnsPerWorker), cover, texture)
-                    setProgress(progressFrom + span * (0.8f + 0.2f * doneWorkers.incrementAndGet() / workers))
+                    onProgress(doneWorkers.incrementAndGet().toFloat() / workers)
                 }
             }.awaitAll()
         }
-        if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
-        Log.d(TAG, "眺望を${if (onGpu) "GPU" else "CPU"}で描きました: ${width}×${height} 画素、${SystemClock.elapsedRealtime() - started} ms")
-        val chunks = (0 until width step CHUNK_WIDTH).map { x ->
-            Bitmap.createBitmap(pixels, x, width, minOf(CHUNK_WIDTH, width - x), height, Bitmap.Config.ARGB_8888).asImageBitmap()
-        }
-        PanoramaImage(chunks, view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
-            preview, mapOnly = loadedMap?.complete == true)
+        Log.d(TAG, "眺望を${if (onGpu) "GPU" else "CPU"}で描きました: ${width}×${view.height} 画素、${SystemClock.elapsedRealtime() - started} ms")
+        pixels
     }
 
     /** [input] の眺望を GPU で [pixels] に描く。GPU を使えない・描けなかったら false(CPU で描き直す)。 */
@@ -397,6 +435,9 @@ private const val MAX_PANORAMA_WORKERS = 4
 /** 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。 */
 private val FOOT_FADE = 48.dp
 
+/** ピンチやスワイプが落ち着くまで、細かく描き直すのを待つ時間(ミリ秒)。 */
+private const val DETAIL_DELAY_MS = 120L
+
 /** 山頂から山名の札までの線の長さ。 */
 private val LABEL_LEADER = 10.dp
 
@@ -407,6 +448,7 @@ private val LABEL_LEADER = 10.dp
  * 足もとの地面は、画面下端の余白(ナビゲーションバーなど)の高さ [bottomBleed] だけ下まで描き足す。
  * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
  * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。
+ * 拡大して 360° の画像が粗く見えるときは、見えている範囲を [renderDetail] で細かく描き直して重ねる(描けなければ null を返す)。
  * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
  */
 @Composable
@@ -420,6 +462,7 @@ fun PanoramaScene(
     maxPeaks: Int,
     textScale: Float,
     onMountainTap: (Mountain) -> Unit,
+    renderDetail: suspend (PanoramaImage, PanoramaView) -> PanoramaDetailImage?,
     onBackgroundTap: () -> Unit = {},
     bottomBleed: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -441,6 +484,23 @@ fun PanoramaScene(
             TerrainPanorama.visiblePeaks(img.grid, img.eyeM, seen, img.view) { !isActive }
         }
     }
+    // 拡大しているときに重ねる、細かく描き直した画像。
+    var detail by remember(image) { mutableStateOf<PanoramaDetailImage?>(null) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    val bleedPx = with(LocalDensity.current) { bottomBleed.toPx() }
+    val detailView = image?.takeIf { !it.preview && canvasSize != IntSize.Zero }?.let {
+        PanoramaDetail.view(it.view, panoramaScreen(it, canvasSize.width.toDouble(), canvasSize.height.toDouble(), headingDeg, fovDeg, verticalScale),
+            canvasSize.height + bleedPx.toDouble(), detail?.view)
+    }
+    val currentRenderDetail by rememberUpdatedState(renderDetail)
+    LaunchedEffect(image, detailView) {
+        if (image == null || detailView == null) {
+            detail = null
+        } else if (detail?.view != detailView) {
+            delay(DETAIL_DELAY_MS)
+            currentRenderDetail(image, detailView)?.let { detail = it }
+        }
+    }
     val measurer = rememberTextMeasurer()
     val style = TextStyle(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Medium, color = PanoramaLabelText)
     // 札の文字の大きさは山と文字の大きさで決まるので、覚えておいて向きを変えるたびに測り直さない。
@@ -455,18 +515,17 @@ fun PanoramaScene(
     val tapeStyles = remember(textScale) { DialTextStyles(textScale) }
     val tapeTexts = rememberDialTexts()
     Canvas(
-        modifier.pointerInput(Unit) {
+        modifier.onSizeChanged { canvasSize = it }.pointerInput(Unit) {
             detectTapGestures { offset ->
                 val hit = synchronized(placedLabels) { placedLabels.firstOrNull { it.first.inflate(8.dp.toPx()).contains(offset) } }
                 if (hit != null) currentOnTap(hit.second) else currentOnBackgroundTap()
             }
         },
     ) {
-        val pxPerDeg = PanoramaScreen.pxPerDeg(size.width.toDouble(), fovDeg)
+        val screen = panoramaScreen(image, size.width.toDouble(), size.height.toDouble(), headingDeg, fovDeg, verticalScale)
+        val pxPerDeg = screen.pxPerDeg
         // 画面下端の余白の裏まで地面を描く(Canvas は自分の大きさの外にも描ける)。
         val groundBottom = size.height + bottomBleed.toPx()
-        val horizonY = PanoramaScreen.horizonY(size.height.toDouble(), pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN)
-        val screen = PanoramaScreen(size.width.toDouble(), headingDeg, pxPerDeg, horizonY, verticalScale)
         val view = image?.view ?: PanoramaView()
         // 画像の上より上は空の色で塗る。
         drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
@@ -498,6 +557,20 @@ fun PanoramaScene(
                 }
             }
             chunkStart += chunk.width
+        }
+        // 拡大しているときは、細かく描き直した範囲を重ねる。
+        detail?.let { d ->
+            val left = screen.x(d.view.leftDeg + d.view.spanDeg / 2) - d.view.spanDeg / 2 * pxPerDeg
+            val t = screen.y(d.view.topDeg).roundToInt()
+            val b = screen.y(d.view.bottomDeg).roundToInt()
+            var x = 0
+            for (chunk in d.chunks) {
+                val l = (left + x * d.view.degPerPx * pxPerDeg).roundToInt()
+                x += chunk.width
+                val r = (left + x * d.view.degPerPx * pxPerDeg).roundToInt()
+                if (r < 0 || l > size.width) continue
+                drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), filterQuality = FilterQuality.Low)
+            }
         }
         // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
         // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。
@@ -565,6 +638,20 @@ fun PanoramaScene(
         }
         drawHeadingTape(headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
     }
+}
+
+/** 幅 [widthPx]・高さ [heightPx] の画面に [image] の眺望を出すときの位置。 */
+private fun panoramaScreen(
+    image: PanoramaImage?,
+    widthPx: Double,
+    heightPx: Double,
+    headingDeg: Double,
+    fovDeg: Double,
+    verticalScale: Double,
+): PanoramaScreen {
+    val pxPerDeg = PanoramaScreen.pxPerDeg(widthPx, fovDeg)
+    val horizonY = PanoramaScreen.horizonY(heightPx, pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN)
+    return PanoramaScreen(widthPx, headingDeg, pxPerDeg, horizonY, verticalScale)
 }
 
 /** ヘッダーの高さの下に、幅 [spanDeg] 度の方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。 */

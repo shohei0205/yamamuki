@@ -68,6 +68,8 @@ struct DialView: View {
                     // ピンチで見える方位の幅を変える。手動モードでは、横にスワイプして向きを変える(地図を動かす手動位置モードは使わない)。
                     PanoramaSceneView(
                         image: panorama.image,
+                        detail: panorama.detail,
+                        imageId: panorama.imageId,
                         visible: panorama.visible,
                         headingDeg: panoramaHeading,
                         fovDeg: panoramaFov,
@@ -83,6 +85,7 @@ struct DialView: View {
                                 heading, dxPx: dx, widthPx: Double(geometry.size.width), fovDeg: panoramaFov)
                         },
                         onZoom: { panoramaFov = PanoramaScreen.zoomedFov(panoramaFov, zoom: $0) },
+                        onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id

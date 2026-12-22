@@ -30,18 +30,25 @@ data class PanoramaRing(val halfKm: Double, val samples: Int) {
 
 /**
  * 眺望の画像の範囲。方位は北(x = 0)から時計回りに 360° を、仰角は [topDeg](y = 0)から [bottomDeg] までを、
- * どちらも 1 画素 [degPerPx] 度で並べる。
+ * どちらも 1 画素 [degPerPx] 度で並べる。一部の方位だけの画像([PanoramaDetail])では、方位 [leftDeg](x = 0)から時計回りに
+ * [spanDeg] 度だけを並べる。
  */
-data class PanoramaView(val degPerPx: Double = 0.06, val topDeg: Double = 20.0, val bottomDeg: Double = -15.0) {
+data class PanoramaView(
+    val degPerPx: Double = 0.06,
+    val topDeg: Double = 20.0,
+    val bottomDeg: Double = -15.0,
+    val leftDeg: Double = 0.0,
+    val spanDeg: Double = 360.0,
+) {
     init {
-        require(degPerPx > 0 && topDeg > bottomDeg) { "眺望の範囲が正しくない" }
+        require(degPerPx > 0 && topDeg > bottomDeg && spanDeg > 0 && spanDeg <= 360) { "眺望の範囲が正しくない" }
     }
 
-    val width: Int get() = (360.0 / degPerPx).roundToInt()
+    val width: Int get() = (spanDeg / degPerPx).roundToInt()
     val height: Int get() = ((topDeg - bottomDeg) / degPerPx).roundToInt()
 
     /** 方位 [bearingDeg] の画素の列(小数)。 */
-    fun x(bearingDeg: Double): Double = Heading.normalize(bearingDeg) / degPerPx
+    fun x(bearingDeg: Double): Double = Heading.normalize(bearingDeg - leftDeg) / degPerPx
 
     /** 仰角 [elevationDeg] の画素の行(小数)。 */
     fun y(elevationDeg: Double): Double = (topDeg - elevationDeg) / degPerPx
@@ -313,7 +320,7 @@ object TerrainPanorama {
         val sky = IntArray(height) { palette.sky(view.topDeg - (it + 0.5) * view.degPerPx) }
         for (x in fromX until untilX) {
             for (y in 0 until height) out[y * width + x] = sky[y]
-            val bearing = Math.toRadians((x + 0.5) * view.degPerPx)
+            val bearing = Math.toRadians(view.leftDeg + (x + 0.5) * view.degPerPx)
             val se = sin(bearing)
             val ce = cos(bearing)
             // 描いた中で最も上の行。これより上はまだ空。
@@ -322,15 +329,13 @@ object TerrainPanorama {
             // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
             var maxAngle = Double.NEGATIVE_INFINITY
             var lastVisibleKm = 0.0
-            // 1 つ手前の点も見えていた(手前から斜面が続いている)。
-            var continued = false
+            // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
+            var previousKm = 0.0
+            var previousAngle = Double.NEGATIVE_INFINITY
             var d = START_KM
             while (d <= maxKm) {
-                val east = d * se
-                val north = d * ce
-                val raw = grid.heightAt(east, north)
-                val ground = surfaceM(raw)
-                val angle = GeoMath.elevationAngleDeg(eyeM, ground, d)
+                val raw = grid.heightAt(d * se, d * ce)
+                val angle = GeoMath.elevationAngleDeg(eyeM, surfaceM(raw), d)
                 if (angle >= maxAngle) {
                     val row = floor(view.y(angle)).toInt()
                     if (row < top) {
@@ -339,39 +344,40 @@ object TerrainPanorama {
                         if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
                             for (r in top until min(top + 2, height)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
                         }
-                        val sea = raw.isNaN() || ground <= 0
-                        val shade = shade(grid, east, north, light)
-                        val base = palette.surface(
-                            ground, sea, shade,
-                            forest = cover?.forestAt(east, north) ?: Double.NaN,
-                            water = cover?.waterAt(east, north) ?: 0.0,
-                            reflection = reflection(angle),
-                        )
-                        if (texture == null) {
-                            val color = palette.hazed(base, haze(d))
-                            for (r in start until top) out[r * width + x] = color
-                        } else {
-                            for (r in start until top) {
-                                // 1 歩が何行にもなる足もとの斜面で地図が縦に伸びないよう、行ごとの距離を、手前の点との間で求める。
-                                val t = if (continued && angle > maxAngle) {
-                                    ((view.topDeg - (r + 0.5) * view.degPerPx - maxAngle) / (angle - maxAngle)).coerceIn(0.0, 1.0)
-                                } else {
-                                    1.0
-                                }
-                                val dr = lastVisibleKm + (d - lastVisibleKm) * t
-                                val map = texture.colorAt(dr * se, dr * ce)
-                                out[r * width + x] = palette.hazed(palette.draped(base, map, sea, shade, texture.shadeStrength), haze(d))
+                        for (r in start until top) {
+                            // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
+                            // 求め、その地点の色で塗る。
+                            var rowKm = d
+                            var rowDeg = angle
+                            if (previousAngle.isFinite() && angle > previousAngle) {
+                                rowDeg = (view.topDeg - (r + 0.5) * view.degPerPx).coerceIn(previousAngle, angle)
+                                rowKm = previousKm + (d - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle)
                             }
+                            val east = rowKm * se
+                            val north = rowKm * ce
+                            val rowRaw = grid.heightAt(east, north)
+                            val ground = surfaceM(rowRaw)
+                            val sea = rowRaw.isNaN() || ground <= 0
+                            val shade = shade(grid, east, north, light)
+                            var color = palette.surface(
+                                ground, sea, shade,
+                                forest = cover?.forestAt(east, north) ?: Double.NaN,
+                                water = cover?.waterAt(east, north) ?: 0.0,
+                                reflection = reflection(rowDeg),
+                            )
+                            if (texture != null) {
+                                color = palette.draped(color, texture.colorAt(east, north), sea, shade, texture.shadeStrength)
+                            }
+                            out[r * width + x] = palette.hazed(color, haze(rowKm))
                         }
                         top = start
                     }
                     maxAngle = angle
                     lastVisibleKm = d
-                    continued = true
                     if (top == 0) break
-                } else {
-                    continued = false
                 }
+                previousKm = d
+                previousAngle = angle
                 d += max(MIN_STEP_KM, d * STEP_RATIO)
             }
             // 空との境(稜線)にも線を引く。
@@ -618,13 +624,17 @@ object TerrainPanorama {
      * 眺望の画像 [pixels] の下端を、いちばん下の行の平均の色([footColor])へなじませる。地図を貼った眺望に使う。
      * 画面には画像の下端より下もいちばん下の行を引き伸ばして描くので、地図の線や文字の色があると、はっきりした縦縞になるため。
      */
-    fun fadeFoot(pixels: IntArray, view: PanoramaView) {
-        val foot = footColor(pixels, view)
-        val rows = max(1, view.height / FOOT_FADE_ROWS)
-        for (i in 1..rows) {
-            val t = i.toDouble() / rows
-            val start = (view.height - rows + i - 1) * view.width
-            for (p in start until start + view.width) pixels[p] = PanoramaPalette.VIEW.blend(pixels[p], foot, t * t * (3 - 2 * t))
+    fun fadeFoot(pixels: IntArray, view: PanoramaView) = fadeFoot(pixels, view, view, footColor(pixels, view))
+
+    /** [base] の眺望の一部を細かく描いた画像 [pixels](範囲は [view])を、[base] の画像と同じ高さで、足もとの色 [foot] へなじませる。 */
+    fun fadeFoot(pixels: IntArray, view: PanoramaView, base: PanoramaView, foot: Int) {
+        val bottomDeg = base.topDeg - base.height * base.degPerPx
+        val fadeDeg = max(1, base.height / FOOT_FADE_ROWS) * base.degPerPx
+        for (y in 0 until view.height) {
+            val t = min(1 - (view.topDeg - (y + 1) * view.degPerPx - bottomDeg) / fadeDeg, 1.0)
+            // 端数の誤差で、なじませる範囲のすぐ上の行を塗り直さない。
+            if (t <= 1e-9) continue
+            for (p in y * view.width until (y + 1) * view.width) pixels[p] = PanoramaPalette.VIEW.blend(pixels[p], foot, t * t * (3 - 2 * t))
         }
     }
 

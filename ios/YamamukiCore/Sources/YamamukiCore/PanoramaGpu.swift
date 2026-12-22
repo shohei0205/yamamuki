@@ -23,7 +23,7 @@ public struct PanoramaGpuInput: Sendable {
     public static let missingM: Float = -1.0e9
     /// `ints`・`floats` の、段の値より前に置く値の数。
     public static let intHeader = 14
-    public static let floatHeader = 7
+    public static let floatHeader = 8
 
     public init(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil,
                 texture: PanoramaTexture? = nil) {
@@ -49,7 +49,7 @@ public struct PanoramaGpuInput: Sendable {
         ]
         var floats: [Double] = [
             view.topDeg, view.degPerPx, eyeM, min(TerrainPanorama.maxDistanceKm, grid.reachKm),
-            palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?? 0,
+            palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?? 0, view.leftDeg,
         ]
         for (k, ring) in rings.enumerated() {
             ints += [Int32(ring.samples), Int32(offsets[k])]
@@ -384,20 +384,18 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                 float deg = topDeg - (float(y) + 0.5) * degPerPx;
                 P[y * width + x] = pack(blend(skyHorizon, skyZenith, clamp(deg / 25.0, 0.0, 1.0)));
             }
-            float bearing = (float(x) + 0.5) * degPerPx * M_PI_F / 180.0;
+            float bearing = (F[7] + (float(x) + 0.5) * degPerPx) * M_PI_F / 180.0;
             float se = sin(bearing);
             float ce = cos(bearing);
             int top = height;
             float maxAngle = -1.0e30;
             float lastVisibleKm = 0.0;
-            bool continued = false;
+            float previousKm = 0.0;
+            float previousAngle = -1.0e30;
             float dist = START_KM;
             while (dist <= maxKm) {
-                float e = dist * se;
-                float n = dist * ce;
-                float raw = heightAt(d, e, n);
-                bool lacking = missing(raw);
-                float g = (lacking || raw < 0.0) ? 0.0 : raw;
+                float raw = heightAt(d, dist * se, dist * ce);
+                float g = (missing(raw) || raw < 0.0) ? 0.0 : raw;
                 float dm = dist * 1000.0;
                 float drop = dm * dm / (2.0 * EARTH_RADIUS_M) * (1.0 - REFRACTION);
                 float angle = atan2(g - eyeM - drop, dm) * 180.0 / M_PI_F;
@@ -408,49 +406,49 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                         if (top < height && dist - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
                             darkenRows(d, P, x, width, top, height);
                         }
-                        float forest = hasCover ? coverAt(d, e, n, 0u) : -1.0;
-                        float water = 0.0;
-                        if (hasCover) {
-                            float w = coverAt(d, e, n, 8u);
-                            if (w >= 0.0) {
-                                float t = clamp((w - WATER_LOW) / (WATER_HIGH - WATER_LOW), 0.0, 1.0);
-                                water = t * t * (3.0 - 2.0 * t);
+                        for (int r = start; r < top; r++) {
+                            // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で求め、
+                            // その地点の色で塗る。
+                            float rowKm = dist;
+                            float rowDeg = angle;
+                            if (previousAngle > -1.0e29 && angle > previousAngle) {
+                                rowDeg = clamp(topDeg - (float(r) + 0.5) * degPerPx, previousAngle, angle);
+                                rowKm = previousKm + (dist - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle);
                             }
-                        }
-                        float reflection = MAX_REFLECTION * exp(-max(0.0, -angle) / REFLECTION_DEG);
-                        bool sea = lacking || g <= 0.0;
-                        float shadeValue = shade(d, e, n);
-                        float haze = 1.0 - exp(-dist / HAZE_KM);
-                        float3 base = ground(d, g, sea, shadeValue, forest, water, reflection);
-                        if (d.I[11] == 0) {
-                            uint color = pack(blend(base, rgb(d.I[8]), haze));
-                            for (int r = start; r < top; r++) P[r * width + x] = color;
-                        } else {
-                            for (int r = start; r < top; r++) {
-                                // 1 歩が何行にもなる足もとの斜面で地図が縦に伸びないよう、行ごとの距離を、手前の点との間で求める。
-                                float t = 1.0;
-                                if (continued && angle > maxAngle) {
-                                    t = clamp((topDeg - (float(r) + 0.5) * degPerPx - maxAngle) / (angle - maxAngle), 0.0, 1.0);
+                            float e = rowKm * se;
+                            float n = rowKm * ce;
+                            float rowRaw = heightAt(d, e, n);
+                            bool sea = missing(rowRaw) || rowRaw <= 0.0;
+                            float ground0 = sea ? 0.0 : rowRaw;
+                            float forest = hasCover ? coverAt(d, e, n, 0u) : -1.0;
+                            float water = 0.0;
+                            if (hasCover) {
+                                float w = coverAt(d, e, n, 8u);
+                                if (w >= 0.0) {
+                                    float t = clamp((w - WATER_LOW) / (WATER_HIGH - WATER_LOW), 0.0, 1.0);
+                                    water = t * t * (3.0 - 2.0 * t);
                                 }
-                                float dr = lastVisibleKm + (dist - lastVisibleKm) * t;
-                                float4 map = textureAt(d, dr * se, dr * ce);
-                                float3 color = base;
+                            }
+                            float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
+                            float shadeValue = shade(d, e, n);
+                            float3 color = ground(d, ground0, sea, shadeValue, forest, water, reflection);
+                            if (d.I[11] > 0) {
+                                float4 map = textureAt(d, e, n);
                                 if (map.a > 0.0) {
                                     float3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * d.F[6]));
-                                    color = blend(base, lit, map.a);
+                                    color = blend(color, lit, map.a);
                                 }
-                                P[r * width + x] = pack(blend(color, rgb(d.I[8]), haze));
                             }
+                            P[r * width + x] = pack(blend(color, rgb(d.I[8]), 1.0 - exp(-rowKm / HAZE_KM)));
                         }
                         top = start;
                     }
                     maxAngle = angle;
                     lastVisibleKm = dist;
-                    continued = true;
                     if (top == 0) break;
-                } else {
-                    continued = false;
                 }
+                previousKm = dist;
+                previousAngle = angle;
                 dist += max(MIN_STEP_KM, dist * STEP_RATIO);
             }
             if (top >= 1 && top < height) darkenRows(d, P, x, width, top, height);

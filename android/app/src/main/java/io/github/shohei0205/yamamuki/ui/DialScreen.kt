@@ -680,6 +680,7 @@ fun DialScreen(
             maxPeaks = state.settings.maxPeaks,
             textScale = state.settings.textScale,
             onMountainTap = { selectedId = it.id },
+            renderDetail = { panoramaImage, view -> panoramaBuilder?.renderDetail(panoramaImage, view, currentGpu) },
             // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
             bottomBleed = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             modifier = Modifier.fillMaxSize(),
