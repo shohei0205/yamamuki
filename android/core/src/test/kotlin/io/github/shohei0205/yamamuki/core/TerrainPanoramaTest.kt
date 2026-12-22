@@ -310,6 +310,34 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun initialFovPutsImageBottomAtIcons() {
+        // 画像の下端が、画面の下端から inset の高さに来る。
+        fun bottomY(fov: Double, width: Double, height: Double, skyline: Double, bottom: Double): Double {
+            val pxPerDeg = PanoramaScreen.pxPerDeg(width, fov)
+            return PanoramaScreen.horizonY(height, pxPerDeg, skyline) - bottom * pxPerDeg
+        }
+        // iPhone SE の大きさ
+        val small = PanoramaScreen.initialFov(375.0, 647.0, 146.0, skylineDeg = 2.5, bottomDeg = -15.0)
+        assertTrue(small > 30 && small < 35, "$small")
+        assertEquals(647.0 - 146, bottomY(small, 375.0, 647.0, 2.5, -15.0), 0.01)
+        // 地平線が上限・下限に当たるとき、稜線が分からないとき
+        for (skyline in listOf(-8.0, 12.0, Double.NaN)) {
+            val fov = PanoramaScreen.initialFov(400.0, 800.0, 100.0, skyline, -20.0)
+            if (fov > 30 && fov < 60) assertEquals(700.0, bottomY(fov, 400.0, 800.0, skyline, -20.0), 0.01, "$skyline")
+            else assertTrue(fov == 30.0 || fov == 60.0)
+        }
+        // 縦に長い画面の平地では下限で止める。足もとまで描いた山頂では広げたままにする。
+        assertEquals(30.0, PanoramaScreen.initialFov(411.0, 870.0, 140.0, 1.0, -15.0), 1e-9)
+        assertEquals(60.0, PanoramaScreen.initialFov(411.0, 870.0, 140.0, 1.0, -60.0), 1e-9)
+        // 横画面など、範囲を変えられる。
+        val wide = PanoramaScreen.initialFov(870.0, 411.0, 60.0, 1.0, -15.0, maxDeg = PanoramaScreen.MAX_FOV_DEG)
+        assertTrue(wide > 60 && wide < 120, "$wide")
+        assertEquals(351.0, bottomY(wide, 870.0, 411.0, 1.0, -15.0), 0.01)
+        // 大きさが決まる前は既定の幅
+        assertEquals(60.0, PanoramaScreen.initialFov(0.0, 0.0, 0.0, 1.0, -15.0), 1e-9)
+    }
+
+    @Test
     fun skylineFollowsTerrain() {
         // 北の山の方位だけ高く、ほかの方位は平地なので地平線(0° のわずか下)
         val peak = GeoMath.elevationAngleDeg(eye, 1100.0, 10.0)

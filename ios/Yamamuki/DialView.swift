@@ -17,8 +17,9 @@ struct DialView: View {
     @StateObject private var panorama = PanoramaModel()
     /// 右下の「更新」を押した回数。押すたびに今の現在地から眺望を作り直す。
     @State private var panoramaRefresh = 0
-    /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。
-    @State private var panoramaFov = PanoramaScreen.defaultFovDeg
+    /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
+    /// (`panoramaInitialFov`)。
+    @State private var panoramaFov: Double?
     /// 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
     private let panoramaExaggeration = PanoramaScreen.verticalExaggeration
     /// 眺望の手動モードで見ている向き。nil なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
@@ -72,7 +73,7 @@ struct DialView: View {
                         imageId: panorama.imageId,
                         visible: panorama.visible,
                         headingDeg: panoramaHeading,
-                        fovDeg: panoramaFov,
+                        fovDeg: panoramaFov ?? panoramaInitialFov(geometry),
                         verticalScale: panoramaExaggeration,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
                         altitudeM: model.viewpoint == nil ? model.observer?.mslAltitudeM : nil,
@@ -82,9 +83,10 @@ struct DialView: View {
                             // 向きを変えるのは手動モードだけ。
                             guard let heading = panoramaManualHeading else { return }
                             panoramaManualHeading = PanoramaScreen.swipedHeading(
-                                heading, dxPx: dx, widthPx: Double(geometry.size.width), fovDeg: panoramaFov)
+                                heading, dxPx: dx, widthPx: Double(geometry.size.width),
+                                fovDeg: panoramaFov ?? panoramaInitialFov(geometry))
                         },
-                        onZoom: { panoramaFov = PanoramaScreen.zoomedFov(panoramaFov, zoom: $0) },
+                        onZoom: { panoramaFov = PanoramaScreen.zoomedFov(panoramaFov ?? panoramaInitialFov(geometry), zoom: $0) },
                         onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
@@ -651,6 +653,18 @@ struct DialView: View {
     private var originBottom: CGFloat {
         guard buttonsBottomInset > 0 else { return CGFloat(DialGeometry.originBottom) }
         return buttonsBottomInset + (viewModeHeight > 0 ? viewModeHeight + 42 : 16)
+    }
+
+    /// ピンチするまでの眺望の方位の幅(°)。画像の下端を双眼鏡の高さに合わせる(Android と同じ)。
+    /// 起動直後は前回の位置で眺望を作ることがあるので、最初の 1 枚で確定せず、眺望を作り直すたびに合わせる。
+    /// 眺望は画面下端の余白の裏まで描くので、その高さも入れる。
+    private func panoramaInitialFov(_ geometry: GeometryProxy) -> Double {
+        guard let image = panorama.image else { return PanoramaScreen.defaultFovDeg }
+        let bleed = Double(geometry.safeAreaInsets.bottom)
+        return PanoramaScreen.initialFov(
+            widthPx: Double(geometry.size.width), heightPx: Double(geometry.size.height) + bleed,
+            bottomInsetPx: Double(originBottom) + bleed, skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg,
+            verticalScale: panoramaExaggeration)
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。

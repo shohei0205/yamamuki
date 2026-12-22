@@ -430,7 +430,8 @@ fun DialScreen(
     // 作っている眺望を取り消す。作っていなければ null。
     var panoramaCancel by remember(panoramaBuilder) { mutableStateOf<(() -> Unit)?>(null) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
-    var panoramaFov by rememberSaveable { mutableStateOf(PanoramaScreen.DEFAULT_FOV_DEG) }
+    // 眺望の画面の幅に入れる方位の幅(°)。ピンチするまでは null で、眺望に合わせて決める(panoramaInitialFov)。
+    var panoramaFov by rememberSaveable { mutableStateOf<Double?>(null) }
     // 眺望の手動モードで見ている向き。null なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
     var panoramaManualHeading by rememberSaveable { mutableStateOf<Double?>(null) }
     // 手動モードから方位モードへ戻す途中の向き。戻していなければ null。
@@ -558,6 +559,12 @@ fun DialScreen(
     val originBottomDp = originBottom.value.toDouble()
     SideEffect { viewModel.originBottomDp = originBottomDp }
     val currentOriginBottom by rememberUpdatedState(originBottom)
+    // ピンチするまでの方位の幅。眺望の画像の下端を双眼鏡の高さに合わせる。起動直後は前回の位置で眺望を作ることがあるので、
+    // 最初の 1 枚で確定せず、眺望を作り直すたびに合わせる。
+    val panoramaInitialFov = panoramaImage?.let {
+        PanoramaScreen.initialFov(canvasWidth, canvasHeight, originBottomDp, it.skylineDeg, it.view.bottomDeg, panoramaExaggeration)
+    } ?: PanoramaScreen.DEFAULT_FOV_DEG
+    val currentPanoramaInitialFov by rememberUpdatedState(panoramaInitialFov)
 
     val safeDrawing = WindowInsets.safeDrawing
     Box(
@@ -589,7 +596,7 @@ fun DialScreen(
                             if (count >= 2) {
                                 multiTouch = true
                                 val zoom = event.calculateZoom()
-                                if (zoom != 1f) panoramaFov = PanoramaScreen.zoomedFov(panoramaFov, zoom)
+                                if (zoom != 1f) panoramaFov = PanoramaScreen.zoomedFov(panoramaFov ?: currentPanoramaInitialFov, zoom)
                                 event.changes.forEach { it.consume() }
                             } else if (count == 1 && !multiTouch) {
                                 val manualHeading = panoramaManualHeading
@@ -601,7 +608,7 @@ fun DialScreen(
                                     if (dragging) {
                                         val step = if (started) pendingDx else dx
                                         panoramaManualHeading = PanoramaScreen.swipedHeading(
-                                            manualHeading, step.toDouble(), size.width.toDouble(), panoramaFov,
+                                            manualHeading, step.toDouble(), size.width.toDouble(), panoramaFov ?: currentPanoramaInitialFov,
                                         )
                                         event.changes.forEach { it.consume() }
                                     }
@@ -672,7 +679,7 @@ fun DialScreen(
         if (panorama) PanoramaScene(
             image = panoramaImage,
             headingDeg = panoramaHeading,
-            fovDeg = panoramaFov,
+            fovDeg = panoramaFov ?: panoramaInitialFov,
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
             altitudeM = location?.mslAltitudeM?.takeIf { state.viewpoint == null },
