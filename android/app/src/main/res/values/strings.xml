@@ -36,6 +36,11 @@
     <string name="map_mode_to_manual">地図を手動で操作します</string>
     <string name="panorama_building">眺望を作成しています</string>
     <string name="panorama_no_terrain">この場所の地形データがありません</string>
+    <string name="panorama_leave_viewpoint">現在地へ戻ります</string>
+    <string name="panorama_mode_compass">方位モード</string>
+    <string name="panorama_mode_manual">手動モード</string>
+    <string name="panorama_mode_to_manual">左右のスワイプで向きを変えます</string>
+    <string name="panorama_mode_to_compass">端末の向きに合わせます</string>
     <string name="panorama_refresh">眺望を更新</string>
     <string name="panorama_cancel">眺望の作成を中止</string>
     <string name="panorama_origin">眺望の地点</string>

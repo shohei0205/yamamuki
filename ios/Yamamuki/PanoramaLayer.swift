@@ -593,6 +593,10 @@ struct PanoramaSceneView: View {
     let altitudeM: Double?
     let maxPeaks: Int
     let textScale: Double
+    /// 一本指で横に動かした量。一度ピンチしたら、全部の指を離すまで呼ばない(Android と同じ)。
+    let onSwipe: (Double) -> Void
+    /// ピンチの、直前からの倍率。
+    let onZoom: (Double) -> Void
     let onMountainTap: (Mountain) -> Void
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
@@ -611,16 +615,19 @@ struct PanoramaSceneView: View {
             Canvas { context, size in
                 draw(&context, size: size, labels: labels)
             }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onEnded { value in
-                // 指をほとんど動かさずに離したときだけ、タップとみなす。
-                guard hypot(value.translation.width, value.translation.height) < 10 else { return }
-                if let hit = labels.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(value.location) }) {
-                    onMountainTap(hit.mountain)
-                } else {
-                    onBackgroundTap()
+            .overlay {
+                DialTouchSurface(
+                    originBottom: DialGeometry.originBottom,
+                    onPan: { dx, _, _ in onSwipe(dx) },
+                    onTransform: { zoom, _, _, _, _ in onZoom(zoom) }
+                ) { point in
+                    if let hit = labels.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(point) }) {
+                        onMountainTap(hit.mountain)
+                    } else {
+                        onBackgroundTap()
+                    }
                 }
-            })
+            }
         }
     }
 
@@ -658,10 +665,16 @@ struct PanoramaSceneView: View {
                 height: Double(s.height + Self.padY * 2)
             )
         }
-        // 札は上の方位の目盛りと、下のボタンに重ねない。
+        // 札は上の方位の目盛りと、右上のモードの切り替え、下のボタンに重ねない。
         let placedLabels = PanoramaLabels.place(
             candidates, widthPx: Double(size.width), maxCount: maxPeaks,
-            minTop: DialGeometry.chartTop, maxBottom: Double(size.height) - DialGeometry.originBottom
+            minTop: DialGeometry.chartTop, maxBottom: Double(size.height) - DialGeometry.originBottom,
+            avoid: [PanoramaLabels.Area(
+                left: Double(size.width - DialView.panoramaButtonMargin - DialView.panoramaButtonSize),
+                top: Double(DialView.panoramaButtonTop),
+                right: Double(size.width),
+                bottom: Double(DialView.panoramaButtonTop + DialView.panoramaButtonSize)
+            )]
         )
         return placedLabels.map { placed in
             let c = candidates[placed.index]

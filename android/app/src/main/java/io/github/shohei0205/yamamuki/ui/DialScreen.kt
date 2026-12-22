@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -80,9 +81,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -145,6 +150,7 @@ import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.util.Log
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.HeadingTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -153,6 +159,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
 
 /** これより小さい方位の変化は画面に反映しない。 */
 /**
@@ -186,6 +193,18 @@ private val ORIGIN_ABOVE_VIEW_MODE = 42.dp
 /** 眺望の地点の印・標識と、2D/3D の切り替えの間。 */
 private val VIEW_MODE_GAP = 14.dp
 
+/** 眺望の右上に置く、方位モードと手動モードの切り替えの、画面の右端からの間(右下のボタンと右端をそろえる)。 */
+internal val PANORAMA_BUTTON_MARGIN = 16.dp
+
+/**
+ * 影の付いたボタンを [alpha] で薄くする。ふつうの alpha は別の画像に描いてから重ねるので、ボタンの外に出る影が四角く切れる。
+ * 描くものごとに薄くして、影を切らない。
+ */
+private fun Modifier.fadeWithShadow(alpha: Float): Modifier = graphicsLayer {
+    this.alpha = alpha
+    compositingStrategy = CompositingStrategy.ModulateAlpha
+}
+
 /** 切り替えを出さないときの、双眼鏡の左右の下の段のボタンの下端からの高さ(下の段の中心より少し下)。 */
 private val ORIGIN_ABOVE_BUTTONS = 16.dp
 
@@ -193,6 +212,9 @@ private const val MIN_HEADING_CHANGE_DEG = 0.1
 
 /** ヘディングアップと手動位置モードを切り替えるときの、方位目盛り・コンパス・視野の扇の動きの長さ。 */
 private const val MODE_ANIMATION_MS = 350
+
+/** 眺望の手動モードから方位モードへ戻すときに、向きを回す時間(0.5 秒、ナノ秒)。 */
+private const val PANORAMA_RETURN_NANOS = 500_000_000.0
 
 private val LOCATION_PERMISSIONS = arrayOf(
     Manifest.permission.ACCESS_FINE_LOCATION,
@@ -403,12 +425,27 @@ fun DialScreen(
     }
     var panoramaImage by remember(panoramaBuilder) { mutableStateOf<PanoramaImage?>(null) }
     var panoramaFailed by remember(panoramaBuilder) { mutableStateOf(false) }
-    // 右下の「更新」を押した回数。押すたびに今の視点から作り直す。
+    // 右下の「更新」を押した回数。押すたびに今の現在地から作り直す。
     var panoramaRequest by remember(panoramaBuilder) { mutableStateOf(0) }
     // 作っている眺望を取り消す。作っていなければ null。
     var panoramaCancel by remember(panoramaBuilder) { mutableStateOf<(() -> Unit)?>(null) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
     var panoramaFov by rememberSaveable { mutableStateOf(PanoramaScreen.DEFAULT_FOV_DEG) }
+    // 眺望の手動モードで見ている向き。null なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
+    var panoramaManualHeading by rememberSaveable { mutableStateOf<Double?>(null) }
+    // 手動モードから方位モードへ戻す途中の向き。戻していなければ null。
+    var panoramaReturnHeading by remember { mutableStateOf<Double?>(null) }
+    var panoramaReturnJob by remember { mutableStateOf<Job?>(null) }
+    val panoramaReturnScope = rememberCoroutineScope()
+    val panoramaDeviceHeading by rememberUpdatedState(compassHeading ?: 0.0)
+    val panoramaHeading = panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading
+    LaunchedEffect(panorama) {
+        if (!panorama) {
+            panoramaReturnJob?.cancel()
+            panoramaReturnHeading = null
+            panoramaManualHeading = null
+        }
+    }
     // 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
     val panoramaExaggeration = PanoramaScreen.VERTICAL_EXAGGERATION
     // 眺望は、入ったとき・検索した山を選んだとき(と山から現在地へ戻ったとき)・最初に現在地が分かったとき・「更新」を押したときに作る。
@@ -538,16 +575,37 @@ fun DialScreen(
             }
             .pointerInput(showSettings, showSearch, showSurfaceData, panorama) {
                 if (showSettings || showSearch || showSurfaceData) return@pointerInput
-                // 眺望では、ピンチで見える方位の幅を変えるだけにする(地図を動かす手動位置モードは使わない)。
+                // 眺望では、ピンチで見える方位の幅を変える。手動モードでは、一本指で横にスワイプして向きを変える
+                // (地図を動かす手動位置モードは使わない)。
                 if (panorama) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        var multiTouch = false
+                        var dragging = false
+                        var pendingDx = 0f
                         do {
                             val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } >= 2) {
+                            val count = event.changes.count { it.pressed }
+                            if (count >= 2) {
+                                multiTouch = true
                                 val zoom = event.calculateZoom()
                                 if (zoom != 1f) panoramaFov = PanoramaScreen.zoomedFov(panoramaFov, zoom)
                                 event.changes.forEach { it.consume() }
+                            } else if (count == 1 && !multiTouch) {
+                                val manualHeading = panoramaManualHeading
+                                if (manualHeading != null) {
+                                    val dx = event.calculatePan().x
+                                    pendingDx += dx
+                                    val started = !dragging && abs(pendingDx) > viewConfiguration.touchSlop
+                                    if (started) dragging = true
+                                    if (dragging) {
+                                        val step = if (started) pendingDx else dx
+                                        panoramaManualHeading = PanoramaScreen.swipedHeading(
+                                            manualHeading, step.toDouble(), size.width.toDouble(), panoramaFov,
+                                        )
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
                             }
                         } while (event.changes.any { it.pressed })
                     }
@@ -613,7 +671,7 @@ fun DialScreen(
         val mapShown = dialOnlineSurface != null && surfaceImage != null
         if (panorama) PanoramaScene(
             image = panoramaImage,
-            headingDeg = compassHeading ?: 0.0,
+            headingDeg = panoramaHeading,
             fovDeg = panoramaFov,
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
@@ -696,7 +754,9 @@ fun DialScreen(
             } else {
                 DialGeometry.CHART_TOP_DP.dp
             }
-            Column(Modifier.align(Alignment.TopCenter).padding(top = statusTop, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // 眺望では、右上の方位モードと手動モードの切り替えに重ならない幅にする(中央からずれないよう左右とも空ける)。
+            val statusSide = if (panorama) PANORAMA_BUTTON_MARGIN + PANORAMA_BUTTON_SIZE + 8.dp else 16.dp
+            Column(Modifier.align(Alignment.TopCenter).padding(top = statusTop, start = statusSide, end = statusSide), horizontalAlignment = Alignment.CenterHorizontally) {
                 // 方位センサーの精度が低いときは、上部の情報ラベルの下に案内を出す。
                 StatusLine(
                     message = if (headingAccuracyLow && compassHeading != null) stringResource(R.string.dial_heading_accuracy_low) else null,
@@ -786,6 +846,42 @@ fun DialScreen(
             )
         }
 
+        // 眺望の方位モードと手動モードの切り替え。右上の、方位目盛りの下に置く。2D のコンパスと同じく、右端から出し入れする。
+        val modeButtonShown by animateFloatAsState(if (panorama) 1f else 0f, tween(MODE_ANIMATION_MS), label = "panoramaModeButton")
+        if (modeButtonShown > 0f) {
+            PanoramaModeButton(
+                manual = panoramaManualHeading != null,
+                onClick = onClick@{
+                    // 2D にした直後の、消えていく途中のボタンは押しても何もしない(次に 3D にしたとき手動モードで始まってしまうため)。
+                    if (!panorama) return@onClick
+                    panoramaReturnJob?.cancel()
+                    val start = panoramaManualHeading
+                    if (start == null) {
+                        // 手動モードは、切り替えたときに見えている向き(ふだんは端末の向き)から始める。
+                        panoramaManualHeading = panoramaHeading
+                        panoramaReturnHeading = null
+                    } else {
+                        // 方位モードへは急に切り替えず、見ていた向きから端末の向きまで、近い方へ約 0.5 秒で回す(2D で現在地へ戻るときと同じ)。
+                        panoramaReturnHeading = start
+                        panoramaManualHeading = null
+                        panoramaReturnJob = panoramaReturnScope.launch {
+                            val turn = HeadingTurn(start, panoramaDeviceHeading)
+                            val began = withFrameNanos { it }
+                            do {
+                                val progress = withFrameNanos { ((it - began) / PANORAMA_RETURN_NANOS).coerceAtMost(1.0) }
+                                panoramaReturnHeading = if (progress < 1.0) turn.headingAt(panoramaDeviceHeading, progress) else null
+                            } while (progress < 1.0)
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = PANORAMA_BUTTON_TOP, end = PANORAMA_BUTTON_MARGIN)
+                    .offset(x = (PANORAMA_BUTTON_SIZE + PANORAMA_BUTTON_MARGIN) * (1f - modeButtonShown))
+                    .fadeWithShadow(modeButtonShown),
+            )
+        }
+
         // 眺望を作った地点を、下部の左右のボタンの間に出す。検索した山から見ているときはその山の標識(タップで山の詳細)、
         // 現在地から見ているときは方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。
         val panoramaOrigin = panoramaImage
@@ -793,7 +889,9 @@ fun DialScreen(
         if (panorama && panoramaOrigin != null) {
             Column(
                 // 2D/3D の切り替えを出しているときは、その上に置く(印の中心が方位盤の双眼鏡の位置のあたりに来る)。
-                Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + VIEW_MODE_GAP else 0.dp),
+                Modifier.align(Alignment.BottomCenter).padding(
+                    bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + VIEW_MODE_GAP else 0.dp,
+                ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -822,16 +920,16 @@ fun DialScreen(
             ) {
                 Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search_open), Modifier.size(28.dp))
             }
-            if (panorama) PanoramaRefreshButton(
+            // 眺望では、作っているあいだは中止、検索した山から見ているときは現在地へ戻る、現在地から見ているときは「更新」にする。
+            if (panorama) PanoramaActionButton(
                 progress = panoramaProgress,
-                // 作っている間は、押すと作るのをやめる(時間のかかる端末向け)。
-                // 検索した山から見ているときは、現在地に戻して作り直す(山が変わると自動で作る)。
-                enabled = panoramaProgress != null && panoramaCancel != null ||
-                    panoramaProgress == null && (state.viewpoint != null || state.gpsLocation != null),
+                searching = state.viewpoint != null,
+                enabled = if (panoramaProgress != null) panoramaCancel != null else state.viewpoint != null || state.gpsLocation != null,
                 onClick = {
                     val cancel = panoramaCancel
                     if (panoramaProgress != null) cancel?.invoke()
-                    else if (state.viewpoint != null) viewModel.leaveViewpoint { currentCompassHeading } else panoramaRequest++
+                    else if (state.viewpoint != null) viewModel.leaveViewpoint { currentCompassHeading }
+                    else panoramaRequest++
                 },
             ) else MapModeButton(
                 manual = state.exploring,

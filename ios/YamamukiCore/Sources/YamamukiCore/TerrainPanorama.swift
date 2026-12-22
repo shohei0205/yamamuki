@@ -839,6 +839,13 @@ public struct PanoramaScreen: Equatable, Sendable {
         widthPx / min(max(fovDeg, minFovDeg), maxFovDeg)
     }
 
+    /// 手動モードで、横に `dxPx` 画素スワイプしたあとの向き。画面の幅 `widthPx` が方位の幅 `fovDeg` に当たる。
+    /// 指を右へ動かすと景色も右へ動き、左(反時計回り)の方角を向く。
+    public static func swipedHeading(_ headingDeg: Double, dxPx: Double, widthPx: Double, fovDeg: Double) -> Double {
+        guard widthPx > 0, dxPx.isFinite else { return Heading.normalize(headingDeg) }
+        return Heading.normalize(headingDeg - dxPx / pxPerDeg(widthPx: widthPx, fovDeg: fovDeg))
+    }
+
     /// ピンチの倍率 `zoom` を反映した方位の幅。指を広げる(zoom > 1)と狭くなる(拡大する)。
     public static func zoomedFov(_ fovDeg: Double, zoom: Double) -> Double {
         guard zoom > 0, !zoom.isNaN else { return fovDeg }
@@ -875,13 +882,29 @@ public enum PanoramaLabels {
         }
     }
 
+    /// 札を重ねない範囲(画素)。上に重ねて置くボタンなど。
+    public struct Area: Equatable, Sendable {
+        public let left: Double
+        public let top: Double
+        public let right: Double
+        public let bottom: Double
+
+        public init(left: Double, top: Double, right: Double, bottom: Double) {
+            self.left = left
+            self.top = top
+            self.right = right
+            self.bottom = bottom
+        }
+    }
+
     /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
     /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収まる段だけを使う。
+    /// `avoid` の範囲からも `gap` 画素以上離す。
     public static func place(
         _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4,
-        minTop: Double = -.infinity, maxBottom: Double = .infinity
+        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = []
     ) -> [Placed] {
-        var boxes: [(Double, Double, Double, Double)] = []
+        var boxes = avoid.map { ($0.left, $0.top, $0.right, $0.bottom) }
         var out: [Placed] = []
         for (index, c) in candidates.enumerated() {
             if out.count >= maxCount { break }

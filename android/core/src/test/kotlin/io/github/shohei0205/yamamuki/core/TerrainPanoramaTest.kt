@@ -299,6 +299,10 @@ class TerrainPanoramaTest {
         assertEquals(250.0, screen.y(5.0), 1e-9)
         assertEquals(30.0, PanoramaScreen.zoomedFov(60.0, 2f), 1e-9)
         assertEquals(PanoramaScreen.MAX_FOV_DEG, PanoramaScreen.zoomedFov(60.0, 0.1f), 1e-9)
+        // 幅 800 画素に 60° なので、右へ 200 画素で 15° 左を向く。北をまたいでも 0〜360° に収める。
+        assertEquals(355.0, PanoramaScreen.swipedHeading(10.0, 200.0, 800.0, 60.0), 1e-9)
+        assertEquals(20.0, PanoramaScreen.swipedHeading(350.0, -400.0, 800.0, 60.0), 1e-9)
+        assertEquals(10.0, PanoramaScreen.swipedHeading(10.0, 200.0, 0.0, 60.0), 1e-9)
         // 縦を強調すると、縦の位置だけが伸びる
         val tall = screen.copy(verticalScale = 2.5)
         assertEquals(175.0, tall.y(5.0), 1e-9)
@@ -377,5 +381,21 @@ class TerrainPanoramaTest {
             listOf(PanoramaLabels.Candidate(300.0, 230.0, 80.0, 20.0)), 600.0, 5, minTop = 150.0, maxBottom = 210.0,
         )
         assertEquals(listOf(PanoramaLabels.Placed(0, 1)), shifted)
+    }
+
+    @Test
+    fun keepsLabelsAwayFromAvoidedArea() {
+        val c = { x: Double -> PanoramaLabels.Candidate(x, 200.0, 80.0, 20.0) }
+        // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
+        val button = listOf(PanoramaLabels.Area(540.0, 170.0, 600.0, 210.0))
+        assertEquals(
+            listOf(PanoramaLabels.Placed(0, 2), PanoramaLabels.Placed(1, 0)),
+            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 5, avoid = button),
+        )
+        // どの段も使えなければ出さず、数にも入れない。
+        assertEquals(
+            listOf(PanoramaLabels.Placed(1, 0)),
+            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 1, minTop = 140.0, avoid = button),
+        )
     }
 }

@@ -284,6 +284,10 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(screen.y(5), 250, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 2), 30, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.zoomedFov(60, zoom: 0.1), PanoramaScreen.maxFovDeg, accuracy: 1e-9)
+        // 幅 800 画素に 60° なので、右へ 200 画素で 15° 左を向く。北をまたいでも 0〜360° に収める。
+        XCTAssertEqual(PanoramaScreen.swipedHeading(10, dxPx: 200, widthPx: 800, fovDeg: 60), 355, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaScreen.swipedHeading(350, dxPx: -400, widthPx: 800, fovDeg: 60), 20, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaScreen.swipedHeading(10, dxPx: 200, widthPx: 0, fovDeg: 60), 10, accuracy: 1e-9)
         // 縦を強調すると、縦の位置だけが伸びる
         let tall = PanoramaScreen(widthPx: 600, headingDeg: 350, pxPerDeg: 10, horizonY: 300, verticalScale: 2.5)
         XCTAssertEqual(tall.y(5), 175, accuracy: 1e-9)
@@ -358,5 +362,18 @@ final class TerrainPanoramaTests: XCTestCase {
         let shifted = PanoramaLabels.place([PanoramaLabels.Candidate(x: 300, bottom: 230, width: 80, height: 20)],
                                            widthPx: 600, maxCount: 5, minTop: 150, maxBottom: 210)
         XCTAssertEqual(shifted, [PanoramaLabels.Placed(index: 0, level: 1)])
+    }
+
+    func testKeepsLabelsAwayFromAvoidedArea() {
+        let c = { (x: Double) in PanoramaLabels.Candidate(x: x, bottom: 200, width: 80, height: 20) }
+        // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
+        let button = [PanoramaLabels.Area(left: 540, top: 170, right: 600, bottom: 210)]
+        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 5, avoid: button), [
+            PanoramaLabels.Placed(index: 0, level: 2), PanoramaLabels.Placed(index: 1, level: 0),
+        ])
+        // どの段も使えなければ出さず、数にも入れない。
+        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 1, minTop: 140, avoid: button), [
+            PanoramaLabels.Placed(index: 1, level: 0),
+        ])
     }
 }

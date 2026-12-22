@@ -30,12 +30,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.R
+import io.github.shohei0205.yamamuki.core.DialGeometry
 
 /**
- * 方位盤の下の角に置く丸いボタン。白地に影を付け、地図の上でも見分けやすくする。屋外で押しやすいよう 56dp にする。
- * アイコンはボタンごとに色を変える([iconColor])。
+ * 方位盤の下の角に置く丸いボタン。白地に影を付け、地図の上でも見分けやすくする。屋外で押しやすいよう 56dp にする
+ * (眺望の右上の小さなボタンは [size] で小さくする)。アイコンはボタンごとに色を変える([iconColor])。
  */
 @Composable
 fun RoundMapButton(
@@ -43,6 +45,7 @@ fun RoundMapButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     iconColor: Color = MAP_BUTTON_ICON_COLOR,
+    size: Dp = 56.dp,
     content: @Composable () -> Unit,
 ) {
     Surface(
@@ -52,7 +55,7 @@ fun RoundMapButton(
         color = Color.White,
         contentColor = iconColor,
         shadowElevation = 6.dp,
-        modifier = modifier.size(56.dp),
+        modifier = modifier.size(size),
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
     }
@@ -97,35 +100,125 @@ fun MapModeButton(manual: Boolean, enabled: Boolean, onClick: () -> Unit, modifi
             contentDescription = action
         },
     ) {
-        Canvas(Modifier.size(28.dp)) {
-            val color = if (!enabled) Color.LightGray else MODE_BUTTON_ICON_COLOR
-            val u = size.width / 28f
-            if (manual) {
-                drawCircle(color, radius = 8 * u, style = Stroke(2 * u))
-                for (direction in listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, 1f), Offset(0f, -1f))) {
-                    drawLine(color, center + direction * (8 * u), center + direction * (13 * u), strokeWidth = 2 * u)
-                }
-            } else {
-                val arrow = Path().apply {
-                    moveTo(14 * u, 2 * u)
-                    lineTo(24 * u, 25 * u)
-                    lineTo(14 * u, 20 * u)
-                    lineTo(4 * u, 25 * u)
-                    close()
-                }
-                drawPath(arrow, color)
+        ModeIcon(manual, enabled)
+    }
+}
+
+/**
+ * 眺望(3D)の、方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
+ * 右上(方位目盛りの下)に、小さな丸いボタンで置く。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
+ * 違うアイコンにする。
+ */
+@Composable
+fun PanoramaModeButton(manual: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val state = stringResource(if (manual) R.string.panorama_mode_manual else R.string.panorama_mode_compass)
+    val action = stringResource(if (manual) R.string.panorama_mode_to_compass else R.string.panorama_mode_to_manual)
+    RoundMapButton(
+        onClick = onClick,
+        modifier = modifier.semantics {
+            stateDescription = state
+            contentDescription = action
+        },
+        size = PANORAMA_BUTTON_SIZE,
+    ) {
+        if (manual) SwipeIcon(PANORAMA_ICON_SIZE) else CompassIcon(PANORAMA_ICON_SIZE)
+    }
+}
+
+/** 左右の矢印のアイコン(左右のスワイプで向きを変える手動モード)。iOS と同じ形。 */
+@Composable
+private fun SwipeIcon(iconSize: Dp) {
+    Canvas(Modifier.size(iconSize)) {
+        val u = size.width / 28f
+        drawLine(MODE_BUTTON_ICON_COLOR, Offset(8 * u, 14 * u), Offset(20 * u, 14 * u), strokeWidth = 2.5f * u)
+        val left = Path().apply {
+            moveTo(2 * u, 14 * u)
+            lineTo(10 * u, 8 * u)
+            lineTo(10 * u, 20 * u)
+            close()
+        }
+        val right = Path().apply {
+            moveTo(26 * u, 14 * u)
+            lineTo(18 * u, 8 * u)
+            lineTo(18 * u, 20 * u)
+            close()
+        }
+        drawPath(left, MODE_BUTTON_ICON_COLOR)
+        drawPath(right, MODE_BUTTON_ICON_COLOR)
+    }
+}
+
+/** 方位磁針のアイコン。丸い枠の中に、右上を指す針を描き、北の半分を塗る(iOS と同じ形)。 */
+@Composable
+private fun CompassIcon(iconSize: Dp) {
+    Canvas(Modifier.size(iconSize)) {
+        val u = size.width / 28f
+        drawCircle(MODE_BUTTON_ICON_COLOR, radius = 12 * u, style = Stroke(2 * u))
+        val north = Path().apply {
+            moveTo(20.4f * u, 7.6f * u)
+            lineTo(15.8f * u, 15.8f * u)
+            lineTo(12.2f * u, 12.2f * u)
+            close()
+        }
+        val south = Path().apply {
+            moveTo(7.6f * u, 20.4f * u)
+            lineTo(12.2f * u, 12.2f * u)
+            lineTo(15.8f * u, 15.8f * u)
+            close()
+        }
+        drawPath(north, MODE_BUTTON_ICON_COLOR)
+        drawPath(south, MODE_BUTTON_ICON_COLOR, style = Stroke(1.5f * u))
+    }
+}
+
+/** 眺望の右上に置く、方位モードと手動モードの切り替えの大きさ。 */
+val PANORAMA_BUTTON_SIZE = 44.dp
+
+/** その切り替えの、画面の上端からの位置(方位目盛りのすぐ下)。眺望の山名の札も、ここを避けて並べる。 */
+val PANORAMA_BUTTON_TOP = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + 8.dp
+private val PANORAMA_ICON_SIZE = 22.dp
+
+/** モード切替のアイコン。手動なら照準マーク、そうでなければ青い矢印。 */
+@Composable
+private fun ModeIcon(manual: Boolean, enabled: Boolean) {
+    Canvas(Modifier.size(28.dp)) {
+        val color = if (!enabled) Color.LightGray else MODE_BUTTON_ICON_COLOR
+        val u = size.width / 28f
+        if (manual) {
+            drawCircle(color, radius = 8 * u, style = Stroke(2 * u))
+            for (direction in listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, 1f), Offset(0f, -1f))) {
+                drawLine(color, center + direction * (8 * u), center + direction * (13 * u), strokeWidth = 2 * u)
             }
+        } else {
+            val arrow = Path().apply {
+                moveTo(14 * u, 2 * u)
+                lineTo(24 * u, 25 * u)
+                lineTo(14 * u, 20 * u)
+                lineTo(4 * u, 25 * u)
+                close()
+            }
+            drawPath(arrow, color)
         }
     }
 }
 
 /**
- * 眺望を今の現在地から作り直すボタン。モード切替ボタンの代わりに置く。作っているあいだは進み具合([progress]、0〜1)を
- * 輪で出し、輪の中に停止の印を描く。そのあいだに押すと作るのをやめる(押したときの動きは呼び出し側が決める)。
+ * 眺望(3D)の右下のボタン。方位盤のモード切替と同じ位置に置き、そのときにできることを 1 つだけ出す。
+ * - 作っているあいだ([progress]、0〜1): 進み具合を輪で出し、輪の中に停止の印を描く。押すと作るのをやめる。
+ * - 検索した山から見ているとき([searching]): 照準マーク。押すと現在地へ戻る(山は動かないので、作り直す必要が無い)。
+ * - 現在地から見ているとき: 丸い矢印。押すと今の現在地から作り直す。
+ *
+ * 押したときの動きは呼び出し側が決める。
  */
 @Composable
-fun PanoramaRefreshButton(progress: Float?, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val description = stringResource(if (progress != null) R.string.panorama_cancel else R.string.panorama_refresh)
+fun PanoramaActionButton(progress: Float?, searching: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val description = stringResource(
+        when {
+            progress != null -> R.string.panorama_cancel
+            searching -> R.string.panorama_leave_viewpoint
+            else -> R.string.panorama_refresh
+        },
+    )
     RoundMapButton(
         onClick = onClick,
         enabled = enabled,
@@ -144,6 +237,8 @@ fun PanoramaRefreshButton(progress: Float?, enabled: Boolean, onClick: () -> Uni
                 )
                 Box(Modifier.size(10.dp).background(MODE_BUTTON_ICON_COLOR, RoundedCornerShape(2.dp)))
             }
+        } else if (searching) {
+            ModeIcon(manual = true, enabled = enabled)
         } else {
             Icon(
                 Icons.Filled.Refresh,

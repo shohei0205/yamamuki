@@ -531,11 +531,19 @@ fun PanoramaScene(
                 height = text.size.height + padY * 2.0,
             )
         }
-        // 札は上の方位の目盛りと、下のボタンに重ねない。
+        // 札は上の方位の目盛りと、右上のモードの切り替え、下のボタンに重ねない。
         val placed = PanoramaLabels.place(
             candidates, size.width.toDouble(), maxPeaks,
             minTop = DialGeometry.CHART_TOP_DP.dp.toPx().toDouble(),
             maxBottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx().toDouble(),
+            avoid = listOf(
+                PanoramaLabels.Area(
+                    left = size.width - (PANORAMA_BUTTON_MARGIN + PANORAMA_BUTTON_SIZE).toPx().toDouble(),
+                    top = PANORAMA_BUTTON_TOP.toPx().toDouble(),
+                    right = size.width.toDouble(),
+                    bottom = (PANORAMA_BUTTON_TOP + PANORAMA_BUTTON_SIZE).toPx().toDouble(),
+                ),
+            ),
         )
         val hits = ArrayList<Pair<Rect, Mountain>>()
         for (p in placed) {

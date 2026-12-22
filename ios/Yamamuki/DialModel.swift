@@ -407,9 +407,9 @@ final class DialModel: ObservableObject {
         }
     }
 
-    /// 地図を動かす約0.5秒の間、約16ミリ秒ごとに `step` へ進み具合(0〜1)を渡す。最後は 1 を渡す。
+    /// 地図や眺望の向きを動かす約0.5秒の間、約16ミリ秒ごとに `step` へ進み具合(0〜1)を渡す。最後は 1 を渡す。
     /// `step` が false を返すか取り消されたら途中でやめて false を、最後まで動かしたら true を返す。
-    @MainActor private static func animateTurn(_ step: @MainActor (Double) -> Bool) async -> Bool {
+    @MainActor static func animateTurn(_ step: @MainActor (Double) -> Bool) async -> Bool {
         let started = ProcessInfo.processInfo.systemUptime
         while !Task.isCancelled {
             let progress = min(1, (ProcessInfo.processInfo.systemUptime - started) / 0.5)

@@ -861,6 +861,15 @@ data class PanoramaScreen(
         /** 画面の幅 [widthPx] に方位 [fovDeg] 度を入れるときの 1° あたりの画素。 */
         fun pxPerDeg(widthPx: Double, fovDeg: Double): Double = widthPx / fovDeg.coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
 
+        /**
+         * 手動モードで、横に [dxPx] 画素スワイプしたあとの向き。画面の幅 [widthPx] が方位の幅 [fovDeg] に当たる。
+         * 指を右へ動かすと景色も右へ動き、左(反時計回り)の方角を向く。
+         */
+        fun swipedHeading(headingDeg: Double, dxPx: Double, widthPx: Double, fovDeg: Double): Double {
+            if (widthPx <= 0 || !dxPx.isFinite()) return Heading.normalize(headingDeg)
+            return Heading.normalize(headingDeg - dxPx / pxPerDeg(widthPx, fovDeg))
+        }
+
         /** ピンチの倍率 [zoom] を反映した方位の幅。指を広げる(zoom > 1)と狭くなる(拡大する)。 */
         fun zoomedFov(fovDeg: Double, zoom: Float): Double {
             if (zoom <= 0f || zoom.isNaN()) return fovDeg
@@ -880,9 +889,13 @@ object PanoramaLabels {
     /** 出す札。[index] は候補の番号、[level] は段(0 が山頂のすぐ上)。 */
     data class Placed(val index: Int, val level: Int)
 
+    /** 札を重ねない範囲(画素)。上に重ねて置くボタンなど。 */
+    data class Area(val left: Double, val top: Double, val right: Double, val bottom: Double)
+
     /**
      * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
      * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収まる段だけを使う。
+     * [avoid] の範囲からも [gap] 画素以上離す。
      */
     fun place(
         candidates: List<Candidate>,
@@ -892,8 +905,9 @@ object PanoramaLabels {
         gap: Double = 4.0,
         minTop: Double = Double.NEGATIVE_INFINITY,
         maxBottom: Double = Double.POSITIVE_INFINITY,
+        avoid: List<Area> = emptyList(),
     ): List<Placed> {
-        val boxes = ArrayList<DoubleArray>()
+        val boxes = avoid.mapTo(ArrayList()) { doubleArrayOf(it.left, it.top, it.right, it.bottom) }
         val out = ArrayList<Placed>()
         for ((index, c) in candidates.withIndex()) {
             if (out.size >= maxCount) break
