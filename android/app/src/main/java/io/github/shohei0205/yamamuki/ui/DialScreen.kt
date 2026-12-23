@@ -230,11 +230,8 @@ private val PREVIEW_ORIGIN_CENTER = 30.dp
 /** 横画面プレビューの方位目盛りの幅が、画面の幅に占める割合。左上と右上のボタンの間に収める。 */
 private const val PREVIEW_TAPE_SHARE = 2f / 3
 
-/** 横画面プレビューの左下の地点の札の、文字の高さの合計(文字サイズが標準のとき)。文字を大きくした分だけ、山名の札の下限を上げる。 */
-private val PREVIEW_ORIGIN_TEXT_HEIGHT = 41.dp
-
-/** 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。 */
-private val PREVIEW_ORIGIN_OVERHANG = 4.dp
+/** 横画面プレビューの左下の地点の稜線の頂と、その上の山名の札の間。 */
+private val PREVIEW_ORIGIN_GAP = 2.dp
 
 /** 左下の地点の飾り枠が、文字の右端から先で景色に溶けて消えるまでの長さ。 */
 private val PREVIEW_ORIGIN_TAIL = 56.dp
@@ -660,6 +657,8 @@ fun DialScreen(
     }
 
     val safeDrawing = WindowInsets.safeDrawing
+    // 横画面プレビューの左下の地点の高さ。アプリと端末の両方の文字サイズで変わるので、描いたものを測る。
+    var previewOriginHeightPx by remember { mutableIntStateOf(0) }
     // 横画面プレビューは画面いっぱいに描き、上に重ねる部品だけをカメラの切り欠きなどから避ける。
     val previewChrome = if (landscape) with(density) {
         val direction = LocalLayoutDirection.current
@@ -669,12 +668,14 @@ fun DialScreen(
             tapeShare = PREVIEW_TAPE_SHARE,
             // 方位目盛りは、同じ高さの左右のボタンと同じ行に置く。
             readoutTop = top + PREVIEW_MARGIN + DialGeometry.TAPE_HEIGHT_DP.dp + 4.dp,
-            labelTop = top + PREVIEW_MARGIN + DialGeometry.TAPE_HEIGHT_DP.dp + 4.dp + 28.dp * state.settings.textScale,
+            // 方位の札は、端末の設定の文字サイズでも大きくなる。
+            labelTop = top + PREVIEW_MARGIN + DialGeometry.TAPE_HEIGHT_DP.dp + 4.dp + 28.dp * ((15 * state.settings.textScale).sp.toDp() / 15.dp),
             buttonTop = top + PREVIEW_MARGIN,
             insetLeft = safeDrawing.getLeft(this, direction).toDp(),
             insetRight = safeDrawing.getRight(this, direction).toDp(),
-            insetBottom = safeDrawing.getBottom(this).toDp() + PREVIEW_ORIGIN_OVERHANG +
-                PREVIEW_ORIGIN_TEXT_HEIGHT * (state.settings.textScale - 1f).coerceAtLeast(0f),
+            // 左下の地点が山名の札のふだんの下限より上に出る分だけ、下限を上げる。
+            insetBottom = safeDrawing.getBottom(this).toDp() +
+                (previewOriginHeightPx.toDp() + PREVIEW_MARGIN + PREVIEW_ORIGIN_GAP - DialGeometry.ORIGIN_BOTTOM_DP.dp).coerceAtLeast(0.dp),
             skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
         )
     } else null
@@ -941,7 +942,9 @@ fun DialScreen(
                             groundM = image.eyeM - TerrainPanorama.EYE_ABOVE_GROUND_M,
                             current = state.gpsLocation,
                             textScale = state.settings.textScale,
-                            modifier = Modifier.widthIn(max = canvasWidth.dp / 2 - previewChrome.insetLeft - PREVIEW_MARGIN),
+                            modifier = Modifier
+                                .widthIn(max = canvasWidth.dp / 2 - previewChrome.insetLeft - PREVIEW_MARGIN)
+                                .onSizeChanged { previewOriginHeightPx = it.height },
                         )
                     }
                 },
