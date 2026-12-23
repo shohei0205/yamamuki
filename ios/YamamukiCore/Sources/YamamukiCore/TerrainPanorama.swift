@@ -945,14 +945,17 @@ public enum PanoramaLabels {
         }
     }
 
-    /// 出す札。`index` は候補の番号、`bottom` は札の下端(画素)。
+    /// 出す札。`index` は候補の番号、`bottom` は札の下端(画素)。`pointer` は、札から山頂へ線を引いて山頂に点を描くか。
+    /// ほかの札が無くても山頂の上に札が収まらないほど拡大しているときは、目の前のピークがその山だと分かるので描かない。
     public struct Placed: Equatable, Sendable {
         public let index: Int
         public let bottom: Double
+        public let pointer: Bool
 
-        public init(index: Int, bottom: Double) {
+        public init(index: Int, bottom: Double, pointer: Bool = true) {
             self.index = index
             self.bottom = bottom
+            self.pointer = pointer
         }
     }
 
@@ -1015,7 +1018,7 @@ public enum PanoramaLabels {
             }
             if let bottom {
                 boxes.append(Area(left: left, top: bottom - c.height, right: right, bottom: bottom))
-                out.append(Placed(index: index, bottom: bottom))
+                out.append(Placed(index: index, bottom: bottom, pointer: minTop + c.height <= c.peakY + slack))
             }
         }
         return out

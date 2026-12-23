@@ -769,6 +769,8 @@ struct PanoramaSceneView: View {
         let name: String
         let peak: CGPoint
         let box: CGRect
+        /// 山頂へ線を引き、点を描くか(`PanoramaLabels.Placed.pointer`)。
+        let pointer: Bool
     }
 
     private var font: UIFont { UIFont.systemFont(ofSize: 14 * textScale, weight: .medium) }
@@ -820,7 +822,8 @@ struct PanoramaSceneView: View {
                 mountain: p.peak.mountain,
                 name: p.peak.mountain.name,
                 peak: CGPoint(x: c.x, y: c.peakY),
-                box: CGRect(x: c.x - c.width / 2, y: placed.bottom - c.height, width: c.width, height: c.height)
+                box: CGRect(x: c.x - c.width / 2, y: placed.bottom - c.height, width: c.width, height: c.height),
+                pointer: placed.pointer
             )
         }
     }
@@ -880,11 +883,11 @@ struct PanoramaSceneView: View {
             }
         }
         for label in labels {
-            // 線と山頂の点は、札が山頂より上にあるときだけ描く。下に来るのは大きく拡大したときで、目の前のピークがその山だと分かるので、札だけにする。
-            if label.box.maxY < label.peak.y {
+            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大しているときは、線も山頂の点も描かない。
+            if label.pointer {
                 var leader = Path()
                 leader.move(to: label.peak)
-                leader.addLine(to: CGPoint(x: label.peak.x, y: label.box.maxY))
+                leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
                 context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
                 context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
                              with: .color(Self.labelText.opacity(0.8)))

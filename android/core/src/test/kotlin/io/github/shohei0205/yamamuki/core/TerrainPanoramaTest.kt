@@ -469,10 +469,12 @@ class TerrainPanoramaTest {
     @Test
     fun slidesLabelsWhenTopIsBlocked() {
         // 札の高さ 20、山頂は札の下端の 10 下。上端 100。
-        fun place(vararg peakY: Double) = PanoramaLabels.place(
+        fun placed(vararg peakY: Double) = PanoramaLabels.place(
             peakY.map { PanoramaLabels.Candidate(300.0, it - 10, 80.0, 20.0, it) }, 600.0, maxCount = 5,
             minTop = 100.0, maxBottom = 300.0, visibleTop = 0.0,
-        ).map { it.index to it.bottom }
+        )
+        fun place(vararg peakY: Double) = placed(*peakY).map { it.index to it.bottom }
+        fun pointers(vararg peakY: Double) = placed(*peakY).map { it.pointer }
         // 余白があれば山頂の上、足りなければ上端(100)に付ける。山頂が札より上に来ても、画面に見えていれば出す。
         assertEquals(listOf(0 to 130.0), place(140.0))
         assertEquals(listOf(0 to 120.0), place(125.0))
@@ -488,5 +490,10 @@ class TerrainPanoramaTest {
         assertEquals(listOf(0 to 144.0, 1 to 120.0), place(154.0, 156.0))
         // 離れすぎる所までは動かさない。
         assertEquals(listOf(0 to 120.0, 1 to 155.0, 2 to 179.0), place(125.0, 125.0, 125.0, 125.0))
+        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら引かない。
+        assertEquals(listOf(true, true), pointers(125.0, 125.0))
+        assertEquals(listOf(true), pointers(120.0))
+        assertEquals(listOf(false, false), pointers(119.0, 119.0))
+        assertEquals(listOf(false), pointers(20.0))
     }
 }

@@ -966,8 +966,11 @@ object PanoramaLabels {
      */
     data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double, val peakY: Double = bottom)
 
-    /** 出す札。[index] は候補の番号、[bottom] は札の下端(画素)。 */
-    data class Placed(val index: Int, val bottom: Double)
+    /**
+     * 出す札。[index] は候補の番号、[bottom] は札の下端(画素)。[pointer] は、札から山頂へ線を引いて山頂に点を描くか。
+     * ほかの札が無くても山頂の上に札が収まらないほど拡大しているときは、目の前のピークがその山だと分かるので描かない。
+     */
+    data class Placed(val index: Int, val bottom: Double, val pointer: Boolean = true)
 
     /** 札を重ねない範囲(画素)。上に重ねて置くボタンなど。 */
     data class Area(val left: Double, val top: Double, val right: Double, val bottom: Double)
@@ -1021,7 +1024,7 @@ object PanoramaLabels {
             }
             if (bottom != null) {
                 boxes += Area(left, bottom - c.height, right, bottom)
-                out += Placed(index, bottom)
+                out += Placed(index, bottom, pointer = minTop + c.height <= c.peakY + SLACK)
             }
         }
         return out

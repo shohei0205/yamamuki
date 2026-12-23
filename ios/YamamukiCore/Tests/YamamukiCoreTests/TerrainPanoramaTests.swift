@@ -458,10 +458,13 @@ final class TerrainPanoramaTests: XCTestCase {
 
     func testSlidesLabelsWhenTopIsBlocked() {
         // 札の高さ 20、山頂は札の下端の 10 下。上端 100。
-        func place(_ peakY: Double...) -> [PanoramaLabels.Placed] {
+        func placed(_ peakY: [Double]) -> [PanoramaLabels.Placed] {
             PanoramaLabels.place(
                 peakY.map { PanoramaLabels.Candidate(x: 300, bottom: $0 - 10, width: 80, height: 20, peakY: $0) },
                 widthPx: 600, maxCount: 5, minTop: 100, maxBottom: 300, visibleTop: 0)
+        }
+        func place(_ peakY: Double...) -> [PanoramaLabels.Placed] {
+            placed(peakY).map { PanoramaLabels.Placed(index: $0.index, bottom: $0.bottom) }
         }
         func bottoms(_ values: Double...) -> [PanoramaLabels.Placed] {
             values.enumerated().map { PanoramaLabels.Placed(index: $0.offset, bottom: $0.element) }
@@ -481,5 +484,10 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(place(154, 156), bottoms(144, 120))
         // 離れすぎる所までは動かさない。
         XCTAssertEqual(place(125, 125, 125, 125), bottoms(120, 155, 179))
+        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら引かない。
+        XCTAssertEqual(placed([125, 125]).map(\.pointer), [true, true])
+        XCTAssertEqual(placed([120]).map(\.pointer), [true])
+        XCTAssertEqual(placed([119, 119]).map(\.pointer), [false, false])
+        XCTAssertEqual(placed([20]).map(\.pointer), [false])
     }
 }
