@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+import XCTest
+@testable import YamamukiCore
+
+/// Android の PanoramaFootTest と同じ確認。
+final class PanoramaFootTests: XCTestCase {
+    private func grid(_ height: (Double, Double) -> Double) -> PanoramaGrid {
+        let ring = PanoramaRing(halfKm: 1, samples: 81)
+        return PanoramaGrid(rings: [ring], heights: [(0..<(81 * 81)).map { i in
+            Float(height(Double(i % 81) * ring.stepKm - ring.halfKm, ring.halfKm - Double(i / 81) * ring.stepKm))
+        }])
+    }
+
+    func testTargetIsTheMedianWithinTheDepth() throws {
+        // 視点 1,000 m、周りの中央値が 996 m ならそのまま、980 m なら 10 m 下まで、視点より高ければ 2 m 下まで。
+        XCTAssertEqual(try XCTUnwrap(PanoramaFoot.of(grid { _, _ in 996 }, eyeM: 1000).targetM), 996, accuracy: 1e-3)
+        XCTAssertEqual(try XCTUnwrap(PanoramaFoot.of(grid { _, _ in 980 }, eyeM: 1000).targetM), 990, accuracy: 1e-3)
+        XCTAssertEqual(try XCTUnwrap(PanoramaFoot.of(grid { _, _ in 1050 }, eyeM: 1000).targetM), 998, accuracy: 1e-3)
+        // 北だけにある深い谷には引っ張られない。
+        XCTAssertEqual(try XCTUnwrap(PanoramaFoot.of(grid { _, n in n > 0.09 ? 500 : 996 }, eyeM: 1000).targetM), 996, accuracy: 1e-3)
+    }
+
+    func testLowersOnlyHighGroundNearTheEye() {
+        let foot = PanoramaFoot(eyeM: 1000, targetM: 990)
+        XCTAssertEqual(foot.lower(1000, distanceKm: 0), 990, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(1000, distanceKm: 0.1), 990, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(1000, distanceKm: 0.15), 995, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(1000, distanceKm: 0.2), 1000, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(1000, distanceKm: 5), 1000, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(950, distanceKm: 0.05), 950, accuracy: 1e-9)
+        XCTAssertTrue(foot.lower(.nan, distanceKm: 0.05).isNaN)
+    }
+
+    func testFewKnownDirectionsUseEachPoint() {
+        // 東側の 3 方向だけ標高が分かる。
+        let foot = PanoramaFoot.of(grid { e, _ in e > 0.02 ? 995 : .nan }, eyeM: 1000)
+        XCTAssertNil(foot.targetM)
+        // 半径の 2 割(20 m)を引いた高さを、視点の 10〜2 m 下に収める。
+        XCTAssertEqual(foot.lower(995, distanceKm: 0.05), 990, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(1015, distanceKm: 0.05), 995, accuracy: 1e-9)
+    }
+
+    func testCoastalLandDoesNotBecomeSea() {
+        let foot = PanoramaFoot.of(grid { _, _ in 0 }, eyeM: 5.6)
+        XCTAssertEqual(foot.lower(2, distanceKm: 0.03), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(-1, distanceKm: 0.03), -1, accuracy: 1e-9)
+    }
+
+    func testRidgeInFrontNoLongerHidesTheView() {
+        // 視点の北 50〜100 m に、目の高さより高い尾根がある。
+        let original = grid { _, n in n >= 0.04 && n <= 0.11 ? 1008 : 1000 - 200 * max(0, n) }
+        let eye = TerrainPanorama.eyeAltitude(1000)
+        XCTAssertFalse(TerrainPanorama.isVisible(original, eyeM: eye, distanceKm: 0.9, bearingDeg: 0, targetM: 990))
+        let before = original.heightAt(0, 0.075)
+        let lowered = PanoramaFoot.lowered(original, eyeM: eye)
+        XCTAssertTrue(TerrainPanorama.isVisible(lowered, eyeM: eye, distanceKm: 0.9, bearingDeg: 0, targetM: 990))
+        XCTAssertEqual(before, original.heightAt(0, 0.075), "もとの格子は変えない")
+        for km in [0.2, 0.5] { XCTAssertEqual(original.heightAt(km, km), lowered.heightAt(km, km)) }
+    }
+
+    func testNearbyPeakLabelFollowsTheLoweredGround() throws {
+        // 視点から 100 m の所にある山頂。札は下げた地面の高さに付ける。
+        let eye = TerrainPanorama.eyeAltitude(1000)
+        let lowered = PanoramaFoot.lowered(grid { e, n in 1000 - 100 * hypot(e, n) }, eyeM: eye)
+        let peak = NearbyMountain(mountain: Mountain(id: "near", name: "near", latitude: 0, longitude: 0, elevationM: 1002),
+                                  distanceKm: 0.1, bearingDeg: 90)
+        let found = TerrainPanorama.visiblePeaks(lowered, eyeM: eye, peaks: [peak])
+        XCTAssertEqual(found.count, 1)
+        let target = try XCTUnwrap(lowered.foot?.targetM)
+        XCTAssertEqual(try XCTUnwrap(found.first).angleDeg,
+                       GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: target, distanceKm: 0.1), accuracy: 1e-9)
+    }
+}

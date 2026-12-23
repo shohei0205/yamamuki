@@ -105,7 +105,8 @@ object PanoramaGpuShader {
         val azimuth = Math.toRadians(TerrainPanorama.LIGHT_AZIMUTH)
         val altitude = Math.toRadians(TerrainPanorama.LIGHT_ALTITUDE)
         return listOf(
-            "START_KM" to TerrainPanorama.START_KM,
+            "START_KM" to TerrainPanorama.DRAW_START_KM,
+            "NEAR_STEP_RATIO" to TerrainPanorama.NEAR_STEP_RATIO,
             "STEP_RATIO" to TerrainPanorama.STEP_RATIO,
             "MIN_STEP_KM" to TerrainPanorama.MIN_STEP_KM,
             "HAZE_KM" to TerrainPanorama.HAZE_KM,
@@ -380,7 +381,7 @@ void main() {
         }
         previousKm = d;
         previousAngle = angle;
-        d += max(MIN_STEP_KM, d * STEP_RATIO);
+        d += max(min(MIN_STEP_KM, d * NEAR_STEP_RATIO), d * STEP_RATIO);
     }
     if (top >= 1 && top < height) darkenRows(x, width, top, height);
 }

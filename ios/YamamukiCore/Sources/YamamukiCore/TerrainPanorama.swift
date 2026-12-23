@@ -50,12 +50,14 @@ public struct PanoramaView: Equatable, Sendable {
 }
 
 /// 視点のまわりの標高(m)。近いほど細かい段(`rings`、細かい順)を重ね、各段の点の標高を `heights` に持つ
-/// (`TerrainPanorama.ringPoints` と同じ並び。求められない点は NaN)。Android の PanoramaGrid と同じ。
+/// (`TerrainPanorama.ringPoints` と同じ並び。求められない点は NaN)。足もとを下げた格子(`PanoramaFoot.lowered`)なら、下げ方を `foot` に持つ。
+/// Android の PanoramaGrid と同じ。
 public final class PanoramaGrid: @unchecked Sendable {
     public let rings: [PanoramaRing]
     let heights: [[Float]]
+    public let foot: PanoramaFoot?
 
-    public init(rings: [PanoramaRing], heights: [[Float]]) {
+    public init(rings: [PanoramaRing], heights: [[Float]], foot: PanoramaFoot? = nil) {
         precondition(!rings.isEmpty && rings.count == heights.count, "格子の段と標高の数が合わない")
         for k in rings.indices {
             precondition(heights[k].count == rings[k].samples * rings[k].samples, "\(k) 段目の標高の数が合わない")
@@ -63,6 +65,7 @@ public final class PanoramaGrid: @unchecked Sendable {
         }
         self.rings = rings
         self.heights = heights
+        self.foot = foot
     }
 
     /// 格子の外側の端(km)。
@@ -196,6 +199,11 @@ public enum TerrainPanorama {
     private static let footFadeRows = 16
     static let stepRatio = 0.005
     static let minStepKm = 0.01
+
+    /// 画像を描くときにたどり始める距離(km)と、近くでの距離に対する 1 歩の割合。`startKm` から描くと、それより手前の地面が
+    /// どれも同じ地点の色になり、足もとに縦縞の帯が出るので、もっと近くから細かく描く。
+    static let drawStartKm = 0.005
+    static let nearStepRatio = 0.2
 
     /// 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。
     private static let selfSlopeRatio = 0.03
@@ -333,7 +341,7 @@ public enum TerrainPanorama {
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = -Double.infinity
-            var d = startKm
+            var d = drawStartKm
             while d <= maxKm {
                 let raw = grid.heightAt(d * se, d * ce)
                 let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: surfaceM(raw), distanceKm: d)
@@ -380,7 +388,7 @@ public enum TerrainPanorama {
                 }
                 previousKm = d
                 previousAngle = angle
-                d += max(minStepKm, d * stepRatio)
+                d += max(min(minStepKm, d * nearStepRatio), d * stepRatio)
             }
             // 空との境(稜線)にも線を引く。
             if top >= 1 && top < height {
@@ -506,7 +514,9 @@ public enum TerrainPanorama {
         var ray = PeakRay()
         for p in peaks {
             if isCancelled() { return [] }
-            guard let elevation = p.mountain.elevationM, p.distanceKm >= 0.05 else { continue }
+            guard let summit = p.mountain.elevationM, p.distanceKm >= 0.05 else { continue }
+            // 足もとを下げた範囲の山は、札が地面から浮かないよう、山頂も同じだけ下げる。
+            let elevation = grid.foot?.lower(summit, distanceKm: p.distanceKm) ?? summit
             // 画像の範囲の外の山は、地形をたどる前に除く。
             let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
             if let view, angle < view.bottomDeg || angle > view.topDeg { continue }
@@ -546,7 +556,7 @@ public enum TerrainPanorama {
     }
 
     /// 視点(目の高さ `eyeM` m)から方位 `stepDeg` 度ごとに、いちばん近い地面(たどり始める距離)を見る角度のうち、最も深い角度(°)。
-    /// 眺望で地面を描くのはこの角度より上だけなので、画像の下端をここまで広げれば足もとの斜面が切れない(`fitView`)。
+    /// 画像の下端をここまで広げれば、足もとの斜面が切れない(`fitView`)。足もとを下げる前の格子(`PanoramaFoot`)で求める。
     /// 地形データがまったく無ければ NaN。
     public static func lowestGroundDeg(_ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1) -> Double {
         var lowest = Double.nan
