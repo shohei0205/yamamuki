@@ -376,10 +376,10 @@ fun DialScreen(
     val onlineSurface = state.settings.onlineSurface?.takeIf { surfaceViewModel != null }
     val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
         ?.takeIf { state.settings.showSurface }
-    // 地図を取れないあいだ(圏外、Wi-Fi 接続時だけ取る設定で Wi-Fi につながっていない)は、方位盤の背景を取得済みの地表データに
-    // 替える。地表データが無ければ地図のままにし、メモリに覚えているタイルだけで描く。眺望は途中で作り直さないよう、地図を選んだままにする。
+    // Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、方位盤の背景を取得済みの地表データに替える。地表データが
+    // 無ければ地図のままにし、メモリに覚えているタイルだけで描く。眺望は途中で作り直さないよう、地図を選んだままにする。
     val onWifi by remember { wifiUpdates(context) }.collectAsStateWithLifecycle(initialValue = remember { isOnWifi(context) })
-    val mapBlocked = !state.connected || (state.settings.onlineSurfaceWifiOnly && !onWifi)
+    val mapBlocked = state.settings.onlineSurfaceWifiOnly && !onWifi
     val dialOnlineSurface = onlineSurface?.takeUnless { mapBlocked && surfaceInstalled != null }
     val app = context.applicationContext as YamamukiApp
     // タイプを選んでいて下部中央の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
@@ -761,14 +761,18 @@ fun DialScreen(
             },
     ) {
         val hillshade = state.settings.showHillshade
+        val currentConnected by rememberUpdatedState(state.connected)
         val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
+            val offline = surfaceInstalled?.let { FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade) }
             when {
                 // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
                 panorama -> null
-                dialOnlineSurface != null -> OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
-                surfaceInstalled != null ->
-                    FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, surfaceInstalled.datasetId, hillshade)
-                else -> null
+                dialOnlineSurface != null -> {
+                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
+                    // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
+                    if (offline != null) SubstitutingSurfaceRenderer(map, offline) { currentConnected } else map
+                }
+                else -> offline
             }
         }
         val surfaceImage = rememberSurfaceImage(
@@ -776,9 +780,10 @@ fun DialScreen(
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
             rangeKm = state.rangeKm,
+            connected = state.connected,
         )
         // 地図(地理院タイル)を背景に描いているあいだは、地図の上で読みにくい文字に半透明の白い下地を敷く。
-        val mapShown = dialOnlineSurface != null && surfaceImage != null
+        val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
         if (panorama) PanoramaScene(
             image = panoramaImage,
             headingDeg = panoramaHeading,
@@ -853,7 +858,7 @@ fun DialScreen(
                 // 地面がすべて地図(地理院タイル)になったら、地表データの色は見えないので出さない。
                 val attribution = if (coverInstalled != null && panoramaImage?.mapOnly != true) R.string.surface_attribution else R.string.terrain_attribution
                 Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
-            } else if (dialOnlineSurface != null) {
+            } else if (dialOnlineSurface != null && surfaceImage?.substitute != true) {
                 Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             } else if (surfaceInstalled != null) {
                 Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)

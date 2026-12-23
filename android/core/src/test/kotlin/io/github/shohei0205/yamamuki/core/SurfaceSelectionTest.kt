@@ -86,4 +86,20 @@ class SurfaceSelectionTest {
         assertEquals(direct, direct.showForestWater(installed))
         assertEquals(SurfaceType.LOW, direct.copy(dataset = terrain).showForestWater(installed)?.type)
     }
+
+    @Test
+    fun choosingMapLeavesDirectTerrain() {
+        val terrain = SurfaceDataset.GSI_TERRAIN_Z11
+        val installed = low.copy(datasets = setOf(z9, terrain))
+        val direct = SurfaceSelection(true, null, terrain, null)
+        // 「表示しない」にしてから地図を選んでも、地形(3D だけ)には戻さない。
+        val map = SurfaceSelection(true, SurfaceType.LOW, z9, OnlineSurface.GSI_STD)
+        assertEquals(map, direct.showNone().showOnline(OnlineSurface.GSI_STD, installed))
+        // 地図を選んだまま地形を直接選んだときは、起動時に合わせ直しても地形のままにする。
+        val both = direct.copy(online = OnlineSurface.GSI_STD)
+        assertEquals(both, both.settled(installed))
+        // 地形しか無ければ、地形を使う。
+        val only = InstalledSurfaces(emptyMap(), setOf(terrain))
+        assertEquals(both, direct.showOnline(OnlineSurface.GSI_STD, only))
+    }
 }

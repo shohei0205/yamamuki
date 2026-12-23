@@ -43,14 +43,14 @@ data class SurfaceSelection(
     fun showNone(): SurfaceSelection = copy(offline = false, online = null)
 
     /** 「森林と水域」を選ぶ。取得済みのオフラインデータが無ければ null(先にダウンロードが要る)。 */
-    fun showForestWater(installed: InstalledSurfaces): SurfaceSelection? {
-        // 地形を直接選んでいるとき(開発用のアプリ)は、森林と水域の入ったタイプに替える。
-        val surface = if (type == null && dataset.kind == SurfaceKind.TERRAIN) firstType(installed) ?: this else this
-        return surface.usable(installed)?.copy(offline = true, online = null)
-    }
+    fun showForestWater(installed: InstalledSurfaces): SurfaceSelection? =
+        leavingTerrain(installed).usable(installed)?.copy(offline = true, online = null)
 
     /** 地図 [surface] を選ぶ。オフラインデータがあれば、眺望と、地図を読み込めないときの表示に使う。 */
     fun showOnline(surface: OnlineSurface, installed: InstalledSurfaces): SurfaceSelection =
+        leavingTerrain(installed).withOnline(surface, installed)
+
+    private fun withOnline(surface: OnlineSurface, installed: InstalledSurfaces): SurfaceSelection =
         (usable(installed)?.copy(offline = true) ?: copy(offline = false)).copy(online = surface)
 
     /** 使うオフラインデータを、取得済みのタイプ [type] に替える。表示する地表は変えない。 */
@@ -62,10 +62,17 @@ data class SurfaceSelection(
      * 地図を選んでいて、使っていないオフラインデータがあれば使う。
      */
     fun settled(installed: InstalledSurfaces): SurfaceSelection = when {
-        online != null -> showOnline(online, installed)
+        online != null -> withOnline(online, installed)
         offline -> usable(installed) ?: copy(offline = false)
         else -> this
     }
+
+    /**
+     * 地形を直接選んでいるとき(開発用のアプリ)は、森林と水域の入った取得済みのタイプに替える。地形のままだと、森林と水域を描けず、
+     * 地図を選んでも 2D/3D の切り替えが出ずに 3D のままになる。
+     */
+    private fun leavingTerrain(installed: InstalledSurfaces): SurfaceSelection =
+        if (type == null && dataset.kind == SurfaceKind.TERRAIN) firstType(installed) ?: this else this
 
     private fun dataInstalled(installed: InstalledSurfaces): Boolean =
         if (type != null) type in installed.types else dataset in installed.datasets

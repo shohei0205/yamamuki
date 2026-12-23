@@ -75,4 +75,17 @@ final class SurfaceSelectionTests: XCTestCase {
         XCTAssertEqual(direct.showForestWater(installed), direct)
         XCTAssertEqual(selection(true, nil, .gsiTerrainZ11).showForestWater(installed)?.type, .low)
     }
+
+    func testChoosingMapLeavesDirectTerrain() {
+        let installed = InstalledSurfaces(types: [.low: z9], datasets: [z9, .gsiTerrainZ11])
+        let direct = selection(true, nil, .gsiTerrainZ11)
+        // 「表示しない」にしてから地図を選んでも、地形(3D だけ)には戻さない。
+        XCTAssertEqual(direct.showNone().showOnline(.gsiStd, installed), selection(true, .low, z9, .gsiStd))
+        // 地図を選んだまま地形を直接選んだときは、起動時に合わせ直しても地形のままにする。
+        let both = selection(true, nil, .gsiTerrainZ11, .gsiStd)
+        XCTAssertEqual(both.settled(installed), both)
+        // 地形しか無ければ、地形を使う。
+        let only = InstalledSurfaces(types: [:], datasets: [.gsiTerrainZ11])
+        XCTAssertEqual(direct.showOnline(.gsiStd, only), both)
+    }
 }

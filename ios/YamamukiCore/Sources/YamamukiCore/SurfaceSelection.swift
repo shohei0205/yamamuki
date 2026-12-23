@@ -56,9 +56,7 @@ public struct SurfaceSelection: Equatable, Sendable {
 
     /// 「森林と水域」を選ぶ。取得済みのオフラインデータが無ければ nil(先にダウンロードが要る)。
     public func showForestWater(_ installed: InstalledSurfaces) -> SurfaceSelection? {
-        // 地形を直接選んでいるとき(開発用のアプリ)は、森林と水域の入ったタイプに替える。
-        let surface = type == nil && dataset.kind == .terrain ? firstType(installed) ?? self : self
-        guard var next = surface.usable(installed) else { return nil }
+        guard var next = leavingTerrain(installed).usable(installed) else { return nil }
         next.offline = true
         next.online = nil
         return next
@@ -66,6 +64,10 @@ public struct SurfaceSelection: Equatable, Sendable {
 
     /// 地図 `surface` を選ぶ。オフラインデータがあれば、眺望と、地図を読み込めないときの表示に使う。
     public func showOnline(_ surface: OnlineSurface, _ installed: InstalledSurfaces) -> SurfaceSelection {
+        leavingTerrain(installed).withOnline(surface, installed)
+    }
+
+    private func withOnline(_ surface: OnlineSurface, _ installed: InstalledSurfaces) -> SurfaceSelection {
         let usable = usable(installed)
         var next = usable ?? self
         next.offline = usable != nil
@@ -81,9 +83,15 @@ public struct SurfaceSelection: Equatable, Sendable {
     /// 端末にあるオフラインデータに合わせ直す。使っていたデータを消したら残りのタイプを使い、1 つも無ければ使わない。
     /// 地図を選んでいて、使っていないオフラインデータがあれば使う。
     public func settled(_ installed: InstalledSurfaces) -> SurfaceSelection {
-        if let online { return showOnline(online, installed) }
+        if let online { return withOnline(online, installed) }
         guard offline else { return self }
         return usable(installed) ?? showNone()
+    }
+
+    /// 地形を直接選んでいるとき(開発用のアプリ)は、森林と水域の入った取得済みのタイプに替える。地形のままだと、森林と水域を描けず、
+    /// 地図を選んでも 2D/3D の切り替えが出ずに 3D のままになる。
+    private func leavingTerrain(_ installed: InstalledSurfaces) -> SurfaceSelection {
+        type == nil && dataset.kind == .terrain ? firstType(installed) ?? self : self
     }
 
     private func dataInstalled(_ installed: InstalledSurfaces) -> Bool {

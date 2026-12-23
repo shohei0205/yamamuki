@@ -291,7 +291,7 @@
     <string name="surface_offline_section_title">オフラインデータ</string>
     <string name="surface_offline_section_description">森林と水域の表示と、3D の眺望に使うデータを選択します。ダウンロードすると圏外でも表示できます。</string>
     <string name="surface_offline_section_description_2d">森林と水域の表示に使うデータを選択します。ダウンロードすると圏外でも表示できます。</string>
-    <string name="online_surface_section_description">地図と写真は、国土地理院の地理院タイルです。通信できるときに読み込み、端末には保存しません。圏外では、オフラインデータがあれば森林と水域を表示します。</string>
+    <string name="online_surface_section_description">地図と写真は、国土地理院の地理院タイルです。通信できるときに読み込み、端末には保存しません。圏外で読み込めないときは、オフラインデータがあれば森林と水域を表示します。</string>
     <string name="online_surface_gsi_pale">淡色地図</string>
     <string name="online_surface_gsi_std">標準地図</string>
     <string name="online_surface_gsi_hillshade">陰影起伏図</string>
