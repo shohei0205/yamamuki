@@ -49,7 +49,31 @@ class PanoramaFootTest {
         assertNull(foot.targetM)
         // 半径の 2 割(20 m)を引いた高さを、視点の 10〜2 m 下に収める。
         assertEquals(990.0, foot.lower(995.0, 0.05), 1e-9)
-        assertEquals(995.0, foot.lower(1015.0, 0.05), 1e-9)
+        // 視点より 15 m 高い所は、下げる量(995 m までの 20 m)を 84.375 % に減らす。
+        assertEquals(998.125, foot.lower(1015.0, 0.05), 1e-9)
+    }
+
+    @Test
+    fun keepsGroundWellAboveTheEye() {
+        val foot = PanoramaFoot(1000.0, 990.0)
+        assertEquals(990.0, foot.lower(1010.0, 0.05), 1e-9)
+        assertEquals(1005.0, foot.lower(1020.0, 0.05), 1e-9)
+        assertEquals(1030.0, foot.lower(1030.0, 0.05), 1e-9)
+        // もとの地形が高いほど、下げたあとも高い(途中で上下が入れ替わらない)。
+        val lowered = (0..40).map { foot.lower(1000.0 + it, 0.05) }
+        assertTrue(lowered.zipWithNext().all { (a, b) -> b >= a }, "lowered=$lowered")
+    }
+
+    @Test
+    fun rockPeakInFrontKeepsItsHeight() {
+        // 視点の北 100 m に、高さ 100 m・底の半径 100 m の円すいの岩峰がある(槍ヶ岳の穂先を近くから見上げるとき)。
+        val original = grid { e, n -> 1000 + 100 * maxOf(0.0, 1 - hypot(e, n - 0.1) / 0.1) }
+        val eye = TerrainPanorama.eyeAltitude(1000.0)
+        val lowered = PanoramaFoot.lowered(original, eye)
+        assertEquals(1100.0, lowered.heightAt(0.0, 0.1), 1e-3)
+        val peak = NearbyMountain(Mountain("rock", "rock", 0.0, 0.0, 1100.0), 0.1, 0.0)
+        assertEquals(GeoMath.elevationAngleDeg(eye, 1100.0, 0.1),
+            TerrainPanorama.visiblePeaks(lowered, eye, listOf(peak)).single().angleDeg, 1e-9)
     }
 
     @Test

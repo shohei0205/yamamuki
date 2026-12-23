@@ -728,6 +728,7 @@ struct PanoramaSceneView: View {
                     originBottom: DialGeometry.originBottom,
                     fling: fling,
                     canFling: canFling,
+                    horizontalOnly: true,
                     onPan: { dx, _, _ in onSwipe(dx) },
                     onTransform: { zoom, _, _, _, _ in onZoom(zoom) }
                 ) { point in

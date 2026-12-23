@@ -4,7 +4,8 @@
 import Foundation
 
 /// 眺望で、足もとの地形が景色を遮らないように下げる量。視点(`eyeM` m)は動かさず、視点から `radiusM` m 以内で `targetM` m より
-/// 高い所をそこまで下げ、`radiusM` の 2 倍の距離までで元の高さへ戻す。もともと低い所は変えない。
+/// 高い所をそこまで下げ、`radiusM` の 2 倍の距離までで元の高さへ戻す。もともと低い所は変えない。視点よりはっきり高い所
+/// (目の前の岩峰や、見上げる斜面)は景色そのものなので、高いほど下げる量を減らし、`keepFullM` m 以上高ければ下げない。
 ///
 /// `targetM` は、視点を囲む円周の 8 方向の標高の中央値を、視点の `depthM`〜`clearanceM` m 下に収めた高さ。中央値を使うのは、
 /// 一方向だけの深い谷や高い岩に引っ張られないため。標高の分かる方向が 4 つに満たなければ nil にし、地点ごとの標高から
@@ -16,6 +17,10 @@ public struct PanoramaFoot: Sendable {
 
     /// 周りが視点より高くても、視点の下に確保する空間(m)。
     public static let clearanceM = 2.0
+
+    /// 下げる量を減らし始める、視点からの高さ(m)と、まったく下げなくなる高さ(m)。
+    public static let keepStartM = 10.0
+    public static let keepFullM = 30.0
 
     private static let directions = 8
     private static let minDirections = 4
@@ -33,7 +38,8 @@ public struct PanoramaFoot: Sendable {
     /// 視点から `distanceKm` km の地点の標高 `heightM` m を、下げたあとの標高。陸(0 m より上)は海の高さまでは下げない。
     public func lower(_ heightM: Double, distanceKm: Double) -> Double {
         let t = min(max((distanceKm * 1000 - Self.radiusM) / Self.radiusM, 0), 1)
-        let weight = 1 - t * t * (3 - 2 * t)
+        let rise = min(max((heightM - eyeM - Self.keepStartM) / (Self.keepFullM - Self.keepStartM), 0), 1)
+        let weight = (1 - t * t * (3 - 2 * t)) * (1 - rise * rise * (3 - 2 * rise))
         let target = targetM ?? Self.clampTarget(eyeM, heightM - Self.radiusM * Self.fallbackRatio)
         // 標高が分からない所(NaN)は、比べても成り立たないのでそのまま返る。
         guard weight > 0, heightM > target else { return heightM }

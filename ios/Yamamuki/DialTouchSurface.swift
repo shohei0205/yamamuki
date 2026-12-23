@@ -13,6 +13,8 @@ struct DialTouchSurface: UIViewRepresentable {
     let fling: FlingRunner
     /// 一本指のドラッグを離したあと、慣性で動かし続けてよいか。
     let canFling: () -> Bool
+    /// 横の動きだけを使う(3D)。縦に払っても慣性が付かないよう、縦の速さを数えない。
+    var horizontalOnly = false
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Void
     let onTap: (CGPoint) -> Void
@@ -59,7 +61,7 @@ struct DialTouchSurface: UIViewRepresentable {
             let originBottom = callbacks?.originBottom ?? DialGeometry.originBottom
             if points.count == 1 && !multiTouch {
                 let p = points[0]
-                velocity.add(timeS: active[0].timestamp, x: Double(p.x), y: Double(p.y))
+                velocity.add(timeS: active[0].timestamp, x: Double(p.x), y: callbacks?.horizontalOnly == true ? 0 : Double(p.y))
                 let distance = hypot(p.x - start.x, p.y - start.y)
                 guard dragging || distance > 8 else { return }
                 let old = dragging ? previous[0] : start

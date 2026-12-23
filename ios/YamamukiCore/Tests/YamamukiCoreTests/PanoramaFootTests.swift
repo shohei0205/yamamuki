@@ -39,7 +39,31 @@ final class PanoramaFootTests: XCTestCase {
         XCTAssertNil(foot.targetM)
         // 半径の 2 割(20 m)を引いた高さを、視点の 10〜2 m 下に収める。
         XCTAssertEqual(foot.lower(995, distanceKm: 0.05), 990, accuracy: 1e-9)
-        XCTAssertEqual(foot.lower(1015, distanceKm: 0.05), 995, accuracy: 1e-9)
+        // 視点より 15 m 高い所は、下げる量(995 m までの 20 m)を 84.375 % に減らす。
+        XCTAssertEqual(foot.lower(1015, distanceKm: 0.05), 998.125, accuracy: 1e-9)
+    }
+
+    func testKeepsGroundWellAboveTheEye() {
+        let foot = PanoramaFoot(eyeM: 1000, targetM: 990)
+        XCTAssertEqual(foot.lower(1010, distanceKm: 0.05), 990, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(1020, distanceKm: 0.05), 1005, accuracy: 1e-9)
+        XCTAssertEqual(foot.lower(1030, distanceKm: 0.05), 1030, accuracy: 1e-9)
+        // もとの地形が高いほど、下げたあとも高い(途中で上下が入れ替わらない)。
+        let lowered = (0...40).map { foot.lower(1000 + Double($0), distanceKm: 0.05) }
+        XCTAssertTrue(zip(lowered, lowered.dropFirst()).allSatisfy { $1 >= $0 }, "lowered=\(lowered)")
+    }
+
+    func testRockPeakInFrontKeepsItsHeight() throws {
+        // 視点の北 100 m に、高さ 100 m・底の半径 100 m の円すいの岩峰がある(槍ヶ岳の穂先を近くから見上げるとき)。
+        let original = grid { e, n in 1000 + 100 * max(0, 1 - hypot(e, n - 0.1) / 0.1) }
+        let eye = TerrainPanorama.eyeAltitude(1000)
+        let lowered = PanoramaFoot.lowered(original, eyeM: eye)
+        XCTAssertEqual(lowered.heightAt(0, 0.1), 1100, accuracy: 1e-3)
+        let peak = NearbyMountain(mountain: Mountain(id: "rock", name: "rock", latitude: 0, longitude: 0, elevationM: 1100),
+                                  distanceKm: 0.1, bearingDeg: 0)
+        let found = TerrainPanorama.visiblePeaks(lowered, eyeM: eye, peaks: [peak])
+        XCTAssertEqual(try XCTUnwrap(found.first).angleDeg,
+                       GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 1100, distanceKm: 0.1), accuracy: 1e-9)
     }
 
     func testCoastalLandDoesNotBecomeSea() {
