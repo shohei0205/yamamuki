@@ -30,7 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -445,12 +445,14 @@ private const val DETAIL_DELAY_MS = 120L
 private val LABEL_LEADER = 10.dp
 
 /**
- * 眺望の上に重ねる部品の置き方。方位目盛りを出すか([tape])、方位と標高の札の上端([readoutTop])、山名の札を置ける上端([labelTop])、
+ * 眺望の上に重ねる部品の置き方。最上部に空の色の帯を敷くか([skyBand])、方位目盛りの幅が画面の幅に占める割合([tapeShare]。中央に置く)、
+ * 方位と標高の札の上端([readoutTop]。方位目盛りはそのすぐ上)、山名の札を置ける上端([labelTop])、
  * 左上と右上の丸いボタンの上端([buttonTop])と、画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
- * [insetBottom] は、下部の地点の印を画面下端の余白(ナビゲーションバーなど)の分だけ上げるときの高さで、山名の札の下限も同じだけ上げる。
+ * [insetBottom] は、画面下端の余白(ナビゲーションバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
  */
 data class PanoramaChrome(
-    val tape: Boolean,
+    val skyBand: Boolean,
+    val tapeShare: Float,
     val readoutTop: Dp,
     val labelTop: Dp,
     val buttonTop: Dp,
@@ -461,7 +463,8 @@ data class PanoramaChrome(
     companion object {
         /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。 */
         val Portrait = PanoramaChrome(
-            tape = true,
+            skyBand = true,
+            tapeShare = 1f,
             readoutTop = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + READOUT_GAP,
             labelTop = DialGeometry.CHART_TOP_DP.dp,
             buttonTop = PANORAMA_BUTTON_TOP,
@@ -563,7 +566,7 @@ fun PanoramaScene(
         drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
         if (image == null) {
             synchronized(placedLabels) { placedLabels.clear() }
-            if (chrome.tape) drawSkyBand(screen, view, palette)
+            if (chrome.skyBand) drawSkyBand(screen, view, palette)
             drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
             return@Canvas
         }
@@ -668,7 +671,7 @@ fun PanoramaScene(
             placedLabels.clear()
             placedLabels.addAll(hits)
         }
-        if (chrome.tape) drawSkyBand(screen, view, palette)
+        if (chrome.skyBand) drawSkyBand(screen, view, palette)
         drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
     }
 }
@@ -698,7 +701,10 @@ private fun panoramaScreen(
     return PanoramaScreen(widthPx, headingDeg, pxPerDeg, horizonY, verticalScale)
 }
 
-/** [chrome] の位置に、幅 [spanDeg] 度の方位目盛り(出すときだけ)と、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。 */
+/**
+ * [chrome] の位置に、方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。画面の幅に入る方位の幅が [spanDeg] 度で、
+ * 目盛りの幅が画面より狭いときも、目盛りの方位の真下にその方位の景色が来る。
+ */
 private fun DrawScope.drawHeadingTape(
     chrome: PanoramaChrome,
     headingDeg: Double,
@@ -708,10 +714,11 @@ private fun DrawScope.drawHeadingTape(
     styles: DialTextStyles,
     texts: DialTexts,
 ) {
-    val tapeHeight = if (chrome.tape) DialGeometry.TAPE_HEIGHT_DP.dp.toPx() else 0f
-    translate(top = (chrome.readoutTop - READOUT_GAP).toPx() - tapeHeight) {
-        if (chrome.tape) drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg)
-        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts, pointer = chrome.tape)
+    val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
+    val side = size.width * (1 - chrome.tapeShare) / 2
+    inset(left = side, top = (chrome.readoutTop - READOUT_GAP).toPx() - tapeHeight, right = side, bottom = 0f) {
+        drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg * chrome.tapeShare)
+        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts)
     }
 }
 

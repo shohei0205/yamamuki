@@ -10,6 +10,8 @@ let dialGround = Color(hex: 0xFFF4D8)
 /// 地図(地理院タイル)を背景に描いているあいだ、地図の上に載る文字に敷く白い下地の濃さ。
 /// 地図の線や文字、色別標高図の濃い色の上でも読めるようにする。
 let mapPanelOpacity = 0.85
+/// 地図か眺望の上に出す右下の出典と、横画面プレビューの左下の地点の札の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札(`mapPanelOpacity`)より薄くする。
+let attributionPanelOpacity = 0.7
 /// 距離の円の間の帯。現在地に近い帯から順に塗り、ここにない遠くの帯は地面の色のままにする。
 private let groundBands = [Color(hex: 0xFFE7B0), Color(hex: 0xFFEDC2), Color(hex: 0xFFF1CF)]
 private let ringLine = Color(hex: 0xE8C98F)
@@ -911,24 +913,21 @@ func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, 
 }
 
 /// 目盛りの中央を指す赤い印と、その下の淡い白の札に「北東 45°　標高 312m」(標高 `altitudeM` は分かるときだけ)。
-/// 文字の大きさは `fontSize`、札の白の濃さは `panelOpacity`。方位盤と眺望で使う。方位目盛りを出さない横画面プレビューでは、
-/// 赤い印を描かない(`pointer` を false にする)。
+/// 文字の大きさは `fontSize`、札の白の濃さは `panelOpacity`。方位盤と眺望で使う。
 func drawHeadingReadout(
     _ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, altitudeM: Double?, fontSize: CGFloat,
-    panelOpacity: Double, pointer: Bool = true
+    panelOpacity: Double
 ) {
     let center = size.width / 2
     let caret: CGFloat = 5
-    if pointer {
-        ctx.fill(
-            polygon([
-                CGPoint(x: center, y: tapeHeight - 2 * caret),
-                CGPoint(x: center + caret, y: tapeHeight),
-                CGPoint(x: center - caret, y: tapeHeight),
-            ]),
-            with: .color(northRed)
-        )
-    }
+    ctx.fill(
+        polygon([
+            CGPoint(x: center, y: tapeHeight - 2 * caret),
+            CGPoint(x: center + caret, y: tapeHeight),
+            CGPoint(x: center - caret, y: tapeHeight),
+        ]),
+        with: .color(northRed)
+    )
     let parts = readoutParts(headingDeg: headingDeg, altitudeM: altitudeM)
     let font = Font.system(size: fontSize, weight: .bold)
     let text = ctx.resolve(Text(parts.direction).font(font).foregroundColor(tapeInk)
@@ -1265,9 +1264,8 @@ private struct PeakIconSymbol: View {
 /// 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡かポイント)を、白い丸の代わりに
 /// 左上から光の当たった白い球に載せ、地面に落ちる影を添えて立体的に描く。大きさは方位盤と同じ。
 /// 形は方位盤(`DialCanvasView` の drawBinoculars・drawObserverPoint)と同じ。Android の drawGroundMarker と同じ。
-/// `searched`(検索した山から見ているとき)は、`style` にかかわらず、方位盤の検索した山頂と同じ木の色の球に、旗の立った山を描く。
-func drawGroundMarker(_ ctx: GraphicsContext, center: CGPoint, style: ObserverStyle, searched: Bool = false) {
-    let radius: CGFloat = style == .point && !searched ? observerPointRadius : 23
+func drawGroundMarker(_ ctx: GraphicsContext, center: CGPoint, style: ObserverStyle) {
+    let radius: CGFloat = style == .point ? observerPointRadius : 23
     // 地面に落ちる影。球の真下に、横長の楕円でぼかして描く。
     let shadowCenter = CGPoint(x: center.x, y: center.y + radius * 0.95)
     ctx.fill(
@@ -1279,23 +1277,14 @@ func drawGroundMarker(_ ctx: GraphicsContext, center: CGPoint, style: ObserverSt
     let sphere = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
     ctx.fill(sphere, with: .radialGradient(
         Gradient(stops: [
-            .init(color: searched ? woodSphereLight : .white, location: 0),
-            .init(color: searched ? woodLight : sphereMid, location: 0.55),
-            .init(color: searched ? woodSphereEdge : sphereEdge, location: 1),
+            .init(color: .white, location: 0),
+            .init(color: sphereMid, location: 0.55),
+            .init(color: sphereEdge, location: 1),
         ]),
         center: CGPoint(x: center.x - radius * 0.35, y: center.y - radius * 0.4), startRadius: 0, endRadius: radius * 1.45
     ))
     ctx.stroke(Path(ellipseIn: CGRect(x: center.x - radius + 0.5, y: center.y - radius + 0.5, width: radius * 2 - 1, height: radius * 2 - 1)),
                with: .color(Color.black.opacity(0.2)), lineWidth: 1)
-    if searched {
-        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: center.x + x, y: center.y + 1 + y) }
-        ctx.fill(polygon([at(-15, 12), at(0, -8), at(15, 12)]), with: .color(summitRock))
-        ctx.stroke(line(at(1, -19), at(1, -7)), with: .color(flagPole), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-        ctx.fill(polygon([at(1, -19), at(10, -15.5), at(1, -12)]), with: .color(northRed))
-        // 右の斜面をかげらせて、球の光の向きに合わせる。
-        ctx.fill(polygon([at(0, -8), at(15, 12), at(3, 12)]), with: .color(.black.opacity(0.25)))
-        return
-    }
     if style == .point {
         let inner = radius * 22 / 46
         ctx.fill(Path(ellipseIn: CGRect(x: center.x - inner, y: center.y - inner, width: inner * 2, height: inner * 2)), with: .color(observerDot))
@@ -1326,6 +1315,3 @@ func drawGroundMarker(_ ctx: GraphicsContext, center: CGPoint, style: ObserverSt
 /// 眺望の地点の印の球の、中ほどと縁の色。
 private let sphereMid = Color(hex: 0xE6EAED)
 private let sphereEdge = Color(hex: 0xAEB6BD)
-/// 検索した山から見ているときの、木の色の球の明るい点と縁の色。
-private let woodSphereLight = Color(hex: 0xFFF6E3)
-private let woodSphereEdge = Color(hex: 0xB07F48)

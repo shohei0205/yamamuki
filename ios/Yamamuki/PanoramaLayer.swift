@@ -642,9 +642,11 @@ final class PanoramaModel: ObservableObject {
 
 /// 眺望の上に重ねる部品の置き方。Android の PanoramaChrome と同じ。
 struct PanoramaChrome {
-    /// 方位目盛りを出すか。
-    let tape: Bool
-    /// 方位と標高の札の上端。
+    /// 最上部に空の色の帯を敷くか。
+    let skyBand: Bool
+    /// 方位目盛りの幅が画面の幅に占める割合。中央に置く。
+    let tapeShare: CGFloat
+    /// 方位と標高の札の上端。方位目盛りはそのすぐ上に置く。
     let readoutTop: CGFloat
     /// 山名の札を置ける上端。
     let labelTop: CGFloat
@@ -653,7 +655,7 @@ struct PanoramaChrome {
     /// 画面の左右の端からの、カメラの切り欠きなどの幅。
     var insetLeading: CGFloat = 0
     var insetTrailing: CGFloat = 0
-    /// 下部の地点の印を、画面下端の余白(ホームバーなど)の分だけ上げるときの高さ。山名の札の下限も同じだけ上げる。
+    /// 画面下端の余白(ホームバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
     var insetBottom: CGFloat = 0
 
     /// 方位目盛りの下端から、方位と標高の札までの間(`drawHeadingReadout` が空ける)。
@@ -661,7 +663,7 @@ struct PanoramaChrome {
 
     /// 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。
     static let portrait = PanoramaChrome(
-        tape: true, readoutTop: CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + readoutGap,
+        skyBand: true, tapeShare: 1, readoutTop: CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + readoutGap,
         labelTop: CGFloat(DialGeometry.chartTop), buttonTop: DialView.panoramaButtonTop)
 }
 
@@ -670,7 +672,7 @@ struct PanoramaChrome {
 /// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。札の外をタップすると `onBackgroundTap` を呼ぶ。
 /// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
 /// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。これらの置き方は `chrome` で決める(横画面プレビューでは
-/// 目盛りを出さない)。Android 版の PanoramaScene と同じ。
+/// 目盛りを画面の中央に狭めて出す)。Android 版の PanoramaScene と同じ。
 struct PanoramaSceneView: View {
     let image: PanoramaImage?
     /// `image` に重ねる、拡大して見えている範囲の細かい画像。
@@ -824,7 +826,7 @@ struct PanoramaSceneView: View {
         // 画像の上より上は空の色で塗る。
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: PanoramaPalette.view.sky(view.topDeg) & 0xFFFFFF)))
         defer {
-            if chrome.tape { drawSkyBand(context, size: size, view: view) }
+            if chrome.skyBand { drawSkyBand(context, size: size, view: view) }
             drawTape(context, size: size)
         }
         guard let image else { return }
@@ -897,16 +899,17 @@ struct PanoramaSceneView: View {
                      with: .linearGradient(Gradient(colors: [headerSkyTop, below]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
     }
 
-    /// `chrome` の位置に、画面の幅と同じ方位の幅の目盛り(出すときだけ)と、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
+    /// `chrome` の位置に、方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
+    /// 目盛りの幅が画面より狭いときも、目盛りの方位の真下にその方位の景色が来る。
     private func drawTape(_ context: GraphicsContext, size: CGSize) {
         var tape = context
-        let tapeHeight = chrome.tape ? CGFloat(DialGeometry.tapeHeight) : 0
-        tape.translateBy(x: 0, y: chrome.readoutTop - PanoramaChrome.readoutGap - tapeHeight)
-        if chrome.tape {
-            drawHeadingTape(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, spanDeg: screen(size).fovDeg)
-        }
-        drawHeadingReadout(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
-                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5, pointer: chrome.tape)
+        let tapeHeight = CGFloat(DialGeometry.tapeHeight)
+        let tapeSize = CGSize(width: size.width * chrome.tapeShare, height: size.height)
+        tape.translateBy(x: (size.width - tapeSize.width) / 2, y: chrome.readoutTop - PanoramaChrome.readoutGap - tapeHeight)
+        drawHeadingTape(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg,
+                        spanDeg: screen(size).fovDeg * Double(chrome.tapeShare))
+        drawHeadingReadout(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
+                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5)
     }
 }
 
