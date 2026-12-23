@@ -946,7 +946,8 @@ public enum PanoramaLabels {
     }
 
     /// 出す札。`index` は候補の番号、`bottom` は札の下端(画素)。`pointer` は、札から山頂へ線を引いて山頂に点を描くか。
-    /// ほかの札が無くても山頂の上に札が収まらないほど拡大しているときは、目の前のピークがその山だと分かるので描かない。
+    /// ほかの札が無くても山頂の上に札が収まらないほど拡大していて、札が山頂のすぐ下にあるときは、目の前のピークがその山だと
+    /// 分かるので描かない。ほかの札に押されて山頂から離れたときは描く。
     public struct Placed: Equatable, Sendable {
         public let index: Int
         public let bottom: Double
@@ -977,6 +978,9 @@ public enum PanoramaLabels {
     /// 計算の誤差で、ちょうど `place` の gap だけ離れた札を重なっているとみなさないための余裕(画素)。
     private static let slack = 1e-6
 
+    /// 山頂のすぐ下から、札とすきまの何段分までのずれなら、線が無くてもどの山の札か分かるとみなすか。
+    private static let nearSteps = 1.5
+
     /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
     /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収める。
     /// `avoid` の範囲からも `gap` 画素以上離す。山頂が `visibleTop` より上にある山は、画面に見えていないので上下にずらさない。
@@ -1000,11 +1004,12 @@ public enum PanoramaLabels {
             }
             let step = c.height + gap
             var bottom = (0..<max(levels, 0)).map { c.bottom - Double($0) * step }.first(where: fits)
+            // 上端に付けたときと、山頂の下に(上に置くときと同じだけ離して)置いたときの、札の下端。
+            let topmost = minTop + c.height
+            let below = max(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
             let blockedByTop = c.bottom - Double(levels - 1) * step - c.height < minTop
             if bottom == nil, blockedByTop, c.peakY >= visibleTop, c.peakY <= maxBottom {
-                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に、上に置くときと同じだけ離して置く。
-                let topmost = minTop + c.height
-                let below = max(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
+                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に置く。
                 let anchor = c.bottom >= topmost ? c.bottom : (topmost <= c.peakY ? topmost : below)
                 // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
                 var spots: [Double] = [anchor, below]
@@ -1018,7 +1023,8 @@ public enum PanoramaLabels {
             }
             if let bottom {
                 boxes.append(Area(left: left, top: bottom - c.height, right: right, bottom: bottom))
-                out.append(Placed(index: index, bottom: bottom, pointer: minTop + c.height <= c.peakY + slack))
+                let pointer = topmost <= c.peakY + slack || abs(bottom - below) > nearSteps * step
+                out.append(Placed(index: index, bottom: bottom, pointer: pointer))
             }
         }
         return out

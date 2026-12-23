@@ -968,7 +968,8 @@ object PanoramaLabels {
 
     /**
      * 出す札。[index] は候補の番号、[bottom] は札の下端(画素)。[pointer] は、札から山頂へ線を引いて山頂に点を描くか。
-     * ほかの札が無くても山頂の上に札が収まらないほど拡大しているときは、目の前のピークがその山だと分かるので描かない。
+     * ほかの札が無くても山頂の上に札が収まらないほど拡大していて、札が山頂のすぐ下にあるときは、目の前のピークがその山だと
+     * 分かるので描かない。ほかの札に押されて山頂から離れたときは描く。
      */
     data class Placed(val index: Int, val bottom: Double, val pointer: Boolean = true)
 
@@ -977,6 +978,9 @@ object PanoramaLabels {
 
     /** 計算の誤差で、ちょうど [place] の gap だけ離れた札を重なっているとみなさないための余裕(画素)。 */
     private const val SLACK = 1e-6
+
+    /** 山頂のすぐ下から、札とすきまの何段分までのずれなら、線が無くてもどの山の札か分かるとみなすか。 */
+    private const val NEAR_STEPS = 1.5
 
     /**
      * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
@@ -1010,11 +1014,12 @@ object PanoramaLabels {
             }
             val step = c.height + gap
             var bottom = (0 until levels).map { c.bottom - it * step }.firstOrNull { fits(it) }
+            // 上端に付けたときと、山頂の下に(上に置くときと同じだけ離して)置いたときの、札の下端。
+            val topmost = minTop + c.height
+            val below = maxOf(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
             val blockedByTop = c.bottom - (levels - 1) * step - c.height < minTop
             if (bottom == null && blockedByTop && c.peakY >= visibleTop && c.peakY <= maxBottom) {
-                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に、上に置くときと同じだけ離して置く。
-                val topmost = minTop + c.height
-                val below = maxOf(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
+                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に置く。
                 val anchor = if (c.bottom >= topmost) c.bottom else if (topmost <= c.peakY) topmost else below
                 // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
                 fun rank(spot: Double) = if (spot <= c.peakY) 0 else if (spot - c.height >= c.peakY) 1 else 2
@@ -1024,7 +1029,7 @@ object PanoramaLabels {
             }
             if (bottom != null) {
                 boxes += Area(left, bottom - c.height, right, bottom)
-                out += Placed(index, bottom, pointer = minTop + c.height <= c.peakY + SLACK)
+                out += Placed(index, bottom, pointer = topmost <= c.peakY + SLACK || abs(bottom - below) > NEAR_STEPS * step)
             }
         }
         return out

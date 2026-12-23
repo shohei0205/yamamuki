@@ -666,7 +666,7 @@ fun PanoramaScene(
             val peakY = c.peakY.toFloat()
             val boxBottom = p.bottom.toFloat()
             val box = Rect(Offset((c.x - c.width / 2).toFloat(), boxBottom - c.height.toFloat()), Size(c.width.toFloat(), c.height.toFloat()))
-            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大しているときは、線も山頂の点も描かない。
+            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
             if (p.pointer) {
                 drawLine(PanoramaLabelLine, Offset(peakX, peakY), Offset(peakX, peakY.coerceIn(box.top, box.bottom)), strokeWidth = with(density) { 1.dp.toPx() })
                 drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = Offset(peakX, peakY))

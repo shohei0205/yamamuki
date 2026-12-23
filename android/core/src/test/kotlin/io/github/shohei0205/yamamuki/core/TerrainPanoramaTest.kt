@@ -490,10 +490,11 @@ class TerrainPanoramaTest {
         assertEquals(listOf(0 to 144.0, 1 to 120.0), place(154.0, 156.0))
         // 離れすぎる所までは動かさない。
         assertEquals(listOf(0 to 120.0, 1 to 155.0, 2 to 179.0), place(125.0, 125.0, 125.0, 125.0))
-        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら引かない。
+        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら、
+        // 山頂のすぐ下(札 1 枚分のずれまで)では引かず、それより離れたら引く。
         assertEquals(listOf(true, true), pointers(125.0, 125.0))
         assertEquals(listOf(true), pointers(120.0))
-        assertEquals(listOf(false, false), pointers(119.0, 119.0))
+        assertEquals(listOf(false, false, true), pointers(119.0, 119.0, 119.0))
         assertEquals(listOf(false), pointers(20.0))
     }
 }

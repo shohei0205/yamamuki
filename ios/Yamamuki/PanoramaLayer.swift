@@ -883,7 +883,7 @@ struct PanoramaSceneView: View {
             }
         }
         for label in labels {
-            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大しているときは、線も山頂の点も描かない。
+            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
             if label.pointer {
                 var leader = Path()
                 leader.move(to: label.peak)

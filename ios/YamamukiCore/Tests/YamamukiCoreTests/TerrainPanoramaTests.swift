@@ -484,10 +484,11 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(place(154, 156), bottoms(144, 120))
         // 離れすぎる所までは動かさない。
         XCTAssertEqual(place(125, 125, 125, 125), bottoms(120, 155, 179))
-        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら引かない。
+        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら、
+        // 山頂のすぐ下(札 1 枚分のずれまで)では引かず、それより離れたら引く。
         XCTAssertEqual(placed([125, 125]).map(\.pointer), [true, true])
         XCTAssertEqual(placed([120]).map(\.pointer), [true])
-        XCTAssertEqual(placed([119, 119]).map(\.pointer), [false, false])
+        XCTAssertEqual(placed([119, 119, 119]).map(\.pointer), [false, false, true])
         XCTAssertEqual(placed([20]).map(\.pointer), [false])
     }
 }
