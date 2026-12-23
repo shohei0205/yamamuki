@@ -45,11 +45,13 @@ struct SurfaceDataEntry: Equatable {
 }
 
 /// ダウンロードするかを聞いている版。タイプからなら `type` が付き、`parts` はそのタイプの地表と地形のうち取り込むもの。
-/// 種類を直接選んだときは、その種類だけ。`panorama` なら、取り込めたら眺望(3D)を出す。`parts` は空にしない。
+/// 種類を直接選んだときは、その種類だけ。`panorama` なら、取り込めたら眺望(3D)を出す。`forestWater` なら、取り込めたら
+/// 地図をやめて、森林と水域を表示する。`parts` は空にしない。
 struct SurfaceOffer {
     let type: SurfaceType?
     let parts: [SurfaceDownload]
     var panorama = false
+    var forestWater = false
 }
 
 /// 地表データ(方位盤の背景に描く森林・水域・陰影)の確認・ダウンロード・削除。山データの選択画面と設定画面から使う。
@@ -370,21 +372,57 @@ final class SurfaceDataModel: ObservableObject {
         }
     }
 
-    /// 選択画面のオフラインデータで「使用しない」を選んだ。地表データを描かず、眺望も出さない。オンラインデータの選択は変えない。
-    func chooseNone() {
-        guard updating == nil else { return }
-        updateSettings { $0.showSurface = false }
+    /// 端末にあるオフラインデータ。選択の決まり(`SurfaceSelection`)に渡す。
+    var installedSurfaces: InstalledSurfaces {
+        InstalledSurfaces(
+            types: Dictionary(uniqueKeysWithValues: types.compactMap { e in e.current.map { (e.type, $0) } }),
+            datasets: Set(installedData.keys)
+        )
     }
 
-    /// 選択画面でタイプ `t` を選んだ。取得済みならそのタイプを表示し、まだなら大きさを見せてダウンロードするかを聞く。
+    /// 選択を、端末にあるオフラインデータに合わせ直す。アプリが前面に出たときに呼ぶ。
+    func settleSelection() {
+        guard updating == nil else { return }
+        let selection = settings().surfaceSelection
+        // 表示していたデータを読めなかっただけで「表示しない」に変えないよう、地図を選んでいるときだけにする。
+        if selection.online != nil { apply(selection.settled(installedSurfaces)) }
+    }
+
+    private func apply(_ selection: SurfaceSelection) {
+        guard settings().surfaceSelection != selection else { return }
+        updateSettings { $0.surfaceSelection = selection }
+    }
+
+    /// 選択画面で「表示しない」を選んだ。地表を描かず、眺望も出さない。
+    func chooseNone() {
+        guard updating == nil else { return }
+        apply(settings().surfaceSelection.showNone())
+    }
+
+    /// 「森林と水域」に使えるオフラインデータを取得済み。
+    var forestWaterReady: Bool { settings().surfaceSelection.showForestWater(installedSurfaces) != nil }
+
+    /// 「森林と水域」を選べる。オフラインデータを取得済みか、ダウンロードするかを聞ける。
+    var forestWaterChoosable: Bool {
+        updating == nil && (forestWaterReady || (!dataLocked && types.contains { $0.available != nil }))
+    }
+
+    /// 選択画面で「森林と水域」を選んだ。オフラインデータが無ければ、いちばん小さいタイプをダウンロードするかを聞く。
+    func chooseForestWater() {
+        guard updating == nil else { return }
+        if let next = settings().surfaceSelection.showForestWater(installedSurfaces) {
+            apply(next)
+        } else if !dataLocked, let t = types.first(where: { $0.available != nil })?.type {
+            offerType(t, panorama: false, forestWater: true)
+        }
+    }
+
+    /// 選択画面のオフラインデータで、タイプ `t` を選んだ。取得済みなら使うデータを替え(表示する地表は変えない)、
+    /// まだなら大きさを見せてダウンロードするかを聞く。
     func chooseType(_ t: SurfaceType) {
         guard updating == nil else { return }
         if let current = records.current(t), store(current).load() != nil {
-            updateSettings {
-                $0.showSurface = true
-                $0.surfaceType = t
-                $0.surfaceDataset = current
-            }
+            apply(settings().surfaceSelection.use(t, current))
         } else {
             offerTypeDownload(t)
         }
@@ -405,11 +443,11 @@ final class SurfaceDataModel: ObservableObject {
         }
     }
 
-    /// 選択画面で、通信して取る地図 `surface` を選んだ(nil なら「使用しない」)。ダウンロードはせず、表示に要るタイルだけを取る。
-    /// オフラインデータの選択は変えない。
-    func chooseOnline(_ surface: OnlineSurface?) {
+    /// 選択画面で、通信して取る地図 `surface` を選んだ。ダウンロードはせず、表示に要るタイルだけを取る。
+    /// 取得済みのオフラインデータがあれば、眺望と、地図を読み込めないときの表示に使う。
+    func chooseOnline(_ surface: OnlineSurface) {
         guard updating == nil else { return }
-        updateSettings { $0.onlineSurface = surface }
+        apply(settings().surfaceSelection.showOnline(surface, installedSurfaces))
     }
 
     /// 通信して取る地図を、Wi-Fi 接続時だけ取るかを変える。
@@ -439,10 +477,10 @@ final class SurfaceDataModel: ObservableObject {
         offerType(t, panorama: false)
     }
 
-    private func offerType(_ t: SurfaceType, panorama: Bool) {
+    private func offerType(_ t: SurfaceType, panorama: Bool, forestWater: Bool = false) {
         guard updating == nil else { return }
         let parts = downloads(t, surfaceInstalled: typeInstalled(t))
-        if !parts.isEmpty { offer = SurfaceOffer(type: t, parts: parts, panorama: panorama) }
+        if !parts.isEmpty { offer = SurfaceOffer(type: t, parts: parts, panorama: panorama, forestWater: forestWater) }
     }
 
     /// 方位盤の 2D/3D の切り替えを出すかを決めるため、選んでいるタイプの地形がカタログにあるかを、まだ分からなければ
@@ -570,6 +608,7 @@ final class SurfaceDataModel: ObservableObject {
                             $0.showSurface = true
                             $0.surfaceType = t
                             $0.surfaceDataset = part.dataset
+                            if asked.forestWater { $0.onlineSurface = nil }
                         }
                         // 続く地形を待たずに、取り込んだ地表を方位盤と行に出す。
                         self.refresh()
@@ -627,19 +666,19 @@ final class SurfaceDataModel: ObservableObject {
         installTask = nil
     }
 
-    /// タイプ `t` のデータ(地形も)を端末から消す。使っているタイプなら、方位盤の背景は地表なしに戻る。
+    /// タイプ `t` のデータ(地形も)を端末から消す。使っているタイプなら、残りのタイプを使う。1 つも無ければ、森林と水域は
+    /// 「表示しない」に戻り、地図は 2D だけになる。
     func deleteType(_ t: SurfaceType) {
         guard !dataLocked, let current = records.current(t) else { return }
         let terrain = records.terrain(t)
         records.set(t, nil)
         records.setTerrain(t, nil)
-        let now = settings()
-        if now.surfaceType == t { updateSettings { $0.showSurface = false } }
         deleteUnused([current] + (terrain.map { [$0] } ?? []))
         // 行は「未取得」にしておき、カタログで指す先が分かっていれば選べるようにする。
         typeOffers[t] = nil
         terrainOffers[t] = nil
         refresh()
+        apply(settings().surfaceSelection.settled(installedSurfaces))
         let target = targets?[t]
         let terrainTarget = terrainTargets?[t]
         guard target != nil || terrainTarget != nil else {
@@ -667,16 +706,15 @@ final class SurfaceDataModel: ObservableObject {
         }
     }
 
-    /// 種類 `d` の地表データを端末から消す(開発用のアプリの、種類を直接選ぶ行)。使っている種類なら、方位盤の背景は
-    /// 地表なしに戻る。その種類を使っていたタイプは、未取得に戻る。
+    /// 種類 `d` の地表データを端末から消す(開発用のアプリの、種類を直接選ぶ行)。使っている種類なら、
+    /// 残りのタイプを使う(1 つも無ければ使わない)。その種類を使っていたタイプは、未取得に戻る。
     func delete(_ d: SurfaceDataset) {
         guard !dataLocked else { return }
         store(d).clear()
         for t in SurfaceType.allCases where records.current(t) == d { records.set(t, nil) }
         for t in SurfaceType.allCases where records.terrain(t) == d { records.setTerrain(t, nil) }
-        let now = settings()
-        if now.surfaceDataset == d { updateSettings { $0.showSurface = false } }
         refresh()
+        apply(settings().surfaceSelection.settled(installedSurfaces))
         Task { [weak self] in
             guard let self else { return }
             // 開いたときの確認で最新だった種類は版を覚えていないので、ダウンロードし直せるように確かめ直す。

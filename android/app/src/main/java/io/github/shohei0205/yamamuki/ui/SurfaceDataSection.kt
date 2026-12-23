@@ -43,6 +43,8 @@ import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceDisplay
+import io.github.shohei0205.yamamuki.core.SurfaceSelection
 import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -83,9 +85,9 @@ val OnlineSurface.label: Int
         OnlineSurface.GSI_PHOTO -> R.string.online_surface_gsi_photo
     }
 
-/** 地表データの選択画面の、オフラインデータで選んでいるもの。オンラインデータは別に選ぶ([Settings.onlineSurface])。 */
+/** 地表データの選択画面の、使うオフラインデータ。表示する地表は別に選ぶ([SurfaceSelection.display])。 */
 sealed interface SurfaceChoice {
-    /** 使用しない。 */
+    /** 使えるオフラインデータが無い。 */
     data object None : SurfaceChoice
 
     /** オフラインデータ(yamamuki-data の地表データ)のタイプ。 */
@@ -95,25 +97,22 @@ sealed interface SurfaceChoice {
     data class Offline(val dataset: SurfaceDataset) : SurfaceChoice
 
     companion object {
-        /** 設定から、選んでいるものを決める。取得していない地表データは「使用しない」とする(方位盤にも描かない)。 */
+        /** 設定から、使うデータを決める。取得していない地表データは使えない。 */
         fun of(settings: Settings, state: SurfaceUiState): SurfaceChoice {
-            if (!settings.showSurface) return None
             settings.surfaceType?.let { t ->
                 return if (state.types.firstOrNull { it.type == t }?.installed != null) Type(t) else None
             }
-            return if (state.installed(settings.surfaceDataset)) Offline(settings.surfaceDataset) else None
+            return if (settings.showSurface && state.installed(settings.surfaceDataset)) Offline(settings.surfaceDataset) else None
         }
     }
 }
 
 /**
- * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景と眺望に描くものを、オフラインデータ
- * (yamamuki-data の地表データ)とオンラインデータ(地理院タイル)で別々に選ぶ。どちらも「使用しない」を選べる。
- * 両方を選んでいるときは、オンラインデータを優先する。
- * オフラインデータはタイプ(「低精細」「標準」)を並べ、選ぶとそのタイプを表示する(取得していなければダウンロードするかを
- * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかと、3D の眺望を GPU で描くかもここで切り替える。開発用のアプリは、取得済みの種類と
- * カタログで取得できる種類も並べ、種類を直接選べる。
- * オンラインデータはダウンロードせず、選ぶとすぐ表示する。
+ * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景と眺望に描くものを、「表示する地表」で 1 つ選ぶ
+ * (「表示しない」・森林と水域・地理院タイルの地図)。地図はダウンロードせず、選ぶとすぐ表示する。
+ * 「オフラインデータ」では、森林と水域・眺望・地図を読み込めないときの表示に使うデータを、タイプ(「低精細」「標準」)で選び、
+ * ダウンロード・更新・削除する。開発用のアプリは、取得済みの種類とカタログで取得できる種類も並べ、種類を直接選べる。
+ * 「表示の設定」には、陰影と眺望の設定を置く。
  * 眺望の設定と説明は、眺望に使う地形があるときだけ出す([SurfaceUiState.panoramaOffered])。
  */
 @Composable
@@ -121,11 +120,12 @@ fun SurfaceDataSection(
     state: SurfaceUiState,
     settings: Settings,
     onChooseNone: () -> Unit,
+    onChooseForestWater: () -> Unit,
     onChooseType: (SurfaceType) -> Unit,
     onUpdateType: (SurfaceType) -> Unit,
     onDeleteType: (SurfaceType) -> Unit,
     onChoose: (SurfaceDataset) -> Unit,
-    onChooseOnline: (OnlineSurface?) -> Unit,
+    onChooseOnline: (OnlineSurface) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
     onHardwareAccelerationChange: (Boolean) -> Unit,
     onPanoramaDistanceChange: (Int) -> Unit,
@@ -141,7 +141,9 @@ fun SurfaceDataSection(
     var deletingType by remember { mutableStateOf<SurfaceType?>(null) }
     // 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える(画面を回しても残す)。
     var datasetsExpanded by rememberSaveable { mutableStateOf(false) }
+    // 使うオフラインデータと、表示する地表。
     val choice = SurfaceChoice.of(settings, state)
+    val display = settings.surfaceSelection.display(state.installedSurfaces)
     val enabled = !state.busy
     // 取得済みか、カタログで取得できるタイプだけを並べる。
     val types = state.types.filter { it.installed != null || it.available != null }
@@ -151,15 +153,43 @@ fun SurfaceDataSection(
             style = MaterialTheme.typography.bodySmall,
         )
 
+        SectionHeading(stringResource(R.string.surface_display_section_title), stringResource(R.string.online_surface_section_description))
+        HorizontalDivider()
+        ChoiceRow(stringResource(R.string.surface_none), selected = display == SurfaceDisplay.None, enabled = enabled, onClick = onChooseNone)
+        HorizontalDivider()
+        ChoiceRow(
+            stringResource(R.string.surface_forest_water),
+            selected = display == SurfaceDisplay.ForestWater,
+            enabled = state.forestWaterChoosable(settings.surfaceSelection),
+            description = stringResource(
+                if (state.forestWaterReady(settings.surfaceSelection)) {
+                    R.string.surface_forest_water_description
+                } else {
+                    R.string.surface_forest_water_download
+                },
+            ),
+            onClick = onChooseForestWater,
+        )
+        OnlineSurface.entries.forEach { surface ->
+            HorizontalDivider()
+            ChoiceRow(stringResource(surface.label), selected = display == SurfaceDisplay.Online(surface), enabled = enabled) { onChooseOnline(surface) }
+        }
+        HorizontalDivider()
+        SwitchRow(
+            title = stringResource(R.string.online_surface_wifi_only),
+            description = stringResource(R.string.online_surface_wifi_only_description),
+            checked = settings.onlineSurfaceWifiOnly,
+            onChange = onOnlineSurfaceWifiOnlyChange,
+        )
+
         // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
         SectionHeading(
             stringResource(R.string.surface_offline_section_title),
             stringResource(if (state.panoramaOffered) R.string.surface_offline_section_description else R.string.surface_offline_section_description_2d),
             badge = if (Features.SURFACE_EXPERIMENTAL_BADGE) stringResource(R.string.peak_data_list_experimental) else null,
         )
-        HorizontalDivider()
-        ChoiceRow(stringResource(R.string.surface_none), selected = choice == SurfaceChoice.None, enabled = enabled, onClick = onChooseNone)
         if (state.checking) {
+            HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Text(
@@ -170,6 +200,7 @@ fun SurfaceDataSection(
                 TextButton(onClick = onCancelCheck) { Text(stringResource(R.string.surface_data_cancel)) }
             }
         } else if (types.isEmpty() && state.entries.isEmpty()) {
+            HorizontalDivider()
             val message = if (state.checkIncomplete) R.string.surface_data_unchecked else R.string.surface_data_none
             Text(stringResource(message), style = MaterialTheme.typography.bodyMedium)
         }
@@ -226,6 +257,8 @@ fun SurfaceDataSection(
                 onCancel = onCancelDownload,
             )
         }
+
+        SectionHeading(stringResource(R.string.surface_settings_section_title))
         HorizontalDivider()
         SwitchRow(
             title = stringResource(R.string.settings_show_hillshade),
@@ -251,24 +284,6 @@ fun SurfaceDataSection(
                 onSelect = onPanoramaDistanceChange,
             )
         }
-
-        SectionHeading(
-            stringResource(R.string.online_surface_section_title),
-            stringResource(if (state.panoramaOffered) R.string.online_surface_section_description else R.string.online_surface_section_description_2d),
-        )
-        HorizontalDivider()
-        ChoiceRow(stringResource(R.string.surface_none), selected = settings.onlineSurface == null, enabled = enabled) { onChooseOnline(null) }
-        OnlineSurface.entries.forEach { surface ->
-            HorizontalDivider()
-            ChoiceRow(stringResource(surface.label), selected = settings.onlineSurface == surface, enabled = enabled) { onChooseOnline(surface) }
-        }
-        HorizontalDivider()
-        SwitchRow(
-            title = stringResource(R.string.online_surface_wifi_only),
-            description = stringResource(R.string.online_surface_wifi_only_description),
-            checked = settings.onlineSurfaceWifiOnly,
-            onChange = onOnlineSurfaceWifiOnlyChange,
-        )
     }
 
     state.offer?.let { offer -> SurfaceOfferDialog(offer, onAnswerOffer) }
@@ -402,9 +417,9 @@ private fun SurfaceDataRow(
 /** 押せない行の不透明度。Material の無効な部品と同じ値。 */
 private const val DISABLED_ALPHA = 0.38f
 
-/** 節の見出しと説明。[badge] があれば、見出しの右に印を付ける。 */
+/** 節の見出しと、あれば説明。[badge] があれば、見出しの右に印を付ける。 */
 @Composable
-private fun SectionHeading(title: String, description: String, badge: String? = null) {
+private fun SectionHeading(title: String, description: String? = null, badge: String? = null) {
     Row(
         Modifier.padding(top = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -413,7 +428,7 @@ private fun SectionHeading(title: String, description: String, badge: String? = 
         Text(title, style = MaterialTheme.typography.titleSmall)
         if (badge != null) Badge(badge)
     }
-    Text(description, style = MaterialTheme.typography.bodySmall)
+    if (description != null) Text(description, style = MaterialTheme.typography.bodySmall)
 }
 
 /**
@@ -447,9 +462,9 @@ private fun CollapsibleHeading(title: String, description: String, expanded: Boo
     }
 }
 
-/** 名前だけの選択肢の行。選んでいれば「選択中」の印を付ける。 */
+/** 名前(と短い説明)の選択肢の行。選んでいれば「選択中」の印を付ける。 */
 @Composable
-private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, description: String? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -460,7 +475,10 @@ private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClic
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         RadioButton(selected = selected, onClick = null, enabled = enabled)
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (description != null) Text(description, style = MaterialTheme.typography.bodySmall)
+        }
         if (selected) Badge(stringResource(R.string.surface_selected))
     }
 }

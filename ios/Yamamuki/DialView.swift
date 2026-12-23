@@ -626,7 +626,9 @@ struct DialView: View {
 
     /// 山データと同じ時機に、取得済みの地表データのタイプ(「低精細」「標準」)に更新があるかを確かめる(同じく 30 日おき)。
     @MainActor private func autoCheckSurface() {
-        if Features.surface { model.surface.autoCheck() }
+        guard Features.surface else { return }
+        model.surface.settleSelection()
+        model.surface.autoCheck()
     }
 
     /// 左下: 設定と事前ダウンロード。右下のモード切替ボタンと同じ見た目にする。

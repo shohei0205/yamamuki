@@ -35,10 +35,10 @@ struct Settings: Codable, Equatable {
     var autoCheckPeakData = false
     /// 方位盤・検索・出典に使う山データの種類。設定の「山データ」で選ぶ。
     var peakDataset = PeakDataset.default
-    /// オフラインの地表データを使う(方位盤の背景に地表(森林・水域)を描き、眺望も出せる)。地表データを取得していないあいだは
-    /// 描かない。`onlineSurface` とは別に選ぶ。
+    /// オフラインの地表データを使う(森林と水域を描き、眺望も出せる)。地表データを取得していないあいだは描かない。
+    /// 地表の選択は `surfaceSelection` でまとめて読み書きする。
     var showSurface = false
-    /// 地表の背景に、地形の起伏の陰影を重ねる。「地表を表示」がオンのときだけ働く。
+    /// 森林と水域に、地形の起伏の陰影を重ねる。
     var showHillshade = false
     /// 方位盤の背景に使う地表データの種類。地表データのタイプ(`surfaceType`)を選んでいるときは、そのタイプが今使っている
     /// 種類。開発用のアプリで種類を直接選んだときは、その種類。
@@ -53,6 +53,16 @@ struct Settings: Codable, Equatable {
     /// 方位盤の背景と眺望の地面に、地表データの代わりに使う通信して取る地図。nil なら地表データ(`surfaceDataset`)を使う。
     /// `showSurface` がオフでも、方位盤の背景には描く(眺望には地形データが要るので、オンのときだけ)。
     var onlineSurface: OnlineSurface?
+    /// 地表の選択(表示する地表と、使うオフラインデータ)。
+    var surfaceSelection: SurfaceSelection {
+        get { SurfaceSelection(offline: showSurface, type: surfaceType, dataset: surfaceDataset, online: onlineSurface) }
+        set {
+            showSurface = newValue.offline
+            surfaceType = newValue.type
+            surfaceDataset = newValue.dataset
+            onlineSurface = newValue.online
+        }
+    }
     /// `onlineSurface` のタイルを、Wi-Fi(か有線)で通信しているときだけ取る。モバイル通信では取らない。
     var onlineSurfaceWifiOnly = false
     /// `onlineSurface` を、オフラインデータと別々に選んだ記録がある。この項目が無い前の保存内容と見分けるため、いつも true で保存する。

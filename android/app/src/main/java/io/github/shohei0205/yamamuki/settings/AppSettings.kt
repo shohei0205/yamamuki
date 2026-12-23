@@ -14,6 +14,7 @@ import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.PeakDataset
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceSelection
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -56,11 +57,11 @@ data class Settings(
     /** 方位盤・検索・出典に使う山データの種類。設定の「山データ」で選ぶ。 */
     val peakDataset: PeakDataset = PeakDataset.DEFAULT,
     /**
-     * オフラインの地表データを使う(方位盤の背景に地表(森林・水域)を描き、眺望も出せる)。地表データを取得していないあいだは
-     * 描かない。[onlineSurface] とは別に選ぶ。
+     * オフラインの地表データを使う(森林と水域を描き、眺望も出せる)。地表データを取得していないあいだは描かない。
+     * 地表の選択は [surfaceSelection] と [withSurfaceSelection] でまとめて読み書きする。
      */
     val showSurface: Boolean = false,
-    /** 地表の背景に、地形の起伏の陰影を重ねる。「地表を表示」がオンのときだけ働く。 */
+    /** 森林と水域に、地形の起伏の陰影を重ねる。 */
     val showHillshade: Boolean = false,
     /**
      * 方位盤の背景に使う地表データの種類。地表データのタイプ([surfaceType])を選んでいるときは、そのタイプが今使っている種類。
@@ -82,6 +83,12 @@ data class Settings(
      */
     val showPanorama: Boolean = false,
 ) {
+    /** 地表の選択(表示する地表と、使うオフラインデータ)。 */
+    val surfaceSelection: SurfaceSelection get() = SurfaceSelection(showSurface, surfaceType, surfaceDataset, onlineSurface)
+
+    fun withSurfaceSelection(next: SurfaceSelection): Settings =
+        copy(showSurface = next.offline, surfaceType = next.type, surfaceDataset = next.dataset, onlineSurface = next.online)
+
     companion object {
         val TEXT_SCALES = listOf(0.85f, 1.0f, 1.2f, 1.4f)
         val INITIAL_RANGES_KM = listOf(5, 10, 15, 20, 30, 50)

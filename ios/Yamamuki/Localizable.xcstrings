@@ -1239,29 +1239,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "地理院タイルを方位盤の背景と 3D の眺望に表示します。通信できるときに表示範囲の地図を読み込みます。端末には保存しないため、圏外では表示されません。「使用しない」を選択すると、オフラインデータの地表を使います。"
-          }
-        }
-      }
-    },
-    "online_surface_section_description_2d": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "地理院タイルを方位盤の背景に表示します。通信できるときに表示範囲の地図を読み込みます。端末には保存しないため、圏外では表示されません。「使用しない」を選択すると、オフラインデータの地表を使います。"
-          }
-        }
-      }
-    },
-    "online_surface_section_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オンラインデータ（国土地理院）"
+            "value": "地図と写真は、国土地理院の地理院タイルです。通信できるときに読み込み、端末には保存しません。圏外で読み込めないときは、オフラインデータがあれば森林と水域を表示します。"
           }
         }
       }
@@ -1283,7 +1261,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "モバイル通信では地図を読み込まず、オフラインデータの地表を使います。"
+            "value": "モバイル通信では地図を読み込みません。オフラインデータがあれば、森林と水域を表示します。"
           }
         }
       }
@@ -2494,7 +2472,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "オフラインデータに、地形の起伏の陰影を重ねます。"
+            "value": "森林と水域に、地形の起伏の陰影を重ねます。"
           }
         }
       }
@@ -2725,7 +2703,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "方位盤と 3D の眺望に使う地表を、オフラインとオンラインでそれぞれ選択します。両方を選択すると、オンラインデータを優先します。表示すると、バッテリー消費が増える場合があります。"
+            "value": "方位盤の背景と 3D の眺望に表示する地表を選択します。表示すると、バッテリー消費が増える場合があります。"
           }
         }
       }
@@ -2736,7 +2714,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "方位盤の背景に使う地表を、オフラインとオンラインでそれぞれ選択します。両方を選択すると、オンラインデータを優先します。表示すると、バッテリー消費が増える場合があります。"
+            "value": "方位盤の背景に表示する地表を選択します。表示すると、バッテリー消費が増える場合があります。"
           }
         }
       }
@@ -2934,7 +2912,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用しない"
+            "value": "表示しない"
           }
         }
       }
@@ -2945,7 +2923,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ダウンロードすると圏外でも表示できます。3D の眺望には、オフラインデータの選択が必要です。"
+            "value": "森林と水域の表示と、3D の眺望に使うデータを選択します。ダウンロードすると圏外でも表示できます。"
           }
         }
       }
@@ -2956,7 +2934,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ダウンロードすると圏外でも表示できます。"
+            "value": "森林と水域の表示に使うデータを選択します。ダウンロードすると圏外でも表示できます。"
           }
         }
       }
@@ -2968,6 +2946,61 @@
           "stringUnit": {
             "state": "translated",
             "value": "オフラインデータ"
+          }
+        }
+      }
+    },
+    "surface_display_section_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示する地表"
+          }
+        }
+      }
+    },
+    "surface_forest_water": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "森林と水域"
+          }
+        }
+      }
+    },
+    "surface_forest_water_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデータを使用します。"
+          }
+        }
+      }
+    },
+    "surface_forest_water_download": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデータのダウンロードが必要です。"
+          }
+        }
+      }
+    },
+    "surface_settings_section_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示の設定"
           }
         }
       }

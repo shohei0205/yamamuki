@@ -153,8 +153,10 @@ final class SurfaceLayerModel: ObservableObject {
         var file: URL?
         var datasetId: String?
         var version: String?
-        /// 地表データの代わりに表示する、通信して取る地図。
+        /// 地表データの代わりに表示する、通信して取る地図。圏外で描けなくなったら `file` の地表データに替える。
         var online: OnlineSurface?
+        /// 通信できる(圏外でない)。
+        var connected = true
         var centerLat: Double?
         var centerLon: Double?
         var rangeKm: Double
@@ -165,6 +167,12 @@ final class SurfaceLayerModel: ObservableObject {
     }
 
     private var renderer: (any SurfaceRenderer)?
+    /// 圏外で地図を描けないときに、代わりの画像を作るもの(取得済みの地表データ)。
+    private var substituteRenderer: (any SurfaceRenderer)?
+    /// 今の画像は、地図の代わりに地表データで作った。つながったら地図で作り直す。
+    private var substituted = false
+    /// 今、通信できるか。画像を作っているあいだに変わることがある。
+    private var connected = true
     private var rendererKey: [String?] = []
     /// 通信に失敗して作れなかった、または欠けた画像になった。しばらくしてから作り直す。
     private var retryNeeded = false
@@ -187,10 +195,15 @@ final class SurfaceLayerModel: ObservableObject {
             // 地表の種類や地表データが変わったら、作り直す。地表を表示しなくなったら、画像も捨てる。
             rendererKey = key
             image = nil
+            substituted = false
             retryNeeded = false
             lastAttempt = nil
+            substituteRenderer = nil
             if let online = request.online {
                 renderer = OnlineSurfaceRenderer(client: onlineClient, surface: online)
+                if !request.terrain, let file = request.file, let datasetId = request.datasetId {
+                    substituteRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
+                }
             } else if request.terrain {
                 // 地形データは眺望に使うので、方位盤の画像は作らない。
                 renderer = nil
@@ -200,13 +213,14 @@ final class SurfaceLayerModel: ObservableObject {
                 renderer = nil
             }
         }
+        connected = request.connected
         // 地形データの眺望を出しているときも、出典を添える。
         terrain = request.online == nil && request.terrain && request.file != nil
         shown = renderer != nil || terrain
-        online = request.online != nil && renderer != nil
+        online = request.online != nil && renderer != nil && !substituted
         guard let renderer, let lat = request.centerLat, let lon = request.centerLon else { return }
         while !Task.isCancelled {
-            guard retryNeeded || SurfaceRaster.needsRender(image?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
+            guard retryNeeded || (substituted && connected) || SurfaceRaster.needsRender(image?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
             else { return }
             var wait = Self.renderDelay
             if retryNeeded, let lastAttempt { wait = max(wait, Self.retryDelay + lastAttempt.timeIntervalSinceNow) }
@@ -214,12 +228,21 @@ final class SurfaceLayerModel: ObservableObject {
             if Task.isCancelled { return }
             lastAttempt = Date()
             let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(request.rangeKm))
-            let rendered = await renderer.render(frame)
+            var rendered = await renderer.render(frame)
+            // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
+            var substitute = false
+            // 途中で取り消されたときは、地図を描けないとは限らないので替えない。
+            if rendered?.complete != true, !connected, !Task.isCancelled, let made = await substituteRenderer?.render(frame) {
+                rendered = made
+                substitute = true
+            }
             // 作っている間に地表の種類が変わっていたら、古い画像は使わない。
             guard key == rendererKey else { return }
             if let rendered {
                 image = SurfaceLayerImage(image: Image(decorative: rendered.image, scale: 1), frame: frame)
                 retryNeeded = !rendered.complete
+                substituted = substitute
+                online = request.online != nil && !substitute
             } else {
                 logger.warning("地表の画像を作れませんでした")
                 retryNeeded = true
@@ -242,18 +265,17 @@ struct SurfaceLayerDriver: View {
 
     private var request: SurfaceLayerModel.Request {
         let dataset = model.settings.surfaceDataset
-        // オンラインデータ(通信して取る地図)とオフラインデータ(地表データ)は別々に選ぶ。背景には、地図を選んでいれば地図、
-        // 選んでいなければ取得済みの地表データを貼る。眺望を出しているあいだは、地図は眺望の地面に貼る(`PanoramaModel`)。
-        // Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、取得済みの地表データに替える。地表データが無ければ地図の
-        // ままにし、メモリに覚えているタイルだけで描く。
+        // 背景には、地図を選んでいれば地図、選んでいなければ取得済みの地表データを貼る。眺望を出しているあいだは、地図は眺望の
+        // 地面に貼る(`PanoramaModel`)。Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、取得済みの地表データに
+        // 替える。地表データが無ければ地図のままにし、メモリに覚えているタイルだけで描く。
         let offline = model.settings.showSurface ? surface.installedData[dataset] : nil
         let online = model.panorama || (model.mapBlocked && offline != nil) ? nil : model.settings.onlineSurface
-        let installed = online == nil ? offline : nil
         return SurfaceLayerModel.Request(
-            file: installed.map { _ in surface.databaseFile(dataset) },
-            datasetId: installed?.datasetId,
-            version: installed?.version,
+            file: offline.map { _ in surface.databaseFile(dataset) },
+            datasetId: offline?.datasetId,
+            version: offline?.version,
             online: online,
+            connected: online == nil || model.isConnected,
             centerLat: model.location?.latitude,
             centerLon: model.location?.longitude,
             rangeKm: model.rangeKm,
