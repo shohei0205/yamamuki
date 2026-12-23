@@ -880,13 +880,15 @@ struct PanoramaSceneView: View {
             }
         }
         for label in labels {
-            var leader = Path()
-            leader.move(to: label.peak)
-            // 線は札の近い方の端まで引く。札が山頂より下にあるときは、下へ引く。
-            leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
-            context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
-            context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
-                         with: .color(Self.labelText.opacity(0.8)))
+            // 線と山頂の点は、札が山頂より上にあるときだけ描く。下に来るのは大きく拡大したときで、目の前のピークがその山だと分かるので、札だけにする。
+            if label.box.maxY < label.peak.y {
+                var leader = Path()
+                leader.move(to: label.peak)
+                leader.addLine(to: CGPoint(x: label.peak.x, y: label.box.maxY))
+                context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
+                context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
+                             with: .color(Self.labelText.opacity(0.8)))
+            }
             context.fill(Path(roundedRect: label.box, cornerRadius: 4), with: .color(Color.white.opacity(0.85)))
             let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium)).foregroundColor(Self.labelText)
             context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)

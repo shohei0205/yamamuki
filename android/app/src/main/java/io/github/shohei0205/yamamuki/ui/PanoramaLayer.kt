@@ -666,9 +666,11 @@ fun PanoramaScene(
             val peakY = c.peakY.toFloat()
             val boxBottom = p.bottom.toFloat()
             val box = Rect(Offset((c.x - c.width / 2).toFloat(), boxBottom - c.height.toFloat()), Size(c.width.toFloat(), c.height.toFloat()))
-            // 線は札の近い方の端まで引く。札が山頂より下にあるときは、下へ引く。
-            drawLine(PanoramaLabelLine, Offset(peakX, peakY), Offset(peakX, peakY.coerceIn(box.top, box.bottom)), strokeWidth = with(density) { 1.dp.toPx() })
-            drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = Offset(peakX, peakY))
+            // 線と山頂の点は、札が山頂より上にあるときだけ描く。下に来るのは大きく拡大したときで、目の前のピークがその山だと分かるので、札だけにする。
+            if (boxBottom < peakY) {
+                drawLine(PanoramaLabelLine, Offset(peakX, peakY), Offset(peakX, boxBottom), strokeWidth = with(density) { 1.dp.toPx() })
+                drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = Offset(peakX, peakY))
+            }
             drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, CornerRadius(4.dp.toPx()))
             drawText(text, topLeft = Offset(box.left + padX, box.top + padY))
             hits += box to shown[p.index].peak.mountain
