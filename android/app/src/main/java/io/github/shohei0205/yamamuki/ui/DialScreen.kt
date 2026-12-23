@@ -102,6 +102,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.SpanStyle
@@ -228,9 +231,27 @@ private val PREVIEW_ORIGIN_CENTER = 30.dp
 private const val PREVIEW_TAPE_SHARE = 2f / 3
 
 /** 横画面プレビューの左下の地点の札の、文字の高さの合計(文字サイズが標準のとき)。文字を大きくした分だけ、山名の札の下限を上げる。 */
-private val PREVIEW_ORIGIN_TEXT_HEIGHT = 35.dp
+private val PREVIEW_ORIGIN_TEXT_HEIGHT = 41.dp
 
-/** 地図か眺望の上に出す右下の出典と、横画面プレビューの左下の地点の札の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
+/** 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。 */
+private val PREVIEW_ORIGIN_OVERHANG = 4.dp
+
+/** 左下の地点の飾り枠が、文字の右端から先で景色に溶けて消えるまでの長さ。 */
+private val PREVIEW_ORIGIN_TAIL = 56.dp
+
+/** 左下の地点の飾り枠の、上の縁の稜線の高さ。 */
+private val PREVIEW_RIDGE_HEIGHT = 11.dp
+
+/** 左下の地点の飾り枠の稜線。帯の左端からの横の位置と、上の縁からの高さ(dp)。 */
+private val PreviewRidge = listOf(124f to 0f, 134.5f to 5.5f, 138.5f to 3.2f, 147.5f to 11f, 155f to 5f, 159.5f to 7f, 170f to 0f)
+
+/** [PreviewRidge] の頂。 */
+private val PreviewRidgeTop = listOf(143.5f to 7.5f, 147.5f to 11f, 151.5f to 7.8f)
+
+/** 左下の地点の飾り枠の帯の色。 */
+private val PreviewOriginPanel = Color(0xFF0E1822)
+
+/** 地図か眺望の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
 private const val ATTRIBUTION_PANEL_ALPHA = 0.7f
 
 /** 切り替えを出さないときの、双眼鏡の左右の下の段のボタンの下端からの高さ(下の段の中心より少し下)。 */
@@ -652,7 +673,8 @@ fun DialScreen(
             buttonTop = top + PREVIEW_MARGIN,
             insetLeft = safeDrawing.getLeft(this, direction).toDp(),
             insetRight = safeDrawing.getRight(this, direction).toDp(),
-            insetBottom = safeDrawing.getBottom(this).toDp() + PREVIEW_ORIGIN_TEXT_HEIGHT * (state.settings.textScale - 1f).coerceAtLeast(0f),
+            insetBottom = safeDrawing.getBottom(this).toDp() + PREVIEW_ORIGIN_OVERHANG +
+                PREVIEW_ORIGIN_TEXT_HEIGHT * (state.settings.textScale - 1f).coerceAtLeast(0f),
             skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
         )
     } else null
@@ -1537,7 +1559,7 @@ private fun PanoramaPreviewOverlay(
  * 横画面プレビューの左下に出す、眺望を作った地点の札。1 行目に検索した山の山名([viewpointName])か「現在地」と標高([elevationM])、
  * 2 行目に緯度経度を出す。現在地から作ったあとに、今の現在地 [current] が離れたら、もう現在地ではないので
  * 「眺望の地点」とその地面の高さ([groundM])を出す。標高が分からないときは出さない。
- * 地図を貼った眺望の上でも読めるよう、景色が少し透ける白い下地を敷く。詳細は縦画面で見られるので、タップしても何も開かない。
+ * 山番組の山名のテロップのような飾り枠([drawPreviewOriginFrame])に、白い文字で出す。詳細は縦画面で見られるので、タップしても何も開かない。
  */
 @Composable
 private fun PanoramaPreviewOrigin(
@@ -1557,23 +1579,57 @@ private fun PanoramaPreviewOrigin(
     SideEffect { left = moved }
     val shownElevationM = if (moved) groundM else elevationM
     val name = viewpointName ?: stringResource(if (moved) R.string.panorama_origin else R.string.detail_observer_title)
-    val detail = TextStyle(fontSize = (11 * textScale).sp, lineHeight = (15 * textScale).sp, color = Color.Black)
+    val detail = TextStyle(fontSize = (11 * textScale).sp, lineHeight = (15 * textScale).sp, color = Color.White)
     Column(
         modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.White.copy(alpha = ATTRIBUTION_PANEL_ALPHA))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .drawBehind { drawPreviewOriginFrame() }
+            .padding(start = 13.dp, top = PREVIEW_RIDGE_HEIGHT + 5.dp, end = 8.dp, bottom = 6.dp),
     ) {
-        val title = detail.copy(fontSize = (14 * textScale).sp, lineHeight = (20 * textScale).sp, fontWeight = FontWeight.Bold)
         Row {
             // 山名が長いときは山名の方を省略し、標高は必ず見せる。
-            Text(name, Modifier.weight(1f, fill = false), style = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                name,
+                Modifier.weight(1f, fill = false).alignByBaseline(),
+                style = detail.copy(
+                    fontSize = (20 * textScale).sp, lineHeight = (26 * textScale).sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (shownElevationM != null) {
-                Text(stringResource(R.string.dial_altitude, Math.round(shownElevationM)), style = title, maxLines = 1, softWrap = false)
+                // 画面では数字だけにし、読み上げでは「標高」を付ける。
+                val spoken = stringResource(R.string.dial_altitude, Math.round(shownElevationM)).trim()
+                Text(
+                    stringResource(R.string.panorama_origin_elevation, Math.round(shownElevationM)),
+                    Modifier.padding(start = 10.dp).alignByBaseline().semantics { contentDescription = spoken },
+                    style = detail.copy(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
         Text(coordinateLabel(latitude, longitude, separator = "　"), style = detail)
     }
+}
+
+/**
+ * 横画面プレビューの左下の地点の飾り枠。景色が透ける暗い帯で、文字の右端([DrawScope.size] の幅)から先は景色に溶けて消える。
+ * 上の縁の白い細線は途中で稜線の形([PreviewRidge])に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。iOS と同じ。
+ */
+private fun DrawScope.drawPreviewOriginFrame() {
+    val right = size.width + PREVIEW_ORIGIN_TAIL.toPx()
+    val base = PREVIEW_RIDGE_HEIGHT.toPx()
+    fun ridge(point: Pair<Float, Float>) = Offset(point.first.dp.toPx(), base - point.second.dp.toPx())
+    fun line(points: List<Offset>) = Path().apply {
+        points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
+    }
+    fun fade(color: Color) = Brush.horizontalGradient(0f to color, size.width / right to color, 1f to color.copy(alpha = 0f), endX = right)
+    val edge = listOf(Offset(0f, base)) + PreviewRidge.map(::ridge) + Offset(right, base)
+    drawPath(line(edge + Offset(right, size.height) + Offset(0f, size.height)).apply { close() }, fade(PreviewOriginPanel.copy(alpha = 0.6f)))
+    // 雪面のような白い景色の上でも見えるよう、白い細線の下に濃い線を敷く。
+    drawPath(line(edge), fade(PreviewOriginPanel.copy(alpha = 0.4f)), style = Stroke(2.8.dp.toPx(), join = StrokeJoin.Round))
+    drawPath(line(edge), fade(Color.White), style = Stroke(1.4.dp.toPx(), join = StrokeJoin.Round))
+    drawPath(line(PreviewRidgeTop.map(::ridge)), FanEdge, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
 }
 
 /**

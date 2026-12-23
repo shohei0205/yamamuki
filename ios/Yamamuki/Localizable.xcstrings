@@ -1399,6 +1399,17 @@
         }
       }
     },
+    "panorama_origin_elevation": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@m"
+          }
+        }
+      }
+    },
     "panorama_refresh": {
       "extractionState": "manual",
       "localizations": {
