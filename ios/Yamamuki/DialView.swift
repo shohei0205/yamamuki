@@ -98,7 +98,9 @@ struct DialView: View {
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id
-                        }
+                        },
+                        fling: model.fling,
+                        canFling: { panoramaManualHeading != nil }
                     )
                     // 横画面プレビューは画面いっぱいに描く。
                     .ignoresSafeArea(edges: landscape ? .all : .bottom)
@@ -129,6 +131,8 @@ struct DialView: View {
                         // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
                         surfaceShown: surfaceLayer.shown && (!surfaceLayer.online || surfaceLayer.image != nil),
                         mapShown: mapShown,
+                        fling: model.fling,
+                        canFling: { model.exploring },
                         onPan: { model.onPan(dx: $0, dy: $1, chartHeight: $2) },
                         onTransform: { model.onTransform(zoom: $0, rotation: $1, previous: $2, midpoint: $3, chartHeight: $4) },
                         onMountainTap: {
@@ -556,6 +560,7 @@ struct DialView: View {
         // 2D にした直後の、消えていく途中のボタンは押しても何もしない(次に 3D にしたとき手動モードで始まってしまうため)。
         guard model.panorama else { return }
         panoramaReturnTask?.cancel()
+        model.fling.stop()
         guard let start = panoramaManualHeading else {
             panoramaManualHeading = panoramaHeading
             panoramaReturnHeading = nil

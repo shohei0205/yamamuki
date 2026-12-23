@@ -692,6 +692,9 @@ struct PanoramaSceneView: View {
     /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
     let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void
+    let fling: FlingRunner
+    /// 手動モードか。方位モードではスワイプで向きを変えないので、慣性も付けない。
+    let canFling: () -> Bool
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
 
@@ -723,6 +726,8 @@ struct PanoramaSceneView: View {
             .overlay {
                 DialTouchSurface(
                     originBottom: DialGeometry.originBottom,
+                    fling: fling,
+                    canFling: canFling,
                     onPan: { dx, _, _ in onSwipe(dx) },
                     onTransform: { zoom, _, _, _, _ in onZoom(zoom) }
                 ) { point in

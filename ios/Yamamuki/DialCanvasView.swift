@@ -104,6 +104,9 @@ struct DialCanvasView: View, Animatable {
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字(「ほか 3 山」、方位と標高の札)に、
     /// 半透明の白い下地(`mapPanelOpacity`)を敷く。
     var mapShown = false
+    let fling: FlingRunner
+    /// 手動位置モードか。方位モードでは地図を動かせないので、慣性も付けない。
+    let canFling: () -> Bool
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Void
     let onMountainTap: (NearbyMountain) -> Void
@@ -138,7 +141,7 @@ struct DialCanvasView: View, Animatable {
         }
         .padding(.bottom, -bottomBleed)
         .overlay {
-            DialTouchSurface(originBottom: Double(originBottom), onPan: onPan, onTransform: onTransform) { point in
+            DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling, onPan: onPan, onTransform: onTransform) { point in
                 if hitTargets.hitsObserver(point, slop: 8) {
                     onObserverTap()
                 } else if let peak = hitTargets.find(point, slop: 8) {

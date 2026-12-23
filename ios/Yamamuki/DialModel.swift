@@ -193,6 +193,16 @@ final class DialModel: ObservableObject {
     private var fetchedRadiusKm = 0.0
     private var fetchTask: Task<Void, Never>?
     private var northUpTask: Task<Void, Never>?
+
+    /// フリックしたあとの慣性(2D の地図の移動と、3D の手動モードの向き)。
+    let fling = FlingRunner()
+
+    /// 地図を動かしている途中の動き(北を上にする・現在地へ戻る・慣性)を止める。
+    private func stopMoving() {
+        northUpTask?.cancel()
+        fling.stop()
+    }
+
     /// 方位盤の描画原点(双眼鏡)の画面下端からの高さ(pt)。下部中央の 2D/3D の切り替えの上に載るよう、画面が
     /// ボタンの位置から決めて伝える。山頂を中央に置く計算やコンパスで回す計算に使う。描き直しは要らないので公開しない。
     var originBottom = DialGeometry.originBottom
@@ -341,7 +351,7 @@ final class DialModel: ObservableObject {
     /// ピンチの倍率(前回からの変化分)。
     func onZoom(_ zoom: Double) {
         guard !panorama else { return }
-        northUpTask?.cancel()
+        stopMoving()
         rangeKm = DialGeometry.zoomedRange(rangeKm, zoom: zoom)
         if fetchRadiusKm > fetchedRadiusKm { fetch() }
     }
@@ -361,7 +371,7 @@ final class DialModel: ObservableObject {
 
     /// 右下のボタンで手動位置モードにする。地図の向きは今の方位のまま止め、双眼鏡が上を向いたまま切り替わるようにする。
     func enterManual() {
-        northUpTask?.cancel()
+        stopMoving()
         guard location != nil, !panorama else { return }
         beginExploring()
     }
@@ -386,7 +396,7 @@ final class DialModel: ObservableObject {
     /// 回している間も端末は動くので、端末の向きは毎回読み直す。
     private func turnMap(from startHeading: Double, facingDevice: Bool, canvasWidth: Double, canvasHeight: Double) {
         guard let viewport = location, canvasHeight.isFinite, canvasHeight > DialGeometry.chartInsetFor(originBottom: originBottom) else { return }
-        northUpTask?.cancel()
+        stopMoving()
         let observer = self.observer ?? viewport
         let aroundCenter = !PanGeometry.isObserverVisible(MapCenter(observer.latitude, observer.longitude),
             viewport: MapCenter(viewport.latitude, viewport.longitude), heading: startHeading,
@@ -427,7 +437,7 @@ final class DialModel: ObservableObject {
 
     func onTransform(zoom: Double, rotation: Double, previous: PlanOffset, midpoint: PlanOffset, chartHeight: Double) {
         guard !panorama else { return }
-        northUpTask?.cancel()
+        stopMoving()
         guard exploring, let oldHeading = lockedHeading else { onZoom(zoom); return }
         guard let observer, let viewport = location,
               rotation.isFinite, chartHeight.isFinite, chartHeight > 0 else { return }
@@ -444,7 +454,7 @@ final class DialModel: ObservableObject {
     }
 
     func resetCenter() {
-        northUpTask?.cancel()
+        stopMoving()
         guard let startLocation = location, let startObserver = gpsLocation else { return }
         let startHeading = displayHeading
         // 双眼鏡は現在地に付いているので、表示範囲と方角だけを戻す。途中で止めても双眼鏡は現在地に残る。
@@ -475,7 +485,7 @@ final class DialModel: ObservableObject {
     /// 検索で選んだ山を、検索位置モードで表示する。双眼鏡の代わりにその山頂を距離と方位の基準にし、画面の中央に置く。
     /// 向きは今の向きのまま止める(手動位置モードに入るときと同じ)。canvasHeight は pt。
     func showFromMountain(_ mountain: Mountain, canvasHeight: Double) {
-        northUpTask?.cancel()
+        stopMoving()
         closeSearch()
         let heading = displayHeading
         // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
@@ -498,7 +508,7 @@ final class DialModel: ObservableObject {
     /// 画面が急に切り替わらないよう、手動位置モードから戻るときと同じく、約0.5秒で地図を現在地へ滑らせて端末の向きに回す。
     /// 現在地がまだ分からないときは、動かす先が無いのでそのままヘディングアップにする。
     func leaveViewpoint() {
-        northUpTask?.cancel()
+        stopMoving()
         viewpoint = nil
         returning = false
         guard let gps = gpsLocation else {
@@ -531,7 +541,7 @@ final class DialModel: ObservableObject {
     /// 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
     func setPanorama(_ on: Bool) {
         guard on != panorama else { return }
-        northUpTask?.cancel()
+        stopMoving()
         panorama = on
         if on {
             returning = false
