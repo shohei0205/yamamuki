@@ -427,20 +427,20 @@ final class TerrainPanoramaTests: XCTestCase {
         let placed = PanoramaLabels.place([c(100), c(120), c(140), c(160), c(400), c(590)], widthPx: 600, maxCount: 10)
         // 近い 4 つのうち 3 つを 3 段に積み、4 つ目は出さない。画面からはみ出す札も出さない。
         XCTAssertEqual(placed, [
-            PanoramaLabels.Placed(index: 0, level: 0), PanoramaLabels.Placed(index: 1, level: 1),
-            PanoramaLabels.Placed(index: 2, level: 2), PanoramaLabels.Placed(index: 4, level: 0),
+            PanoramaLabels.Placed(index: 0, bottom: 200), PanoramaLabels.Placed(index: 1, bottom: 176),
+            PanoramaLabels.Placed(index: 2, bottom: 152), PanoramaLabels.Placed(index: 4, bottom: 200),
         ])
         XCTAssertEqual(PanoramaLabels.place([c(100), c(120), c(400)], widthPx: 600, maxCount: 2).count, 2)
         // 0 段目は 180〜200、1 段目は 156〜176、2 段目は 132〜152(上の目盛り 150 にかかるので使わない)。
         let bounded = PanoramaLabels.place([c(100), c(120), c(140), c(500)], widthPx: 600, maxCount: 3, minTop: 150, maxBottom: 210)
         XCTAssertEqual(bounded, [
-            PanoramaLabels.Placed(index: 0, level: 0), PanoramaLabels.Placed(index: 1, level: 1),
-            PanoramaLabels.Placed(index: 3, level: 0),
+            PanoramaLabels.Placed(index: 0, bottom: 200), PanoramaLabels.Placed(index: 1, bottom: 176),
+            PanoramaLabels.Placed(index: 3, bottom: 200),
         ])
         // 下端 230 の札は、0 段目(210〜230)が下のボタン 210 にかかるので 1 段目(186〜206)に置く。
         let shifted = PanoramaLabels.place([PanoramaLabels.Candidate(x: 300, bottom: 230, width: 80, height: 20)],
                                            widthPx: 600, maxCount: 5, minTop: 150, maxBottom: 210)
-        XCTAssertEqual(shifted, [PanoramaLabels.Placed(index: 0, level: 1)])
+        XCTAssertEqual(shifted, [PanoramaLabels.Placed(index: 0, bottom: 206)])
     }
 
     func testKeepsLabelsAwayFromAvoidedArea() {
@@ -448,11 +448,35 @@ final class TerrainPanoramaTests: XCTestCase {
         // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
         let button = [PanoramaLabels.Area(left: 540, top: 170, right: 600, bottom: 210)]
         XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 5, avoid: button), [
-            PanoramaLabels.Placed(index: 0, level: 2), PanoramaLabels.Placed(index: 1, level: 0),
+            PanoramaLabels.Placed(index: 0, bottom: 152), PanoramaLabels.Placed(index: 1, bottom: 200),
         ])
-        // どの段も使えなければ出さず、数にも入れない。
-        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 1, minTop: 140, avoid: button), [
-            PanoramaLabels.Placed(index: 1, level: 0),
+        // どこにも置けなければ出さず、数にも入れない。
+        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 1, minTop: 160, maxBottom: 210, avoid: button), [
+            PanoramaLabels.Placed(index: 1, bottom: 200),
         ])
+    }
+
+    func testSlidesLabelsWhenTopIsBlocked() {
+        // 札の高さ 20、山頂は札の下端の 10 下。上端 100。
+        func place(_ peakY: Double...) -> [PanoramaLabels.Placed] {
+            PanoramaLabels.place(
+                peakY.map { PanoramaLabels.Candidate(x: 300, bottom: $0 - 10, width: 80, height: 20, peakY: $0) },
+                widthPx: 600, maxCount: 5, minTop: 100, maxBottom: 300, visibleTop: 0)
+        }
+        func bottoms(_ values: Double...) -> [PanoramaLabels.Placed] {
+            values.enumerated().map { PanoramaLabels.Placed(index: $0.offset, bottom: $0.element) }
+        }
+        // 余白があれば山頂の上、足りなければ上端(100)に付ける。山頂が札より上に来ても、画面に見えていれば出す。
+        XCTAssertEqual(place(140), bottoms(130))
+        XCTAssertEqual(place(125), bottoms(120))
+        XCTAssertEqual(place(20), bottoms(120))
+        XCTAssertEqual(place(-1), [])
+        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ 1 つ目のすぐ下。
+        XCTAssertEqual(place(160, 160), bottoms(150, 126))
+        XCTAssertEqual(place(125, 125), bottoms(120, 144))
+        // 上の段が上端にかかっても、すきまがあれば 1 つ目の上の空いた所に置く。
+        XCTAssertEqual(place(154, 156), bottoms(144, 120))
+        // 離れすぎる所までは動かさない。
+        XCTAssertEqual(place(125, 125, 125, 125), bottoms(120, 144, 168))
     }
 }

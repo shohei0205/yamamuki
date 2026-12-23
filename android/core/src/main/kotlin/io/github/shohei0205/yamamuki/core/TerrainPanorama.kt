@@ -956,23 +956,29 @@ object PanoramaOriginRule {
 }
 
 /**
- * 眺望の山名の札を、重ならないように選んで段に並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす
- * ([levels] 段まで)。どの段でも重なる札は出さない。
+ * 眺望の山名の札を、重ならないように選んで並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす([levels] 段まで)。
+ * 上の余白が足りないときは、山頂が画面に見えていれば、段にこだわらず空いている所まで上下にずらす(山頂より下になることもある)。
+ * どこにも置けない札は出さない。
  */
 object PanoramaLabels {
-    /** 札の大きさ。[x] は山頂の横の位置、[bottom] は 0 段目の札の下端、[width]・[height] は札の大きさ(画素)。 */
-    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double)
+    /**
+     * 札の大きさ。[x] は山頂の横の位置、[bottom] は 0 段目の札の下端、[width]・[height] は札の大きさ、[peakY] は山頂の縦の位置(画素)。
+     */
+    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double, val peakY: Double = bottom)
 
-    /** 出す札。[index] は候補の番号、[level] は段(0 が山頂のすぐ上)。 */
-    data class Placed(val index: Int, val level: Int)
+    /** 出す札。[index] は候補の番号、[bottom] は札の下端(画素)。 */
+    data class Placed(val index: Int, val bottom: Double)
 
     /** 札を重ねない範囲(画素)。上に重ねて置くボタンなど。 */
     data class Area(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
+    /** 計算の誤差で、ちょうど [place] の gap だけ離れた札を重なっているとみなさないための余裕(画素)。 */
+    private const val SLACK = 1e-6
+
     /**
      * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
-     * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収まる段だけを使う。
-     * [avoid] の範囲からも [gap] 画素以上離す。
+     * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収める。
+     * [avoid] の範囲からも [gap] 画素以上離す。山頂が [visibleTop] より上にある山は、画面に見えていないので上下にずらさない。
      */
     fun place(
         candidates: List<Candidate>,
@@ -983,24 +989,35 @@ object PanoramaLabels {
         minTop: Double = Double.NEGATIVE_INFINITY,
         maxBottom: Double = Double.POSITIVE_INFINITY,
         avoid: List<Area> = emptyList(),
+        visibleTop: Double = Double.NEGATIVE_INFINITY,
     ): List<Placed> {
-        val boxes = avoid.mapTo(ArrayList()) { doubleArrayOf(it.left, it.top, it.right, it.bottom) }
+        val boxes = avoid.toMutableList()
         val out = ArrayList<Placed>()
         for ((index, c) in candidates.withIndex()) {
             if (out.size >= maxCount) break
             val left = c.x - c.width / 2
             val right = c.x + c.width / 2
             if (left < 0 || right > widthPx) continue
-            for (level in 0 until levels) {
-                val bottom = c.bottom - level * (c.height + gap)
-                val box = doubleArrayOf(left, bottom - c.height, right, bottom)
-                if (box[1] < minTop || box[3] > maxBottom) continue
-                val overlaps = boxes.any { it[0] < box[2] + gap && box[0] - gap < it[2] && it[1] < box[3] + gap && box[1] - gap < it[3] }
-                if (!overlaps) {
-                    boxes += box
-                    out += Placed(index, level)
-                    break
-                }
+            // 横に重なる札とボタンだけを、縦の位置を決めるときに見る。
+            val near = boxes.filter { it.left < right + gap && left - gap < it.right }
+            fun fits(bottom: Double): Boolean {
+                val top = bottom - c.height
+                if (top < minTop - SLACK || bottom > maxBottom + SLACK) return false
+                return near.none { it.top < bottom + gap - SLACK && top - gap + SLACK < it.bottom }
+            }
+            val step = c.height + gap
+            var bottom = (0 until levels).map { c.bottom - it * step }.firstOrNull { fits(it) }
+            val blockedByTop = c.bottom - (levels - 1) * step - c.height < minTop
+            if (bottom == null && blockedByTop && c.peakY >= visibleTop && c.peakY <= maxBottom) {
+                // 上端に付けた位置と、ほかの札のすぐ上・すぐ下のうち、山頂の上に収まる所を先に、本来の位置に最も近い所へ置く。
+                val anchor = maxOf(c.bottom, minTop + c.height)
+                val usable = (listOf(anchor) + near.flatMap { listOf(it.top - gap, it.bottom + gap + c.height) })
+                    .filter { abs(it - anchor) <= (levels - 1) * step + SLACK && fits(it) }
+                bottom = usable.filter { it <= c.peakY }.ifEmpty { usable }.minByOrNull { abs(it - anchor) }
+            }
+            if (bottom != null) {
+                boxes += Area(left, bottom - c.height, right, bottom)
+                out += Placed(index, bottom)
             }
         }
         return out

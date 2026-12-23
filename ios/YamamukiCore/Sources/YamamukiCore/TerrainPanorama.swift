@@ -923,32 +923,36 @@ public enum PanoramaOriginRule {
     }
 }
 
-/// 眺望の山名の札を、重ならないように選んで段に並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす
-/// (`levels` 段まで)。どの段でも重なる札は出さない。Android の PanoramaLabels と同じ。
+/// 眺望の山名の札を、重ならないように選んで並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす(`levels` 段まで)。
+/// 上の余白が足りないときは、山頂が画面に見えていれば、段にこだわらず空いている所まで上下にずらす(山頂より下になることもある)。
+/// どこにも置けない札は出さない。Android の PanoramaLabels と同じ。
 public enum PanoramaLabels {
-    /// 札の大きさ。`x` は山頂の横の位置、`bottom` は 0 段目の札の下端、`width`・`height` は札の大きさ(画素)。
+    /// 札の大きさ。`x` は山頂の横の位置、`bottom` は 0 段目の札の下端、`width`・`height` は札の大きさ、
+    /// `peakY` は山頂の縦の位置(画素。省くと `bottom` と同じ)。
     public struct Candidate: Equatable, Sendable {
         public let x: Double
         public let bottom: Double
         public let width: Double
         public let height: Double
+        public let peakY: Double
 
-        public init(x: Double, bottom: Double, width: Double, height: Double) {
+        public init(x: Double, bottom: Double, width: Double, height: Double, peakY: Double? = nil) {
             self.x = x
             self.bottom = bottom
             self.width = width
             self.height = height
+            self.peakY = peakY ?? bottom
         }
     }
 
-    /// 出す札。`index` は候補の番号、`level` は段(0 が山頂のすぐ上)。
+    /// 出す札。`index` は候補の番号、`bottom` は札の下端(画素)。
     public struct Placed: Equatable, Sendable {
         public let index: Int
-        public let level: Int
+        public let bottom: Double
 
-        public init(index: Int, level: Int) {
+        public init(index: Int, bottom: Double) {
             self.index = index
-            self.level = level
+            self.bottom = bottom
         }
     }
 
@@ -967,32 +971,49 @@ public enum PanoramaLabels {
         }
     }
 
+    /// 計算の誤差で、ちょうど `place` の gap だけ離れた札を重なっているとみなさないための余裕(画素)。
+    private static let slack = 1e-6
+
     /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
-    /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収まる段だけを使う。
-    /// `avoid` の範囲からも `gap` 画素以上離す。
+    /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収める。
+    /// `avoid` の範囲からも `gap` 画素以上離す。山頂が `visibleTop` より上にある山は、画面に見えていないので上下にずらさない。
     public static func place(
         _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4,
-        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = []
+        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = [], visibleTop: Double = -.infinity
     ) -> [Placed] {
-        var boxes = avoid.map { ($0.left, $0.top, $0.right, $0.bottom) }
+        var boxes = avoid
         var out: [Placed] = []
         for (index, c) in candidates.enumerated() {
             if out.count >= maxCount { break }
             let left = c.x - c.width / 2
             let right = c.x + c.width / 2
             if left < 0 || right > widthPx { continue }
-            for level in 0..<max(levels, 0) {
-                let bottom = c.bottom - Double(level) * (c.height + gap)
-                let box = (left, bottom - c.height, right, bottom)
-                if box.1 < minTop || box.3 > maxBottom { continue }
-                let overlaps = boxes.contains { b in
-                    b.0 < box.2 + gap && box.0 - gap < b.2 && b.1 < box.3 + gap && box.1 - gap < b.3
+            // 横に重なる札とボタンだけを、縦の位置を決めるときに見る。
+            let near = boxes.filter { $0.left < right + gap && left - gap < $0.right }
+            func fits(_ bottom: Double) -> Bool {
+                let top = bottom - c.height
+                if top < minTop - slack || bottom > maxBottom + slack { return false }
+                return !near.contains { $0.top < bottom + gap - slack && top - gap + slack < $0.bottom }
+            }
+            let step = c.height + gap
+            var bottom = (0..<max(levels, 0)).map { c.bottom - Double($0) * step }.first(where: fits)
+            let reach = Double(levels - 1) * step
+            let blockedByTop = c.bottom - reach - c.height < minTop
+            if bottom == nil, blockedByTop, c.peakY >= visibleTop, c.peakY <= maxBottom {
+                // 上端に付けた位置と、ほかの札のすぐ上・すぐ下のうち、山頂の上に収まる所を先に、本来の位置に最も近い所へ置く。
+                let anchor = max(c.bottom, minTop + c.height)
+                var spots: [Double] = [anchor]
+                for box in near {
+                    spots.append(box.top - gap)
+                    spots.append(box.bottom + gap + c.height)
                 }
-                if !overlaps {
-                    boxes.append(box)
-                    out.append(Placed(index: index, level: level))
-                    break
-                }
+                let usable = spots.filter { abs($0 - anchor) <= reach + slack && fits($0) }
+                let above = usable.filter { $0 <= c.peakY }
+                bottom = (above.isEmpty ? usable : above).min { abs($0 - anchor) < abs($1 - anchor) }
+            }
+            if let bottom {
+                boxes.append(Area(left: left, top: bottom - c.height, right: right, bottom: bottom))
+                out.append(Placed(index: index, bottom: bottom))
             }
         }
         return out

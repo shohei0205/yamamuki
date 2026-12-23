@@ -794,7 +794,8 @@ struct PanoramaSceneView: View {
                 x: screen.x(p.peak.bearingDeg),
                 bottom: screen.y(p.angleDeg) - Double(Self.leader),
                 width: Double(s.width + Self.padX * 2),
-                height: Double(s.height + Self.padY * 2)
+                height: Double(s.height + Self.padY * 2),
+                peakY: screen.y(p.angleDeg)
             )
         }
         // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
@@ -808,17 +809,18 @@ struct PanoramaSceneView: View {
                 PanoramaLabels.Area(left: 0, top: buttonTop, right: Double(chrome.insetLeading + buttonSide), bottom: buttonBottom),
                 PanoramaLabels.Area(left: Double(size.width - chrome.insetTrailing - buttonSide), top: buttonTop,
                                     right: Double(size.width), bottom: buttonBottom),
-            ]
+            ],
+            // 縦画面の最上部は不透明な帯に隠れる。
+            visibleTop: chrome.skyBand ? DialGeometry.headerHeight : 0
         )
         return placedLabels.map { placed in
             let c = candidates[placed.index]
             let p = shown[placed.index]
-            let bottom = c.bottom - Double(placed.level) * (c.height + 4)
             return Label(
                 mountain: p.peak.mountain,
                 name: p.peak.mountain.name,
-                peak: CGPoint(x: c.x, y: screen.y(p.angleDeg)),
-                box: CGRect(x: c.x - c.width / 2, y: bottom - c.height, width: c.width, height: c.height)
+                peak: CGPoint(x: c.x, y: c.peakY),
+                box: CGRect(x: c.x - c.width / 2, y: placed.bottom - c.height, width: c.width, height: c.height)
             )
         }
     }
@@ -880,7 +882,8 @@ struct PanoramaSceneView: View {
         for label in labels {
             var leader = Path()
             leader.move(to: label.peak)
-            leader.addLine(to: CGPoint(x: label.peak.x, y: label.box.maxY))
+            // 線は札の近い方の端まで引く。札が山頂より下にあるときは、下へ引く。
+            leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
             context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
             context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
                          with: .color(Self.labelText.opacity(0.8)))

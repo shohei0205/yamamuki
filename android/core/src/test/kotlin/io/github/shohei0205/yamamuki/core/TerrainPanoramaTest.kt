@@ -433,7 +433,7 @@ class TerrainPanoramaTest {
         val placed = PanoramaLabels.place(listOf(c(100.0), c(120.0), c(140.0), c(160.0), c(400.0), c(590.0)), 600.0, maxCount = 10)
         // 近い 4 つのうち 3 つを 3 段に積み、4 つ目は出さない。画面からはみ出す札も出さない。
         assertEquals(
-            listOf(PanoramaLabels.Placed(0, 0), PanoramaLabels.Placed(1, 1), PanoramaLabels.Placed(2, 2), PanoramaLabels.Placed(4, 0)),
+            listOf(PanoramaLabels.Placed(0, 200.0), PanoramaLabels.Placed(1, 176.0), PanoramaLabels.Placed(2, 152.0), PanoramaLabels.Placed(4, 200.0)),
             placed,
         )
         assertEquals(2, PanoramaLabels.place(listOf(c(100.0), c(120.0), c(400.0)), 600.0, maxCount = 2).size)
@@ -442,12 +442,12 @@ class TerrainPanoramaTest {
         val bounded = PanoramaLabels.place(
             listOf(c(100.0), c(120.0), c(140.0), c(500.0)), 600.0, maxCount = 3, minTop = 150.0, maxBottom = 210.0,
         )
-        assertEquals(listOf(PanoramaLabels.Placed(0, 0), PanoramaLabels.Placed(1, 1), PanoramaLabels.Placed(3, 0)), bounded)
+        assertEquals(listOf(PanoramaLabels.Placed(0, 200.0), PanoramaLabels.Placed(1, 176.0), PanoramaLabels.Placed(3, 200.0)), bounded)
         // 下端 230 の札は、0 段目(210〜230)が下のボタン 210 にかかるので 1 段目(186〜206)に置く。
         val shifted = PanoramaLabels.place(
             listOf(PanoramaLabels.Candidate(300.0, 230.0, 80.0, 20.0)), 600.0, 5, minTop = 150.0, maxBottom = 210.0,
         )
-        assertEquals(listOf(PanoramaLabels.Placed(0, 1)), shifted)
+        assertEquals(listOf(PanoramaLabels.Placed(0, 206.0)), shifted)
     }
 
     @Test
@@ -456,13 +456,34 @@ class TerrainPanoramaTest {
         // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
         val button = listOf(PanoramaLabels.Area(540.0, 170.0, 600.0, 210.0))
         assertEquals(
-            listOf(PanoramaLabels.Placed(0, 2), PanoramaLabels.Placed(1, 0)),
+            listOf(PanoramaLabels.Placed(0, 152.0), PanoramaLabels.Placed(1, 200.0)),
             PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 5, avoid = button),
         )
-        // どの段も使えなければ出さず、数にも入れない。
+        // どこにも置けなければ出さず、数にも入れない。
         assertEquals(
-            listOf(PanoramaLabels.Placed(1, 0)),
-            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 1, minTop = 140.0, avoid = button),
+            listOf(PanoramaLabels.Placed(1, 200.0)),
+            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 1, minTop = 160.0, maxBottom = 210.0, avoid = button),
         )
+    }
+
+    @Test
+    fun slidesLabelsWhenTopIsBlocked() {
+        // 札の高さ 20、山頂は札の下端の 10 下。上端 100。
+        fun place(vararg peakY: Double) = PanoramaLabels.place(
+            peakY.map { PanoramaLabels.Candidate(300.0, it - 10, 80.0, 20.0, it) }, 600.0, maxCount = 5,
+            minTop = 100.0, maxBottom = 300.0, visibleTop = 0.0,
+        ).map { it.index to it.bottom }
+        // 余白があれば山頂の上、足りなければ上端(100)に付ける。山頂が札より上に来ても、画面に見えていれば出す。
+        assertEquals(listOf(0 to 130.0), place(140.0))
+        assertEquals(listOf(0 to 120.0), place(125.0))
+        assertEquals(listOf(0 to 120.0), place(20.0))
+        assertEquals(emptyList(), place(-1.0))
+        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ 1 つ目のすぐ下。
+        assertEquals(listOf(0 to 150.0, 1 to 126.0), place(160.0, 160.0))
+        assertEquals(listOf(0 to 120.0, 1 to 144.0), place(125.0, 125.0))
+        // 上の段が上端にかかっても、すきまがあれば 1 つ目の上の空いた所に置く。
+        assertEquals(listOf(0 to 144.0, 1 to 120.0), place(154.0, 156.0))
+        // 離れすぎる所までは動かさない。
+        assertEquals(listOf(0 to 120.0, 1 to 144.0, 2 to 168.0), place(125.0, 125.0, 125.0, 125.0))
     }
 }

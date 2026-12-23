@@ -640,6 +640,7 @@ fun PanoramaScene(
                 bottom = screen.y(p.angleDeg) - leader,
                 width = text.size.width + padX * 2.0,
                 height = text.size.height + padY * 2.0,
+                peakY = screen.y(p.angleDeg),
             )
         }
         // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
@@ -654,16 +655,19 @@ fun PanoramaScene(
                 PanoramaLabels.Area(0.0, buttonTop, (chrome.insetLeft + buttonSide).toPx().toDouble(), buttonBottom),
                 PanoramaLabels.Area(size.width - (chrome.insetRight + buttonSide).toPx().toDouble(), buttonTop, size.width.toDouble(), buttonBottom),
             ),
+            // 縦画面の最上部は不透明な帯に隠れる。
+            visibleTop = if (chrome.skyBand) DialGeometry.HEADER_HEIGHT_DP.dp.toPx().toDouble() else 0.0,
         )
         val hits = ArrayList<Pair<Rect, Mountain>>()
         for (p in placed) {
             val c = candidates[p.index]
             val text = texts[p.index]
             val peakX = c.x.toFloat()
-            val peakY = screen.y(shown[p.index].angleDeg).toFloat()
-            val boxBottom = (c.bottom - p.level * (c.height + 4)).toFloat()
+            val peakY = c.peakY.toFloat()
+            val boxBottom = p.bottom.toFloat()
             val box = Rect(Offset((c.x - c.width / 2).toFloat(), boxBottom - c.height.toFloat()), Size(c.width.toFloat(), c.height.toFloat()))
-            drawLine(PanoramaLabelLine, Offset(peakX, peakY), Offset(peakX, boxBottom), strokeWidth = with(density) { 1.dp.toPx() })
+            // 線は札の近い方の端まで引く。札が山頂より下にあるときは、下へ引く。
+            drawLine(PanoramaLabelLine, Offset(peakX, peakY), Offset(peakX, peakY.coerceIn(box.top, box.bottom)), strokeWidth = with(density) { 1.dp.toPx() })
             drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = Offset(peakX, peakY))
             drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, CornerRadius(4.dp.toPx()))
             drawText(text, topLeft = Offset(box.left + padX, box.top + padY))
