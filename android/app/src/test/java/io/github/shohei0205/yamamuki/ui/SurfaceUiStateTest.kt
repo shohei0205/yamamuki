@@ -4,7 +4,9 @@
 package io.github.shohei0205.yamamuki.ui
 
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
+import io.github.shohei0205.yamamuki.settings.Settings
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,5 +34,19 @@ class SurfaceUiStateTest {
         val entries = listOf(SurfaceDataEntry(SurfaceDataset.GSI_TERRAIN_Z9, installed = null))
 
         assertTrue(SurfaceUiState(types = types, entries = entries).panoramaOffered)
+    }
+
+    @Test
+    fun forestWaterNeedsInstalledOrDownloadableData() {
+        val selection = Settings().surfaceSelection
+        val available = types.map { it.copy(available = SurfaceSetSummary(1, null, false)) }
+        val installed = types.map { it.copy(current = SurfaceDataset.ESA_WORLDCOVER_Z9) }
+
+        assertFalse(SurfaceUiState(types = types).forestWaterChoosable(selection))
+        assertTrue(SurfaceUiState(types = available).forestWaterChoosable(selection))
+        assertFalse(SurfaceUiState(types = available).forestWaterReady(selection))
+        // 確かめているあいだはダウンロードを始められないが、取得済みのデータは選べる。
+        assertFalse(SurfaceUiState(types = available, checking = true).forestWaterChoosable(selection))
+        assertTrue(SurfaceUiState(types = installed, checking = true).forestWaterChoosable(selection))
     }
 }

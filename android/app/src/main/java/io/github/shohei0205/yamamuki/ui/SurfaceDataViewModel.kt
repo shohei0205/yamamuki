@@ -11,6 +11,7 @@ import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.core.InstalledSurfaceData
+import io.github.shohei0205.yamamuki.core.InstalledSurfaces
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.PeakData
 import io.github.shohei0205.yamamuki.core.PeakDataCredits
@@ -22,6 +23,7 @@ import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceDownload
 import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.core.SurfaceManifest
+import io.github.shohei0205.yamamuki.core.SurfaceSelection
 import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypeCheck
@@ -66,6 +68,17 @@ data class SurfaceUiState(
 ) {
     /** [dataset] を取得済みか。 */
     fun installed(dataset: SurfaceDataset): Boolean = dataset in installed
+
+    /** 端末にあるオフラインデータ。選択の決まり([SurfaceSelection])に渡す。 */
+    val installedSurfaces: InstalledSurfaces
+        get() = InstalledSurfaces(types.mapNotNull { e -> e.current?.let { e.type to it } }.toMap(), installed.keys)
+
+    /** [selection] から「森林と水域」に使えるオフラインデータを取得済み。 */
+    fun forestWaterReady(selection: SurfaceSelection): Boolean = selection.showForestWater(installedSurfaces) != null
+
+    /** 「森林と水域」を選べる。オフラインデータを取得済みか、ダウンロードするかを聞ける。 */
+    fun forestWaterChoosable(selection: SurfaceSelection): Boolean =
+        !busy && (forestWaterReady(selection) || (!dataLocked && types.any { it.available != null }))
 
     /** ダウンロードしている。 */
     val busy: Boolean get() = updating != null
@@ -128,8 +141,14 @@ data class SurfaceDataEntry(
 /**
  * ダウンロードするかを聞いている版。タイプからなら [type] が付き、[parts] はそのタイプの地表と地形のうち取り込むもの。
  * 種類を直接選んだときは、その種類だけ。[panorama] なら、取り込めたら眺望(3D)を出す。
+ * [forestWater] なら、取り込めたら地図をやめて、森林と水域を表示する。
  */
-data class SurfaceOffer(val type: SurfaceType?, val parts: List<SurfaceDownload>, val panorama: Boolean = false) {
+data class SurfaceOffer(
+    val type: SurfaceType?,
+    val parts: List<SurfaceDownload>,
+    val panorama: Boolean = false,
+    val forestWater: Boolean = false,
+) {
     /** 大きさの合計と新しい方のリリース日。 */
     val summary: SurfaceSetSummary get() = checkNotNull(SurfaceSetSummary.ofDownloads(parts))
 }
@@ -171,6 +190,23 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     private var autoCheckJob: Job? = null
     private var installJob: Job? = null
     private var terrainJob: Job? = null
+
+    init {
+        // 選択を、端末にあるオフラインデータに合わせ直す。起動したときに、表示していたデータを読めなかっただけで
+        // 「表示しない」に変えないよう、地図を選んでいるときだけにする。
+        if (app.settings.settings.value.onlineSurface != null) settleSelection()
+    }
+
+    /** 地表の選択を書き換える。[change] が null を返したら何もしない。 */
+    private fun select(change: (SurfaceSelection) -> SurfaceSelection?): Boolean {
+        val next = change(app.settings.settings.value.surfaceSelection) ?: return false
+        app.settings.update { it.withSurfaceSelection(next) }
+        return true
+    }
+
+    private fun settleSelection() {
+        select { it.settled(_state.value.installedSurfaces) }
+    }
 
     private fun store(dataset: SurfaceDataset) = app.surfaceDataStores.of(dataset)
 
@@ -369,18 +405,28 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /** 選択画面のオフラインデータで「使用しない」を選んだ。地表データを描かず、眺望も出さない。オンラインデータの選択は変えない。 */
+    /** 選択画面で「表示しない」を選んだ。地表を描かず、眺望も出さない。 */
     fun chooseNone() {
         if (_state.value.busy) return
-        app.settings.update { it.copy(showSurface = false) }
+        select { it.showNone() }
     }
 
-    /** 選択画面でタイプ [t] を選んだ。取得済みならそのタイプを表示し、まだなら大きさを見せてダウンロードするかを聞く。 */
+    /** 選択画面で「森林と水域」を選んだ。オフラインデータが無ければ、いちばん小さいタイプをダウンロードするかを聞く。 */
+    fun chooseForestWater() {
+        val s = _state.value
+        if (s.busy || select { it.showForestWater(s.installedSurfaces) } || s.dataLocked) return
+        s.types.firstOrNull { it.available != null }?.let { offerType(it.type, panorama = false, forestWater = true) }
+    }
+
+    /**
+     * 選択画面のオフラインデータで、タイプ [t] を選んだ。取得済みなら使うデータを替え(表示する地表は変えない)、
+     * まだなら大きさを見せてダウンロードするかを聞く。
+     */
     fun chooseType(t: SurfaceType) {
         if (_state.value.busy) return
         val current = records.current(t)?.takeIf { store(it).load() != null }
         if (current != null) {
-            app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = current) }
+            select { it.use(t, current) }
         } else {
             offerTypeDownload(t)
         }
@@ -400,12 +446,12 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * 選択画面で、通信して取る地図 [surface] を選んだ(null なら「使用しない」)。ダウンロードはせず、表示に要るタイルだけを取る。
-     * オフラインデータの選択は変えない。
+     * 選択画面で、通信して取る地図 [surface] を選んだ。ダウンロードはせず、表示に要るタイルだけを取る。
+     * 取得済みのオフラインデータがあれば、眺望と、地図を読み込めないときの表示に使う。
      */
-    fun chooseOnline(surface: OnlineSurface?) {
+    fun chooseOnline(surface: OnlineSurface) {
         if (_state.value.busy) return
-        app.settings.update { it.copy(onlineSurface = surface) }
+        select { it.showOnline(surface, _state.value.installedSurfaces) }
     }
 
     /** 通信して取る地図を、Wi-Fi 接続時だけ取るかを変える。 */
@@ -437,10 +483,10 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         offerType(t, panorama = false)
     }
 
-    private fun offerType(t: SurfaceType, panorama: Boolean) {
+    private fun offerType(t: SurfaceType, panorama: Boolean, forestWater: Boolean = false) {
         if (_state.value.busy) return
         val parts = downloads(t, typeInstalled(t))
-        if (parts.isNotEmpty()) _state.update { it.copy(offer = SurfaceOffer(t, parts, panorama)) }
+        if (parts.isNotEmpty()) _state.update { it.copy(offer = SurfaceOffer(t, parts, panorama, forestWater)) }
     }
 
     /**
@@ -556,7 +602,14 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
                         switchType(t, part.dataset)
                     }
                     if (select && !part.terrain) {
-                        app.settings.update { it.copy(showSurface = true, surfaceType = t, surfaceDataset = part.dataset) }
+                        app.settings.update {
+                            it.copy(
+                                showSurface = true,
+                                surfaceType = t,
+                                surfaceDataset = part.dataset,
+                                onlineSurface = it.onlineSurface.takeUnless { offer.forestWater },
+                            )
+                        }
                         // 続く地形を待たずに、取り込んだ地表を方位盤と行に出す。
                         refresh()
                     }
@@ -623,7 +676,10 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         _state.update { it.copy(errorMessage = null) }
     }
 
-    /** タイプ [t] のデータ(地形も)を端末から消す。使っているタイプなら、方位盤の背景は地表なしに戻る。 */
+    /**
+     * タイプ [t] のデータ(地形も)を端末から消す。使っているタイプなら、残りのタイプを使う。1 つも無ければ、森林と水域は
+     * 「表示しない」に戻り、地図は 2D だけになる。
+     */
     fun deleteType(t: SurfaceType) {
         if (_state.value.dataLocked) return
         val current = records.current(t) ?: return
@@ -631,13 +687,12 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             val terrain = records.terrain(t)
             records.set(t, null)
             records.setTerrain(t, null)
-            val settings = app.settings.settings.value
-            if (settings.surfaceType == t) app.settings.update { it.copy(showSurface = false) }
             deleteUnused(listOfNotNull(current, terrain))
             // 行は「未取得」にしておき、カタログで指す先が分かっていれば選べるようにする。
             typeOffers.remove(t)
             terrainOffers.remove(t)
             refresh()
+            settleSelection()
             terrainTargets?.get(t)?.let { target ->
                 try {
                     (app.surfaceDataUpdater(target).check(null) as? SurfaceDataUpdater.Check.Available)?.let { terrainOffers[t] = target to it.offer }
@@ -663,8 +718,8 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * 種類 [d] の地表データを端末から消す(開発用のアプリの、種類を直接選ぶ行)。使っている種類なら、方位盤の背景は
-     * 地表なしに戻る。その種類を使っていたタイプは、未取得に戻る。
+     * 種類 [d] の地表データを端末から消す(開発用のアプリの、種類を直接選ぶ行)。使っている種類なら、
+     * 残りのタイプを使う(1 つも無ければ使わない)。その種類を使っていたタイプは、未取得に戻る。
      */
     fun delete(d: SurfaceDataset) {
         if (_state.value.dataLocked) return
@@ -672,9 +727,8 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
             store(d).clear()
             SurfaceType.entries.filter { records.current(it) == d }.forEach { records.set(it, null) }
             SurfaceType.entries.filter { records.terrain(it) == d }.forEach { records.setTerrain(it, null) }
-            val settings = app.settings.settings.value
-            if (settings.surfaceDataset == d) app.settings.update { it.copy(showSurface = false) }
             refresh()
+            settleSelection()
             // 開いたときの確認で最新だった種類は版を覚えていないので、ダウンロードし直せるように確かめ直す。
             if (d !in offers) {
                 try {

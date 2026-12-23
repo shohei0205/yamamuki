@@ -242,9 +242,9 @@ struct SurfaceLayerDriver: View {
 
     private var request: SurfaceLayerModel.Request {
         let dataset = model.settings.surfaceDataset
-        // オンラインデータ(通信して取る地図)とオフラインデータ(地表データ)は別々に選ぶ。背景には、地図を選んでいれば地図、
-        // 選んでいなければ取得済みの地表データを貼る。眺望を出しているあいだは、地図は眺望の地面に貼る(`PanoramaModel`)。
-        // Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、取得済みの地表データに替える。地表データが無ければ地図の
+        // 背景には、地図を選んでいれば地図、選んでいなければ取得済みの地表データを貼る。眺望を出しているあいだは、地図は眺望の
+        // 地面に貼る(`PanoramaModel`)。地図を取れないあいだ(圏外、Wi-Fi 接続時だけ取る設定で Wi-Fi につながっていない)は、
+        // 取得済みの地表データに替える。地表データが無ければ地図の
         // ままにし、メモリに覚えているタイルだけで描く。
         let offline = model.settings.showSurface ? surface.installedData[dataset] : nil
         let online = model.panorama || (model.mapBlocked && offline != nil) ? nil : model.settings.onlineSurface

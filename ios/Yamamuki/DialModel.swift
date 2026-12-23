@@ -125,8 +125,8 @@ final class DialModel: ObservableObject {
     @Published private(set) var settings: Settings {
         didSet { onlineSurfaceGate.set(wifiOnly: settings.onlineSurfaceWifiOnly) }
     }
-    /// Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていない。
-    var mapBlocked: Bool { settings.onlineSurfaceWifiOnly && !isOnWifi }
+    /// 地図を取れない(圏外か、Wi-Fi 接続時だけ取る設定で Wi-Fi につながっていない)。
+    var mapBlocked: Bool { !isConnected || (settings.onlineSurfaceWifiOnly && !isOnWifi) }
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     /// 山の検索画面の状態。開いていなければ nil。
     @Published private(set) var search: SearchState?

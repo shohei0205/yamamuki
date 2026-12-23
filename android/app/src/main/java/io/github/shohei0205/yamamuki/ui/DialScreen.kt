@@ -369,18 +369,17 @@ fun DialScreen(
     val currentHeading by rememberUpdatedState(heading ?: 0.0)
     val currentCompassHeading by rememberUpdatedState(compassHeading ?: heading ?: 0.0)
 
-    // オンラインデータ(通信して取る地図)とオフラインデータ(地表データ)は別々に選ぶ。方位盤の背景には、地図を選んでいれば地図、
-    // 選んでいなければ取得済みの地表データを貼る。
+    // 方位盤の背景には、地図を選んでいれば地図、選んでいなければ取得済みの地表データを貼る。
     val surfaceViewModel: SurfaceDataViewModel? = if (Features.SURFACE) viewModel() else null
     val surfaceState = surfaceViewModel?.state?.collectAsStateWithLifecycle()?.value
     val surfaceDataset = state.settings.surfaceDataset
     val onlineSurface = state.settings.onlineSurface?.takeIf { surfaceViewModel != null }
     val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
         ?.takeIf { state.settings.showSurface }
-    // Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、方位盤の背景を取得済みの地表データに替える。地表データが
-    // 無ければ地図のままにし、メモリに覚えているタイルだけで描く。眺望は途中で作り直さないよう、地図を選んだままにする。
+    // 地図を取れないあいだ(圏外、Wi-Fi 接続時だけ取る設定で Wi-Fi につながっていない)は、方位盤の背景を取得済みの地表データに
+    // 替える。地表データが無ければ地図のままにし、メモリに覚えているタイルだけで描く。眺望は途中で作り直さないよう、地図を選んだままにする。
     val onWifi by remember { wifiUpdates(context) }.collectAsStateWithLifecycle(initialValue = remember { isOnWifi(context) })
-    val mapBlocked = state.settings.onlineSurfaceWifiOnly && !onWifi
+    val mapBlocked = !state.connected || (state.settings.onlineSurfaceWifiOnly && !onWifi)
     val dialOnlineSurface = onlineSurface?.takeUnless { mapBlocked && surfaceInstalled != null }
     val app = context.applicationContext as YamamukiApp
     // タイプを選んでいて下部中央の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
