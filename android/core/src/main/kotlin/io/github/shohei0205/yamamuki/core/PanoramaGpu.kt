@@ -292,9 +292,10 @@ vec3 ground(float h, bool sea, float shadeValue, float forest, float water, floa
     return water > 0.0 ? blend(lit, waterColor, clamp(water, 0.0, 1.0)) : lit;
 }
 
+// 稜線の線。いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
 void darkenRows(int x, int width, int top, int height) {
     float factor = F[5];
-    for (int r = top; r < min(top + 2, height); r++) {
+    for (int r = top; r < min(top + 2, height - 2); r++) {
         int i = r * width + x;
         P[i] = pack(roundc(rgbu(P[i]) * factor));
     }

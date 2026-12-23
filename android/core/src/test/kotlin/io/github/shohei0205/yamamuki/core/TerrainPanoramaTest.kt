@@ -124,6 +124,27 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun ridgeLineIsNotDrawnOnTheBottomRows() {
+        // 空との境が画像の下端の近くに来るとき、下の 2 行には線を引かない(画面で下へ引き伸ばすため)。
+        val flat = singleRing(20.0, 401) { _, _ -> 100.0 }
+        val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000,
+            skyZenith = 0x000000, shadeStrength = 0.0)
+        val eyeM = TerrainPanorama.eyeAltitude(100.0)
+        fun column(rows: Int): List<Int> {
+            val view = PanoramaView(degPerPx = 0.06, topDeg = 1.0, bottomDeg = 1.0 - rows * 0.06)
+            assertEquals(rows, view.height)
+            val image = IntArray(view.width * view.height)
+            TerrainPanorama.render(flat, eyeM, view, white, image, 0, 1)
+            return (0 until rows).map { image[it * view.width] and 0xFFFFFF }
+        }
+        val top = column(60).indexOfFirst { it != 0 }
+        for (below in 0..3) {
+            val darkened = column(top + 1 + below).drop(top).map { it != 0xFFFFFF }
+            assertEquals(List(below + 1) { it < below - 1 }, darkened, "below=$below")
+        }
+    }
+
+    @Test
     fun groundUnderfootIsNotPaintedWithOneColor() {
         // 標高 100 m の平地の、視点から 20 m より外だけを水域にする。30 m 先から描き始めていたときは、足もとまで水の色で塗っていた。
         val ring = PanoramaRing(0.5, 201)

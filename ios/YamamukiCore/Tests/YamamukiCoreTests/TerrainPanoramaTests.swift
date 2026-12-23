@@ -108,6 +108,27 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(darkened, [top, top + 1])
     }
 
+    func testRidgeLineIsNotDrawnOnTheBottomRows() {
+        // 空との境が画像の下端の近くに来るとき、下の 2 行には線を引かない(画面で下へ引き伸ばすため)。
+        let flat = singleRing(20, 401) { _, _ in 100 }
+        let white = PanoramaPalette([(0, 0xFFFFFF)], sea: 0xFFFFFF, haze: 0xFFFFFF, skyHorizon: 0x000000, skyZenith: 0x000000,
+                                    shadeStrength: 0)
+        func column(_ rows: Int) -> [UInt32] {
+            let view = PanoramaView(degPerPx: 0.06, topDeg: 1, bottomDeg: 1 - Double(rows) * 0.06)
+            XCTAssertEqual(view.height, rows)
+            var image = [UInt32](repeating: 0, count: view.width * view.height)
+            image.withUnsafeMutableBufferPointer {
+                TerrainPanorama.render(flat, eyeM: TerrainPanorama.eyeAltitude(100), view: view, palette: white, into: $0, fromX: 0, untilX: 1)
+            }
+            return (0..<rows).map { image[$0 * view.width] & 0xFFFFFF }
+        }
+        let top = column(60).firstIndex { $0 != 0 }!
+        for below in 0...3 {
+            let darkened = column(top + 1 + below).dropFirst(top).map { $0 != 0xFFFFFF }
+            XCTAssertEqual(darkened, (0...below).map { $0 < below - 1 }, "below=\(below)")
+        }
+    }
+
     func testGroundUnderfootIsNotPaintedWithOneColor() {
         // 標高 100 m の平地の、視点から 20 m より外だけを水域にする。30 m 先から描き始めていたときは、足もとまで水の色で塗っていた。
         let ring = PanoramaRing(halfKm: 0.5, samples: 201)

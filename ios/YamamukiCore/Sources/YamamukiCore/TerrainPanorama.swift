@@ -350,8 +350,9 @@ public enum TerrainPanorama {
                     if row < top {
                         let start = max(row, 0)
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
+                        // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         if top < height && d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio) {
-                            for r in top..<min(top + 2, height) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
+                            for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
                         }
                         for r in start..<top {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
@@ -392,7 +393,7 @@ public enum TerrainPanorama {
             }
             // 空との境(稜線)にも線を引く。
             if top >= 1 && top < height {
-                for r in top..<min(top + 2, height) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
+                for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
             }
         }
     }
