@@ -869,7 +869,7 @@ data class PanoramaScreen(
          * 横画面プレビューで、稜線の目安を置く高さ。画面が低く、上部の方位目盛りの分だけ余白が狭いので、周りより高い山の山名の札が
          * 上端を越えて消えないよう、縦画面より下げる。
          */
-        const val LANDSCAPE_SKYLINE_RATIO = 0.55
+        const val LANDSCAPE_SKYLINE_RATIO = 0.5
 
         /** 地平線を置ける高さの範囲(画面の上からの割合)。 */
         const val MIN_HORIZON_RATIO = 0.35
@@ -1009,11 +1009,15 @@ object PanoramaLabels {
             var bottom = (0 until levels).map { c.bottom - it * step }.firstOrNull { fits(it) }
             val blockedByTop = c.bottom - (levels - 1) * step - c.height < minTop
             if (bottom == null && blockedByTop && c.peakY >= visibleTop && c.peakY <= maxBottom) {
-                // 上端に付けた位置と、ほかの札のすぐ上・すぐ下のうち、山頂の上に収まる所を先に、本来の位置に最も近い所へ置く。
-                val anchor = maxOf(c.bottom, minTop + c.height)
-                val usable = (listOf(anchor) + near.flatMap { listOf(it.top - gap, it.bottom + gap + c.height) })
-                    .filter { abs(it - anchor) <= (levels - 1) * step + SLACK && fits(it) }
-                bottom = usable.filter { it <= c.peakY }.ifEmpty { usable }.minByOrNull { abs(it - anchor) }
+                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に、上に置くときと同じだけ離して置く。
+                val topmost = minTop + c.height
+                val below = maxOf(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
+                val anchor = if (c.bottom >= topmost) c.bottom else if (topmost <= c.peakY) topmost else below
+                // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
+                fun rank(spot: Double) = if (spot <= c.peakY) 0 else if (spot - c.height >= c.peakY) 1 else 2
+                bottom = (listOf(anchor, below) + near.flatMap { listOf(it.top - gap, it.bottom + gap + c.height) })
+                    .filter { abs(it - anchor) <= levels * step + SLACK && fits(it) }
+                    .minWithOrNull(compareBy({ rank(it) }, { abs(it - anchor) }))
             }
             if (bottom != null) {
                 boxes += Area(left, bottom - c.height, right, bottom)

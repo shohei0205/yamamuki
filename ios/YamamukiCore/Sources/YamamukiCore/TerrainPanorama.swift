@@ -846,7 +846,7 @@ public struct PanoramaScreen: Equatable, Sendable {
 
     /// 横画面プレビューで、稜線の目安を置く高さ。画面が低く、上部の方位目盛りの分だけ余白が狭いので、周りより高い山の山名の札が
     /// 上端を越えて消えないよう、縦画面より下げる。
-    public static let landscapeSkylineRatio = 0.55
+    public static let landscapeSkylineRatio = 0.5
 
     /// 地平線を置ける高さの範囲(画面の上からの割合)。
     public static let minHorizonRatio = 0.35
@@ -997,19 +997,21 @@ public enum PanoramaLabels {
             }
             let step = c.height + gap
             var bottom = (0..<max(levels, 0)).map { c.bottom - Double($0) * step }.first(where: fits)
-            let reach = Double(levels - 1) * step
-            let blockedByTop = c.bottom - reach - c.height < minTop
+            let blockedByTop = c.bottom - Double(levels - 1) * step - c.height < minTop
             if bottom == nil, blockedByTop, c.peakY >= visibleTop, c.peakY <= maxBottom {
-                // 上端に付けた位置と、ほかの札のすぐ上・すぐ下のうち、山頂の上に収まる所を先に、本来の位置に最も近い所へ置く。
-                let anchor = max(c.bottom, minTop + c.height)
-                var spots: [Double] = [anchor]
+                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に、上に置くときと同じだけ離して置く。
+                let topmost = minTop + c.height
+                let below = max(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
+                let anchor = c.bottom >= topmost ? c.bottom : (topmost <= c.peakY ? topmost : below)
+                // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
+                var spots: [Double] = [anchor, below]
                 for box in near {
                     spots.append(box.top - gap)
                     spots.append(box.bottom + gap + c.height)
                 }
-                let usable = spots.filter { abs($0 - anchor) <= reach + slack && fits($0) }
-                let above = usable.filter { $0 <= c.peakY }
-                bottom = (above.isEmpty ? usable : above).min { abs($0 - anchor) < abs($1 - anchor) }
+                func rank(_ spot: Double) -> Int { spot <= c.peakY ? 0 : (spot - c.height >= c.peakY ? 1 : 2) }
+                let usable = spots.filter { abs($0 - anchor) <= Double(levels) * step + slack && fits($0) }
+                bottom = usable.min { (rank($0), abs($0 - anchor)) < (rank($1), abs($1 - anchor)) }
             }
             if let bottom {
                 boxes.append(Area(left: left, top: bottom - c.height, right: right, bottom: bottom))

@@ -424,7 +424,7 @@ class TerrainPanoramaTest {
         assertEquals(350.0, PanoramaScreen.horizonY(1000.0, 20.0, -10.0), 1e-9)
         assertEquals(600.0, PanoramaScreen.horizonY(1000.0, 20.0, Double.NaN), 1e-9)
         // 横画面は稜線を下げ、上に山名の札の余白をとる。
-        assertEquals(590.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0, PanoramaScreen.LANDSCAPE_SKYLINE_RATIO), 1e-9)
+        assertEquals(540.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0, PanoramaScreen.LANDSCAPE_SKYLINE_RATIO), 1e-9)
     }
 
     @Test
@@ -477,13 +477,16 @@ class TerrainPanoramaTest {
         assertEquals(listOf(0 to 130.0), place(140.0))
         assertEquals(listOf(0 to 120.0), place(125.0))
         assertEquals(listOf(0 to 120.0), place(20.0))
+        // 上端に付けると山頂(110)にかかるときは、山頂を隠さないように 10 下(120〜140)へ置く。
+        assertEquals(listOf(0 to 140.0), place(110.0))
+        assertEquals(listOf(0 to 140.0, 1 to 164.0), place(110.0, 110.0))
         assertEquals(emptyList(), place(-1.0))
-        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ 1 つ目のすぐ下。
+        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ山頂の下。
         assertEquals(listOf(0 to 150.0, 1 to 126.0), place(160.0, 160.0))
-        assertEquals(listOf(0 to 120.0, 1 to 144.0), place(125.0, 125.0))
+        assertEquals(listOf(0 to 120.0, 1 to 155.0), place(125.0, 125.0))
         // 上の段が上端にかかっても、すきまがあれば 1 つ目の上の空いた所に置く。
         assertEquals(listOf(0 to 144.0, 1 to 120.0), place(154.0, 156.0))
         // 離れすぎる所までは動かさない。
-        assertEquals(listOf(0 to 120.0, 1 to 144.0, 2 to 168.0), place(125.0, 125.0, 125.0, 125.0))
+        assertEquals(listOf(0 to 120.0, 1 to 155.0, 2 to 179.0), place(125.0, 125.0, 125.0, 125.0))
     }
 }

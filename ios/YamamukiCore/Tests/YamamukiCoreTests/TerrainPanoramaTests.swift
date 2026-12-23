@@ -419,7 +419,7 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: .nan), 600, accuracy: 1e-9)
         // 横画面は稜線を下げ、上に山名の札の余白をとる。
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: 2,
-                                               skylineRatio: PanoramaScreen.landscapeSkylineRatio), 590, accuracy: 1e-9)
+                                               skylineRatio: PanoramaScreen.landscapeSkylineRatio), 540, accuracy: 1e-9)
     }
 
     func testStacksLabelsWithoutOverlap() {
@@ -470,13 +470,16 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(place(140), bottoms(130))
         XCTAssertEqual(place(125), bottoms(120))
         XCTAssertEqual(place(20), bottoms(120))
+        // 上端に付けると山頂(110)にかかるときは、山頂を隠さないように 10 下(120〜140)へ置く。
+        XCTAssertEqual(place(110), bottoms(140))
+        XCTAssertEqual(place(110, 110), bottoms(140, 164))
         XCTAssertEqual(place(-1), [])
-        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ 1 つ目のすぐ下。
+        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ山頂の下。
         XCTAssertEqual(place(160, 160), bottoms(150, 126))
-        XCTAssertEqual(place(125, 125), bottoms(120, 144))
+        XCTAssertEqual(place(125, 125), bottoms(120, 155))
         // 上の段が上端にかかっても、すきまがあれば 1 つ目の上の空いた所に置く。
         XCTAssertEqual(place(154, 156), bottoms(144, 120))
         // 離れすぎる所までは動かさない。
-        XCTAssertEqual(place(125, 125, 125, 125), bottoms(120, 144, 168))
+        XCTAssertEqual(place(125, 125, 125, 125), bottoms(120, 155, 179))
     }
 }
