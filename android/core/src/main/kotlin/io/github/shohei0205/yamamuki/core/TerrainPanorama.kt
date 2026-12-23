@@ -865,18 +865,24 @@ data class PanoramaScreen(
         /** 稜線の目安([TerrainPanorama.skylineDeg])を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。 */
         const val SKYLINE_RATIO = 0.45
 
+        /**
+         * 横画面プレビューで、稜線の目安を置く高さ。画面が低く、上部の方位目盛りの分だけ余白が狭いので、周りより高い山の山名の札が
+         * 上端を越えて消えないよう、縦画面より下げる。
+         */
+        const val LANDSCAPE_SKYLINE_RATIO = 0.55
+
         /** 地平線を置ける高さの範囲(画面の上からの割合)。 */
         const val MIN_HORIZON_RATIO = 0.35
         const val MAX_HORIZON_RATIO = 0.8
 
         /**
-         * 高さ [heightPx] の画面で、稜線の目安 [skylineDeg](°)が [SKYLINE_RATIO] の高さに来るような地平線の位置(画素)。
+         * 高さ [heightPx] の画面で、稜線の目安 [skylineDeg](°)が [skylineRatio] の高さ(画面の上からの割合)に来るような地平線の位置(画素)。
          * 縦は 1° を [verticalPxPerDeg] 画素で描く。[MIN_HORIZON_RATIO]〜[MAX_HORIZON_RATIO] に収め、
          * [skylineDeg] が NaN なら [HORIZON_RATIO] にする。
          */
-        fun horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double): Double {
+        fun horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double, skylineRatio: Double = SKYLINE_RATIO): Double {
             if (skylineDeg.isNaN()) return heightPx * HORIZON_RATIO
-            return (heightPx * SKYLINE_RATIO + skylineDeg * verticalPxPerDeg)
+            return (heightPx * skylineRatio + skylineDeg * verticalPxPerDeg)
                 .coerceIn(heightPx * MIN_HORIZON_RATIO, heightPx * MAX_HORIZON_RATIO)
         }
 
@@ -894,12 +900,13 @@ data class PanoramaScreen(
             verticalScale: Double = 1.0,
             minDeg: Double = MIN_INITIAL_FOV_DEG,
             maxDeg: Double = DEFAULT_FOV_DEG,
+            skylineRatio: Double = SKYLINE_RATIO,
         ): Double {
             val target = heightPx - bottomInsetPx
             // 方位の幅が狭いほど画像の下端は下がるので、下端が target を越えない最も狭い幅を二分探索で求める。
             fun fits(fov: Double): Boolean {
                 val vertical = widthPx / fov * verticalScale
-                return horizonY(heightPx, vertical, skylineDeg) - bottomDeg * vertical <= target
+                return horizonY(heightPx, vertical, skylineDeg, skylineRatio) - bottomDeg * vertical <= target
             }
             if (widthPx <= 0 || heightPx <= 0 || !fits(maxDeg)) return maxDeg
             if (fits(minDeg)) return minDeg
@@ -929,6 +936,22 @@ data class PanoramaScreen(
             if (zoom <= 0f || zoom.isNaN()) return fovDeg
             return (fovDeg / zoom).coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
         }
+    }
+}
+
+/** 現在地から作った眺望の地点から離れたか。離れたら、その地点を「現在地」とは呼ばない。 */
+object PanoramaOriginRule {
+    /** これ以上離れたら、離れたとみなす(km)。 */
+    const val LEAVE_KM = 0.03
+
+    /** 離れたあと、これ以内に戻ったら、戻ったとみなす(km)。境目で位置の誤差により行き来しないよう、[LEAVE_KM] より近くする。 */
+    const val RETURN_KM = 0.02
+
+    /** 直前の判定 [wasLeft] と、今の現在地までの距離 [distanceKm] から決める。距離が分からないあいだは変えない。 */
+    fun left(wasLeft: Boolean, distanceKm: Double?): Boolean = when {
+        distanceKm == null -> wasLeft
+        wasLeft -> distanceKm > RETURN_KM
+        else -> distanceKm >= LEAVE_KM
     }
 }
 

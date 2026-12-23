@@ -346,8 +346,28 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertGreaterThan(wide, 60)
         XCTAssertLessThan(wide, 120)
         XCTAssertEqual(bottomY(wide, 870, 411, 1, -15), 351, accuracy: 0.01)
+        // 稜線を置く高さを変えると、その高さで画像の下端を合わせる。
+        let ratio = PanoramaScreen.landscapeSkylineRatio
+        let lowered = PanoramaScreen.initialFov(widthPx: 870, heightPx: 411, bottomInsetPx: 60, skylineDeg: 1, bottomDeg: -15,
+                                                maxDeg: 120, skylineRatio: ratio)
+        let vertical = PanoramaScreen.pxPerDeg(widthPx: 870, fovDeg: lowered)
+        XCTAssertGreaterThan(lowered, wide)
+        XCTAssertLessThan(lowered, 120)
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 411, verticalPxPerDeg: vertical, skylineDeg: 1, skylineRatio: ratio)
+                       + 15 * vertical, 351, accuracy: 0.01)
         // 大きさが決まる前は既定の幅
         XCTAssertEqual(fov(0, 0, 0, 1, -15), 60, accuracy: 1e-9)
+    }
+
+    func testOriginRuleDoesNotFlickerAtBoundary() {
+        // 30m で離れたとみなし、20m 以内に戻るまでは離れたまま。
+        XCTAssertFalse(PanoramaOriginRule.left(wasLeft: false, distanceKm: 0.029))
+        XCTAssertTrue(PanoramaOriginRule.left(wasLeft: false, distanceKm: 0.03))
+        XCTAssertTrue(PanoramaOriginRule.left(wasLeft: true, distanceKm: 0.021))
+        XCTAssertFalse(PanoramaOriginRule.left(wasLeft: true, distanceKm: 0.02))
+        // 現在地が分からないあいだは変えない。
+        XCTAssertTrue(PanoramaOriginRule.left(wasLeft: true, distanceKm: nil))
+        XCTAssertFalse(PanoramaOriginRule.left(wasLeft: false, distanceKm: nil))
     }
 
     func testSkylineFollowsTerrain() {
@@ -397,6 +417,9 @@ final class TerrainPanoramaTests: XCTestCase {
         // 山頂で稜線が地平線より下でも、3.5 割より上に上げない
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: -10), 350, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: .nan), 600, accuracy: 1e-9)
+        // 横画面は稜線を下げ、上に山名の札の余白をとる。
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: 2,
+                                               skylineRatio: PanoramaScreen.landscapeSkylineRatio), 590, accuracy: 1e-9)
     }
 
     func testStacksLabelsWithoutOverlap() {

@@ -657,6 +657,8 @@ struct PanoramaChrome {
     var insetTrailing: CGFloat = 0
     /// 画面下端の余白(ホームバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
     var insetBottom: CGFloat = 0
+    /// 稜線の目安を置く高さ(`PanoramaScreen.horizonY`)。
+    var skylineRatio = PanoramaScreen.skylineRatio
 
     /// 方位目盛りの下端から、方位と標高の札までの間(`drawHeadingReadout` が空ける)。
     static let readoutGap: CGFloat = 4
@@ -774,7 +776,7 @@ struct PanoramaSceneView: View {
     private func screen(_ size: CGSize) -> PanoramaScreen {
         let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
         let horizonY = PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
-                                               skylineDeg: image?.skylineDeg ?? .nan)
+                                               skylineDeg: image?.skylineDeg ?? .nan, skylineRatio: chrome.skylineRatio)
         return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,
                               verticalScale: verticalScale)
     }

@@ -672,7 +672,8 @@ struct DialView: View {
                 widthPx: Double(size.width), heightPx: Double(size.height),
                 bottomInsetPx: bleed + Double(Self.previewMargin + Self.previewOriginCenter),
                 skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg, verticalScale: panoramaExaggeration,
-                minDeg: PanoramaScreen.defaultFovDeg, maxDeg: PanoramaScreen.maxFovDeg)
+                minDeg: PanoramaScreen.defaultFovDeg, maxDeg: PanoramaScreen.maxFovDeg,
+                skylineRatio: PanoramaScreen.landscapeSkylineRatio)
         }
         return PanoramaScreen.initialFov(
             widthPx: Double(geometry.size.width), heightPx: Double(geometry.size.height) + bleed,
@@ -714,7 +715,8 @@ struct DialView: View {
         return PanoramaChrome(
             skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop, labelTop: insets.top + previewLabelTop,
             buttonTop: insets.top + Self.previewMargin, insetLeading: insets.leading, insetTrailing: insets.trailing,
-            insetBottom: insets.bottom + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)))
+            insetBottom: insets.bottom + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
+            skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
     /// 横画面プレビューで眺望の上に重ねる部品。左上に縦画面へ戻るボタン、右上に方位モードと手動モードの切り替え、上部の札の下に案内、
@@ -780,6 +782,8 @@ struct DialView: View {
             elevationM: viewpoint != nil ? viewpoint?.elevationM : model.observer?.mslAltitudeM,
             groundM: image.eyeM - TerrainPanorama.eyeAboveGroundM,
             current: model.gpsLocation, textScale: CGFloat(model.settings.textScale))
+            // 眺望を作り直して地点が変わったら、離れたかの判定をやり直す。
+            .id("\(image.latitude),\(image.longitude),\(viewpoint?.id ?? "")")
     }
 
     /// 右下の出典。眺望と地図の上では、景色の色によって読みにくいので、白い下地を敷く。
@@ -1560,12 +1564,14 @@ private struct PanoramaPreviewOrigin: View {
     let current: GeoPoint?
     let textScale: CGFloat
 
-    /// 現在地から作った眺望の地点から、これより離れたら「現在地」と出さない(km)。位置の誤差でちらつかせない。
-    private static let movedKm = 0.03
+    /// 離れたかの直前の判定。境目は離れるときと戻るときで変えるので、覚えておく。
+    @State private var left = false
 
     private var moved: Bool {
-        guard viewpointName == nil, let current else { return false }
-        return GeoMath.distanceKm(current.latitude, current.longitude, latitude, longitude) >= Self.movedKm
+        guard viewpointName == nil else { return false }
+        return PanoramaOriginRule.left(wasLeft: left, distanceKm: current.map {
+            GeoMath.distanceKm($0.latitude, $0.longitude, latitude, longitude)
+        })
     }
 
     private var name: String {
@@ -1593,6 +1599,8 @@ private struct PanoramaPreviewOrigin: View {
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("panoramaPreviewOrigin")
+        .onAppear { left = moved }
+        .onChange(of: moved) { left = $0 }
     }
 }
 

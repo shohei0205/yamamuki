@@ -161,6 +161,7 @@ import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
 import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.util.Log
+import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.HeadingTurn
 import kotlinx.coroutines.CancellationException
@@ -231,9 +232,6 @@ private val PREVIEW_ORIGIN_TEXT_HEIGHT = 35.dp
 
 /** 地図か眺望の上に出す右下の出典と、横画面プレビューの左下の地点の札の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
 private const val ATTRIBUTION_PANEL_ALPHA = 0.7f
-
-/** 横画面プレビューで、現在地から作った眺望の地点から、これより離れたら「現在地」と出さない(km)。位置の誤差でちらつかせない。 */
-private const val PREVIEW_ORIGIN_MOVED_KM = 0.03
 
 /** 切り替えを出さないときの、双眼鏡の左右の下の段のボタンの下端からの高さ(下の段の中心より少し下)。 */
 private val ORIGIN_ABOVE_BUTTONS = 16.dp
@@ -607,6 +605,7 @@ fun DialScreen(
             PanoramaScreen.initialFov(
                 canvasWidth, canvasHeight, previewBottom.value.toDouble(), it.skylineDeg, it.view.bottomDeg, panoramaExaggeration,
                 minDeg = PanoramaScreen.DEFAULT_FOV_DEG, maxDeg = PanoramaScreen.MAX_FOV_DEG,
+                skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
             )
         } else {
             PanoramaScreen.initialFov(canvasWidth, canvasHeight, originBottomDp, it.skylineDeg, it.view.bottomDeg, panoramaExaggeration)
@@ -654,6 +653,7 @@ fun DialScreen(
             insetLeft = safeDrawing.getLeft(this, direction).toDp(),
             insetRight = safeDrawing.getRight(this, direction).toDp(),
             insetBottom = safeDrawing.getBottom(this).toDp() + PREVIEW_ORIGIN_TEXT_HEIGHT * (state.settings.textScale - 1f).coerceAtLeast(0f),
+            skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
         )
     } else null
     Box(
@@ -1550,8 +1550,11 @@ private fun PanoramaPreviewOrigin(
     textScale: Float,
     modifier: Modifier = Modifier,
 ) {
-    val moved = viewpointName == null && current != null &&
-        GeoMath.distanceKm(current.latitude, current.longitude, latitude, longitude) >= PREVIEW_ORIGIN_MOVED_KM
+    // 離れたかの境目は離れるときと戻るときで変えるので、直前の判定を地点ごとに覚えておく。
+    var left by remember(latitude, longitude) { mutableStateOf(false) }
+    val moved = viewpointName == null &&
+        PanoramaOriginRule.left(left, current?.let { GeoMath.distanceKm(it.latitude, it.longitude, latitude, longitude) })
+    SideEffect { left = moved }
     val shownElevationM = if (moved) groundM else elevationM
     val name = viewpointName ?: stringResource(if (moved) R.string.panorama_origin else R.string.detail_observer_title)
     val detail = TextStyle(fontSize = (11 * textScale).sp, lineHeight = (15 * textScale).sp, color = Color.Black)

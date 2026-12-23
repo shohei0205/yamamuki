@@ -844,14 +844,20 @@ public struct PanoramaScreen: Equatable, Sendable {
     /// 稜線の目安(`TerrainPanorama.skylineDeg`)を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。
     public static let skylineRatio = 0.45
 
+    /// 横画面プレビューで、稜線の目安を置く高さ。画面が低く、上部の方位目盛りの分だけ余白が狭いので、周りより高い山の山名の札が
+    /// 上端を越えて消えないよう、縦画面より下げる。
+    public static let landscapeSkylineRatio = 0.55
+
     /// 地平線を置ける高さの範囲(画面の上からの割合)。
     public static let minHorizonRatio = 0.35
     public static let maxHorizonRatio = 0.8
 
-    /// 高さ `heightPx` の画面で、稜線の目安 `skylineDeg`(°)が `skylineRatio` の高さに来るような地平線の位置(画素)。
+    /// 高さ `heightPx` の画面で、稜線の目安 `skylineDeg`(°)が `skylineRatio` の高さ(画面の上からの割合)に来るような地平線の位置(画素)。
     /// 縦は 1° を `verticalPxPerDeg` 画素で描く。`minHorizonRatio`〜`maxHorizonRatio` に収め、
     /// `skylineDeg` が NaN なら `horizonRatio` にする。
-    public static func horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double) -> Double {
+    public static func horizonY(
+        heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double, skylineRatio: Double = PanoramaScreen.skylineRatio
+    ) -> Double {
         guard !skylineDeg.isNaN else { return heightPx * horizonRatio }
         let y = heightPx * skylineRatio + skylineDeg * verticalPxPerDeg
         return min(max(y, heightPx * minHorizonRatio), heightPx * maxHorizonRatio)
@@ -862,13 +868,14 @@ public struct PanoramaScreen: Equatable, Sendable {
     /// 地平線の高さは `horizonY` と同じ決め方で、拡大すると動く分も入れる。Android と同じ。
     public static func initialFov(
         widthPx: Double, heightPx: Double, bottomInsetPx: Double, skylineDeg: Double, bottomDeg: Double,
-        verticalScale: Double = 1, minDeg: Double = minInitialFovDeg, maxDeg: Double = defaultFovDeg
+        verticalScale: Double = 1, minDeg: Double = minInitialFovDeg, maxDeg: Double = defaultFovDeg,
+        skylineRatio: Double = PanoramaScreen.skylineRatio
     ) -> Double {
         let target = heightPx - bottomInsetPx
         // 方位の幅が狭いほど画像の下端は下がるので、下端が target を越えない最も狭い幅を二分探索で求める。
         func fits(_ fov: Double) -> Bool {
             let vertical = widthPx / fov * verticalScale
-            let horizon = horizonY(heightPx: heightPx, verticalPxPerDeg: vertical, skylineDeg: skylineDeg)
+            let horizon = horizonY(heightPx: heightPx, verticalPxPerDeg: vertical, skylineDeg: skylineDeg, skylineRatio: skylineRatio)
             return horizon - bottomDeg * vertical <= target
         }
         guard widthPx > 0, heightPx > 0, fits(maxDeg) else { return maxDeg }
@@ -898,6 +905,21 @@ public struct PanoramaScreen: Equatable, Sendable {
     public static func zoomedFov(_ fovDeg: Double, zoom: Double) -> Double {
         guard zoom > 0, !zoom.isNaN else { return fovDeg }
         return min(max(fovDeg / zoom, minFovDeg), maxFovDeg)
+    }
+}
+
+/// 現在地から作った眺望の地点から離れたか。離れたら、その地点を「現在地」とは呼ばない。Android の PanoramaOriginRule と同じ。
+public enum PanoramaOriginRule {
+    /// これ以上離れたら、離れたとみなす(km)。
+    public static let leaveKm = 0.03
+
+    /// 離れたあと、これ以内に戻ったら、戻ったとみなす(km)。境目で位置の誤差により行き来しないよう、`leaveKm` より近くする。
+    public static let returnKm = 0.02
+
+    /// 直前の判定 `wasLeft` と、今の現在地までの距離 `distanceKm` から決める。距離が分からないあいだは変えない。
+    public static func left(wasLeft: Bool, distanceKm: Double?) -> Bool {
+        guard let distanceKm else { return wasLeft }
+        return wasLeft ? distanceKm > returnKm : distanceKm >= leaveKm
     }
 }
 

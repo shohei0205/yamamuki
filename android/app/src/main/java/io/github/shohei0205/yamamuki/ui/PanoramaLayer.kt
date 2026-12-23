@@ -448,6 +448,7 @@ private val LABEL_LEADER = 10.dp
  * 眺望の上に重ねる部品の置き方。最上部に空の色の帯を敷くか([skyBand])、方位目盛りの幅が画面の幅に占める割合([tapeShare]。中央に置く)、
  * 方位と標高の札の上端([readoutTop]。方位目盛りはそのすぐ上)、山名の札を置ける上端([labelTop])、
  * 左上と右上の丸いボタンの上端([buttonTop])と、画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
+ * [skylineRatio] は稜線の目安を置く高さ([PanoramaScreen.horizonY])。
  * [insetBottom] は、画面下端の余白(ナビゲーションバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
  */
 data class PanoramaChrome(
@@ -459,6 +460,7 @@ data class PanoramaChrome(
     val insetLeft: Dp = 0.dp,
     val insetRight: Dp = 0.dp,
     val insetBottom: Dp = 0.dp,
+    val skylineRatio: Double = PanoramaScreen.SKYLINE_RATIO,
 ) {
     companion object {
         /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。 */
@@ -524,7 +526,7 @@ fun PanoramaScene(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     val bleedPx = with(LocalDensity.current) { bottomBleed.toPx() }
     val detailView = image?.takeIf { !it.preview && canvasSize != IntSize.Zero }?.let {
-        PanoramaDetail.view(it.view, panoramaScreen(it, canvasSize.width.toDouble(), canvasSize.height.toDouble(), headingDeg, fovDeg, verticalScale),
+        PanoramaDetail.view(it.view, panoramaScreen(it, canvasSize.width.toDouble(), canvasSize.height.toDouble(), headingDeg, fovDeg, verticalScale, chrome.skylineRatio),
             canvasSize.height + bleedPx.toDouble(), detail?.view)
     }
     val currentRenderDetail by rememberUpdatedState(renderDetail)
@@ -557,7 +559,7 @@ fun PanoramaScene(
             }
         },
     ) {
-        val screen = panoramaScreen(image, size.width.toDouble(), size.height.toDouble(), headingDeg, fovDeg, verticalScale)
+        val screen = panoramaScreen(image, size.width.toDouble(), size.height.toDouble(), headingDeg, fovDeg, verticalScale, chrome.skylineRatio)
         val pxPerDeg = screen.pxPerDeg
         // 画面下端の余白の裏まで地面を描く(Canvas は自分の大きさの外にも描ける)。
         val groundBottom = size.height + bottomBleed.toPx()
@@ -695,9 +697,10 @@ private fun panoramaScreen(
     headingDeg: Double,
     fovDeg: Double,
     verticalScale: Double,
+    skylineRatio: Double,
 ): PanoramaScreen {
     val pxPerDeg = PanoramaScreen.pxPerDeg(widthPx, fovDeg)
-    val horizonY = PanoramaScreen.horizonY(heightPx, pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN)
+    val horizonY = PanoramaScreen.horizonY(heightPx, pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN, skylineRatio)
     return PanoramaScreen(widthPx, headingDeg, pxPerDeg, horizonY, verticalScale)
 }
 

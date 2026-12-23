@@ -352,8 +352,26 @@ class TerrainPanoramaTest {
         val wide = PanoramaScreen.initialFov(870.0, 411.0, 60.0, 1.0, -15.0, maxDeg = PanoramaScreen.MAX_FOV_DEG)
         assertTrue(wide > 60 && wide < 120, "$wide")
         assertEquals(351.0, bottomY(wide, 870.0, 411.0, 1.0, -15.0), 0.01)
+        // 稜線を置く高さを変えると、その高さで画像の下端を合わせる。
+        val ratio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO
+        val lowered = PanoramaScreen.initialFov(870.0, 411.0, 60.0, 1.0, -15.0, maxDeg = 120.0, skylineRatio = ratio)
+        val vertical = PanoramaScreen.pxPerDeg(870.0, lowered)
+        assertTrue(lowered > wide && lowered < 120, "$lowered")
+        assertEquals(351.0, PanoramaScreen.horizonY(411.0, vertical, 1.0, ratio) + 15 * vertical, 0.01)
         // 大きさが決まる前は既定の幅
         assertEquals(60.0, PanoramaScreen.initialFov(0.0, 0.0, 0.0, 1.0, -15.0), 1e-9)
+    }
+
+    @Test
+    fun originRuleDoesNotFlickerAtBoundary() {
+        // 30m で離れたとみなし、20m 以内に戻るまでは離れたまま。
+        assertFalse(PanoramaOriginRule.left(false, 0.029))
+        assertTrue(PanoramaOriginRule.left(false, 0.03))
+        assertTrue(PanoramaOriginRule.left(true, 0.021))
+        assertFalse(PanoramaOriginRule.left(true, 0.02))
+        // 現在地が分からないあいだは変えない。
+        assertTrue(PanoramaOriginRule.left(true, null))
+        assertFalse(PanoramaOriginRule.left(false, null))
     }
 
     @Test
@@ -405,6 +423,8 @@ class TerrainPanoramaTest {
         // 山頂で稜線が地平線より下でも、3.5 割より上に上げない
         assertEquals(350.0, PanoramaScreen.horizonY(1000.0, 20.0, -10.0), 1e-9)
         assertEquals(600.0, PanoramaScreen.horizonY(1000.0, 20.0, Double.NaN), 1e-9)
+        // 横画面は稜線を下げ、上に山名の札の余白をとる。
+        assertEquals(590.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0, PanoramaScreen.LANDSCAPE_SKYLINE_RATIO), 1e-9)
     }
 
     @Test
