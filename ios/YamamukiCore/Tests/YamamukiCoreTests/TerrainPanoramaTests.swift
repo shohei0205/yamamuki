@@ -346,8 +346,28 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertGreaterThan(wide, 60)
         XCTAssertLessThan(wide, 120)
         XCTAssertEqual(bottomY(wide, 870, 411, 1, -15), 351, accuracy: 0.01)
+        // 稜線を置く高さを変えると、その高さで画像の下端を合わせる。
+        let ratio = PanoramaScreen.landscapeSkylineRatio
+        let lowered = PanoramaScreen.initialFov(widthPx: 870, heightPx: 411, bottomInsetPx: 60, skylineDeg: 1, bottomDeg: -15,
+                                                maxDeg: 120, skylineRatio: ratio)
+        let vertical = PanoramaScreen.pxPerDeg(widthPx: 870, fovDeg: lowered)
+        XCTAssertGreaterThan(lowered, wide)
+        XCTAssertLessThan(lowered, 120)
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 411, verticalPxPerDeg: vertical, skylineDeg: 1, skylineRatio: ratio)
+                       + 15 * vertical, 351, accuracy: 0.01)
         // 大きさが決まる前は既定の幅
         XCTAssertEqual(fov(0, 0, 0, 1, -15), 60, accuracy: 1e-9)
+    }
+
+    func testOriginRuleDoesNotFlickerAtBoundary() {
+        // 30m で離れたとみなし、20m 以内に戻るまでは離れたまま。
+        XCTAssertFalse(PanoramaOriginRule.left(wasLeft: false, distanceKm: 0.029))
+        XCTAssertTrue(PanoramaOriginRule.left(wasLeft: false, distanceKm: 0.03))
+        XCTAssertTrue(PanoramaOriginRule.left(wasLeft: true, distanceKm: 0.021))
+        XCTAssertFalse(PanoramaOriginRule.left(wasLeft: true, distanceKm: 0.02))
+        // 現在地が分からないあいだは変えない。
+        XCTAssertTrue(PanoramaOriginRule.left(wasLeft: true, distanceKm: nil))
+        XCTAssertFalse(PanoramaOriginRule.left(wasLeft: false, distanceKm: nil))
     }
 
     func testSkylineFollowsTerrain() {
@@ -397,6 +417,9 @@ final class TerrainPanoramaTests: XCTestCase {
         // 山頂で稜線が地平線より下でも、3.5 割より上に上げない
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: -10), 350, accuracy: 1e-9)
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: .nan), 600, accuracy: 1e-9)
+        // 横画面は稜線を下げ、上に山名の札の余白をとる。
+        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: 2,
+                                               skylineRatio: PanoramaScreen.landscapeSkylineRatio), 540, accuracy: 1e-9)
     }
 
     func testStacksLabelsWithoutOverlap() {
@@ -404,20 +427,20 @@ final class TerrainPanoramaTests: XCTestCase {
         let placed = PanoramaLabels.place([c(100), c(120), c(140), c(160), c(400), c(590)], widthPx: 600, maxCount: 10)
         // 近い 4 つのうち 3 つを 3 段に積み、4 つ目は出さない。画面からはみ出す札も出さない。
         XCTAssertEqual(placed, [
-            PanoramaLabels.Placed(index: 0, level: 0), PanoramaLabels.Placed(index: 1, level: 1),
-            PanoramaLabels.Placed(index: 2, level: 2), PanoramaLabels.Placed(index: 4, level: 0),
+            PanoramaLabels.Placed(index: 0, bottom: 200), PanoramaLabels.Placed(index: 1, bottom: 176),
+            PanoramaLabels.Placed(index: 2, bottom: 152), PanoramaLabels.Placed(index: 4, bottom: 200),
         ])
         XCTAssertEqual(PanoramaLabels.place([c(100), c(120), c(400)], widthPx: 600, maxCount: 2).count, 2)
         // 0 段目は 180〜200、1 段目は 156〜176、2 段目は 132〜152(上の目盛り 150 にかかるので使わない)。
         let bounded = PanoramaLabels.place([c(100), c(120), c(140), c(500)], widthPx: 600, maxCount: 3, minTop: 150, maxBottom: 210)
         XCTAssertEqual(bounded, [
-            PanoramaLabels.Placed(index: 0, level: 0), PanoramaLabels.Placed(index: 1, level: 1),
-            PanoramaLabels.Placed(index: 3, level: 0),
+            PanoramaLabels.Placed(index: 0, bottom: 200), PanoramaLabels.Placed(index: 1, bottom: 176),
+            PanoramaLabels.Placed(index: 3, bottom: 200),
         ])
         // 下端 230 の札は、0 段目(210〜230)が下のボタン 210 にかかるので 1 段目(186〜206)に置く。
         let shifted = PanoramaLabels.place([PanoramaLabels.Candidate(x: 300, bottom: 230, width: 80, height: 20)],
                                            widthPx: 600, maxCount: 5, minTop: 150, maxBottom: 210)
-        XCTAssertEqual(shifted, [PanoramaLabels.Placed(index: 0, level: 1)])
+        XCTAssertEqual(shifted, [PanoramaLabels.Placed(index: 0, bottom: 206)])
     }
 
     func testKeepsLabelsAwayFromAvoidedArea() {
@@ -425,11 +448,47 @@ final class TerrainPanoramaTests: XCTestCase {
         // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
         let button = [PanoramaLabels.Area(left: 540, top: 170, right: 600, bottom: 210)]
         XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 5, avoid: button), [
-            PanoramaLabels.Placed(index: 0, level: 2), PanoramaLabels.Placed(index: 1, level: 0),
+            PanoramaLabels.Placed(index: 0, bottom: 152), PanoramaLabels.Placed(index: 1, bottom: 200),
         ])
-        // どの段も使えなければ出さず、数にも入れない。
-        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 1, minTop: 140, avoid: button), [
-            PanoramaLabels.Placed(index: 1, level: 0),
+        // どこにも置けなければ出さず、数にも入れない。
+        XCTAssertEqual(PanoramaLabels.place([c(550), c(300)], widthPx: 600, maxCount: 1, minTop: 160, maxBottom: 210, avoid: button), [
+            PanoramaLabels.Placed(index: 1, bottom: 200),
         ])
+    }
+
+    func testSlidesLabelsWhenTopIsBlocked() {
+        // 札の高さ 20、山頂は札の下端の 10 下。上端 100。
+        func placed(_ peakY: [Double]) -> [PanoramaLabels.Placed] {
+            PanoramaLabels.place(
+                peakY.map { PanoramaLabels.Candidate(x: 300, bottom: $0 - 10, width: 80, height: 20, peakY: $0) },
+                widthPx: 600, maxCount: 5, minTop: 100, maxBottom: 300, visibleTop: 0)
+        }
+        func place(_ peakY: Double...) -> [PanoramaLabels.Placed] {
+            placed(peakY).map { PanoramaLabels.Placed(index: $0.index, bottom: $0.bottom) }
+        }
+        func bottoms(_ values: Double...) -> [PanoramaLabels.Placed] {
+            values.enumerated().map { PanoramaLabels.Placed(index: $0.offset, bottom: $0.element) }
+        }
+        // 余白があれば山頂の上、足りなければ上端(100)に付ける。山頂が札より上に来ても、画面に見えていれば出す。
+        XCTAssertEqual(place(140), bottoms(130))
+        XCTAssertEqual(place(125), bottoms(120))
+        XCTAssertEqual(place(20), bottoms(120))
+        // 上端に付けると山頂(110)にかかるときは、山頂を隠さないように 10 下(120〜140)へ置く。
+        XCTAssertEqual(place(110), bottoms(140))
+        XCTAssertEqual(place(110, 110), bottoms(140, 164))
+        XCTAssertEqual(place(-1), [])
+        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ山頂の下。
+        XCTAssertEqual(place(160, 160), bottoms(150, 126))
+        XCTAssertEqual(place(125, 125), bottoms(120, 155))
+        // 上の段が上端にかかっても、すきまがあれば 1 つ目の上の空いた所に置く。
+        XCTAssertEqual(place(154, 156), bottoms(144, 120))
+        // 離れすぎる所までは動かさない。
+        XCTAssertEqual(place(125, 125, 125, 125), bottoms(120, 155, 179))
+        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら、
+        // 山頂のすぐ下(札 1 枚分のずれまで)では引かず、それより離れたら引く。
+        XCTAssertEqual(placed([125, 125]).map(\.pointer), [true, true])
+        XCTAssertEqual(placed([120]).map(\.pointer), [true])
+        XCTAssertEqual(placed([119, 119, 119]).map(\.pointer), [false, false, true])
+        XCTAssertEqual(placed([20]).map(\.pointer), [false])
     }
 }

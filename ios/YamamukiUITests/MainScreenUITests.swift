@@ -67,18 +67,17 @@ final class MainScreenUITests: XCTestCase {
         XCTAssertTrue(waitUntil { self.app.frame.width > self.app.frame.height }, "横向きにならない")
         XCTAssertFalse(app.buttons["設定"].exists)
         XCTAssertFalse(app.buttons["山を検索"].exists)
-        // 眺望を作り終えると、下部中央に地点の印が出る。
-        let origin = app.buttons["眺望の地点"]
+        // 眺望を作り終えると、左下に地点の札が出る。
+        let origin = app.staticTexts["panoramaPreviewOrigin"]
         XCTAssertTrue(origin.waitForExistence(timeout: 30))
         attachScreenshot("横画面プレビュー")
         app.buttons["左右のスワイプで向きを変えます"].tap()
         app.swipeLeft()
         attachScreenshot("横画面プレビューの手動モード")
         app.buttons["端末の向きに合わせます"].tap()
-        origin.tap()
-        XCTAssertTrue(app.buttons["閉じる"].waitForExistence(timeout: 5))
-        attachScreenshot("横画面プレビューの地点の詳細")
-        app.buttons["閉じる"].tap()
+        // 地点の札をタップしても、詳細は開かない。
+        origin.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(app.buttons["閉じる"].waitForExistence(timeout: 2))
         back.tap()
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         XCTAssertTrue(waitUntil { self.app.frame.width < self.app.frame.height }, "縦向きに戻らない")

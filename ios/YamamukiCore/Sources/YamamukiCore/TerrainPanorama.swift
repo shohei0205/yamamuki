@@ -844,14 +844,20 @@ public struct PanoramaScreen: Equatable, Sendable {
     /// 稜線の目安(`TerrainPanorama.skylineDeg`)を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。
     public static let skylineRatio = 0.45
 
+    /// 横画面プレビューで、稜線の目安を置く高さ。画面が低く、上部の方位目盛りの分だけ余白が狭いので、周りより高い山の山名の札が
+    /// 上端を越えて消えないよう、縦画面より下げる。
+    public static let landscapeSkylineRatio = 0.5
+
     /// 地平線を置ける高さの範囲(画面の上からの割合)。
     public static let minHorizonRatio = 0.35
     public static let maxHorizonRatio = 0.8
 
-    /// 高さ `heightPx` の画面で、稜線の目安 `skylineDeg`(°)が `skylineRatio` の高さに来るような地平線の位置(画素)。
+    /// 高さ `heightPx` の画面で、稜線の目安 `skylineDeg`(°)が `skylineRatio` の高さ(画面の上からの割合)に来るような地平線の位置(画素)。
     /// 縦は 1° を `verticalPxPerDeg` 画素で描く。`minHorizonRatio`〜`maxHorizonRatio` に収め、
     /// `skylineDeg` が NaN なら `horizonRatio` にする。
-    public static func horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double) -> Double {
+    public static func horizonY(
+        heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double, skylineRatio: Double = PanoramaScreen.skylineRatio
+    ) -> Double {
         guard !skylineDeg.isNaN else { return heightPx * horizonRatio }
         let y = heightPx * skylineRatio + skylineDeg * verticalPxPerDeg
         return min(max(y, heightPx * minHorizonRatio), heightPx * maxHorizonRatio)
@@ -862,13 +868,14 @@ public struct PanoramaScreen: Equatable, Sendable {
     /// 地平線の高さは `horizonY` と同じ決め方で、拡大すると動く分も入れる。Android と同じ。
     public static func initialFov(
         widthPx: Double, heightPx: Double, bottomInsetPx: Double, skylineDeg: Double, bottomDeg: Double,
-        verticalScale: Double = 1, minDeg: Double = minInitialFovDeg, maxDeg: Double = defaultFovDeg
+        verticalScale: Double = 1, minDeg: Double = minInitialFovDeg, maxDeg: Double = defaultFovDeg,
+        skylineRatio: Double = PanoramaScreen.skylineRatio
     ) -> Double {
         let target = heightPx - bottomInsetPx
         // 方位の幅が狭いほど画像の下端は下がるので、下端が target を越えない最も狭い幅を二分探索で求める。
         func fits(_ fov: Double) -> Bool {
             let vertical = widthPx / fov * verticalScale
-            let horizon = horizonY(heightPx: heightPx, verticalPxPerDeg: vertical, skylineDeg: skylineDeg)
+            let horizon = horizonY(heightPx: heightPx, verticalPxPerDeg: vertical, skylineDeg: skylineDeg, skylineRatio: skylineRatio)
             return horizon - bottomDeg * vertical <= target
         }
         guard widthPx > 0, heightPx > 0, fits(maxDeg) else { return maxDeg }
@@ -901,32 +908,55 @@ public struct PanoramaScreen: Equatable, Sendable {
     }
 }
 
-/// 眺望の山名の札を、重ならないように選んで段に並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす
-/// (`levels` 段まで)。どの段でも重なる札は出さない。Android の PanoramaLabels と同じ。
+/// 現在地から作った眺望の地点から離れたか。離れたら、その地点を「現在地」とは呼ばない。Android の PanoramaOriginRule と同じ。
+public enum PanoramaOriginRule {
+    /// これ以上離れたら、離れたとみなす(km)。
+    public static let leaveKm = 0.03
+
+    /// 離れたあと、これ以内に戻ったら、戻ったとみなす(km)。境目で位置の誤差により行き来しないよう、`leaveKm` より近くする。
+    public static let returnKm = 0.02
+
+    /// 直前の判定 `wasLeft` と、今の現在地までの距離 `distanceKm` から決める。距離が分からないあいだは変えない。
+    public static func left(wasLeft: Bool, distanceKm: Double?) -> Bool {
+        guard let distanceKm else { return wasLeft }
+        return wasLeft ? distanceKm > returnKm : distanceKm >= leaveKm
+    }
+}
+
+/// 眺望の山名の札を、重ならないように選んで並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす(`levels` 段まで)。
+/// 上の余白が足りないときは、山頂が画面に見えていれば、段にこだわらず空いている所まで上下にずらす(山頂より下になることもある)。
+/// どこにも置けない札は出さない。Android の PanoramaLabels と同じ。
 public enum PanoramaLabels {
-    /// 札の大きさ。`x` は山頂の横の位置、`bottom` は 0 段目の札の下端、`width`・`height` は札の大きさ(画素)。
+    /// 札の大きさ。`x` は山頂の横の位置、`bottom` は 0 段目の札の下端、`width`・`height` は札の大きさ、
+    /// `peakY` は山頂の縦の位置(画素。省くと `bottom` と同じ)。
     public struct Candidate: Equatable, Sendable {
         public let x: Double
         public let bottom: Double
         public let width: Double
         public let height: Double
+        public let peakY: Double
 
-        public init(x: Double, bottom: Double, width: Double, height: Double) {
+        public init(x: Double, bottom: Double, width: Double, height: Double, peakY: Double? = nil) {
             self.x = x
             self.bottom = bottom
             self.width = width
             self.height = height
+            self.peakY = peakY ?? bottom
         }
     }
 
-    /// 出す札。`index` は候補の番号、`level` は段(0 が山頂のすぐ上)。
+    /// 出す札。`index` は候補の番号、`bottom` は札の下端(画素)。`pointer` は、札から山頂へ線を引いて山頂に点を描くか。
+    /// ほかの札が無くても山頂の上に札が収まらないほど拡大していて、札が山頂のすぐ下にあるときは、目の前のピークがその山だと
+    /// 分かるので描かない。ほかの札に押されて山頂から離れたときは描く。
     public struct Placed: Equatable, Sendable {
         public let index: Int
-        public let level: Int
+        public let bottom: Double
+        public let pointer: Bool
 
-        public init(index: Int, level: Int) {
+        public init(index: Int, bottom: Double, pointer: Bool = true) {
             self.index = index
-            self.level = level
+            self.bottom = bottom
+            self.pointer = pointer
         }
     }
 
@@ -945,32 +975,56 @@ public enum PanoramaLabels {
         }
     }
 
+    /// 計算の誤差で、ちょうど `place` の gap だけ離れた札を重なっているとみなさないための余裕(画素)。
+    private static let slack = 1e-6
+
+    /// 山頂のすぐ下から、札とすきまの何段分までのずれなら、線が無くてもどの山の札か分かるとみなすか。
+    private static let nearSteps = 1.5
+
     /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
-    /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収まる段だけを使う。
-    /// `avoid` の範囲からも `gap` 画素以上離す。
+    /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収める。
+    /// `avoid` の範囲からも `gap` 画素以上離す。山頂が `visibleTop` より上にある山は、画面に見えていないので上下にずらさない。
     public static func place(
         _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4,
-        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = []
+        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = [], visibleTop: Double = -.infinity
     ) -> [Placed] {
-        var boxes = avoid.map { ($0.left, $0.top, $0.right, $0.bottom) }
+        var boxes = avoid
         var out: [Placed] = []
         for (index, c) in candidates.enumerated() {
             if out.count >= maxCount { break }
             let left = c.x - c.width / 2
             let right = c.x + c.width / 2
             if left < 0 || right > widthPx { continue }
-            for level in 0..<max(levels, 0) {
-                let bottom = c.bottom - Double(level) * (c.height + gap)
-                let box = (left, bottom - c.height, right, bottom)
-                if box.1 < minTop || box.3 > maxBottom { continue }
-                let overlaps = boxes.contains { b in
-                    b.0 < box.2 + gap && box.0 - gap < b.2 && b.1 < box.3 + gap && box.1 - gap < b.3
+            // 横に重なる札とボタンだけを、縦の位置を決めるときに見る。
+            let near = boxes.filter { $0.left < right + gap && left - gap < $0.right }
+            func fits(_ bottom: Double) -> Bool {
+                let top = bottom - c.height
+                if top < minTop - slack || bottom > maxBottom + slack { return false }
+                return !near.contains { $0.top < bottom + gap - slack && top - gap + slack < $0.bottom }
+            }
+            let step = c.height + gap
+            var bottom = (0..<max(levels, 0)).map { c.bottom - Double($0) * step }.first(where: fits)
+            // 上端に付けたときと、山頂の下に(上に置くときと同じだけ離して)置いたときの、札の下端。
+            let topmost = minTop + c.height
+            let below = max(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
+            let blockedByTop = c.bottom - Double(levels - 1) * step - c.height < minTop
+            if bottom == nil, blockedByTop, c.peakY >= visibleTop, c.peakY <= maxBottom {
+                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に置く。
+                let anchor = c.bottom >= topmost ? c.bottom : (topmost <= c.peakY ? topmost : below)
+                // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
+                var spots: [Double] = [anchor, below]
+                for box in near {
+                    spots.append(box.top - gap)
+                    spots.append(box.bottom + gap + c.height)
                 }
-                if !overlaps {
-                    boxes.append(box)
-                    out.append(Placed(index: index, level: level))
-                    break
-                }
+                func rank(_ spot: Double) -> Int { spot <= c.peakY ? 0 : (spot - c.height >= c.peakY ? 1 : 2) }
+                let usable = spots.filter { abs($0 - anchor) <= Double(levels) * step + slack && fits($0) }
+                bottom = usable.min { (rank($0), abs($0 - anchor)) < (rank($1), abs($1 - anchor)) }
+            }
+            if let bottom {
+                boxes.append(Area(left: left, top: bottom - c.height, right: right, bottom: bottom))
+                let pointer = topmost <= c.peakY + slack || abs(bottom - below) > nearSteps * step
+                out.append(Placed(index: index, bottom: bottom, pointer: pointer))
             }
         }
         return out

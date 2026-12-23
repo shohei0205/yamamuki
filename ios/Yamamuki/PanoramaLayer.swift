@@ -642,9 +642,11 @@ final class PanoramaModel: ObservableObject {
 
 /// 眺望の上に重ねる部品の置き方。Android の PanoramaChrome と同じ。
 struct PanoramaChrome {
-    /// 方位目盛りを出すか。
-    let tape: Bool
-    /// 方位と標高の札の上端。
+    /// 最上部に空の色の帯を敷くか。
+    let skyBand: Bool
+    /// 方位目盛りの幅が画面の幅に占める割合。中央に置く。
+    let tapeShare: CGFloat
+    /// 方位と標高の札の上端。方位目盛りはそのすぐ上に置く。
     let readoutTop: CGFloat
     /// 山名の札を置ける上端。
     let labelTop: CGFloat
@@ -653,15 +655,17 @@ struct PanoramaChrome {
     /// 画面の左右の端からの、カメラの切り欠きなどの幅。
     var insetLeading: CGFloat = 0
     var insetTrailing: CGFloat = 0
-    /// 下部の地点の印を、画面下端の余白(ホームバーなど)の分だけ上げるときの高さ。山名の札の下限も同じだけ上げる。
+    /// 画面下端の余白(ホームバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
     var insetBottom: CGFloat = 0
+    /// 稜線の目安を置く高さ(`PanoramaScreen.horizonY`)。
+    var skylineRatio = PanoramaScreen.skylineRatio
 
     /// 方位目盛りの下端から、方位と標高の札までの間(`drawHeadingReadout` が空ける)。
     static let readoutGap: CGFloat = 4
 
     /// 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。
     static let portrait = PanoramaChrome(
-        tape: true, readoutTop: CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + readoutGap,
+        skyBand: true, tapeShare: 1, readoutTop: CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + readoutGap,
         labelTop: CGFloat(DialGeometry.chartTop), buttonTop: DialView.panoramaButtonTop)
 }
 
@@ -670,7 +674,7 @@ struct PanoramaChrome {
 /// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。札の外をタップすると `onBackgroundTap` を呼ぶ。
 /// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
 /// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。これらの置き方は `chrome` で決める(横画面プレビューでは
-/// 目盛りを出さない)。Android 版の PanoramaScene と同じ。
+/// 目盛りを画面の中央に狭めて出す)。Android 版の PanoramaScene と同じ。
 struct PanoramaSceneView: View {
     let image: PanoramaImage?
     /// `image` に重ねる、拡大して見えている範囲の細かい画像。
@@ -765,6 +769,8 @@ struct PanoramaSceneView: View {
         let name: String
         let peak: CGPoint
         let box: CGRect
+        /// 山頂へ線を引き、点を描くか(`PanoramaLabels.Placed.pointer`)。
+        let pointer: Bool
     }
 
     private var font: UIFont { UIFont.systemFont(ofSize: 14 * textScale, weight: .medium) }
@@ -772,7 +778,7 @@ struct PanoramaSceneView: View {
     private func screen(_ size: CGSize) -> PanoramaScreen {
         let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
         let horizonY = PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
-                                               skylineDeg: image?.skylineDeg ?? .nan)
+                                               skylineDeg: image?.skylineDeg ?? .nan, skylineRatio: chrome.skylineRatio)
         return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,
                               verticalScale: verticalScale)
     }
@@ -790,7 +796,8 @@ struct PanoramaSceneView: View {
                 x: screen.x(p.peak.bearingDeg),
                 bottom: screen.y(p.angleDeg) - Double(Self.leader),
                 width: Double(s.width + Self.padX * 2),
-                height: Double(s.height + Self.padY * 2)
+                height: Double(s.height + Self.padY * 2),
+                peakY: screen.y(p.angleDeg)
             )
         }
         // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
@@ -804,17 +811,19 @@ struct PanoramaSceneView: View {
                 PanoramaLabels.Area(left: 0, top: buttonTop, right: Double(chrome.insetLeading + buttonSide), bottom: buttonBottom),
                 PanoramaLabels.Area(left: Double(size.width - chrome.insetTrailing - buttonSide), top: buttonTop,
                                     right: Double(size.width), bottom: buttonBottom),
-            ]
+            ],
+            // 縦画面の最上部は不透明な帯に隠れる。
+            visibleTop: chrome.skyBand ? DialGeometry.headerHeight : 0
         )
         return placedLabels.map { placed in
             let c = candidates[placed.index]
             let p = shown[placed.index]
-            let bottom = c.bottom - Double(placed.level) * (c.height + 4)
             return Label(
                 mountain: p.peak.mountain,
                 name: p.peak.mountain.name,
-                peak: CGPoint(x: c.x, y: screen.y(p.angleDeg)),
-                box: CGRect(x: c.x - c.width / 2, y: bottom - c.height, width: c.width, height: c.height)
+                peak: CGPoint(x: c.x, y: c.peakY),
+                box: CGRect(x: c.x - c.width / 2, y: placed.bottom - c.height, width: c.width, height: c.height),
+                pointer: placed.pointer
             )
         }
     }
@@ -824,7 +833,7 @@ struct PanoramaSceneView: View {
         // 画像の上より上は空の色で塗る。
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: PanoramaPalette.view.sky(view.topDeg) & 0xFFFFFF)))
         defer {
-            if chrome.tape { drawSkyBand(context, size: size, view: view) }
+            if chrome.skyBand { drawSkyBand(context, size: size, view: view) }
             drawTape(context, size: size)
         }
         guard let image else { return }
@@ -874,12 +883,15 @@ struct PanoramaSceneView: View {
             }
         }
         for label in labels {
-            var leader = Path()
-            leader.move(to: label.peak)
-            leader.addLine(to: CGPoint(x: label.peak.x, y: label.box.maxY))
-            context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
-            context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
-                         with: .color(Self.labelText.opacity(0.8)))
+            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
+            if label.pointer {
+                var leader = Path()
+                leader.move(to: label.peak)
+                leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
+                context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
+                context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
+                             with: .color(Self.labelText.opacity(0.8)))
+            }
             context.fill(Path(roundedRect: label.box, cornerRadius: 4), with: .color(Color.white.opacity(0.85)))
             let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium)).foregroundColor(Self.labelText)
             context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)
@@ -897,16 +909,17 @@ struct PanoramaSceneView: View {
                      with: .linearGradient(Gradient(colors: [headerSkyTop, below]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
     }
 
-    /// `chrome` の位置に、画面の幅と同じ方位の幅の目盛り(出すときだけ)と、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
+    /// `chrome` の位置に、方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
+    /// 目盛りの幅が画面より狭いときも、目盛りの方位の真下にその方位の景色が来る。
     private func drawTape(_ context: GraphicsContext, size: CGSize) {
         var tape = context
-        let tapeHeight = chrome.tape ? CGFloat(DialGeometry.tapeHeight) : 0
-        tape.translateBy(x: 0, y: chrome.readoutTop - PanoramaChrome.readoutGap - tapeHeight)
-        if chrome.tape {
-            drawHeadingTape(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, spanDeg: screen(size).fovDeg)
-        }
-        drawHeadingReadout(tape, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
-                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5, pointer: chrome.tape)
+        let tapeHeight = CGFloat(DialGeometry.tapeHeight)
+        let tapeSize = CGSize(width: size.width * chrome.tapeShare, height: size.height)
+        tape.translateBy(x: (size.width - tapeSize.width) / 2, y: chrome.readoutTop - PanoramaChrome.readoutGap - tapeHeight)
+        drawHeadingTape(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg,
+                        spanDeg: screen(size).fovDeg * Double(chrome.tapeShare))
+        drawHeadingReadout(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
+                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5)
     }
 }
 

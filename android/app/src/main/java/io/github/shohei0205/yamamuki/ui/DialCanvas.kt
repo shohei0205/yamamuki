@@ -1063,11 +1063,10 @@ private fun DrawScope.drawSummitMark(center: Offset) {
 /**
  * 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡かポイント)を、白い丸の代わりに
  * 左上から光の当たった白い球に載せ、地面に落ちる影を添えて立体的に描く。大きさは方位盤と同じ。
- * [searched](検索した山から見ているとき)は、[style] にかかわらず、方位盤の検索した山頂と同じ木の色の球に、旗の立った山を描く。
  */
-internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle, searched: Boolean = false) {
+internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle) {
     val u = 1.dp.toPx()
-    val radius = (if (style == ObserverStyle.POINT && !searched) POINT_RADIUS_DP else 23f) * u
+    val radius = (if (style == ObserverStyle.POINT) POINT_RADIUS_DP else 23f) * u
     // 地面に落ちる影。球の真下に、横長の楕円でぼかして描く。
     val shadowCenter = Offset(center.x, center.y + radius * 0.95f)
     drawOval(
@@ -1078,9 +1077,9 @@ internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle, se
     // 左上から光が当たった球。明るい点から右下の縁へかげらせる。
     drawCircle(
         Brush.radialGradient(
-            0f to if (searched) WoodSphereLight else Color.White,
-            0.55f to if (searched) WoodLight else SphereMid,
-            1f to if (searched) WoodSphereEdge else SphereEdge,
+            0f to Color.White,
+            0.55f to SphereMid,
+            1f to SphereEdge,
             center = Offset(center.x - radius * 0.35f, center.y - radius * 0.4f),
             radius = radius * 1.45f,
         ),
@@ -1088,12 +1087,7 @@ internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle, se
         center = center,
     )
     drawCircle(SphereRim, radius = radius - 0.5f * u, center = center, style = Stroke(width = 1f * u))
-    if (searched) {
-        drawSummitMark(Offset(center.x, center.y + 1f * u))
-        // 右の斜面をかげらせて、球の光の向きに合わせる。
-        fun at(x: Float, y: Float) = Offset(center.x + x * u, center.y + (y + 1f) * u)
-        drawPath(polygon(listOf(at(0f, -8f), at(15f, 12f), at(3f, 12f))), SummitShade)
-    } else if (style == ObserverStyle.POINT) {
+    if (style == ObserverStyle.POINT) {
         drawCircle(ObserverDot, radius = radius * 22f / 46f, center = center)
     } else {
         drawBinoculars(Offset(center.x, center.y + 1f * u), coneAlpha = 0f, disc = false)
@@ -1104,11 +1098,6 @@ internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle, se
 private val SphereMid = Color(0xFFE6EAED)
 private val SphereEdge = Color(0xFFAEB6BD)
 private val SphereRim = Color(0x33000000)
-
-/** 検索した山から見ているときの、木の色の球の明るい点と縁の色、山の右の斜面の影。 */
-private val WoodSphereLight = Color(0xFFFFF6E3)
-private val WoodSphereEdge = Color(0xFFB07F48)
-private val SummitShade = Color(0x40000000)
 
 /**
  * 現在地の山頂の山名を、[labelLeft] から白い下地付きで描き、[icon] と山名を合わせた範囲を返す。
@@ -1344,7 +1333,7 @@ internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasu
     }
 }
 
-/** 目盛りの中央を指す赤い印([pointer])と、その下の淡い白の札に「北東 45°　標高 312m」(標高は分かるときだけ)。 */
+/** 目盛りの中央を指す赤い印と、その下の淡い白の札に「北東 45°　標高 312m」(標高は分かるときだけ)。 */
 internal fun DrawScope.drawReadout(
     headingDeg: Double,
     altitudeM: Double?,
@@ -1354,12 +1343,10 @@ internal fun DrawScope.drawReadout(
     texts: DialTexts,
     /** 札の白の濃さ。地図を背景に描いているときは濃くする([MAP_PANEL_ALPHA])。 */
     panelAlpha: Float = 0.5f,
-    /** 目盛りの中央を指す赤い印を描くか。方位目盛りを出さない横画面プレビューでは描かない。 */
-    pointer: Boolean = true,
 ) {
     val center = size.width / 2
     val caret = 5.dp.toPx()
-    if (pointer) drawPath(
+    drawPath(
         polygon(
             listOf(
                 Offset(center, tapeHeight - 2 * caret),

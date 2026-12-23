@@ -352,8 +352,26 @@ class TerrainPanoramaTest {
         val wide = PanoramaScreen.initialFov(870.0, 411.0, 60.0, 1.0, -15.0, maxDeg = PanoramaScreen.MAX_FOV_DEG)
         assertTrue(wide > 60 && wide < 120, "$wide")
         assertEquals(351.0, bottomY(wide, 870.0, 411.0, 1.0, -15.0), 0.01)
+        // 稜線を置く高さを変えると、その高さで画像の下端を合わせる。
+        val ratio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO
+        val lowered = PanoramaScreen.initialFov(870.0, 411.0, 60.0, 1.0, -15.0, maxDeg = 120.0, skylineRatio = ratio)
+        val vertical = PanoramaScreen.pxPerDeg(870.0, lowered)
+        assertTrue(lowered > wide && lowered < 120, "$lowered")
+        assertEquals(351.0, PanoramaScreen.horizonY(411.0, vertical, 1.0, ratio) + 15 * vertical, 0.01)
         // 大きさが決まる前は既定の幅
         assertEquals(60.0, PanoramaScreen.initialFov(0.0, 0.0, 0.0, 1.0, -15.0), 1e-9)
+    }
+
+    @Test
+    fun originRuleDoesNotFlickerAtBoundary() {
+        // 30m で離れたとみなし、20m 以内に戻るまでは離れたまま。
+        assertFalse(PanoramaOriginRule.left(false, 0.029))
+        assertTrue(PanoramaOriginRule.left(false, 0.03))
+        assertTrue(PanoramaOriginRule.left(true, 0.021))
+        assertFalse(PanoramaOriginRule.left(true, 0.02))
+        // 現在地が分からないあいだは変えない。
+        assertTrue(PanoramaOriginRule.left(true, null))
+        assertFalse(PanoramaOriginRule.left(false, null))
     }
 
     @Test
@@ -405,6 +423,8 @@ class TerrainPanoramaTest {
         // 山頂で稜線が地平線より下でも、3.5 割より上に上げない
         assertEquals(350.0, PanoramaScreen.horizonY(1000.0, 20.0, -10.0), 1e-9)
         assertEquals(600.0, PanoramaScreen.horizonY(1000.0, 20.0, Double.NaN), 1e-9)
+        // 横画面は稜線を下げ、上に山名の札の余白をとる。
+        assertEquals(540.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0, PanoramaScreen.LANDSCAPE_SKYLINE_RATIO), 1e-9)
     }
 
     @Test
@@ -413,7 +433,7 @@ class TerrainPanoramaTest {
         val placed = PanoramaLabels.place(listOf(c(100.0), c(120.0), c(140.0), c(160.0), c(400.0), c(590.0)), 600.0, maxCount = 10)
         // 近い 4 つのうち 3 つを 3 段に積み、4 つ目は出さない。画面からはみ出す札も出さない。
         assertEquals(
-            listOf(PanoramaLabels.Placed(0, 0), PanoramaLabels.Placed(1, 1), PanoramaLabels.Placed(2, 2), PanoramaLabels.Placed(4, 0)),
+            listOf(PanoramaLabels.Placed(0, 200.0), PanoramaLabels.Placed(1, 176.0), PanoramaLabels.Placed(2, 152.0), PanoramaLabels.Placed(4, 200.0)),
             placed,
         )
         assertEquals(2, PanoramaLabels.place(listOf(c(100.0), c(120.0), c(400.0)), 600.0, maxCount = 2).size)
@@ -422,12 +442,12 @@ class TerrainPanoramaTest {
         val bounded = PanoramaLabels.place(
             listOf(c(100.0), c(120.0), c(140.0), c(500.0)), 600.0, maxCount = 3, minTop = 150.0, maxBottom = 210.0,
         )
-        assertEquals(listOf(PanoramaLabels.Placed(0, 0), PanoramaLabels.Placed(1, 1), PanoramaLabels.Placed(3, 0)), bounded)
+        assertEquals(listOf(PanoramaLabels.Placed(0, 200.0), PanoramaLabels.Placed(1, 176.0), PanoramaLabels.Placed(3, 200.0)), bounded)
         // 下端 230 の札は、0 段目(210〜230)が下のボタン 210 にかかるので 1 段目(186〜206)に置く。
         val shifted = PanoramaLabels.place(
             listOf(PanoramaLabels.Candidate(300.0, 230.0, 80.0, 20.0)), 600.0, 5, minTop = 150.0, maxBottom = 210.0,
         )
-        assertEquals(listOf(PanoramaLabels.Placed(0, 1)), shifted)
+        assertEquals(listOf(PanoramaLabels.Placed(0, 206.0)), shifted)
     }
 
     @Test
@@ -436,13 +456,45 @@ class TerrainPanoramaTest {
         // 右端のボタン(540〜600、170〜210)にかかる札は、1 段目(156〜176)でもかかるので 2 段目(132〜152)に置く。
         val button = listOf(PanoramaLabels.Area(540.0, 170.0, 600.0, 210.0))
         assertEquals(
-            listOf(PanoramaLabels.Placed(0, 2), PanoramaLabels.Placed(1, 0)),
+            listOf(PanoramaLabels.Placed(0, 152.0), PanoramaLabels.Placed(1, 200.0)),
             PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 5, avoid = button),
         )
-        // どの段も使えなければ出さず、数にも入れない。
+        // どこにも置けなければ出さず、数にも入れない。
         assertEquals(
-            listOf(PanoramaLabels.Placed(1, 0)),
-            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 1, minTop = 140.0, avoid = button),
+            listOf(PanoramaLabels.Placed(1, 200.0)),
+            PanoramaLabels.place(listOf(c(550.0), c(300.0)), 600.0, maxCount = 1, minTop = 160.0, maxBottom = 210.0, avoid = button),
         )
+    }
+
+    @Test
+    fun slidesLabelsWhenTopIsBlocked() {
+        // 札の高さ 20、山頂は札の下端の 10 下。上端 100。
+        fun placed(vararg peakY: Double) = PanoramaLabels.place(
+            peakY.map { PanoramaLabels.Candidate(300.0, it - 10, 80.0, 20.0, it) }, 600.0, maxCount = 5,
+            minTop = 100.0, maxBottom = 300.0, visibleTop = 0.0,
+        )
+        fun place(vararg peakY: Double) = placed(*peakY).map { it.index to it.bottom }
+        fun pointers(vararg peakY: Double) = placed(*peakY).map { it.pointer }
+        // 余白があれば山頂の上、足りなければ上端(100)に付ける。山頂が札より上に来ても、画面に見えていれば出す。
+        assertEquals(listOf(0 to 130.0), place(140.0))
+        assertEquals(listOf(0 to 120.0), place(125.0))
+        assertEquals(listOf(0 to 120.0), place(20.0))
+        // 上端に付けると山頂(110)にかかるときは、山頂を隠さないように 10 下(120〜140)へ置く。
+        assertEquals(listOf(0 to 140.0), place(110.0))
+        assertEquals(listOf(0 to 140.0, 1 to 164.0), place(110.0, 110.0))
+        assertEquals(emptyList(), place(-1.0))
+        // 同じ場所の 2 つ目は、上が空いていれば上、空いていなければ山頂の下。
+        assertEquals(listOf(0 to 150.0, 1 to 126.0), place(160.0, 160.0))
+        assertEquals(listOf(0 to 120.0, 1 to 155.0), place(125.0, 125.0))
+        // 上の段が上端にかかっても、すきまがあれば 1 つ目の上の空いた所に置く。
+        assertEquals(listOf(0 to 144.0, 1 to 120.0), place(154.0, 156.0))
+        // 離れすぎる所までは動かさない。
+        assertEquals(listOf(0 to 120.0, 1 to 155.0, 2 to 179.0), place(125.0, 125.0, 125.0, 125.0))
+        // ほかの札に押されて山頂の下に来た札には線を引く。1 枚だけでも山頂の上に収まらないほど拡大したら、
+        // 山頂のすぐ下(札 1 枚分のずれまで)では引かず、それより離れたら引く。
+        assertEquals(listOf(true, true), pointers(125.0, 125.0))
+        assertEquals(listOf(true), pointers(120.0))
+        assertEquals(listOf(false, false, true), pointers(119.0, 119.0, 119.0))
+        assertEquals(listOf(false), pointers(20.0))
     }
 }

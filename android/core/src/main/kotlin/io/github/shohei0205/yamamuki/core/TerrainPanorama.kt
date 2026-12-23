@@ -865,18 +865,24 @@ data class PanoramaScreen(
         /** 稜線の目安([TerrainPanorama.skylineDeg])を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。 */
         const val SKYLINE_RATIO = 0.45
 
+        /**
+         * 横画面プレビューで、稜線の目安を置く高さ。画面が低く、上部の方位目盛りの分だけ余白が狭いので、周りより高い山の山名の札が
+         * 上端を越えて消えないよう、縦画面より下げる。
+         */
+        const val LANDSCAPE_SKYLINE_RATIO = 0.5
+
         /** 地平線を置ける高さの範囲(画面の上からの割合)。 */
         const val MIN_HORIZON_RATIO = 0.35
         const val MAX_HORIZON_RATIO = 0.8
 
         /**
-         * 高さ [heightPx] の画面で、稜線の目安 [skylineDeg](°)が [SKYLINE_RATIO] の高さに来るような地平線の位置(画素)。
+         * 高さ [heightPx] の画面で、稜線の目安 [skylineDeg](°)が [skylineRatio] の高さ(画面の上からの割合)に来るような地平線の位置(画素)。
          * 縦は 1° を [verticalPxPerDeg] 画素で描く。[MIN_HORIZON_RATIO]〜[MAX_HORIZON_RATIO] に収め、
          * [skylineDeg] が NaN なら [HORIZON_RATIO] にする。
          */
-        fun horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double): Double {
+        fun horizonY(heightPx: Double, verticalPxPerDeg: Double, skylineDeg: Double, skylineRatio: Double = SKYLINE_RATIO): Double {
             if (skylineDeg.isNaN()) return heightPx * HORIZON_RATIO
-            return (heightPx * SKYLINE_RATIO + skylineDeg * verticalPxPerDeg)
+            return (heightPx * skylineRatio + skylineDeg * verticalPxPerDeg)
                 .coerceIn(heightPx * MIN_HORIZON_RATIO, heightPx * MAX_HORIZON_RATIO)
         }
 
@@ -894,12 +900,13 @@ data class PanoramaScreen(
             verticalScale: Double = 1.0,
             minDeg: Double = MIN_INITIAL_FOV_DEG,
             maxDeg: Double = DEFAULT_FOV_DEG,
+            skylineRatio: Double = SKYLINE_RATIO,
         ): Double {
             val target = heightPx - bottomInsetPx
             // 方位の幅が狭いほど画像の下端は下がるので、下端が target を越えない最も狭い幅を二分探索で求める。
             fun fits(fov: Double): Boolean {
                 val vertical = widthPx / fov * verticalScale
-                return horizonY(heightPx, vertical, skylineDeg) - bottomDeg * vertical <= target
+                return horizonY(heightPx, vertical, skylineDeg, skylineRatio) - bottomDeg * vertical <= target
             }
             if (widthPx <= 0 || heightPx <= 0 || !fits(maxDeg)) return maxDeg
             if (fits(minDeg)) return minDeg
@@ -932,24 +939,53 @@ data class PanoramaScreen(
     }
 }
 
+/** 現在地から作った眺望の地点から離れたか。離れたら、その地点を「現在地」とは呼ばない。 */
+object PanoramaOriginRule {
+    /** これ以上離れたら、離れたとみなす(km)。 */
+    const val LEAVE_KM = 0.03
+
+    /** 離れたあと、これ以内に戻ったら、戻ったとみなす(km)。境目で位置の誤差により行き来しないよう、[LEAVE_KM] より近くする。 */
+    const val RETURN_KM = 0.02
+
+    /** 直前の判定 [wasLeft] と、今の現在地までの距離 [distanceKm] から決める。距離が分からないあいだは変えない。 */
+    fun left(wasLeft: Boolean, distanceKm: Double?): Boolean = when {
+        distanceKm == null -> wasLeft
+        wasLeft -> distanceKm > RETURN_KM
+        else -> distanceKm >= LEAVE_KM
+    }
+}
+
 /**
- * 眺望の山名の札を、重ならないように選んで段に並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす
- * ([levels] 段まで)。どの段でも重なる札は出さない。
+ * 眺望の山名の札を、重ならないように選んで並べる。札は山頂の真上に置き、重なるときは 1 段ずつ上へずらす([levels] 段まで)。
+ * 上の余白が足りないときは、山頂が画面に見えていれば、段にこだわらず空いている所まで上下にずらす(山頂より下になることもある)。
+ * どこにも置けない札は出さない。
  */
 object PanoramaLabels {
-    /** 札の大きさ。[x] は山頂の横の位置、[bottom] は 0 段目の札の下端、[width]・[height] は札の大きさ(画素)。 */
-    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double)
+    /**
+     * 札の大きさ。[x] は山頂の横の位置、[bottom] は 0 段目の札の下端、[width]・[height] は札の大きさ、[peakY] は山頂の縦の位置(画素)。
+     */
+    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double, val peakY: Double = bottom)
 
-    /** 出す札。[index] は候補の番号、[level] は段(0 が山頂のすぐ上)。 */
-    data class Placed(val index: Int, val level: Int)
+    /**
+     * 出す札。[index] は候補の番号、[bottom] は札の下端(画素)。[pointer] は、札から山頂へ線を引いて山頂に点を描くか。
+     * ほかの札が無くても山頂の上に札が収まらないほど拡大していて、札が山頂のすぐ下にあるときは、目の前のピークがその山だと
+     * 分かるので描かない。ほかの札に押されて山頂から離れたときは描く。
+     */
+    data class Placed(val index: Int, val bottom: Double, val pointer: Boolean = true)
 
     /** 札を重ねない範囲(画素)。上に重ねて置くボタンなど。 */
     data class Area(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
+    /** 計算の誤差で、ちょうど [place] の gap だけ離れた札を重なっているとみなさないための余裕(画素)。 */
+    private const val SLACK = 1e-6
+
+    /** 山頂のすぐ下から、札とすきまの何段分までのずれなら、線が無くてもどの山の札か分かるとみなすか。 */
+    private const val NEAR_STEPS = 1.5
+
     /**
      * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
-     * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収まる段だけを使う。
-     * [avoid] の範囲からも [gap] 画素以上離す。
+     * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収める。
+     * [avoid] の範囲からも [gap] 画素以上離す。山頂が [visibleTop] より上にある山は、画面に見えていないので上下にずらさない。
      */
     fun place(
         candidates: List<Candidate>,
@@ -960,24 +996,40 @@ object PanoramaLabels {
         minTop: Double = Double.NEGATIVE_INFINITY,
         maxBottom: Double = Double.POSITIVE_INFINITY,
         avoid: List<Area> = emptyList(),
+        visibleTop: Double = Double.NEGATIVE_INFINITY,
     ): List<Placed> {
-        val boxes = avoid.mapTo(ArrayList()) { doubleArrayOf(it.left, it.top, it.right, it.bottom) }
+        val boxes = avoid.toMutableList()
         val out = ArrayList<Placed>()
         for ((index, c) in candidates.withIndex()) {
             if (out.size >= maxCount) break
             val left = c.x - c.width / 2
             val right = c.x + c.width / 2
             if (left < 0 || right > widthPx) continue
-            for (level in 0 until levels) {
-                val bottom = c.bottom - level * (c.height + gap)
-                val box = doubleArrayOf(left, bottom - c.height, right, bottom)
-                if (box[1] < minTop || box[3] > maxBottom) continue
-                val overlaps = boxes.any { it[0] < box[2] + gap && box[0] - gap < it[2] && it[1] < box[3] + gap && box[1] - gap < it[3] }
-                if (!overlaps) {
-                    boxes += box
-                    out += Placed(index, level)
-                    break
-                }
+            // 横に重なる札とボタンだけを、縦の位置を決めるときに見る。
+            val near = boxes.filter { it.left < right + gap && left - gap < it.right }
+            fun fits(bottom: Double): Boolean {
+                val top = bottom - c.height
+                if (top < minTop - SLACK || bottom > maxBottom + SLACK) return false
+                return near.none { it.top < bottom + gap - SLACK && top - gap + SLACK < it.bottom }
+            }
+            val step = c.height + gap
+            var bottom = (0 until levels).map { c.bottom - it * step }.firstOrNull { fits(it) }
+            // 上端に付けたときと、山頂の下に(上に置くときと同じだけ離して)置いたときの、札の下端。
+            val topmost = minTop + c.height
+            val below = maxOf(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
+            val blockedByTop = c.bottom - (levels - 1) * step - c.height < minTop
+            if (bottom == null && blockedByTop && c.peakY >= visibleTop && c.peakY <= maxBottom) {
+                // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に置く。
+                val anchor = if (c.bottom >= topmost) c.bottom else if (topmost <= c.peakY) topmost else below
+                // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
+                fun rank(spot: Double) = if (spot <= c.peakY) 0 else if (spot - c.height >= c.peakY) 1 else 2
+                bottom = (listOf(anchor, below) + near.flatMap { listOf(it.top - gap, it.bottom + gap + c.height) })
+                    .filter { abs(it - anchor) <= levels * step + SLACK && fits(it) }
+                    .minWithOrNull(compareBy({ rank(it) }, { abs(it - anchor) }))
+            }
+            if (bottom != null) {
+                boxes += Area(left, bottom - c.height, right, bottom)
+                out += Placed(index, bottom, pointer = topmost <= c.peakY + SLACK || abs(bottom - below) > NEAR_STEPS * step)
             }
         }
         return out
