@@ -48,6 +48,7 @@ import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.PanoramaDetail
+import io.github.shohei0205.yamamuki.core.PanoramaFoot
 import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
 import io.github.shohei0205.yamamuki.core.PanoramaLabels
@@ -257,19 +258,21 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             if (ring.stepKm >= PanoramaRingShift.MIN_STEP_KM) ringSources[ring] = RingSource(lat, lon, out)
             out
         }
-        val grid = PanoramaGrid(rings, heights)
+        val measured = PanoramaGrid(rings, heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
-        if (!TerrainPanorama.hasTerrain(grid)) return@coroutineScope null
+        if (!TerrainPanorama.hasTerrain(measured)) return@coroutineScope null
         ensureActive()
         val cover = readCover(lat, lon, rings, ringPoints, shifts)
         ensureActive()
         val loadedMap = map?.invoke()
         val texture = loadedMap?.texture
-        val eyeM = TerrainPanorama.eyeAltitude(groundM ?: grid.heightAt(0.0, 0.0))
+        val eyeM = TerrainPanorama.eyeAltitude(groundM ?: measured.heightAt(0.0, 0.0))
+        // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
+        val grid = PanoramaFoot.lowered(measured, eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         val skyline = TerrainPanorama.skylineAngles(grid, eyeM)
         // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
-        val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.lowestGroundDeg(grid, eyeM))
+        val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.lowestGroundDeg(measured, eyeM))
         val pixels = draw(grid, eyeM, view, cover, texture, gpu) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
         if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
         PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),

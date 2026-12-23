@@ -192,20 +192,22 @@ actor PanoramaBuilder {
             shifts.append(nil)
         }
         if stop.isSet { return nil }
-        let grid = PanoramaGrid(rings: rings, heights: heights)
+        let measured = PanoramaGrid(rings: rings, heights: heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
-        guard TerrainPanorama.hasTerrain(grid) else { return nil }
+        guard TerrainPanorama.hasTerrain(measured) else { return nil }
         let cover = readCover(lat: lat, lon: lon, rings: rings, ringPoints: ringPoints, shifts: shifts)
         if stop.isSet { return nil }
         let loadedMap = await map?.loaded()
         if stop.isSet { return nil }
-        let eyeM = TerrainPanorama.eyeAltitude(groundM ?? grid.heightAt(0, 0))
+        let eyeM = TerrainPanorama.eyeAltitude(groundM ?? measured.heightAt(0, 0))
+        // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
+        let grid = PanoramaFoot.lowered(measured, eyeM: eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
         if stop.isSet { return nil }
         // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
         let view = TerrainPanorama.fitView(skyline, base: preview ? TerrainPanorama.previewView : PanoramaView(),
-                                           lowestDeg: TerrainPanorama.lowestGroundDeg(grid, eyeM: eyeM))
+                                           lowestDeg: TerrainPanorama.lowestGroundDeg(measured, eyeM: eyeM))
         let width = view.width
         let height = view.height
         guard var pixels = draw(grid: grid, eyeM: eyeM, view: view, cover: cover, texture: loadedMap?.texture, gpu: gpu, stop: stop,
@@ -690,6 +692,9 @@ struct PanoramaSceneView: View {
     /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
     let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void
+    let fling: FlingRunner
+    /// 手動モードか。方位モードではスワイプで向きを変えないので、慣性も付けない。
+    let canFling: () -> Bool
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
 
@@ -721,6 +726,9 @@ struct PanoramaSceneView: View {
             .overlay {
                 DialTouchSurface(
                     originBottom: DialGeometry.originBottom,
+                    fling: fling,
+                    canFling: canFling,
+                    horizontalOnly: true,
                     onPan: { dx, _, _ in onSwipe(dx) },
                     onTransform: { zoom, _, _, _, _ in onZoom(zoom) }
                 ) { point in

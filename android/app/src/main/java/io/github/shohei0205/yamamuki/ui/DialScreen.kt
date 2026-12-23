@@ -141,6 +141,7 @@ import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
 import io.github.shohei0205.yamamuki.core.PlanOffset
+import io.github.shohei0205.yamamuki.core.SwipeVelocity
 import io.github.shohei0205.yamamuki.core.HeadingFilter
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
@@ -453,6 +454,9 @@ fun DialScreen(
     var panoramaReturnHeading by remember { mutableStateOf<Double?>(null) }
     var panoramaReturnJob by remember { mutableStateOf<Job?>(null) }
     val panoramaReturnScope = rememberCoroutineScope()
+    // フリックしたあとの慣性(2D の地図の移動と、3D の手動モードの向き)。
+    val flingScope = rememberCoroutineScope()
+    val fling = remember { FlingRunner(flingScope) }
     val panoramaDeviceHeading by rememberUpdatedState(compassHeading ?: 0.0)
     // 眺望の左上のボタンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     var landscapeRequested by rememberSaveable { mutableStateOf(false) }
@@ -651,17 +655,30 @@ fun DialScreen(
                 canvasWidth = it.width / density.density.toDouble()
             }
             .pointerInput(showSettings, showSearch, showSurfaceData, panorama, landscape) {
+                // 画面や表示を切り替えたら、慣性の動きは続けない。
+                fling.stop()
                 if (showSettings || showSearch || showSurfaceData) return@pointerInput
                 // 眺望では、ピンチで見える方位の幅を変える。手動モードでは、一本指で横にスワイプして向きを変える
                 // (地図を動かす手動位置モードは使わない)。
                 if (panorama) {
+                    fun swipe(dx: Double) {
+                        val manualHeading = panoramaManualHeading ?: return
+                        panoramaManualHeading = PanoramaScreen.swipedHeading(
+                            manualHeading, dx, size.width.toDouble(),
+                            (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov,
+                        )
+                    }
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        fling.touchDown()
+                        val velocity = SwipeVelocity()
+                        var releasedAt = 0.0
                         var multiTouch = false
                         var dragging = false
                         var pendingDx = 0f
                         do {
                             val event = awaitPointerEvent()
+                            releasedAt = event.changes.first().uptimeMillis / 1000.0
                             val count = event.changes.count { it.pressed }
                             if (count >= 2) {
                                 multiTouch = true
@@ -673,43 +690,51 @@ fun DialScreen(
                                 }
                                 event.changes.forEach { it.consume() }
                             } else if (count == 1 && !multiTouch) {
-                                val manualHeading = panoramaManualHeading
-                                if (manualHeading != null) {
+                                if (panoramaManualHeading != null) {
                                     val dx = event.calculatePan().x
+                                    if (dx != 0f) velocity.add(releasedAt, event.changes.first { it.pressed }.position.x / density.density.toDouble(), 0.0)
                                     pendingDx += dx
                                     val started = !dragging && abs(pendingDx) > viewConfiguration.touchSlop
                                     if (started) dragging = true
                                     if (dragging) {
                                         val step = if (started) pendingDx else dx
-                                        panoramaManualHeading = PanoramaScreen.swipedHeading(
-                                            manualHeading, step.toDouble(), size.width.toDouble(),
-                                            (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov,
-                                        )
+                                        swipe(step.toDouble())
                                         event.changes.forEach { it.consume() }
                                     }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        if (dragging && !multiTouch) fling.start(velocity.at(releasedAt)) { dx, _ -> swipe(dx * density.density) }
                     }
                     return@pointerInput
                 }
+                fun pan(dx: Float, dy: Float) =
+                    viewModel.onPan(dx, dy, size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx(), currentHeading)
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    fling.touchDown()
+                    val velocity = SwipeVelocity()
+                    var releasedAt = 0.0
                     var multiTouch = false
                     var dragging = false
                     var pendingPan = Offset.Zero
                     do {
                         val event = awaitPointerEvent()
+                        releasedAt = event.changes.first().uptimeMillis / 1000.0
                         val count = event.changes.count { it.pressed }
                         if (count == 1 && !multiTouch) {
                             val pan = event.calculatePan()
+                            if (pan != Offset.Zero) {
+                                val position = event.changes.first { it.pressed }.position / density.density
+                                velocity.add(releasedAt, position.x.toDouble(), position.y.toDouble())
+                            }
                             pendingPan += pan
                             val distance = pendingPan.getDistance()
                             val started = !dragging && distance > viewConfiguration.touchSlop
                             if (started) dragging = true
                             if (dragging) {
                                 val delta = if (started) pendingPan else pan
-                                viewModel.onPan(delta.x, delta.y, size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx(), currentHeading)
+                                pan(delta.x, delta.y)
                                 event.changes.forEach { it.consume() }
                             }
                         } else if (count >= 2) {
@@ -729,6 +754,10 @@ fun DialScreen(
                             event.changes.forEach { it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
+                    // 手動位置モードのときだけ流す(方位モードでは地図を動かせないので、あとで切り替えても動き出さないように)。
+                    if (dragging && !multiTouch && viewModel.state.value.exploring) {
+                        fling.start(velocity.at(releasedAt)) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
+                    }
                 }
             },
     ) {
@@ -761,7 +790,8 @@ fun DialScreen(
             mountains = state.mountains,
             maxPeaks = state.settings.maxPeaks,
             textScale = state.settings.textScale,
-            onMountainTap = { selectedId = it.id },
+            // 慣性の動きを止めるために触れただけのときは、山名のタップとみなさない(2D も同じ)。
+            onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.id },
             renderDetail = { panoramaImage, view -> panoramaBuilder?.renderDetail(panoramaImage, view, currentGpu) },
             // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
             bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
@@ -777,9 +807,9 @@ fun DialScreen(
             mountains = state.mountains,
             rangeKm = state.rangeKm,
             modifier = Modifier.fillMaxSize(),
-            onMountainTap = { selectedId = it.mountain.id },
-            onGroupTap = { peaks -> groupIds = peaks.map { it.mountain.id } },
-            onObserverTap = { showObserver = true },
+            onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.mountain.id },
+            onGroupTap = { peaks -> if (!fling.stoppedByTouch) groupIds = peaks.map { it.mountain.id } },
+            onObserverTap = { if (!fling.stoppedByTouch) showObserver = true },
             summit = state.summit,
             searched = state.viewpoint != null,
             altitudeM = location?.mslAltitudeM,

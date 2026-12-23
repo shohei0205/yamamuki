@@ -56,9 +56,9 @@ data class PanoramaView(
 
 /**
  * 視点のまわりの標高(m)。近いほど細かい段([rings]、細かい順)を重ね、各段の点の標高を [heights] に持つ
- * ([TerrainPanorama.ringPoints] と同じ並び。求められない点は NaN)。
+ * ([TerrainPanorama.ringPoints] と同じ並び。求められない点は NaN)。足もとを下げた格子([PanoramaFoot.lowered])なら、下げ方を [foot] に持つ。
  */
-class PanoramaGrid(val rings: List<PanoramaRing>, internal val heights: List<FloatArray>) {
+class PanoramaGrid(val rings: List<PanoramaRing>, internal val heights: List<FloatArray>, val foot: PanoramaFoot? = null) {
     init {
         require(rings.isNotEmpty() && rings.size == heights.size) { "格子の段と標高の数が合わない" }
         for (k in rings.indices) {
@@ -202,6 +202,13 @@ object TerrainPanorama {
     internal const val STEP_RATIO = 0.005
     internal const val MIN_STEP_KM = 0.01
 
+    /**
+     * 画像を描くときにたどり始める距離(km)と、近くでの距離に対する 1 歩の割合。[START_KM] から描くと、それより手前の地面が
+     * どれも同じ地点の色になり、足もとに縦縞の帯が出るので、もっと近くから細かく描く。
+     */
+    internal const val DRAW_START_KM = 0.005
+    internal const val NEAR_STEP_RATIO = 0.2
+
     /** 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。 */
     private const val SELF_SLOPE_RATIO = 0.03
     private const val SELF_SLOPE_MIN_KM = 0.3
@@ -332,7 +339,7 @@ object TerrainPanorama {
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = Double.NEGATIVE_INFINITY
-            var d = START_KM
+            var d = DRAW_START_KM
             while (d <= maxKm) {
                 val raw = grid.heightAt(d * se, d * ce)
                 val angle = GeoMath.elevationAngleDeg(eyeM, surfaceM(raw), d)
@@ -378,7 +385,7 @@ object TerrainPanorama {
                 }
                 previousKm = d
                 previousAngle = angle
-                d += max(MIN_STEP_KM, d * STEP_RATIO)
+                d += max(min(MIN_STEP_KM, d * NEAR_STEP_RATIO), d * STEP_RATIO)
             }
             // 空との境(稜線)にも線を引く。
             if (top in 1 until height) {
@@ -511,8 +518,10 @@ object TerrainPanorama {
         val ray = PeakRay()
         for (p in peaks) {
             if (isCancelled()) return emptyList()
-            val elevation = p.mountain.elevationM ?: continue
+            val summit = p.mountain.elevationM ?: continue
             if (p.distanceKm < 0.05) continue
+            // 足もとを下げた範囲の山は、札が地面から浮かないよう、山頂も同じだけ下げる。
+            val elevation = grid.foot?.lower(summit, p.distanceKm) ?: summit
             // 画像の範囲の外の山は、地形をたどる前に除く。
             val angle = GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm)
             if (view != null && angle !in view.bottomDeg..view.topDeg) continue
@@ -553,7 +562,7 @@ object TerrainPanorama {
 
     /**
      * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、いちばん近い地面(たどり始める距離)を見る角度のうち、最も深い角度(°)。
-     * 眺望で地面を描くのはこの角度より上だけなので、画像の下端をここまで広げれば足もとの斜面が切れない([fitView])。
+     * 画像の下端をここまで広げれば、足もとの斜面が切れない([fitView])。足もとを下げる前の格子([PanoramaFoot])で求める。
      * 地形データがまったく無ければ NaN。
      */
     fun lowestGroundDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0): Double {

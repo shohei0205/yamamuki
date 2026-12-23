@@ -108,6 +108,25 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(darkened, [top, top + 1])
     }
 
+    func testGroundUnderfootIsNotPaintedWithOneColor() {
+        // 標高 100 m の平地の、視点から 20 m より外だけを水域にする。30 m 先から描き始めていたときは、足もとまで水の色で塗っていた。
+        let ring = PanoramaRing(halfKm: 0.5, samples: 201)
+        let flat = singleRing(ring.halfKm, ring.samples) { _, _ in 100 }
+        let water: [UInt8] = (0..<(ring.samples * ring.samples)).map { i in
+            let e = Double(i % ring.samples) * ring.stepKm - ring.halfKm
+            let n = ring.halfKm - Double(i / ring.samples) * ring.stepKm
+            return hypot(e, n) > 0.02 ? 255 : 0
+        }
+        let cover = PanoramaCover(rings: [ring], forest: [[UInt8](repeating: 0, count: water.count)], water: [water])
+        let view = PanoramaView(degPerPx: 0.1, topDeg: 1, bottomDeg: -30)
+        let eyeM = TerrainPanorama.eyeAltitude(100)
+        let image = TerrainPanorama.render(flat, eyeM: eyeM, view: view, palette: .view, cover: cover)
+        func colorAt(_ km: Double) -> UInt32 {
+            image[Int(view.y(GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: 100, distanceKm: km))) * view.width]
+        }
+        XCTAssertNotEqual(colorAt(0.04), colorAt(0.01))
+    }
+
     func testViewGrowsForSteepPeaks() {
         XCTAssertEqual(TerrainPanorama.fitView([5, 12]), PanoramaView())
         XCTAssertEqual(TerrainPanorama.fitView([5, 26.6]).topDeg, 28)

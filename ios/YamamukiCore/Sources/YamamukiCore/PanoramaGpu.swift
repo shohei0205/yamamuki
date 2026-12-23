@@ -167,7 +167,8 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
         let azimuth = TerrainPanorama.lightAzimuth * .pi / 180
         let altitude = TerrainPanorama.lightAltitude * .pi / 180
         return [
-            ("START_KM", TerrainPanorama.startKm),
+            ("START_KM", TerrainPanorama.drawStartKm),
+            ("NEAR_STEP_RATIO", TerrainPanorama.nearStepRatio),
             ("STEP_RATIO", TerrainPanorama.stepRatio),
             ("MIN_STEP_KM", TerrainPanorama.minStepKm),
             ("HAZE_KM", TerrainPanorama.hazeKm),
@@ -449,7 +450,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                 }
                 previousKm = dist;
                 previousAngle = angle;
-                dist += max(MIN_STEP_KM, dist * STEP_RATIO);
+                dist += max(min(MIN_STEP_KM, dist * NEAR_STEP_RATIO), dist * STEP_RATIO);
             }
             if (top >= 1 && top < height) darkenRows(d, P, x, width, top, height);
         }

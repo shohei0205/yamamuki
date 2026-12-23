@@ -124,6 +124,25 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun groundUnderfootIsNotPaintedWithOneColor() {
+        // 標高 100 m の平地の、視点から 20 m より外だけを水域にする。30 m 先から描き始めていたときは、足もとまで水の色で塗っていた。
+        val ring = PanoramaRing(0.5, 201)
+        val flat = singleRing(ring.halfKm, ring.samples) { _, _ -> 100.0 }
+        val water = ByteArray(ring.samples * ring.samples) { i ->
+            val e = i % ring.samples * ring.stepKm - ring.halfKm
+            val n = ring.halfKm - i / ring.samples * ring.stepKm
+            if (hypot(e, n) > 0.02) -1 else 0
+        }
+        val cover = PanoramaCover(listOf(ring), listOf(ByteArray(water.size)), listOf(water))
+        val view = PanoramaView(degPerPx = 0.1, topDeg = 1.0, bottomDeg = -30.0)
+        val image = IntArray(view.width * view.height)
+        val eyeM = TerrainPanorama.eyeAltitude(100.0)
+        TerrainPanorama.render(flat, eyeM, view, PanoramaPalette.VIEW, image, 0, 1, cover)
+        fun colorAt(km: Double) = image[view.y(GeoMath.elevationAngleDeg(eyeM, 100.0, km)).toInt() * view.width]
+        assertNotEquals(colorAt(0.04), colorAt(0.01))
+    }
+
+    @Test
     fun viewGrowsForSteepPeaks() {
         assertEquals(PanoramaView(), TerrainPanorama.fitView(listOf(5.0, 12.0)))
         assertEquals(28.0, TerrainPanorama.fitView(listOf(5.0, 26.6)).topDeg)
