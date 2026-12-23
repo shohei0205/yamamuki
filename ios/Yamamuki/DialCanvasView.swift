@@ -10,7 +10,7 @@ let dialGround = Color(hex: 0xFFF4D8)
 /// 地図(地理院タイル)を背景に描いているあいだ、地図の上に載る文字に敷く白い下地の濃さ。
 /// 地図の線や文字、色別標高図の濃い色の上でも読めるようにする。
 let mapPanelOpacity = 0.85
-/// 地図か眺望の上に出す右下の出典と、横画面プレビューの左下の地点の札の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札(`mapPanelOpacity`)より薄くする。
+/// 地図か眺望の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札(`mapPanelOpacity`)より薄くする。
 let attributionPanelOpacity = 0.7
 /// 距離の円の間の帯。現在地に近い帯から順に塗り、ここにない遠くの帯は地面の色のままにする。
 private let groundBands = [Color(hex: 0xFFE7B0), Color(hex: 0xFFEDC2), Color(hex: 0xFFF1CF)]
@@ -32,7 +32,7 @@ private let lensBlue = Color(hex: 0x5B8DB8)
 private let summitRock = Color(hex: 0x5D6D7E)
 private let flagPole = Color(hex: 0x333333)
 private let fanShade = Color(hex: 0xB08D57)
-private let fanEdge = Color(hex: 0xF2A65A)
+let fanEdge = Color(hex: 0xF2A65A)
 let tapeInk = Color(hex: 0x2E3A40)
 let tapeSubtle = Color(hex: 0x6B7178)
 /// 方位目盛りの 10° ごとと 5° ごとの線の長さ。

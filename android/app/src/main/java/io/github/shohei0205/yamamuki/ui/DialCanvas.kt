@@ -102,7 +102,7 @@ private val LensBlue = Color(0xFF5B8DB8)
 private val SummitRock = Color(0xFF5D6D7E)
 private val FlagPole = Color(0xFF333333)
 private val FanShade = Color(0xFFB08D57)
-private val FanEdge = Color(0xFFF2A65A)
+internal val FanEdge = Color(0xFFF2A65A)
 private val ShadowColor = Color.Black.copy(alpha = 0.2f)
 /** 現在地をポイントで描くときの点の色。アプリアイコンの現在地の点と同じ。 */
 private val ObserverDot = Color(0xFF2E3A40)

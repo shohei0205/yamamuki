@@ -703,7 +703,9 @@ struct DialView: View {
     /// 方位目盛りの幅が、画面の幅に占める割合。左上と右上のボタンの間に収める。
     private static let previewTapeShare: CGFloat = 2 / 3
     /// 左下の地点の札の、文字の高さの合計(文字サイズが標準のとき)。文字を大きくした分だけ、山名の札の下限を上げる。
-    private static let previewOriginTextHeight: CGFloat = 35
+    private static let previewOriginTextHeight: CGFloat = 41
+    /// 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。
+    private static let previewOriginOverhang: CGFloat = 4
 
     /// 方位と標高の札の上端。方位目盛りは、同じ高さの左右のボタンと同じ行に置く。
     private static let previewReadoutTop = previewMargin + CGFloat(DialGeometry.tapeHeight) + PanoramaChrome.readoutGap
@@ -715,7 +717,7 @@ struct DialView: View {
         return PanoramaChrome(
             skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop, labelTop: insets.top + previewLabelTop,
             buttonTop: insets.top + Self.previewMargin, insetLeading: insets.leading, insetTrailing: insets.trailing,
-            insetBottom: insets.bottom + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
+            insetBottom: insets.bottom + Self.previewOriginOverhang + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
             skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
@@ -1551,10 +1553,57 @@ private struct PanoramaOriginMarker: View {
     }
 }
 
+/// 横画面プレビューの左下の地点の飾り枠。景色が透ける暗い帯で、文字の右端から先(`tail`)は景色に溶けて消える。
+/// 上の縁の白い細線は途中で稜線の形(`ridge`)に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。Android の drawPreviewOriginFrame と同じ。
+private struct PreviewOriginFrame: View {
+    /// 文字の右端から先で、景色に溶けて消えるまでの長さ。
+    static let tail: CGFloat = 56
+    /// 上の縁の稜線の高さ。
+    static let ridgeHeight: CGFloat = 11
+
+    /// 稜線。帯の左端からの横の位置と、上の縁からの高さ。
+    private static let ridge: [(CGFloat, CGFloat)] =
+        [(124, 0), (134.5, 5.5), (138.5, 3.2), (147.5, 11), (155, 5), (159.5, 7), (170, 0)]
+    /// 稜線の頂。
+    private static let ridgeTop: [(CGFloat, CGFloat)] = [(143.5, 7.5), (147.5, 11), (151.5, 7.8)]
+    /// 帯の色。
+    private static let panel = Color(hex: 0x0E1822)
+
+    var body: some View {
+        // 頂の線が上で切れないよう、上を 2pt 広げて描く(呼び出し側で同じだけ上へ広げる)。
+        Canvas { context, size in
+            let base = Self.ridgeHeight + 2
+            func points(_ values: [(CGFloat, CGFloat)]) -> [CGPoint] { values.map { CGPoint(x: $0.0, y: base - $0.1) } }
+            func fade(_ color: Color, _ opacity: Double) -> GraphicsContext.Shading {
+                .linearGradient(
+                    Gradient(stops: [
+                        .init(color: color.opacity(opacity), location: 0),
+                        .init(color: color.opacity(opacity), location: max(0, size.width - Self.tail) / max(size.width, 1)),
+                        .init(color: color.opacity(0), location: 1),
+                    ]),
+                    startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
+            }
+            var edge = Path()
+            edge.addLines([CGPoint(x: 0, y: base)] + points(Self.ridge) + [CGPoint(x: size.width, y: base)])
+            var band = edge
+            band.addLine(to: CGPoint(x: size.width, y: size.height))
+            band.addLine(to: CGPoint(x: 0, y: size.height))
+            band.closeSubpath()
+            context.fill(band, with: fade(Self.panel, 0.6))
+            // 雪面のような白い景色の上でも見えるよう、白い細線の下に濃い線を敷く。
+            context.stroke(edge, with: fade(Self.panel, 0.4), style: StrokeStyle(lineWidth: 2.8, lineJoin: .round))
+            context.stroke(edge, with: fade(.white, 1), style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
+            var top = Path()
+            top.addLines(points(Self.ridgeTop))
+            context.stroke(top, with: .color(fanEdge), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+        }
+    }
+}
+
 /// 横画面プレビューの左下に出す、眺望を作った地点の札。1 行目に検索した山の山名(`viewpointName`)か「現在地」と標高(`elevationM`)、
 /// 2 行目に緯度経度を出す。現在地から作ったあとに、今の現在地 `current` が離れたら、もう現在地ではないので
 /// 「眺望の地点」とその地面の高さ(`groundM`)を出す。標高が分からないときは出さない。
-/// 地図を貼った眺望の上でも読めるよう、景色が少し透ける白い下地を敷く。詳細は縦画面で見られるので、タップしても何も開かない。Android の PanoramaPreviewOrigin と同じ。
+/// 山番組の山名のテロップのような飾り枠(`PreviewOriginFrame`)に、白い文字で出す。詳細は縦画面で見られるので、タップしても何も開かない。Android の PanoramaPreviewOrigin と同じ。
 private struct PanoramaPreviewOrigin: View {
     let viewpointName: String?
     let latitude: Double
@@ -1580,22 +1629,26 @@ private struct PanoramaPreviewOrigin: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2 * textScale) {
-            HStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // 山名が長いときは山名の方を省略し、標高は必ず見せる。
-                Text(name)
+                Text(name).tracking(1)
+                    .font(.system(size: 20 * textScale, weight: .bold))
                 if let elevationM = moved ? groundM : elevationM {
-                    Text(Strings.format("dial_altitude", groupedInteger(Int(elevationM.rounded())))).fixedSize()
+                    // 画面では数字だけにし、読み上げでは「標高」を付ける。
+                    let value = groupedInteger(Int(elevationM.rounded()))
+                    Text(Strings.format("panorama_origin_elevation", value))
+                        .font(.system(size: 14 * textScale, weight: .medium))
+                        .fixedSize()
+                        .accessibilityLabel(Strings.format("dial_altitude", value).trimmingCharacters(in: .whitespaces))
                 }
             }
-            .font(.system(size: 14 * textScale, weight: .bold))
             .lineLimit(1)
             Text(coordinateLabel(latitude: latitude, longitude: longitude, separator: "　"))
         }
         .font(.system(size: 11 * textScale))
-        .foregroundStyle(.black)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(attributionPanelOpacity)))
+        .foregroundStyle(.white)
+        .padding(EdgeInsets(top: PreviewOriginFrame.ridgeHeight + 5, leading: 13, bottom: 6, trailing: 8))
+        .background(PreviewOriginFrame().padding(.trailing, -PreviewOriginFrame.tail).padding(.top, -2))
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("panoramaPreviewOrigin")
