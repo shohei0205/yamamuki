@@ -3,8 +3,6 @@
 
 package io.github.shohei0205.yamamuki.core
 
-import kotlin.math.PI
-import kotlin.math.hypot
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -167,18 +165,17 @@ class PeakLayoutTest {
     @Test
     fun priorityPrefersHigherLookingPeaks() {
         // 近くの低い山は、遠くの高い山より見かけが高いので先。標高不明は最後。
-        val sorted = listOf(m("富士", 3776.0, 80.0), m("不明", null, 0.5), m("裏山", 300.0, 2.0), m("遠い丘", 300.0, 30.0))
-            .sortedWith(displayPriority(observerAltitudeM = 0.0))
-        assertEquals(listOf("裏山", "富士", "遠い丘", "不明"), sorted.map { it.mountain.name })
+        val mountains = listOf(m("富士", 3776.0, 80.0), m("不明", null, 0.5), m("裏山", 300.0, 2.0), m("遠い丘", 300.0, 30.0))
+        assertEquals(listOf("裏山", "富士", "遠い丘", "不明"), PeakLayout.priorityOrder(mountains, 0.0).map { it.mountain.name })
     }
 
     @Test
     fun priorityUsesObserverAltitude() {
         val near = m("近い", 1400.0, 1.0)
         val far = m("遠い", 2000.0, 20.0)
-        assertEquals(listOf("近い", "遠い"), listOf(far, near).sortedWith(displayPriority(null)).map { it.mountain.name })
+        assertEquals(listOf("近い", "遠い"), PeakLayout.priorityOrder(listOf(far, near), null).map { it.mountain.name })
         // 自分が 1500m にいると、1400m の山は見下ろすので後ろに回る。
-        assertEquals(listOf("遠い", "近い"), listOf(near, far).sortedWith(displayPriority(1500.0)).map { it.mountain.name })
+        assertEquals(listOf("遠い", "近い"), PeakLayout.priorityOrder(listOf(near, far), 1500.0).map { it.mountain.name })
     }
 
     @Test
@@ -281,13 +278,6 @@ class PeakLayoutTest {
         fun at(name: String, lat: Double) = NearbyMountain(Mountain(name, name, lat, 137.0, 1000.0), 5.0, 0.0)
         assertTrue(PeakLayout.areNeighbors(at("奥穂高岳", 36.2894), at("ジャンダルム", 36.2862)))
         assertFalse(PeakLayout.areNeighbors(at("奥穂高岳", 36.2894), at("遠い山", 36.40)))
-    }
-
-    @Test
-    fun aroundLimitScalesWithArea() {
-        assertEquals(80, PeakLayout.aroundLimit(40, reachPx = 100.0, viewAreaPx = PI * 100 * 100 / 2))
-        // 円が画面より狭くても、画面の上限より減らさない。
-        assertEquals(40, PeakLayout.aroundLimit(40, reachPx = 10.0, viewAreaPx = 10000.0))
     }
 
     /** 名前の 1 文字目が同じ山を同じ山塊とし、名前の数字を標高とみなす。箱は x の位置に幅 10。 */

@@ -68,51 +68,14 @@ public struct SurfaceShade: Hashable, Sendable {
     }
 }
 
-/// 地表のタイル 1 枚ぶんの、森林・陰影・水域を 1 枚の画像に合成する。
+/// 地表の森林・陰影・水域を重ねて、画素の色を決める。
 /// 画像の復号はアプリ側で行い、ここには 1 画素 1 バイト(0〜255)の濃さを渡す。
 /// 計算は整数で行い、Android 版と iOS 版で同じ色になるようにしている。
 public enum SurfaceCompositor {
     /// 陰影の倍率を整数で持つときの 1.0。
     private static let gainOne = 1024
 
-    /// 森林の濃さで地面の色から森林の色へ塗り、陰影で明るさを変え、その上に水域の色を濃さの分だけ重ねる。
-    /// 水域の色には陰影を掛けない。
-    ///
-    /// 無いレイヤーは nil で渡す。森林が無い場所は地面を塗らず、水域だけを濃さを透明度にして描く(水域も無ければ透明)。
-    /// 陰影が無いか `shade` が nil なら、明るさを変えない。
-    ///
-    /// - Returns: 左上から行ごとに並べた、一辺 `tilePixels` の画像。1 画素は 0xAARRGGBB(色に透明度を掛けていない)。
-    /// - Throws: 渡した濃さの長さが `tilePixels` の 2 乗と合わないとき。
-    public static func compose(
-        tilePixels: Int,
-        forest: [UInt8]?,
-        hillshade: [UInt8]?,
-        water: [UInt8]?,
-        palette: SurfacePalette,
-        shade: SurfaceShade?
-    ) throws -> [UInt32] {
-        guard tilePixels > 0 else { throw SurfaceDataError("タイルの一辺 \(tilePixels) が正の数ではありません") }
-        let count = tilePixels * tilePixels
-        for (name, layer) in [("forest", forest), ("hillshade", hillshade), ("water", water)] {
-            if let layer, layer.count != count {
-                throw SurfaceDataError("\(name) の画素数 \(layer.count) が \(count) ではありません")
-            }
-        }
-        let painter = Painter(palette: palette, shade: hillshade != nil ? shade : nil)
-        let ground = forest != nil ? 255 : 0
-        var out = [UInt32](repeating: 0, count: count)
-        for i in 0..<count {
-            out[i] = painter.paint(
-                ground: ground,
-                forest: forest.map { Int($0[i]) } ?? 0,
-                hillshade: hillshade.map { Int($0[i]) } ?? painter.neutral,
-                water: water.map { Int($0[i]) } ?? 0
-            )
-        }
-        return out
-    }
-
-    /// 1 画素ぶんの濃さから色を決める。`compose` と、輪郭を鋭くしながら画像を作る `SurfaceRaster.render` が使う。
+    /// 1 画素ぶんの濃さから色を決める。輪郭を鋭くしながら画像を作る `SurfaceRaster.render` が使う。
     /// `shade` が nil なら、陰影で明るさを変えない。
     public struct Painter {
         private let gains: [Int]?

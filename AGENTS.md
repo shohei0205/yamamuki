@@ -7,7 +7,7 @@
 
 - スマホを向けた方向に見える山を山名付きで表示する Android / iOS アプリ「山むき」。
 - Android 版は Kotlin + Jetpack Compose、iOS 版は Swift + SwiftUI（XcodeGen。対応する iOS の版は `ios/project.yml` の `deploymentTarget` を見る）。
-- 山データは OpenStreetMap のデータから作った全国の山頂データを yamamuki-data（GitHub Pages と Releases）から取得し、端末内にキャッシュしてオフラインでも使う。Overpass API から取得するコードは残っているが使っていない。
+- 山データは OpenStreetMap のデータから作った全国の山頂データを yamamuki-data（GitHub Pages と Releases）から取得し、端末内にキャッシュしてオフラインでも使う。
 
 | ディレクトリ | 中身 |
 |---|---|
@@ -36,7 +36,7 @@
 - コミットと PR のタイトルは、何が変わるかを一文で書く（例:「双眼鏡をタップすると現在地の緯度経度と標高を表示する」）。
 - 画面に出す文言はコードに直接書かず、Android は `android/app/src/main/res/values/strings.xml`、iOS は `ios/Yamamuki/Localizable.xcstrings` に書き、コードからはキーで引く（iOS は `Strings.text` / `Strings.format`）。
   - キー名は両 OS で同じにし、同じキーには同じ文言を入れる。OS で文言を変えるときは別のキーにする。片方の OS だけの文言は、`.github/scripts/check-ui-strings.py` の `PLATFORM_ONLY` に理由と一緒に書く。
-  - core（`android/core/`・`ios/YamamukiCore/`）は画面の文言を持たない。方位の番号や待ち時間などの値を返し、アプリ側で文言にする。都道府県・地方の名前と、開発者向けのエラーの文は core に置いてよい。
+  - core（`android/core/`・`ios/YamamukiCore/`）は画面の文言を持たない。方位の番号などの値を返し、アプリ側で文言にする。開発者向けのエラーの文は core に置いてよい。
   - ログの文と、プレビュー用の仮の文字列（行末に `// 文言チェック対象外`）は対象外。
 - PR の説明や README などの文章、プライバシーポリシー、アプリの画面に出す文言（Android は `android/app/src/main/res/values/strings.xml`、iOS は `ios/Yamamuki/Localizable.xcstrings`）を、自然で読みやすい表現に推敲するときは、スキル `yomiyasu`（`.agents/skills/yomiyasu/SKILL.md`）を使う。ただし、次の点はこのリポジトリの書き方を優先する。
   - 英単語や数字の前後の半角空白（「OpenStreetMap の」「7 日間」など）は消さない。ただし、画面の文言の数字と単位の間は空白を入れない（上の画面の文言の決まりに従う）。
@@ -127,7 +127,7 @@ Android 版の山データの DB（Room）は、配布したあとも端末に�
 - テーブルや列を変えたら、DB の版（`MountainDatabase.VERSION`）を上げ、同じ PR で古い版からの移行を入れる。
   - テーブルや列を足すだけなら、`@Database` の `autoMigrations` に `AutoMigration(from, to)` を足す。
   - Room が自動で作れない移行（列の名前を変える・消すなど）は、`MountainMigrations.kt` に `Migration(from, to)` を足す。
-- 事前ダウンロードした山データ（`mountains` と `fetched_tiles`）は移行で消さない。DB をまるごと作り直す `fallbackToDestructiveMigration()` は使わない（作り直すのは、古い版のアプリで新しい版の DB を開いたときだけ）。取り直せるテーブルだけは、移行の中で作り直してよい。
+- 取り込み済みの山データ（`mountains` と `fetched_tiles`）は移行で消さない。DB をまるごと作り直す `fallbackToDestructiveMigration()` は使わない（作り直すのは、古い版のアプリで新しい版の DB を開いたときだけ）。取り直せるテーブルだけは、移行の中で作り直してよい。
 - ビルドで書き出したスキーマ（`android/app/schemas/` の版ごとの JSON）をコミットし、既にある版の JSON は書き換えない。
 - 移行は、`android/app/schemas/` のすべての版から今の版へ移して山データが残るかを、単体テスト（`MountainDatabaseMigrationTest`）で確かめる。新しい版で初期値の無い必須の列を足したら、テストの見本の行にも値を足す。
 - iOS 版のキャッシュはタイルごとの JSON で、読めないファイルは取得していないものとして取り直す。形式を変えるときは、項目を省略可能にして古いファイルも読めるようにする。
@@ -262,5 +262,5 @@ AI ツールが起こしやすい失敗を防ぐための指示。人の作業�
 
 ## OpenStreetMap のデータ
 
-- Overpass API は共有の無料サービス。問い合わせの回数と範囲を増やす変更は避け、増えるときは PR の説明に理由と量の目安を書く。
+- アプリは Overpass API に問い合わせない。共有の無料サービスで、利用者の数だけ問い合わせが増えるため。使う処理を足すときは、先にユーザーに確かめ、PR の説明に理由と量の目安を書く。
 - 山データは ODbL で利用している。アプリと README の「© OpenStreetMap contributors」の表示を消さない。

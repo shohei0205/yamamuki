@@ -13,14 +13,14 @@
 ## 構成
 
 - `android/` Android 版の Gradle プロジェクト。Android Studio ではこのフォルダを開く。
-- `android/core/` Android に依存しないデータ取得ロジック（配布データの取得・検証・取り込み、距離と方位の計算、キャッシュ方針。使っていない Overpass API の問い合わせ・解析も残している）。単体でテストできる。
+- `android/core/` Android に依存しないデータ取得ロジック（配布データの取得・検証・取り込み、距離と方位の計算、キャッシュの読み書き、地表・地形データの読み取りと 3D の眺望の計算）。単体でテストできる。
 - `android/app/` Android アプリ。Room によるキャッシュ実装、設定、画面。
 - `ios/YamamukiCore/` iOS に依存しないロジックの Swift パッケージ。`android/core/` を Swift に移植したもので、単体でテストできる。キャッシュはタイルごとの JSON ファイル（`FileMountainCache`）に保存する。
 - `ios/Yamamuki/` iOS アプリ。方位盤の描画（`DialCanvasView`）、画面（`DialView`）、設定（`SettingsView`）、現在地と方位の取得（`LocationService`）。画面の文言は `Localizable.xcstrings` にまとめ、Android の `android/app/src/main/res/values/strings.xml` と同じキー名にしている。
 - `ios/YamamukiUITests/` iOS アプリの UI テスト（XCUITest）。アプリを起動して方位盤と設定の画面を開き、画面を撮る。
 - `ios/project.yml` Xcode プロジェクトの設定（[XcodeGen](https://github.com/yonaskolb/XcodeGen) 用）。`ios/Yamamuki.xcodeproj` はここから生成し、git には入れない。
 - `docs/` アプリの詳しい仕様（下の「詳しい仕様」）と、開発中に分かったことの記録。README の画像も置く。
-- `site/` GitHub Pages で公開するページ（プライバシーポリシー `site/privacy/index.html` → https://shohei0205.github.io/yamamuki/privacy/ ）と、山データの参照先ファイル（`site/data/osm-peaks/`）。main に入ると `.github/workflows/pages.yml` で公開する（Settings → Pages の Source は「GitHub Actions」）。
+- `site/` GitHub Pages で公開するページ（プライバシーポリシー `site/privacy/index.html` → https://shohei0205.github.io/yamamuki/privacy/ ）と、アプリが読む山データ・地表データのカタログと参照先ファイル（`site/data/`）。main に入ると `.github/workflows/pages.yml` で公開する（Settings → Pages の Source は「GitHub Actions」）。
 
 ## 開発環境
 
@@ -137,6 +137,7 @@ open Yamamuki.xcodeproj
 | [山データの取得](docs/peak-data.md) | 山データのダウンロード、更新の確認、読める形式、山データの種類の選択 |
 | [山データのカタログと差し替え](docs/peak-data-catalog.md) | `site/data/` のカタログと参照先ファイル、差し替え PR の作り方と CI の確認 |
 | [地表データ](docs/surface-data.md) | 方位盤の背景と 3D の眺望に使う地表データ・地図のダウンロード、選択、保存 |
+| [地形データ（試作）](docs/terrain-data.md) | 3D の眺望に使う地形データの読み方、眺望と山名の札の作り方 |
 | [設定](docs/settings.md) | 設定項目と既定値 |
 | [キャッシュの仕組みと通信量](docs/cache.md) | タイル単位のキャッシュ、自動バックアップ、通信量の目安 |
 | [広告](docs/ads.md) | 配布版のヘッダーのバナー広告（AdMob）、広告を入れるビルドと広告の ID の渡し方 |

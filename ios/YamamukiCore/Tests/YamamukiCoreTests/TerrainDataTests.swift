@@ -214,10 +214,6 @@ final class TerrainDataTests: XCTestCase {
         }
         XCTAssertEqual(results, expected, "準備を共有しても、同じ標高になる")
         XCTAssertEqual(shared.builds, 1, "同じタイルの準備は 1 回だけ作る")
-        // 別のスレッド用に作業領域だけを分けたものも、同じ値を返す。
-        let surface = try TerrainSurface(points: fujiPoints(), slopeMode: .localHermite)
-        let copy = surface.copyForAnotherThread()
-        for (x, y, _, _) in fujiExpected { XCTAssertEqual(surface.elevationAt(x: x, y: y), copy.elevationAt(x: x, y: y)) }
     }
 
     // MARK: - SQLite の値の確認

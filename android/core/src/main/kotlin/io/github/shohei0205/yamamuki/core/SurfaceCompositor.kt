@@ -77,7 +77,7 @@ data class SurfaceShade(val neutral: Int, val strength: Double) {
 }
 
 /**
- * 地表のタイル 1 枚ぶんの、森林・陰影・水域を 1 枚の画像に合成する。
+ * 地表の森林・陰影・水域を重ねて、画素の色を決める。
  * 画像の復号はアプリ側で行い、ここには 1 画素 1 バイト(0〜255)の濃さを渡す。
  * 計算は整数で行い、Android 版と iOS 版で同じ色になるようにしている。
  */
@@ -86,42 +86,7 @@ object SurfaceCompositor {
     private const val GAIN_ONE = 1024
 
     /**
-     * 森林の濃さで地面の色から森林の色へ塗り、陰影で明るさを変え、その上に水域の色を濃さの分だけ重ねる。
-     * 水域の色には陰影を掛けない。
-     *
-     * 無いレイヤーは null で渡す。森林が無い場所は地面を塗らず、水域だけを濃さを透明度にして描く(水域も無ければ透明)。
-     * 陰影が無いか [shade] が null なら、明るさを変えない。
-     *
-     * @return 左上から行ごとに並べた、一辺 [tilePixels] の画像。1 画素は 0xAARRGGBB(色に透明度を掛けていない)。
-     * @throws IllegalArgumentException 渡した濃さの長さが [tilePixels] の 2 乗と合わないとき。
-     */
-    fun compose(
-        tilePixels: Int,
-        forest: ByteArray?,
-        hillshade: ByteArray?,
-        water: ByteArray?,
-        palette: SurfacePalette,
-        shade: SurfaceShade?,
-    ): IntArray {
-        require(tilePixels > 0) { "タイルの一辺 $tilePixels が正の数ではありません" }
-        val count = tilePixels * tilePixels
-        for ((name, layer) in listOf("forest" to forest, "hillshade" to hillshade, "water" to water)) {
-            require(layer == null || layer.size == count) { "$name の画素数 ${layer?.size} が $count ではありません" }
-        }
-        val painter = Painter(palette, if (hillshade != null) shade else null)
-        val ground = if (forest != null) 255 else 0
-        return IntArray(count) { i ->
-            painter.paint(
-                ground = ground,
-                forest = forest?.let { it[i].toInt() and 0xFF } ?: 0,
-                hillshade = hillshade?.let { it[i].toInt() and 0xFF } ?: painter.neutral,
-                water = water?.let { it[i].toInt() and 0xFF } ?: 0,
-            )
-        }
-    }
-
-    /**
-     * 1 画素ぶんの濃さから色を決める。[compose] と、輪郭を鋭くしながら画像を作る [SurfaceRaster.render] が使う。
+     * 1 画素ぶんの濃さから色を決める。輪郭を鋭くしながら画像を作る [SurfaceRaster.render] が使う。
      * [shade] が null なら、陰影で明るさを変えない。
      */
     class Painter(palette: SurfacePalette, shade: SurfaceShade?) {

@@ -29,6 +29,5 @@ final class GeoMathTests: XCTestCase {
             Set(tiles),
             [Tile(latIndex: 70, lonIndex: 276), Tile(latIndex: 70, lonIndex: 277), Tile(latIndex: 71, lonIndex: 276), Tile(latIndex: 71, lonIndex: 277)]
         )
-        XCTAssertEqual(Tile.union(tiles), BoundingBox(south: 35, west: 138, north: 36, east: 139))
     }
 }

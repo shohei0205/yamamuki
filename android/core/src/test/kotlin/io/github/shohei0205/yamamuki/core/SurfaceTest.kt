@@ -137,16 +137,31 @@ class SurfaceTest {
 
     // region 合成
 
+    /** 画素ごとの濃さを重ねた画像。無いレイヤーは null。 */
+    private fun compose(
+        side: Int, forest: ByteArray?, hillshade: ByteArray?, water: ByteArray?, palette: SurfacePalette, shade: SurfaceShade?,
+    ): IntArray {
+        val painter = SurfaceCompositor.Painter(palette, if (hillshade != null) shade else null)
+        return IntArray(side * side) { i ->
+            painter.paint(
+                ground = if (forest != null) 255 else 0,
+                forest = forest?.let { it[i].toInt() and 0xFF } ?: 0,
+                hillshade = hillshade?.let { it[i].toInt() and 0xFF } ?: painter.neutral,
+                water = water?.let { it[i].toInt() and 0xFF } ?: 0,
+            )
+        }
+    }
+
     @Test
     fun composeMixesGroundAndForest() {
-        val out = SurfaceCompositor.compose(2, bytes(0, 255, 128, 0), bytes(136, 136, 136, 136), bytes(0, 0, 0, 0), palette, shade)
+        val out = compose(2, bytes(0, 255, 128, 0), bytes(136, 136, 136, 136), bytes(0, 0, 0, 0), palette, shade)
         // 森林 0 は地面の色、255 は森林の色、128 はその間。4 画素目は 1 画素目と同じ。
         assertContentEquals(intArrayOf(0xFFE0D8C4.toInt(), 0xFF6F9458.toInt(), 0xFFA7B68E.toInt(), 0xFFE0D8C4.toInt()), out)
     }
 
     @Test
     fun composeShadesTheGroundButNotTheWater() {
-        val out = SurfaceCompositor.compose(2, bytes(0, 0, 0, 0), bytes(68, 255, 68, 136), bytes(0, 0, 255, 255), palette, shade)
+        val out = compose(2, bytes(0, 0, 0, 0), bytes(68, 255, 68, 136), bytes(0, 0, 255, 255), palette, shade)
         assertContentEquals(
             intArrayOf(
                 // 陰影 68 は 0.675 倍に暗くする。
@@ -164,25 +179,17 @@ class SurfaceTest {
     @Test
     fun composeWithoutHillshadeKeepsTheBrightness() {
         val expected = intArrayOf(0xFFE0D8C4.toInt())
-        assertContentEquals(expected, SurfaceCompositor.compose(1, bytes(0), null, bytes(0), palette, shade))
-        assertContentEquals(expected, SurfaceCompositor.compose(1, bytes(0), bytes(68), bytes(0), palette, null))
-        assertContentEquals(expected, SurfaceCompositor.compose(1, bytes(0), null, null, palette, null))
+        assertContentEquals(expected, compose(1, bytes(0), null, bytes(0), palette, shade))
+        assertContentEquals(expected, compose(1, bytes(0), bytes(68), bytes(0), palette, null))
+        assertContentEquals(expected, compose(1, bytes(0), null, null, palette, null))
     }
 
     @Test
     fun composeWithoutForestDrawsOnlyWater() {
-        val out = SurfaceCompositor.compose(2, null, bytes(68, 68, 68, 68), bytes(0, 128, 255, 1), palette, shade)
+        val out = compose(2, null, bytes(68, 68, 68, 68), bytes(0, 128, 255, 1), palette, shade)
         // 森林のタイルが無い場所は地面を塗らない。水域は濃さを透明度にして描く。
         assertContentEquals(intArrayOf(0, 0x8072ACCC.toInt(), 0xFF72ACCC.toInt(), 0x0172ACCC), out)
-        assertContentEquals(IntArray(4), SurfaceCompositor.compose(2, null, null, null, palette, shade))
-    }
-
-    @Test
-    fun composeRejectsWrongSizes() {
-        assertFailsWith<IllegalArgumentException> { SurfaceCompositor.compose(2, bytes(0, 0, 0), null, null, palette, shade) }
-        assertFailsWith<IllegalArgumentException> { SurfaceCompositor.compose(2, null, bytes(0), null, palette, shade) }
-        assertFailsWith<IllegalArgumentException> { SurfaceCompositor.compose(2, null, null, ByteArray(5), palette, shade) }
-        assertFailsWith<IllegalArgumentException> { SurfaceCompositor.compose(0, null, null, null, palette, shade) }
+        assertContentEquals(IntArray(4), compose(2, null, null, null, palette, shade))
     }
 
     // endregion

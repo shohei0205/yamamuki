@@ -6,7 +6,6 @@
     <!-- 共通 -->
     <string name="common_close">閉じる</string>
     <string name="common_cancel">キャンセル</string>
-    <string name="common_delete">削除</string>
     <string name="common_unknown">不明</string>
     <string name="common_back">戻る</string>
     <string name="elevation_unknown">標高不明</string>
@@ -18,7 +17,6 @@
     <string name="dial_heading_accuracy_low">方位が不安定です。端末を8の字に動かしてください</string>
     <string name="dial_location_approximate">正確な位置情報がオフのため、方向がずれることがあります</string>
     <string name="dial_location_precise_enable">正確な位置情報を許可</string>
-    <string name="dial_area_download">山データの事前ダウンロード</string>
     <string name="dial_others">ほか%1$d山</string>
     <string name="dial_heading_loading">方位を確認しています…</string>
     <string name="dial_altitude">\u3000標高 %1$,dm</string>
@@ -196,35 +194,6 @@
     <string name="credits_no_supplements">補足資料はありません</string>
     <string name="credits_osm_attribution">山データ © OpenStreetMap contributors (ODbL)</string>
     <string name="credits_gsi_attribution">山データ 出典：国土地理院 (PDL 1.0)</string>
-
-    <!-- 事前ダウンロード -->
-    <string name="area_title">事前ダウンロード</string>
-    <string name="area_description">通信できる場所で、目的地周辺の山データをあらかじめ保存できます。\n保存した山データは、設定で山データを削除しても残ります。</string>
-    <string name="area_offline">通信できないためダウンロードできません。通信可能な場所でお試しください。</string>
-    <string name="area_section_saved">ダウンロード済みの地域</string>
-    <string name="area_section_choose">地域を選択</string>
-    <string name="area_confirm_download_title">%1$sをダウンロードしますか？</string>
-    <string name="area_confirm_refresh_title">%1$sをもう一度ダウンロードしますか？</string>
-    <string name="area_confirm_message">%1$d区画の山データをOpenStreetMap（Overpass API）からダウンロードします。サーバーの混雑状況によって数分かかることがあり、途中で中断できます。画面を閉じてもダウンロードは続きます。アプリを終了すると一時停止し、次回の起動時に再開します。</string>
-    <string name="area_download">ダウンロード</string>
-    <string name="area_refresh">再ダウンロード</string>
-    <string name="area_delete_title">%1$sを削除しますか？</string>
-    <string name="area_delete_message">保存した山データを削除します。ほかの保存済み地域と重なるデータは残ります。</string>
-    <string name="area_running">%1$sをダウンロードしています（%2$d / %3$d区画）</string>
-    <string name="area_status_waiting">サーバーの応答を待っています（%1$d秒）</string>
-    <string name="area_status_waiting_retry">サーバーの応答を待っています（%1$d秒・再試行%2$d回目）</string>
-    <string name="area_status_retrying">通信に失敗しました。%1$d秒後に再試行します（%2$d回目）</string>
-    <string name="area_cancel">中断</string>
-    <string name="area_resume">ダウンロードを再開</string>
-    <string name="area_saved_summary">保存：%1$s・山%2$,d件</string>
-    <string name="area_update">再ダウンロード</string>
-    <string name="area_saved">ダウンロード済み</string>
-    <string name="area_tiles">%1$d区画</string>
-    <string name="area_notice_pending">%1$sのダウンロードを中断しています。「ダウンロードを再開」を選ぶと再開できます。</string>
-    <string name="area_notice_done">%1$sのダウンロードが完了しました（山%2$,d件）。</string>
-    <string name="area_notice_failed">%1$sをダウンロードできませんでした。サーバーの混雑か通信状況が原因の可能性があります。</string>
-    <string name="area_notice_failed_progress">%1$sをダウンロードできませんでした（%2$d / %3$d区画保存済み）。サーバーの混雑か通信状況が原因の可能性があります。</string>
-    <string name="area_notice_canceled">%1$sのダウンロードを中断しました（%2$d / %3$d区画保存済み）。</string>
 
     <!-- 山の検索 -->
     <string name="search_open">山を検索</string>

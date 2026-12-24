@@ -4,7 +4,6 @@
 package io.github.shohei0205.yamamuki.data
 
 import android.content.Context
-import io.github.shohei0205.yamamuki.core.Tile
 import androidx.room.AutoMigration
 import androidx.room.ColumnInfo
 import androidx.room.Dao
@@ -13,7 +12,6 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
-import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -41,7 +39,7 @@ data class MountainEntity(
     val elevationM: Double?,
     val tileLat: Int,
     val tileLon: Int,
-    // ここから下は地点データ版 5 の項目(DB の版 2 で追加)。Overpass から取った山には無い。
+    // ここから下は地点データ版 5 の項目(DB の版 2 で追加)。0.4.0 までのアプリが取った山には無い。
     val nameReading: String? = null,
     @ColumnInfo(defaultValue = "[]") val aliases: List<String> = emptyList(),
     val wikipediaUrl: String? = null,
@@ -104,12 +102,6 @@ interface MountainDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTiles(tiles: List<FetchedTileEntity>)
 
-    @Query("SELECT * FROM fetched_tiles WHERE dataset = :dataset")
-    suspend fun allTiles(dataset: String): List<FetchedTileEntity>
-
-    @Query("DELETE FROM fetched_tiles WHERE dataset = :dataset AND tileLat = :tileLat AND tileLon = :tileLon")
-    suspend fun deleteTile(dataset: String, tileLat: Int, tileLon: Int)
-
     @Query("SELECT COUNT(*) FROM mountains WHERE dataset = :dataset")
     suspend fun countMountains(dataset: String): Int
 
@@ -127,15 +119,6 @@ interface MountainDao {
     suspend fun clearAll(dataset: String) {
         deleteAllMountains(dataset)
         deleteAllTiles(dataset)
-    }
-
-    /** タイルの山と取得済みの記録を消す。次に表示するときは未取得として扱う。 */
-    @Transaction
-    suspend fun deleteTiles(dataset: String, tiles: List<Tile>) {
-        tiles.forEach {
-            deleteMountainsInTile(dataset, it.latIndex, it.lonIndex)
-            deleteTile(dataset, it.latIndex, it.lonIndex)
-        }
     }
 
     @Transaction

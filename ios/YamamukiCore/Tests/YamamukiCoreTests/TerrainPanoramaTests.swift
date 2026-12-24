@@ -174,7 +174,7 @@ final class TerrainPanoramaTests: XCTestCase {
 
     func testPreviewIsCoarserOverTheSameArea() {
         let k = Double(TerrainPanorama.previewCoarseness)
-        for (full, preview) in zip(TerrainPanorama.rings, TerrainPanorama.previewRings) {
+        for (full, preview) in zip(TerrainPanorama.rings, TerrainPanorama.previewRingsFor(TerrainPanorama.rings)) {
             XCTAssertEqual(preview.halfKm, full.halfKm)
             XCTAssertEqual(preview.stepKm, full.stepKm * k, accuracy: 1e-9)
         }
@@ -286,7 +286,6 @@ final class TerrainPanoramaTests: XCTestCase {
         // 下書きは同じ広さで、点を粗くする。
         let preview = TerrainPanorama.previewRingsFor(TerrainPanorama.ringsFor(distanceKm: 30))
         XCTAssertEqual(preview.map(\.halfKm), [4, 16, 30])
-        XCTAssertEqual(TerrainPanorama.previewRingsFor(TerrainPanorama.rings), TerrainPanorama.previewRings)
         // 遠い山は格子の外なので見えない。
         XCTAssertFalse(TerrainPanorama.isVisible(singleRing(30, 61) { _, _ in 0 }, eyeM: 100, distanceKm: 40, bearingDeg: 0, targetM: 3000))
     }
@@ -420,14 +419,6 @@ final class TerrainPanoramaTests: XCTestCase {
                                     distanceKm: 10, bearingDeg: 0)]
         XCTAssertEqual(TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks).count, 1)
         XCTAssertEqual(TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: peaks) { true }, [])
-    }
-
-    func testCyclesExaggeration() {
-        XCTAssertEqual(PanoramaScreen.nextExaggeration(3), 1)
-        XCTAssertEqual(PanoramaScreen.nextExaggeration(1), 2)
-        XCTAssertEqual(PanoramaScreen.nextExaggeration(2), 3)
-        XCTAssertEqual(PanoramaScreen.nextExaggeration(2.5), 1)
-        XCTAssertTrue(PanoramaScreen.exaggerationChoices.contains(PanoramaScreen.verticalExaggeration))
     }
 
     func testHorizonKeepsSkylineInView() {

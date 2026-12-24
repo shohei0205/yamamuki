@@ -52,15 +52,3 @@ func coordinateLabel(latitude: Double, longitude: Double, separator: String = "\
     let lon = Strings.format(longitude >= 0 ? "detail_longitude_east" : "detail_longitude_west", degreeText(longitude))
     return "\(lat)\(separator)\(lon)"
 }
-
-/// 事前ダウンロードで、今の区画が何を待っているかの文言。「サーバーの応答を待っています（35 秒）」など。
-func downloadStatusText(_ status: DownloadStatus) -> String {
-    switch status {
-    case let .retryingIn(seconds, retry):
-        return Strings.format("area_status_retrying", seconds, retry)
-    case let .waiting(seconds, retry):
-        return retry > 0
-            ? Strings.format("area_status_waiting_retry", seconds, retry)
-            : Strings.format("area_status_waiting", seconds)
-    }
-}

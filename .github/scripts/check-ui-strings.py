@@ -32,8 +32,6 @@ IGNORE_MARK = "文言チェック対象外"
 PLATFORM_ONLY = {
     # アプリ名。iOS は ios/project.yml の CFBundleDisplayName。
     "app_name": "android",
-    # 事前ダウンロードの画面で、iOS は地方ごとの見出しだけを出す。
-    "area_section_choose": "android",
     # Android は許可の画面が出ないときの案内を添える。iOS は断られたら別の案内
     # (dial_permission_denied_message)を出すので、添えない。
     "dial_permission_message_with_hint": "android",

@@ -8,7 +8,7 @@ import kotlin.test.*
 class PanGeometryTest {
     private val tokyo = MapCenter(35.696, 139.814)
     /** 高さ 800dp の画面で 1km = 10dp になる表示範囲。 */
-    private val range800 = (800.0 - DialGeometry.CHART_INSET_DP) / 10.0
+    private val range800 = (800.0 - DialGeometry.chartInsetFor(DialGeometry.ORIGIN_BOTTOM_DP)) / 10.0
 
     /** コンパスのタップで北へ回すときの、進み具合 [progress] での向き。 */
     private fun northUpHeading(heading: Double, progress: Double) = HeadingTurn(heading, 0.0).headingAt(0.0, progress)
@@ -83,7 +83,7 @@ class PanGeometryTest {
         val panned = PanGeometry.drag(tokyo, 100.0, -50.0, 10.0, 30.0)
         for (viewport in listOf(tokyo, panned)) for (height in listOf(480.0, 900.0)) {
             for (range in listOf(10.0, 80.0)) for (heading in listOf(0.0, 45.0, 90.0, 180.0, 359.0)) {
-                val scale = (height - DialGeometry.CHART_INSET_DP) / range
+                val scale = (height - DialGeometry.chartInsetFor(DialGeometry.ORIGIN_BOTTOM_DP)) / range
                 val pivotY = DialGeometry.ORIGIN_BOTTOM_DP - height / 2
                 val center = DialGeometry.project(
                     GeoMath.distanceKm(tokyo.latitude, tokyo.longitude, viewport.latitude, viewport.longitude),

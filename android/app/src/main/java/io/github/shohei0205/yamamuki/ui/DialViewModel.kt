@@ -237,13 +237,6 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { connectivityUpdates(application).collect(::onConnectivity) }
         // 地表データの設定は、この ViewModel を通さずに変わる([SurfaceDataViewModel])。画面に出す設定をそろえる。
         viewModelScope.launch { appSettings.settings.collect { s -> _state.update { it.copy(settings = s) } } }
-        // 事前ダウンロードで現在地の周辺が埋まったり消えたりしたら、表示を読み直す。
-        viewModelScope.launch {
-            app.cacheChanges.collect {
-                reloadFromCache()
-                refreshPeakGroups()
-            }
-        }
         refreshPeakGroups()
         rebuildPeakData()
         if (!_state.value.settings.peakDataAsked) checkPeakDataOnFirstLaunch()
@@ -737,10 +730,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * [d] の山データを消す(記録・端末に残した gz・DB の山)。使っている種類なら、方位盤は「山データ未取得」の状態になる。
-     * 事前ダウンロードした地域(osm-peaks だけ)は残す。
-     */
+    /** [d] の山データを消す(記録・端末に残した gz・DB の山)。使っている種類なら、方位盤は「山データ未取得」の状態になる。 */
     fun deletePeakData(d: PeakDataset) {
         if (d == dataset) fetchJob?.cancel()
         autoCheckJob?.cancel()
@@ -748,7 +738,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
             // 記録を先に消す。消している途中でアプリが終わっても、記録だけが残って「最新です」となり、
             // 取り直せなくなることがないように。
             store(d).clear()
-            cacheManager.clear(d, keep = if (d == PeakDataset.OSM_PEAKS) app.savedAreas.tiles() else emptySet())
+            cacheManager.clear(d)
             // 行は「未取得」にしておき、取り込める版が分かったら選べるようにする。
             updateListEntry(d, PeakDataEntry(d, null, listOffers[d]?.manifest))
             if (d == dataset) {
@@ -846,7 +836,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun loadPeaks(here: GeoPoint, radius: Double): Boolean {
         val result = repository.mountainsAround(
-            here.latitude, here.longitude, radius, allowNetwork = false,
+            here.latitude, here.longitude, radius,
             ignoreMissing = PeakData.ignoresMissing(here.latitude, here.longitude),
         )
         peaks = result.mountains.map { it.mountain }

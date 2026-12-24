@@ -107,9 +107,6 @@ public struct SurfaceDataset: Hashable, Codable, Sendable, CustomStringConvertib
         }
     }
 
-    /// アプリが名前を知っている種類か(`allCases` にあるか)。
-    public var isKnown: Bool { Self.allCases.contains(self) }
-
     /// 選択画面の並び。知らない種類は知っている種類のあと。
     public var order: Int { Self.allCases.firstIndex(of: self) ?? Self.allCases.count }
 

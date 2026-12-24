@@ -6,7 +6,6 @@ package io.github.shohei0205.yamamuki.core
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
-import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.test.runTest
 import java.io.ByteArrayOutputStream

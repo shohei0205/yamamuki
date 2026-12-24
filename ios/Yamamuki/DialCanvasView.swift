@@ -1181,23 +1181,6 @@ private func line(_ from: CGPoint, _ to: CGPoint) -> Path {
     return path
 }
 
-private extension View {
-    /// タップした位置を渡す。iOS 15 には位置の分かるタップがないので、ほとんど動かさずに離したドラッグをタップとみなす。
-    @ViewBuilder
-    func onTapLocation(_ action: @escaping (CGPoint) -> Void) -> some View {
-        if #available(iOS 16, *) {
-            gesture(SpatialTapGesture().onEnded { action($0.location) })
-        } else {
-            gesture(DragGesture(minimumDistance: 0).onEnded { value in
-                // ピンチやスクロールのつもりで指を動かしたときは山を開かない。
-                if hypot(value.translation.width, value.translation.height) < 10 {
-                    action(value.location)
-                }
-            })
-        }
-    }
-}
-
 /// 山アイコンの形を描く。白い縁と影で地面の色から浮かせ、右の斜面を少し暗くして立体に見せる。
 /// 形の点は、底辺の中点を原点に、横は半幅、縦は高さを 1 とした割合で決める(Android と同じ)。
 private func drawPeakIconShape(_ ctx: GraphicsContext, at p: CGPoint, icon: PeakIcon, shadow: Bool) {

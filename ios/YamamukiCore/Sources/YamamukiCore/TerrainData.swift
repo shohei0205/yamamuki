@@ -15,9 +15,6 @@ import CryptoKit
 /// 形式は yamamuki-data の `terrain/formats/sqlite.md`(版 1)に従う。
 /// Android 版の core の TerrainData.kt と同じ処理。
 public enum TerrainData {
-    /// 地形のデータセットの種類(datasets の kind)。
-    public static let datasetKind = "terrain"
-
     /// 読める地形の形式の版(datasets の format_version)。
     public static let terrainFormatVersion = 1
 
@@ -672,7 +669,7 @@ public final class TerrainControlStore {
 /// Voronoi 領域の辺の長さが 0 の隣(同じ円の上の 4 点の対角)は使わない。
 ///
 /// 作業領域を使い回すので、1 つの `TerrainSurface` を同時に複数のスレッドから使わない。ほかのスレッドでは
-/// `copyForAnotherThread()` で作業領域だけを別にしたものを使う(点から作る準備は共有する)。
+/// 同じ `TerrainMesh`(点から作る準備)から別の `TerrainSurface` を作る(`TerrainSurfaceCache`)。
 /// Android 版の core の TerrainSurface と同じ処理。
 public final class TerrainSurface {
     private let mesh: TerrainMesh
@@ -738,9 +735,6 @@ public final class TerrainSurface {
     public convenience init(points: [Int32], slopeMode: TerrainSlopeMode = .sibson) throws {
         self.init(mesh: try TerrainMesh(points: points, slopeMode: slopeMode))
     }
-
-    /// 同じ準備(三角形分割など)を共有し、作業領域だけを別に持つ `TerrainSurface`。別のスレッドで同時に使える。
-    public func copyForAnotherThread() -> TerrainSurface { TerrainSurface(mesh: mesh) }
 
     /// 地形の座標(`TerrainData.worldX` / `worldY`、m)での標高(m)。点の外側なら nil。
     public func elevationAt(x: Double, y: Double) -> Double? {

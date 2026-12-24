@@ -84,7 +84,7 @@ public struct BoundingBox: Hashable, Sendable {
 }
 
 /// キャッシュの単位となる緯度経度グリッドのタイル。
-/// 取得済みかどうかをタイル単位で記録し、同じ範囲を何度も Overpass に問い合わせないようにする。
+/// 取得済みかどうかをタイル単位で記録し、まだ取得していない地域を見分ける。
 public struct Tile: Hashable, Codable, Sendable {
     public let latIndex: Int
     public let lonIndex: Int
@@ -116,16 +116,5 @@ public struct Tile: Hashable, Codable, Sendable {
         return (sw.latIndex...ne.latIndex).flatMap { la in
             (sw.lonIndex...ne.lonIndex).map { lo in Tile(latIndex: la, lonIndex: lo) }
         }
-    }
-
-    /// タイル群をすべて含む最小の矩形。
-    public static func union<C: Collection>(_ tiles: C) -> BoundingBox where C.Element == Tile {
-        precondition(!tiles.isEmpty)
-        return BoundingBox(
-            south: Double(tiles.map(\.latIndex).min()!) * sizeDeg,
-            west: Double(tiles.map(\.lonIndex).min()!) * sizeDeg,
-            north: Double(tiles.map(\.latIndex).max()! + 1) * sizeDeg,
-            east: Double(tiles.map(\.lonIndex).max()! + 1) * sizeDeg
-        )
     }
 }

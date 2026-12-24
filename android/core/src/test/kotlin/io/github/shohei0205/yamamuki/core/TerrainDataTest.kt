@@ -215,10 +215,6 @@ class TerrainDataTest {
         threads.forEach { it.join() }
         assertEquals(expected, results.toList(), "準備を共有しても、同じ標高になる")
         assertEquals(1, shared.builds.get(), "同じタイルの準備は 1 回だけ作る")
-        // 別のスレッド用に作業領域だけを分けたものも、同じ値を返す。
-        val surface = TerrainSurface(fujiPoints, TerrainSlopeMode.LOCAL_HERMITE)
-        val copy = surface.copyForAnotherThread()
-        for ((x, y) in fujiExpected) assertEquals(surface.elevationAt(x, y), copy.elevationAt(x, y))
     }
 
     // endregion

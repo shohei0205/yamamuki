@@ -7,7 +7,7 @@ import XCTest
 final class PanGeometryTests: XCTestCase {
     private let tokyo = MapCenter(35.696, 139.814)
     /// 高さ 800pt の画面で 1km = 10pt になる表示範囲。
-    private let range800 = (800 - DialGeometry.chartInset) / 10
+    private let range800 = (800 - DialGeometry.chartInsetFor(originBottom: DialGeometry.originBottom)) / 10
 
     /// コンパスのタップで北へ回すときの、進み具合 progress での向き。
     private func northUpHeading(_ heading: Double, progress: Double) -> Double {
@@ -98,7 +98,7 @@ final class PanGeometryTests: XCTestCase {
             for height in [480.0, 900.0] {
                 for range in [10.0, 80.0] {
                     for heading in [0.0, 45.0, 90.0, 180.0, 359.0] {
-                        let scale = (height - DialGeometry.chartInset) / range
+                        let scale = (height - DialGeometry.chartInsetFor(originBottom: DialGeometry.originBottom)) / range
                         let pivotY = DialGeometry.originBottom - height / 2
                         let center = DialGeometry.project(
                             distanceKm: GeoMath.distanceKm(tokyo.latitude, tokyo.longitude, viewport.latitude, viewport.longitude),

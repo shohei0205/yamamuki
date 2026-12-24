@@ -35,7 +35,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,8 +90,8 @@ fun SettingsScreen(
     onClosePeakDataList: () -> Unit = {},
     onChoosePeakData: (PeakDataset) -> Unit = {},
     onDeletePeakData: (PeakDataset) -> Unit = {},
-    /** 地表データ(方位盤の背景)。出典の画面に使う。出さないとき([Features.SURFACE] が false)は null。 */
-    surface: SurfaceDataViewModel? = null,
+    /** 地表データ(方位盤の背景)。出典の画面に使う。 */
+    surface: SurfaceDataViewModel,
 ) {
     BackHandler(onBack = onClose)
     LaunchedEffect(Unit) { onOpen() }
@@ -239,8 +238,8 @@ fun SettingsScreen(
             peakData = peakData,
             loadCredits = loadCredits,
             onBack = { showCredits = false },
-            loadSurfaceCredits = surface?.let { it::credits },
-            onlineSurface = settings.onlineSurface.takeIf { surface != null },
+            loadSurfaceCredits = surface::credits,
+            onlineSurface = settings.onlineSurface,
         )
     }
     }

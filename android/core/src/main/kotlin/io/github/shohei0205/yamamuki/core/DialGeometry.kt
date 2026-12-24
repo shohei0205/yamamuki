@@ -26,10 +26,8 @@ object DialGeometry {
      * ボタンの高さから決めた値を各計算に渡す([chartInsetFor])。
      */
     const val ORIGIN_BOTTOM_DP = 68.0
-    /** 画面の高さから地図上端〜描画原点の高さ(表示範囲の距離に当たる)を引いた残り。 */
-    const val CHART_INSET_DP = CHART_TOP_DP + ORIGIN_BOTTOM_DP
 
-    /** 描画原点が画面下端から [originBottom] の高さにあるときの、画面の高さから地図上端〜描画原点の高さを引いた残り。 */
+    /** 描画原点が画面下端から [originBottom] の高さにあるときの、画面の高さから地図上端〜描画原点の高さ(表示範囲の距離に当たる)を引いた残り。 */
     fun chartInsetFor(originBottom: Double): Double = CHART_TOP_DP + originBottom
 
     /** Move the bearing tape with the finger: one screen width equals its displayed span. */

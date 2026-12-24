@@ -21,9 +21,6 @@ import kotlin.math.tan
  * 形式は yamamuki-data の `terrain/formats/sqlite.md`(版 1)に従う。
  */
 object TerrainData {
-    /** 地形のデータセットの種類(datasets の kind)。 */
-    const val DATASET_KIND = "terrain"
-
     /** 読める地形の形式の版(datasets の format_version)。 */
     const val TERRAIN_FORMAT_VERSION = 1
 
@@ -578,13 +575,10 @@ class TerrainControlStore(
  * Voronoi 領域の辺の長さが 0 の隣(同じ円の上の 4 点の対角)は使わない。
  *
  * 作業領域を使い回すので、1 つの [TerrainSurface] を同時に複数のスレッドから使わない。ほかのスレッドでは
- * [copyForAnotherThread] で作業領域だけを別にしたものを使う(点から作る準備は共有する)。
+ * 同じ [TerrainMesh](点から作る準備)から別の [TerrainSurface] を作る([TerrainSurfaceCache])。
  */
 class TerrainSurface internal constructor(private val mesh: TerrainMesh) {
     constructor(points: IntArray, slopeMode: TerrainSlopeMode = TerrainSlopeMode.SIBSON) : this(TerrainMesh(points, slopeMode))
-
-    /** 同じ準備(三角形分割など)を共有し、作業領域だけを別に持つ [TerrainSurface]。別のスレッドで同時に使える。 */
-    fun copyForAnotherThread(): TerrainSurface = TerrainSurface(mesh)
 
     private val count = mesh.count
     private val originX = mesh.originX

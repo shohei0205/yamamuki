@@ -35,6 +35,5 @@ class GeoMathTest {
         val box = BoundingBox(35.1, 138.2, 35.9, 138.6)
         val tiles = Tile.covering(box)
         assertEquals(setOf(Tile(70, 276), Tile(70, 277), Tile(71, 276), Tile(71, 277)), tiles.toSet())
-        assertEquals(BoundingBox(35.0, 138.0, 36.0, 139.0), Tile.union(tiles))
     }
 }
