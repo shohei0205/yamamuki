@@ -92,8 +92,10 @@ struct DialView: View {
                                 fovDeg: shownFov(geometry))
                         },
                         onZoom: {
-                            let zoomed = PanoramaScreen.zoomedFov(shownFov(geometry), zoom: $0)
+                            let fov = shownFov(geometry)
+                            let zoomed = PanoramaScreen.zoomedFov(fov, zoom: $0)
                             if landscape { landscapeFov = zoomed } else { panoramaFov = zoomed }
+                            return zoomed != fov
                         },
                         onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
@@ -135,7 +137,11 @@ struct DialView: View {
                         fling: model.fling,
                         canFling: { model.exploring },
                         onPan: { model.onPan(dx: $0, dy: $1, chartHeight: $2) },
-                        onTransform: { model.onTransform(zoom: $0, rotation: $1, previous: $2, midpoint: $3, chartHeight: $4) },
+                        onTransform: {
+                            let rangeKm = model.rangeKm
+                            model.onTransform(zoom: $0, rotation: $1, previous: $2, midpoint: $3, chartHeight: $4)
+                            return model.rangeKm != rangeKm
+                        },
                         onMountainTap: {
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = $0.mountain.id
@@ -307,7 +313,6 @@ struct DialView: View {
                             // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
                             // 検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
                             // 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
-                            // 縦の強調の倍率を、その上に短く出す。倍率は眺望の山名の札の外をタップして切り替える。
                             // その下に、方位盤(2D)と眺望(3D)の切り替えを、左右の下の段のボタンと下端をそろえて置く
                             // (印の中心が方位盤の双眼鏡の位置のあたりに来る)。
                             VStack(spacing: 0) {
@@ -395,13 +400,19 @@ struct DialView: View {
         }
         .onChange(of: originBottom) { model.originBottom = Double($0) }
         .onChange(of: model.panorama) { on in
+            // 2D と 3D を切り替えたら、慣性の動きは続けない(Android と同じ)。
+            model.fling.stop()
             guard !on else { return }
             panoramaReturnTask?.cancel()
             panoramaReturnHeading = nil
             panoramaManualHeading = nil
             landscapeRequested = false
         }
-        .onChange(of: landscape) { ScreenOrientation.setLandscape($0) }
+        .onChange(of: landscape) {
+            // 画面を切り替えたら、慣性の動きは続けない(Android と同じ)。
+            model.fling.stop()
+            ScreenOrientation.setLandscape($0)
+        }
         .onAppear {
             model.start()
             autoCheckSurface()

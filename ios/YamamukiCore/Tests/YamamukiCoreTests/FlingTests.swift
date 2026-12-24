@@ -50,4 +50,61 @@ final class FlingTests: XCTestCase {
         let fastest = try XCTUnwrap(Fling(velocity: PlanOffset(x: Fling.maxSpeed, y: 0)))
         XCTAssertEqual(limited.offset(at: 10).x, fastest.offset(at: 10).x, accuracy: 1e-6)
     }
+
+    /// 0.1 秒かけて、1 秒あたりの倍率の自然対数が `zoomSpeed`、角度が `rotationSpeed` になるよう動かす。
+    private func pinch(_ zoomSpeed: Double, _ rotationSpeed: Double) -> PinchVelocity {
+        var v = PinchVelocity()
+        for i in 0...10 { v.add(timeS: Double(i) * 0.01, zoom: exp(zoomSpeed * 0.01), rotationDeg: rotationSpeed * 0.01) }
+        return v
+    }
+
+    func testPinchUsesTheVelocityAtTheFirstLift() throws {
+        var v = pinch(2, -100)
+        v.fingersChanged(from: 2, to: 1, timeS: 0.11)
+        let fling = try XCTUnwrap(v.fling(at: 0.2))
+        XCTAssertEqual(fling.zoom(at: 10), exp(Fling.decayS * (2 - PinchFling.stopZoomSpeed)), accuracy: 1e-6)
+        XCTAssertEqual(fling.rotation(at: 10), -PinchFling.rotationDecayS * (100 - PinchFling.stopRotationSpeed), accuracy: 1e-6)
+        XCTAssertEqual(fling.zoom(at: 0), 1, accuracy: 1e-9)
+        XCTAssertEqual(fling.zoom(at: 10), fling.zoom(at: fling.durationS), accuracy: 1e-9)
+    }
+
+    func testPinchDoesNotFlingAfterAPause() {
+        // 指が 2 本とも付いたまま。
+        XCTAssertNil(pinch(2, 0).fling(at: 0.11))
+        // 止めてから離した。
+        var paused = pinch(2, 0)
+        paused.fingersChanged(from: 2, to: 1, timeS: 0.3)
+        XCTAssertNil(paused.fling(at: 0.31))
+        // 1 本を残して止めた。
+        var held = pinch(2, 0)
+        held.fingersChanged(from: 2, to: 1, timeS: 0.11)
+        XCTAssertNil(held.fling(at: 0.5))
+        // 指を置き直した。
+        held.fingersChanged(from: 1, to: 2, timeS: 0.115)
+        held.fingersChanged(from: 2, to: 1, timeS: 0.12)
+        XCTAssertNil(held.fling(at: 0.13))
+        var broken = PinchVelocity()
+        broken.add(timeS: 0, zoom: 0, rotationDeg: 0)
+        broken.add(timeS: 0.01, zoom: .nan, rotationDeg: 0)
+        broken.fingersChanged(from: 2, to: 1, timeS: 0.02)
+        XCTAssertNil(broken.fling(at: 0.02))
+    }
+
+    func testPinchFlingsOnlyTheFastPart() throws {
+        XCTAssertNil(PinchFling(zoomSpeed: PinchFling.minZoomSpeed * 0.9, rotationSpeed: PinchFling.minRotationSpeed * 0.9))
+        XCTAssertNil(PinchFling(zoomSpeed: .nan, rotationSpeed: .nan))
+        let zoomOnly = try XCTUnwrap(PinchFling(zoomSpeed: -1, rotationSpeed: PinchFling.minRotationSpeed * 0.9))
+        XCTAssertLessThan(zoomOnly.zoom(at: 1), 1)
+        XCTAssertEqual(zoomOnly.rotation(at: 1), 0, accuracy: 1e-9)
+        let rotationOnly = try XCTUnwrap(PinchFling(zoomSpeed: 0, rotationSpeed: 90))
+        XCTAssertEqual(rotationOnly.zoom(at: 1), 1, accuracy: 1e-9)
+        XCTAssertGreaterThan(rotationOnly.rotation(at: 1), 0)
+    }
+
+    func testStrongPinchIsLimited() throws {
+        let limited = try XCTUnwrap(PinchFling(zoomSpeed: PinchFling.maxZoomSpeed * 5, rotationSpeed: -PinchFling.maxRotationSpeed * 5))
+        let fastest = try XCTUnwrap(PinchFling(zoomSpeed: PinchFling.maxZoomSpeed, rotationSpeed: -PinchFling.maxRotationSpeed))
+        XCTAssertEqual(limited.zoom(at: 10), fastest.zoom(at: 10), accuracy: 1e-9)
+        XCTAssertEqual(limited.rotation(at: 10), fastest.rotation(at: 10), accuracy: 1e-9)
+    }
 }

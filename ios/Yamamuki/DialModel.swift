@@ -194,7 +194,7 @@ final class DialModel: ObservableObject {
     private var fetchTask: Task<Void, Never>?
     private var northUpTask: Task<Void, Never>?
 
-    /// フリックしたあとの慣性(2D の地図の移動と、3D の手動モードの向き)。
+    /// 指を離したあとの慣性(2D の地図の移動・拡縮・回転と、3D の手動モードの向き・拡縮)。
     let fling = FlingRunner()
 
     /// 地図を動かしている途中の動き(北を上にする・現在地へ戻る・慣性)を止める。
@@ -351,7 +351,8 @@ final class DialModel: ObservableObject {
     /// ピンチの倍率(前回からの変化分)。
     func onZoom(_ zoom: Double) {
         guard !panorama else { return }
-        stopMoving()
+        // 慣性からも呼ぶので、慣性は止めない(指が触れたときに止めてある)。
+        northUpTask?.cancel()
         rangeKm = DialGeometry.zoomedRange(rangeKm, zoom: zoom)
         if fetchRadiusKm > fetchedRadiusKm { fetch() }
     }
@@ -437,7 +438,7 @@ final class DialModel: ObservableObject {
 
     func onTransform(zoom: Double, rotation: Double, previous: PlanOffset, midpoint: PlanOffset, chartHeight: Double) {
         guard !panorama else { return }
-        stopMoving()
+        northUpTask?.cancel()
         guard exploring, let oldHeading = lockedHeading else { onZoom(zoom); return }
         guard let observer, let viewport = location,
               rotation.isFinite, chartHeight.isFinite, chartHeight > 0 else { return }

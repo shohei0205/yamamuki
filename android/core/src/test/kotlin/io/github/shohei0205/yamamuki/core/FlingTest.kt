@@ -3,6 +3,7 @@
 
 package io.github.shohei0205.yamamuki.core
 
+import kotlin.math.exp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -59,5 +60,54 @@ class FlingTest {
     fun strongFlickIsLimited() {
         val limited = Fling.of(PlanOffset(Fling.MAX_SPEED * 5, 0.0))!!
         assertEquals(Fling.of(PlanOffset(Fling.MAX_SPEED, 0.0))!!.offsetAt(10.0).x, limited.offsetAt(10.0).x, 1e-6)
+    }
+
+    /** 0.1 秒かけて、1 秒あたりの倍率の自然対数が [zoomSpeed]、角度が [rotationSpeed] になるよう動かす。 */
+    private fun pinch(zoomSpeed: Double, rotationSpeed: Double) = PinchVelocity().apply {
+        for (i in 0..10) add(i * 0.01, exp(zoomSpeed * 0.01), rotationSpeed * 0.01)
+    }
+
+    @Test
+    fun pinchUsesTheVelocityAtTheFirstLift() {
+        val v = pinch(2.0, -100.0)
+        v.fingersChanged(2, 1, 0.11)
+        val fling = v.flingAt(0.2)!!
+        assertEquals(exp(Fling.DECAY_S * (2 - PinchFling.STOP_ZOOM_SPEED)), fling.zoomAt(10.0), 1e-6)
+        assertEquals(-PinchFling.ROTATION_DECAY_S * (100 - PinchFling.STOP_ROTATION_SPEED), fling.rotationAt(10.0), 1e-6)
+        assertEquals(1.0, fling.zoomAt(0.0), 1e-9)
+        assertEquals(fling.zoomAt(fling.durationS), fling.zoomAt(10.0), 1e-9)
+    }
+
+    @Test
+    fun pinchDoesNotFlingAfterAPause() {
+        // 指が 2 本とも付いたまま。
+        assertNull(pinch(2.0, 0.0).flingAt(0.11))
+        // 止めてから離した。
+        assertNull(pinch(2.0, 0.0).apply { fingersChanged(2, 1, 0.3) }.flingAt(0.31))
+        // 1 本を残して止めた。
+        assertNull(pinch(2.0, 0.0).apply { fingersChanged(2, 1, 0.11) }.flingAt(0.5))
+        // 指を置き直した。
+        assertNull(pinch(2.0, 0.0).apply { fingersChanged(2, 1, 0.11); fingersChanged(1, 2, 0.115); fingersChanged(2, 1, 0.12) }.flingAt(0.13))
+        assertNull(PinchVelocity().apply { add(0.0, 0.0, 0.0); add(0.01, Double.NaN, 0.0); fingersChanged(2, 1, 0.02) }.flingAt(0.02))
+    }
+
+    @Test
+    fun pinchFlingsOnlyTheFastPart() {
+        assertNull(PinchFling.of(PinchFling.MIN_ZOOM_SPEED * 0.9, PinchFling.MIN_ROTATION_SPEED * 0.9))
+        assertNull(PinchFling.of(Double.NaN, Double.NaN))
+        val zoomOnly = PinchFling.of(-1.0, PinchFling.MIN_ROTATION_SPEED * 0.9)!!
+        assertTrue(zoomOnly.zoomAt(1.0) < 1)
+        assertEquals(0.0, zoomOnly.rotationAt(1.0), 1e-9)
+        val rotationOnly = PinchFling.of(0.0, 90.0)!!
+        assertEquals(1.0, rotationOnly.zoomAt(1.0), 1e-9)
+        assertTrue(rotationOnly.rotationAt(1.0) > 0)
+    }
+
+    @Test
+    fun strongPinchIsLimited() {
+        val limited = PinchFling.of(PinchFling.MAX_ZOOM_SPEED * 5, -PinchFling.MAX_ROTATION_SPEED * 5)!!
+        val fastest = PinchFling.of(PinchFling.MAX_ZOOM_SPEED, -PinchFling.MAX_ROTATION_SPEED)!!
+        assertEquals(fastest.zoomAt(10.0), limited.zoomAt(10.0), 1e-9)
+        assertEquals(fastest.rotationAt(10.0), limited.rotationAt(10.0), 1e-9)
     }
 }

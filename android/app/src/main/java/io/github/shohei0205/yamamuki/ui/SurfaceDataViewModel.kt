@@ -703,15 +703,16 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 refresh()
             }
-            val target = targets?.get(t) ?: return@launch
-            try {
-                val check = app.surfaceDataUpdater(target).check(null) as? SurfaceDataUpdater.Check.Available ?: return@launch
-                typeOffers[t] = target to check.offer
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "地表データのタイプ(${t.id})の確認に失敗\n${e.stackTraceToString()}")
+            targets?.get(t)?.let { target ->
+                try {
+                    (app.surfaceDataUpdater(target).check(null) as? SurfaceDataUpdater.Check.Available)?.let { typeOffers[t] = target to it.offer }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "地表データのタイプ(${t.id})の確認に失敗\n${e.stackTraceToString()}")
+                }
             }
+            // 圏外などで確かめられなくても、消したタイプの更新の印は残さない。
             saveUpdateFound()
             refresh()
         }

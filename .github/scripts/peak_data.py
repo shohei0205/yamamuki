@@ -69,7 +69,7 @@ DATASET_LABELS = {"osm-peaks": "山データ", "gsi-peaks": "国土地理院の�
 SURFACE_DATASETS = {
     **{f"esa-worldcover-z{z}": {"release": "esa-worldcover", "file": f"esa-worldcover-z{z}.sqlite3", "kind": "surface"}
        for z in (9, 10, 11, 12)},
-    # 地形データ（国土地理院の標高から作った gsi-terrain）。アプリはまだ読まない試作。
+    # 地形データ（国土地理院の標高から作った gsi-terrain）。3D の眺望に使う。
     **{f"gsi-terrain-z{z}": {"release": "gsi-terrain", "file": f"gsi-terrain-z{z}.sqlite3", "kind": "terrain"}
        for z in (9, 10, 11, 12, 13)},
 }
@@ -78,7 +78,7 @@ SURFACE_KIND_LABELS = {"surface": "地表", "terrain": "地形"}
 # 地表データのタイプ（カタログの surfaceTypes）。アプリ（1.1.0 から）は「低精細」「標準」などのタイプを選ばせ、
 # タイプが指すデータを取る。タイプのチャンネル（stable・dev）ごとに、役割から datasets のキーへの対応を書く。
 # 1.0.0 は surfaceTypes を読まず、datasets の地表の種類を直接読む（配布用は esa-worldcover-z9・z10 だけ）。
-# 役割は使い道で決める。surface は方位盤の背景（地表）、terrain は 3D の眺望（地形。PR #242 で試作中）。
+# 役割は使い道で決める。surface は方位盤の背景（地表）、terrain は 3D の眺望（地形）。
 SURFACE_TYPES_KEY = "surfaceTypes"
 SURFACE_TYPES = ("low", "standard")
 SURFACE_ROLES = {"surface": ("surface",), "terrain": ("terrain",)}

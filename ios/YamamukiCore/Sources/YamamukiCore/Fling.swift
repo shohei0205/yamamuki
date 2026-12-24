@@ -66,3 +66,105 @@ public struct Fling {
         return PlanOffset(x: vx * travelled, y: vy * travelled)
     }
 }
+
+/// 二本指の操作(拡大・縮小と回転)の動きから、離したときの慣性(`PinchFling`)を求める。時刻は秒。
+/// 二本の指は少しずれて離れるので、1 本目が離れた時点の速さを使う。
+public struct PinchVelocity {
+    /// 1 本目が離れてから最後の指が離れるまでがこれ(秒)より長ければ、慣性を付けない。
+    private static let liftGapS = 0.15
+
+    private var moves = SwipeVelocity()
+    private var logZoom = 0.0
+    private var rotation = 0.0
+    private var liftedAt: Double?
+    private var lifted = PlanOffset(x: 0, y: 0)
+
+    public init() {}
+
+    /// 直前からの拡大の倍率 `zoom` と、回した角度 `rotationDeg`。
+    public mutating func add(timeS: Double, zoom: Double, rotationDeg: Double) {
+        guard zoom.isFinite, zoom > 0, rotationDeg.isFinite else { return }
+        if zoom == 1 && rotationDeg == 0 { return }
+        logZoom += log(zoom)
+        rotation += rotationDeg
+        moves.add(timeS: timeS, x: logZoom, y: rotation)
+    }
+
+    /// 触れている指の数が `from` から `to` になった。二本指でなくなったら、そのときの速さを覚える。
+    /// 二本以上のまま増減したら、操作を始め直したとみなし、前の動きは使わない。
+    public mutating func fingersChanged(from: Int, to: Int, timeS: Double) {
+        if from == to { return }
+        if to >= 2 {
+            moves = SwipeVelocity()
+            liftedAt = nil
+        } else if from >= 2 {
+            lifted = moves.at(timeS: timeS)
+            liftedAt = timeS
+        }
+    }
+
+    /// 時刻 `timeS` に最後の指が離れたときの慣性。遅かった、または 1 本を残して止めていたときは nil。
+    public func fling(at timeS: Double) -> PinchFling? {
+        guard let liftedAt, timeS - liftedAt <= Self.liftGapS else { return nil }
+        return PinchFling(zoomSpeed: lifted.x, rotationSpeed: lifted.y)
+    }
+}
+
+/// 二本指の操作のあとの、拡大・縮小と回転の慣性。`Fling` と同じように、だんだん遅くなって止まる。
+/// 拡大・縮小は倍率の自然対数で扱い、拡大と縮小が同じ効き具合になるようにする。
+/// 片方だけがゆっくりなら、そちらは流さない(拡大しただけで地図が回らないように)。
+public struct PinchFling {
+    /// 回転の速さが約 37 % に減るまでの時間(秒)。拡大・縮小と同じだと回り過ぎるので、半分にする。
+    public static let rotationDecayS = Fling.decayS / 2
+
+    /// これより遅く離したら流さない。倍率の自然対数(毎秒)と、角度(°/秒)。
+    public static let minZoomSpeed = 0.5
+    public static let minRotationSpeed = 45.0
+
+    /// 速さの上限。拡大・縮小は約 2.6 倍、回転は約 58° まで流れる。
+    public static let maxZoomSpeed = 3.0
+    public static let maxRotationSpeed = 360.0
+
+    /// ここまで遅くなったら止める。
+    public static let stopZoomSpeed = 0.05
+    public static let stopRotationSpeed = 5.0
+
+    private let zoomSpeed: Double
+    private let rotationSpeed: Double
+    private let zoomS: Double
+    private let rotationS: Double
+
+    /// 止まるまでの時間(秒)。
+    public let durationS: Double
+
+    /// 離したときの、倍率の自然対数の速さ `zoomSpeed`(毎秒)と回す速さ `rotationSpeed`(°/秒)からの慣性。どちらも遅ければ nil。
+    public init?(zoomSpeed: Double, rotationSpeed: Double) {
+        let zoom = Self.limited(zoomSpeed, min: Self.minZoomSpeed, max: Self.maxZoomSpeed)
+        let rotation = Self.limited(rotationSpeed, min: Self.minRotationSpeed, max: Self.maxRotationSpeed)
+        if zoom == 0 && rotation == 0 { return nil }
+        self.zoomSpeed = zoom
+        self.rotationSpeed = rotation
+        zoomS = Self.duration(zoom, stop: Self.stopZoomSpeed, decayS: Fling.decayS)
+        rotationS = Self.duration(rotation, stop: Self.stopRotationSpeed, decayS: Self.rotationDecayS)
+        durationS = max(zoomS, rotationS)
+    }
+
+    /// 指を離してから `timeS` 秒後までに拡大した倍率。
+    public func zoom(at timeS: Double) -> Double { exp(zoomSpeed * Self.travelled(timeS, durationS: zoomS, decayS: Fling.decayS)) }
+
+    /// 指を離してから `timeS` 秒後までに回った角度(°)。
+    public func rotation(at timeS: Double) -> Double { rotationSpeed * Self.travelled(timeS, durationS: rotationS, decayS: Self.rotationDecayS) }
+
+    private static func limited(_ speed: Double, min lower: Double, max upper: Double) -> Double {
+        guard speed.isFinite, abs(speed) >= lower else { return 0 }
+        return Swift.min(Swift.max(speed, -upper), upper)
+    }
+
+    private static func duration(_ speed: Double, stop: Double, decayS: Double) -> Double {
+        speed == 0 ? 0 : decayS * log(abs(speed) / stop)
+    }
+
+    private static func travelled(_ timeS: Double, durationS: Double, decayS: Double) -> Double {
+        decayS * (1 - exp(-min(max(timeS, 0), durationS) / decayS))
+    }
+}

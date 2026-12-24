@@ -114,6 +114,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -145,6 +146,7 @@ import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
+import io.github.shohei0205.yamamuki.core.PinchVelocity
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import io.github.shohei0205.yamamuki.core.SwipeVelocity
 import io.github.shohei0205.yamamuki.core.HeadingFilter
@@ -483,7 +485,7 @@ fun DialScreen(
     var panoramaReturnHeading by remember { mutableStateOf<Double?>(null) }
     var panoramaReturnJob by remember { mutableStateOf<Job?>(null) }
     val panoramaReturnScope = rememberCoroutineScope()
-    // フリックしたあとの慣性(2D の地図の移動と、3D の手動モードの向き)。
+    // 指を離したあとの慣性(2D の地図の移動・拡縮・回転と、3D の手動モードの向き・拡縮)。
     val flingScope = rememberCoroutineScope()
     val fling = remember { FlingRunner(flingScope) }
     val panoramaDeviceHeading by rememberUpdatedState(compassHeading ?: 0.0)
@@ -706,26 +708,36 @@ fun DialScreen(
                             (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov,
                         )
                     }
+                    // 方位の幅が変わったかを返す(限界に当たっていれば false)。
+                    fun zoomBy(zoom: Float): Boolean {
+                        val fov = (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov
+                        val zoomed = PanoramaScreen.zoomedFov(fov, zoom)
+                        if (landscape) landscapeFov = zoomed else panoramaFov = zoomed
+                        return zoomed != fov
+                    }
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         fling.touchDown()
                         val velocity = SwipeVelocity()
+                        val pinch = PinchVelocity()
+                        var fingers = 1
                         var releasedAt = 0.0
+                        var cancelled = false
                         var multiTouch = false
                         var dragging = false
                         var pendingDx = 0f
                         do {
                             val event = awaitPointerEvent()
                             releasedAt = event.changes.first().uptimeMillis / 1000.0
+                            cancelled = event.isCancellation()
                             val count = event.changes.count { it.pressed }
+                            pinch.fingersChanged(fingers, count, releasedAt)
+                            fingers = count
                             if (count >= 2) {
                                 multiTouch = true
                                 val zoom = event.calculateZoom()
-                                if (zoom != 1f) {
-                                    val fov = (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov
-                                    val zoomed = PanoramaScreen.zoomedFov(fov, zoom)
-                                    if (landscape) landscapeFov = zoomed else panoramaFov = zoomed
-                                }
+                                pinch.add(releasedAt, zoom.toDouble(), 0.0)
+                                if (zoom != 1f) zoomBy(zoom)
                                 event.changes.forEach { it.consume() }
                             } else if (count == 1 && !multiTouch) {
                                 if (panoramaManualHeading != null) {
@@ -742,24 +754,33 @@ fun DialScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
-                        if (dragging && !multiTouch) fling.start(velocity.at(releasedAt)) { dx, _ -> swipe(dx * density.density) }
+                        if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, _ -> swipe(dx * density.density) }
+                        if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom.toFloat()) }
                     }
                     return@pointerInput
                 }
-                fun pan(dx: Float, dy: Float) =
-                    viewModel.onPan(dx, dy, size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx(), currentHeading)
+                fun chartHeight() = size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx()
+                fun pan(dx: Float, dy: Float) = viewModel.onPan(dx, dy, chartHeight(), currentHeading)
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     fling.touchDown()
                     val velocity = SwipeVelocity()
+                    val pinch = PinchVelocity()
+                    // 二本指の中間点。慣性で拡大・縮小と回転を続けるときの中心にする。
+                    var pinchCenter = PlanOffset(0.0, 0.0)
+                    var fingers = 1
                     var releasedAt = 0.0
+                    var cancelled = false
                     var multiTouch = false
                     var dragging = false
                     var pendingPan = Offset.Zero
                     do {
                         val event = awaitPointerEvent()
                         releasedAt = event.changes.first().uptimeMillis / 1000.0
+                        cancelled = event.isCancellation()
                         val count = event.changes.count { it.pressed }
+                        pinch.fingersChanged(fingers, count, releasedAt)
+                        fingers = count
                         if (count == 1 && !multiTouch) {
                             val pan = event.calculatePan()
                             if (pan != Offset.Zero) {
@@ -782,9 +803,12 @@ fun DialScreen(
                                 val origin = Offset(size.width / 2f, size.height - currentOriginBottom.toPx())
                                 val previous = event.calculateCentroid(useCurrent = false) - origin
                                 val current = event.calculateCentroid(useCurrent = true) - origin
-                                viewModel.onTransform(zoom, event.calculateRotation(),
-                                    PlanOffset(previous.x.toDouble(), previous.y.toDouble()),
-                                    PlanOffset(current.x.toDouble(), current.y.toDouble()), size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx())
+                                val rotation = event.calculateRotation()
+                                pinchCenter = PlanOffset(current.x.toDouble(), current.y.toDouble())
+                                // 方位モードでは地図を回せないので、回転の慣性は付けない。
+                                pinch.add(releasedAt, zoom.toDouble(), if (viewModel.state.value.exploring) rotation.toDouble() else 0.0)
+                                viewModel.onTransform(zoom, rotation,
+                                    PlanOffset(previous.x.toDouble(), previous.y.toDouble()), pinchCenter, chartHeight())
                             } else if (zoom != 1f) viewModel.onZoom(zoom)
                             event.changes.forEach { it.consume() }
                         } else if (multiTouch || dragging) {
@@ -793,14 +817,21 @@ fun DialScreen(
                         }
                     } while (event.changes.any { it.pressed })
                     // 手動位置モードのときだけ流す(方位モードでは地図を動かせないので、あとで切り替えても動き出さないように)。
-                    if (dragging && !multiTouch && viewModel.state.value.exploring) {
+                    if (dragging && !multiTouch && !cancelled && viewModel.state.value.exploring) {
                         fling.start(velocity.at(releasedAt)) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
+                    }
+                    if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, rotation ->
+                        val rangeKm = viewModel.state.value.rangeKm
+                        viewModel.onTransform(zoom.toFloat(), rotation.toFloat(), pinchCenter, pinchCenter, chartHeight())
+                        viewModel.state.value.rangeKm != rangeKm
                     }
                 }
             },
     ) {
         val hillshade = state.settings.showHillshade
-        val currentConnected by rememberUpdatedState(state.connected)
+        // 地図のタイルを取りに行けるか。圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない。
+        val mapReachable = state.connected && !mapBlocked
+        val currentReachable by rememberUpdatedState(mapReachable)
         val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             val offline = surfaceInstalled?.let { FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade) }
             when {
@@ -809,7 +840,7 @@ fun DialScreen(
                 dialOnlineSurface != null -> {
                     val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
-                    if (offline != null) SubstitutingSurfaceRenderer(map, offline) { currentConnected } else map
+                    if (offline != null) SubstitutingSurfaceRenderer(map, offline) { currentReachable } else map
                 }
                 else -> offline
             }
@@ -819,7 +850,8 @@ fun DialScreen(
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
             rangeKm = state.rangeKm,
-            connected = state.connected,
+            // 端末に置いた地表データは通信しない。
+            connected = dialOnlineSurface == null || mapReachable,
         )
         // 地図(地理院タイル)を背景に描いているあいだは、地図の上で読みにくい文字に半透明の白い下地を敷く。
         val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
@@ -837,7 +869,6 @@ fun DialScreen(
             // 慣性の動きを止めるために触れただけのときは、山名のタップとみなさない(2D も同じ)。
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.id },
             renderDetail = { panoramaImage, view -> panoramaBuilder?.renderDetail(panoramaImage, view, currentGpu) },
-            // 山名の札の外をタップすると、縦の強調の倍率を 1・2・3 倍で切り替える(試作)。
             bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             chrome = previewChrome ?: PanoramaChrome.Portrait,
             modifier = Modifier.fillMaxSize(),
@@ -1369,6 +1400,12 @@ private fun PeakDataOfferDialog(manifest: PeakManifest, first: PeakDataset?, onA
 }
 
 /** 山データの取得に失敗したことを知らせ、再取得できるようにする。 */
+/**
+ * OS に操作を取り消された(通知の表示やシステムのジェスチャーなど)か。Compose は取り消しを、消費済みの「全部の指が離れた」
+ * イベントとして渡す。自分で消費する前に確かめる。
+ */
+private fun PointerEvent.isCancellation(): Boolean = changes.none { it.pressed } && changes.any { it.isConsumed }
+
 @Composable
 private fun FetchErrorDialog(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(

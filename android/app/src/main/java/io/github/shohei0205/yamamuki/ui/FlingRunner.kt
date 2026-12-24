@@ -5,12 +5,13 @@ package io.github.shohei0205.yamamuki.ui
 
 import androidx.compose.runtime.withFrameNanos
 import io.github.shohei0205.yamamuki.core.Fling
+import io.github.shohei0205.yamamuki.core.PinchFling
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** フリックのあとの慣性([Fling])を、画面の描き直しに合わせて進める。 */
+/** フリックのあとの慣性([Fling])と、二本指の操作のあとの慣性([PinchFling])を、画面の描き直しに合わせて進める。 */
 class FlingRunner(private val scope: CoroutineScope) {
     private var job: Job? = null
 
@@ -33,15 +34,44 @@ class FlingRunner(private val scope: CoroutineScope) {
     fun start(velocity: PlanOffset, step: (dx: Double, dy: Double) -> Unit) {
         stop()
         val fling = Fling.of(velocity) ?: return
+        var last = PlanOffset(0.0, 0.0)
+        run(fling.durationS) { elapsed ->
+            val offset = fling.offsetAt(elapsed)
+            step(offset.x - last.x, offset.y - last.y)
+            last = offset
+        }
+    }
+
+    /**
+     * 二本指の操作のあとの慣性 [fling] で動かし始め、描き直すたびに [step] へ前からの倍率と角度(°)を渡す。null なら動かさない。
+     * [step] は、拡縮で表示が変わったかを返す。限界に当たって変わらず、回転も残っていなければ終える(止まって見えるのに、
+     * 次のタップを慣性を止めるためのものとみなさないように)。
+     */
+    fun start(fling: PinchFling?, step: (zoom: Double, rotationDeg: Double) -> Boolean) {
+        stop()
+        if (fling == null) return
+        var lastZoom = 1.0
+        var lastRotation = 0.0
+        run(fling.durationS) { elapsed ->
+            val zoom = fling.zoomAt(elapsed)
+            val rotation = fling.rotationAt(elapsed)
+            val zoomStep = zoom / lastZoom
+            val rotationStep = rotation - lastRotation
+            lastZoom = zoom
+            lastRotation = rotation
+            val zoomed = step(zoomStep, rotationStep)
+            if (zoomStep != 1.0 && !zoomed && rotationStep == 0.0) stop()
+        }
+    }
+
+    /** 描き直すたびに、始めてからの秒数を [frame] へ渡す。[durationS] 秒たったら終わる。 */
+    private fun run(durationS: Double, frame: (Double) -> Unit) {
         job = scope.launch {
             val began = withFrameNanos { it }
-            var last = PlanOffset(0.0, 0.0)
             do {
                 val elapsed = withFrameNanos { (it - began) / 1_000_000_000.0 }
-                val offset = fling.offsetAt(elapsed)
-                step(offset.x - last.x, offset.y - last.y)
-                last = offset
-            } while (elapsed < fling.durationS)
+                frame(elapsed)
+            } while (elapsed < durationS)
         }
     }
 }

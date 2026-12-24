@@ -135,7 +135,7 @@ func decodeOnlineTile(_ data: Data) -> [UInt32]? {
 }
 
 /// 方位盤の背景に貼る地表の画像を持つ。画面の基準の位置と表示範囲に合わせて作り、大きく動かしたり拡縮したりしたときだけ作り直す。
-/// 通信に失敗して作れなかった、または欠けた画像は、しばらくしてから作り直す。
+/// 通信に失敗して作れなかった、または欠けた画像は、しばらくしてから作り直す。通信できないあいだは、できるようになるまで待つ。
 @MainActor
 final class SurfaceLayerModel: ObservableObject {
     /// 貼る画像。地表を表示しないあいだと、最初の画像ができるまでは nil。
@@ -155,7 +155,7 @@ final class SurfaceLayerModel: ObservableObject {
         var version: String?
         /// 地表データの代わりに表示する、通信して取る地図。圏外で描けなくなったら `file` の地表データに替える。
         var online: OnlineSurface?
-        /// 通信できる(圏外でない)。
+        /// 地図のタイルを取りに行ける(圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない)。地図でなければ true。
         var connected = true
         var centerLat: Double?
         var centerLon: Double?
@@ -171,11 +171,12 @@ final class SurfaceLayerModel: ObservableObject {
     private var substituteRenderer: (any SurfaceRenderer)?
     /// 今の画像は、地図の代わりに地表データで作った。つながったら地図で作り直す。
     private var substituted = false
-    /// 今、通信できるか。画像を作っているあいだに変わることがある。
+    /// 今、地図のタイルを取りに行けるか。画像を作っているあいだに変わることがある。
     private var connected = true
     private var rendererKey: [String?] = []
     /// 通信に失敗して作れなかった、または欠けた画像になった。しばらくしてから作り直す。
     private var retryNeeded = false
+    /// 通信できるときに、最後に作ろうとした時刻。通信できるようになった直後は、待たずに作り直す。
     private var lastAttempt: Date?
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "SurfaceLayer")
 
@@ -214,19 +215,23 @@ final class SurfaceLayerModel: ObservableObject {
             }
         }
         connected = request.connected
+        // 通信できないあいだに前の失敗の時刻を捨て、つながったらすぐ作り直す。
+        if !connected { lastAttempt = nil }
         // 地形データの眺望を出しているときも、出典を添える。
         terrain = request.online == nil && request.terrain && request.file != nil
         shown = renderer != nil || terrain
         online = request.online != nil && renderer != nil && !substituted
         guard let renderer, let lat = request.centerLat, let lon = request.centerLon else { return }
         while !Task.isCancelled {
-            guard retryNeeded || (substituted && connected) || SurfaceRaster.needsRender(image?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
+            // 通信できないあいだは作り直しても同じなので、待たない。つながったら `connected` が変わり、また呼ばれる。
+            let retry = retryNeeded && connected
+            guard retry || (substituted && connected) || SurfaceRaster.needsRender(image?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
             else { return }
             var wait = Self.renderDelay
-            if retryNeeded, let lastAttempt { wait = max(wait, Self.retryDelay + lastAttempt.timeIntervalSinceNow) }
+            if retry, let lastAttempt { wait = max(wait, Self.retryDelay + lastAttempt.timeIntervalSinceNow) }
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             if Task.isCancelled { return }
-            lastAttempt = Date()
+            lastAttempt = connected ? Date() : nil
             let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(request.rangeKm))
             var rendered = await renderer.render(frame)
             // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
@@ -247,6 +252,7 @@ final class SurfaceLayerModel: ObservableObject {
                 logger.warning("地表の画像を作れませんでした")
                 retryNeeded = true
             }
+            if retryNeeded && !connected { return }
         }
     }
 }
@@ -275,7 +281,7 @@ struct SurfaceLayerDriver: View {
             datasetId: offline?.datasetId,
             version: offline?.version,
             online: online,
-            connected: online == nil || model.isConnected,
+            connected: online == nil || (model.isConnected && !model.mapBlocked),
             centerLat: model.location?.latitude,
             centerLon: model.location?.longitude,
             rangeKm: model.rangeKm,

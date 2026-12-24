@@ -134,7 +134,8 @@ internal fun decodeOnlineTile(bytes: ByteArray): IntArray? {
 /**
  * 方位盤の背景に貼る地表の画像。[renderer] で、画面の基準の位置([centerLat]・[centerLon])と表示範囲に合わせて作り、
  * 大きく動かしたり拡縮したりしたときだけ作り直す。通信に失敗して欠けた画像は、しばらくしてから作り直す。
- * 圏外のあいだ地表データで代わりに作った画像は、つながったら([connected])地図で作り直す。
+ * 通信できない([connected] が false。圏外か、Wi-Fi 接続時だけ取る設定)あいだは欠けたままにし、できるようになったら作り直す。
+ * そのあいだに地表データで代わりに作った画像も、地図で作り直す。
  * 地表を表示しない([renderer] が null)あいだと、最初の画像ができるまでは null。
  */
 @Composable
@@ -157,9 +158,16 @@ fun rememberSurfaceImage(
     // 通信に失敗して作れなかった、または欠けた画像になったら、しばらくしてから作り直させる。
     var failed by remember(renderer) { mutableStateOf(false) }
     var retryRequested by remember(renderer) { mutableStateOf(false) }
-    LaunchedEffect(renderer, failed, image) {
+    // 通信できないので、作り直すのを見合わせている。
+    var held by remember(renderer) { mutableStateOf(false) }
+    LaunchedEffect(renderer, failed, image, connected) {
         if (!failed && image?.complete != false) return@LaunchedEffect
-        delay(RETRY_DELAY_MS)
+        if (!connected) {
+            held = true
+            return@LaunchedEffect
+        }
+        if (!held) delay(RETRY_DELAY_MS)
+        held = false
         failed = false
         retryRequested = true
     }

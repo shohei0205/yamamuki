@@ -9,14 +9,15 @@ import YamamukiCore
 struct DialTouchSurface: UIViewRepresentable {
     /// 描画原点(双眼鏡)の画面下端からの高さ。
     let originBottom: Double
-    /// フリックして指を離したあとの慣性。触れたら止める。
+    /// フリックや二本指の操作で指を離したあとの慣性。触れたら止める。
     let fling: FlingRunner
-    /// 一本指のドラッグを離したあと、慣性で動かし続けてよいか。
+    /// 一本指のドラッグの移動と二本指の回転を、離したあとも慣性で動かし続けてよいか。拡大・縮小はいつでも続ける。
     let canFling: () -> Bool
-    /// 横の動きだけを使う(3D)。縦に払っても慣性が付かないよう、縦の速さを数えない。
+    /// 横の動きだけを使う(3D)。縦に払ったり二本指で回したりしても慣性が付かないよう、縦と回転の速さを数えない。
     var horizontalOnly = false
     let onPan: (Double, Double, Double) -> Void
-    let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Void
+    /// 拡縮で表示が変わったかを返す(限界に当たっていれば false)。
+    let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
     let onTap: (CGPoint) -> Void
 
     func makeUIView(context: Context) -> TouchView {
@@ -39,6 +40,9 @@ struct DialTouchSurface: UIViewRepresentable {
         /// 今の指が、慣性の動きを止めるために触れたものか。そのまま離しても、山名などのタップとみなさない。
         private var stoppedFling = false
         private var velocity = SwipeVelocity()
+        private var pinch = PinchVelocity()
+        /// 二本指の中間点。慣性で拡大・縮小と回転を続けるときの中心にする。
+        private var pinchCenter = PlanOffset(x: 0, y: 0)
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             if active.isEmpty, let first = touches.first {
@@ -49,8 +53,10 @@ struct DialTouchSurface: UIViewRepresentable {
                 callbacks?.fling.stop()
                 velocity = SwipeVelocity()
             }
+            let count = active.count
             active.append(contentsOf: touches)
             if active.count > 1 { multiTouch = true }
+            if let time = touches.first?.timestamp { pinch.fingersChanged(from: count, to: active.count, timeS: time) }
             previous = active.map { $0.location(in: self) }
         }
 
@@ -77,13 +83,25 @@ struct DialTouchSurface: UIViewRepresentable {
                     PlanOffset(x: Double((p.x + q.x - bounds.width) / 2),
                         y: Double((p.y + q.y) / 2 - bounds.height) + originBottom)
                 }
-                callbacks?.onTransform(zoom, Heading.delta(0, angle), midpoint(a, b), midpoint(c, d), Double(bounds.height) - DialGeometry.chartInsetFor(originBottom: originBottom))
+                let rotation = Heading.delta(0, angle)
+                pinchCenter = midpoint(c, d)
+                if let callbacks, let time = touches.first?.timestamp {
+                    let rotates = !callbacks.horizontalOnly && callbacks.canFling()
+                    pinch.add(timeS: time, zoom: zoom, rotationDeg: rotates ? rotation : 0)
+                }
+                transform(zoom, rotation, from: midpoint(a, b), to: pinchCenter)
             }
         }
 
         private func pan(_ dx: Double, _ dy: Double) {
             guard let callbacks else { return }
             callbacks.onPan(dx, dy, Double(bounds.height) - DialGeometry.chartInsetFor(originBottom: callbacks.originBottom))
+        }
+
+        @discardableResult
+        private func transform(_ zoom: Double, _ rotation: Double, from previous: PlanOffset, to midpoint: PlanOffset) -> Bool {
+            guard let callbacks else { return false }
+            return callbacks.onTransform(zoom, rotation, previous, midpoint, Double(bounds.height) - DialGeometry.chartInsetFor(originBottom: callbacks.originBottom))
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -94,13 +112,24 @@ struct DialTouchSurface: UIViewRepresentable {
             if dragging && !multiTouch, let touch = touches.first, let callbacks, callbacks.canFling() {
                 callbacks.fling.start(velocity: velocity.at(timeS: touch.timestamp)) { [weak self] dx, dy in self?.pan(dx, dy) }
             }
+            let count = active.count
             active.removeAll { touches.contains($0) }
             previous = active.map { $0.location(in: self) }
+            if let time = touches.first?.timestamp {
+                pinch.fingersChanged(from: count, to: active.count, timeS: time)
+                if multiTouch && active.isEmpty, let callbacks {
+                    let center = pinchCenter
+                    callbacks.fling.start(pinch.fling(at: time)) { [weak self] zoom, rotation in
+                        self?.transform(zoom, rotation, from: center, to: center) ?? false
+                    }
+                }
+            }
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
             // 残った指を新しいドラッグやタップとして扱わない。
             multiTouch = true
+            pinch = PinchVelocity()
             active.removeAll { touches.contains($0) }
             previous = active.map { $0.location(in: self) }
         }

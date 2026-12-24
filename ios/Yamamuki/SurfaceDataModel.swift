@@ -689,11 +689,17 @@ final class SurfaceDataModel: ObservableObject {
         let terrainUpdater = terrainTarget.map { updater($0) }
         Task { [weak self] in
             guard let self else { return }
+            // 地形を確かめられなくても、地表は確かめる(Android と同じ)。
             do {
                 if let terrainTarget, let terrainUpdater,
                    case .available(let offer) = try await terrainUpdater.check(installed: nil) {
                     self.terrainOffers[t] = (terrainTarget, offer)
                 }
+            } catch {
+                self.logger.warning("地表データのタイプ(\(t.id, privacy: .public))の地形の確認に失敗: \(String(describing: error), privacy: .public)")
+            }
+            self.refresh()
+            do {
                 if let target, let targetUpdater,
                    case .available(let offer) = try await targetUpdater.check(installed: nil) {
                     self.typeOffers[t] = (target, offer)
