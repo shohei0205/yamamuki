@@ -110,15 +110,18 @@ public struct PinchVelocity {
     }
 }
 
-/// 二本指の操作のあとの、拡大・縮小と回転の慣性。`Fling` と同じ減り方で遅くなって止まる。
+/// 二本指の操作のあとの、拡大・縮小と回転の慣性。`Fling` と同じように、だんだん遅くなって止まる。
 /// 拡大・縮小は倍率の自然対数で扱い、拡大と縮小が同じ効き具合になるようにする。
 /// 片方だけがゆっくりなら、そちらは流さない(拡大しただけで地図が回らないように)。
 public struct PinchFling {
+    /// 回転の速さが約 37 % に減るまでの時間(秒)。拡大・縮小と同じだと回り過ぎるので、半分にする。
+    public static let rotationDecayS = Fling.decayS / 2
+
     /// これより遅く離したら流さない。倍率の自然対数(毎秒)と、角度(°/秒)。
     public static let minZoomSpeed = 0.5
     public static let minRotationSpeed = 45.0
 
-    /// 速さの上限。拡大・縮小は約 2.6 倍、回転は約 115° まで流れる。
+    /// 速さの上限。拡大・縮小は約 2.6 倍、回転は約 58° まで流れる。
     public static let maxZoomSpeed = 3.0
     public static let maxRotationSpeed = 360.0
 
@@ -141,27 +144,27 @@ public struct PinchFling {
         if zoom == 0 && rotation == 0 { return nil }
         self.zoomSpeed = zoom
         self.rotationSpeed = rotation
-        zoomS = Self.duration(zoom, stop: Self.stopZoomSpeed)
-        rotationS = Self.duration(rotation, stop: Self.stopRotationSpeed)
+        zoomS = Self.duration(zoom, stop: Self.stopZoomSpeed, decayS: Fling.decayS)
+        rotationS = Self.duration(rotation, stop: Self.stopRotationSpeed, decayS: Self.rotationDecayS)
         durationS = max(zoomS, rotationS)
     }
 
     /// 指を離してから `timeS` 秒後までに拡大した倍率。
-    public func zoom(at timeS: Double) -> Double { exp(zoomSpeed * Self.travelled(timeS, durationS: zoomS)) }
+    public func zoom(at timeS: Double) -> Double { exp(zoomSpeed * Self.travelled(timeS, durationS: zoomS, decayS: Fling.decayS)) }
 
     /// 指を離してから `timeS` 秒後までに回った角度(°)。
-    public func rotation(at timeS: Double) -> Double { rotationSpeed * Self.travelled(timeS, durationS: rotationS) }
+    public func rotation(at timeS: Double) -> Double { rotationSpeed * Self.travelled(timeS, durationS: rotationS, decayS: Self.rotationDecayS) }
 
     private static func limited(_ speed: Double, min lower: Double, max upper: Double) -> Double {
         guard speed.isFinite, abs(speed) >= lower else { return 0 }
         return Swift.min(Swift.max(speed, -upper), upper)
     }
 
-    private static func duration(_ speed: Double, stop: Double) -> Double {
-        speed == 0 ? 0 : Fling.decayS * log(abs(speed) / stop)
+    private static func duration(_ speed: Double, stop: Double, decayS: Double) -> Double {
+        speed == 0 ? 0 : decayS * log(abs(speed) / stop)
     }
 
-    private static func travelled(_ timeS: Double, durationS: Double) -> Double {
-        Fling.decayS * (1 - exp(-min(max(timeS, 0), durationS) / Fling.decayS))
+    private static func travelled(_ timeS: Double, durationS: Double, decayS: Double) -> Double {
+        decayS * (1 - exp(-min(max(timeS, 0), durationS) / decayS))
     }
 }

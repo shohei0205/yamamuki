@@ -63,7 +63,7 @@ final class FlingTests: XCTestCase {
         v.fingersChanged(from: 2, to: 1, timeS: 0.11)
         let fling = try XCTUnwrap(v.fling(at: 0.2))
         XCTAssertEqual(fling.zoom(at: 10), exp(Fling.decayS * (2 - PinchFling.stopZoomSpeed)), accuracy: 1e-6)
-        XCTAssertEqual(fling.rotation(at: 10), -Fling.decayS * (100 - PinchFling.stopRotationSpeed), accuracy: 1e-6)
+        XCTAssertEqual(fling.rotation(at: 10), -PinchFling.rotationDecayS * (100 - PinchFling.stopRotationSpeed), accuracy: 1e-6)
         XCTAssertEqual(fling.zoom(at: 0), 1, accuracy: 1e-9)
         XCTAssertEqual(fling.zoom(at: 10), fling.zoom(at: fling.durationS), accuracy: 1e-9)
     }

@@ -73,7 +73,7 @@ class FlingTest {
         v.fingersChanged(2, 1, 0.11)
         val fling = v.flingAt(0.2)!!
         assertEquals(exp(Fling.DECAY_S * (2 - PinchFling.STOP_ZOOM_SPEED)), fling.zoomAt(10.0), 1e-6)
-        assertEquals(-Fling.DECAY_S * (100 - PinchFling.STOP_ROTATION_SPEED), fling.rotationAt(10.0), 1e-6)
+        assertEquals(-PinchFling.ROTATION_DECAY_S * (100 - PinchFling.STOP_ROTATION_SPEED), fling.rotationAt(10.0), 1e-6)
         assertEquals(1.0, fling.zoomAt(0.0), 1e-9)
         assertEquals(fling.zoomAt(fling.durationS), fling.zoomAt(10.0), 1e-9)
     }

@@ -124,29 +124,32 @@ class PinchVelocity {
 }
 
 /**
- * 二本指の操作のあとの、拡大・縮小と回転の慣性。[Fling] と同じ減り方で遅くなって止まる。
+ * 二本指の操作のあとの、拡大・縮小と回転の慣性。[Fling] と同じように、だんだん遅くなって止まる。
  * 拡大・縮小は倍率の自然対数で扱い、拡大と縮小が同じ効き具合になるようにする。
  * 片方だけがゆっくりなら、そちらは流さない(拡大しただけで地図が回らないように)。
  */
 class PinchFling private constructor(private val zoomSpeed: Double, private val rotationSpeed: Double) {
-    private val zoomS = duration(zoomSpeed, STOP_ZOOM_SPEED)
-    private val rotationS = duration(rotationSpeed, STOP_ROTATION_SPEED)
+    private val zoomS = duration(zoomSpeed, STOP_ZOOM_SPEED, Fling.DECAY_S)
+    private val rotationS = duration(rotationSpeed, STOP_ROTATION_SPEED, ROTATION_DECAY_S)
 
     /** 止まるまでの時間(秒)。 */
     val durationS: Double = max(zoomS, rotationS)
 
     /** 指を離してから [timeS] 秒後までに拡大した倍率。 */
-    fun zoomAt(timeS: Double): Double = exp(zoomSpeed * travelled(timeS, zoomS))
+    fun zoomAt(timeS: Double): Double = exp(zoomSpeed * travelled(timeS, zoomS, Fling.DECAY_S))
 
     /** 指を離してから [timeS] 秒後までに回った角度(°)。 */
-    fun rotationAt(timeS: Double): Double = rotationSpeed * travelled(timeS, rotationS)
+    fun rotationAt(timeS: Double): Double = rotationSpeed * travelled(timeS, rotationS, ROTATION_DECAY_S)
 
     companion object {
+        /** 回転の速さが約 37 % に減るまでの時間(秒)。拡大・縮小と同じだと回り過ぎるので、半分にする。 */
+        const val ROTATION_DECAY_S = Fling.DECAY_S / 2
+
         /** これより遅く離したら流さない。倍率の自然対数(毎秒)と、角度(°/秒)。 */
         const val MIN_ZOOM_SPEED = 0.5
         const val MIN_ROTATION_SPEED = 45.0
 
-        /** 速さの上限。拡大・縮小は約 2.6 倍、回転は約 115° まで流れる。 */
+        /** 速さの上限。拡大・縮小は約 2.6 倍、回転は約 58° まで流れる。 */
         const val MAX_ZOOM_SPEED = 3.0
         const val MAX_ROTATION_SPEED = 360.0
 
@@ -164,10 +167,10 @@ class PinchFling private constructor(private val zoomSpeed: Double, private val 
         private fun limited(speed: Double, min: Double, max: Double): Double =
             if (!speed.isFinite() || abs(speed) < min) 0.0 else speed.coerceIn(-max, max)
 
-        private fun duration(speed: Double, stop: Double): Double =
-            if (speed == 0.0) 0.0 else Fling.DECAY_S * ln(abs(speed) / stop)
+        private fun duration(speed: Double, stop: Double, decayS: Double): Double =
+            if (speed == 0.0) 0.0 else decayS * ln(abs(speed) / stop)
 
-        private fun travelled(timeS: Double, durationS: Double): Double =
-            Fling.DECAY_S * (1 - exp(-timeS.coerceIn(0.0, durationS) / Fling.DECAY_S))
+        private fun travelled(timeS: Double, durationS: Double, decayS: Double): Double =
+            decayS * (1 - exp(-timeS.coerceIn(0.0, durationS) / decayS))
     }
 }
