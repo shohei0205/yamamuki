@@ -4,13 +4,14 @@
 import QuartzCore
 import YamamukiCore
 
-/// フリックのあとの慣性(`Fling`)を、画面の描き直しに合わせて進める。メインスレッドで使う。
+/// フリックのあとの慣性(`Fling`)と、二本指の操作のあとの慣性(`PinchFling`)を、画面の描き直しに合わせて進める。
+/// メインスレッドで使う。
 final class FlingRunner: NSObject {
     private var link: CADisplayLink?
-    private var fling: Fling?
     private var began: CFTimeInterval?
-    private var last = PlanOffset(x: 0, y: 0)
-    private var step: ((Double, Double) -> Void)?
+    private var durationS = 0.0
+    /// 描き直すたびに、始めてからの秒数を渡して呼ぶ。
+    private var frame: ((Double) -> Void)?
 
     var isRunning: Bool { link != nil }
 
@@ -18,33 +19,52 @@ final class FlingRunner: NSObject {
     func start(velocity: PlanOffset, step: @escaping (Double, Double) -> Void) {
         stop()
         guard let fling = Fling(velocity: velocity) else { return }
-        self.fling = fling
-        self.step = step
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        var last = PlanOffset(x: 0, y: 0)
+        run(durationS: fling.durationS) { elapsed in
+            let offset = fling.offset(at: elapsed)
+            let dx = offset.x - last.x, dy = offset.y - last.y
+            last = offset
+            step(dx, dy)
+        }
+    }
+
+    /// 二本指の操作のあとの慣性 `fling` で動かし始め、描き直すたびに `step` へ前からの倍率と角度(°)を渡す。nil なら動かさない。
+    func start(_ fling: PinchFling?, step: @escaping (_ zoom: Double, _ rotationDeg: Double) -> Void) {
+        stop()
+        guard let fling else { return }
+        var lastZoom = 1.0, lastRotation = 0.0
+        run(durationS: fling.durationS) { elapsed in
+            let zoom = fling.zoom(at: elapsed), rotation = fling.rotation(at: elapsed)
+            let zoomStep = zoom / lastZoom, rotationStep = rotation - lastRotation
+            lastZoom = zoom
+            lastRotation = rotation
+            step(zoomStep, rotationStep)
+        }
     }
 
     func stop() {
         link?.invalidate()
         link = nil
-        fling = nil
-        step = nil
+        frame = nil
         began = nil
-        last = PlanOffset(x: 0, y: 0)
+    }
+
+    private func run(durationS: Double, frame: @escaping (Double) -> Void) {
+        self.durationS = durationS
+        self.frame = frame
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        guard let fling, let step else { return }
+        guard let frame else { return }
         guard let began else {
             began = link.timestamp
             return
         }
         let elapsed = link.timestamp - began
-        let offset = fling.offset(at: elapsed)
-        let dx = offset.x - last.x, dy = offset.y - last.y
-        last = offset
-        if elapsed >= fling.durationS { stop() }
-        step(dx, dy)
+        if elapsed >= durationS { stop() }
+        frame(elapsed)
     }
 }

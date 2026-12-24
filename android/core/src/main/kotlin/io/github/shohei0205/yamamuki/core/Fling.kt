@@ -3,9 +3,11 @@
 
 package io.github.shohei0205.yamamuki.core
 
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.min
 
 /** ドラッグ中の指の位置から、離したときの速さを求める。位置は dp(iOS は pt)、時刻は秒。 */
@@ -71,5 +73,101 @@ class Fling private constructor(private val vx: Double, private val vy: Double) 
             val scale = min(1.0, MAX_SPEED / speed)
             return Fling(velocity.x * scale, velocity.y * scale)
         }
+    }
+}
+
+/**
+ * 二本指の操作(拡大・縮小と回転)の動きから、離したときの慣性([PinchFling])を求める。時刻は秒。
+ * 二本の指は少しずれて離れるので、1 本目が離れた時点の速さを使う。
+ */
+class PinchVelocity {
+    private var moves = SwipeVelocity()
+    private var logZoom = 0.0
+    private var rotation = 0.0
+    private var liftedAt: Double? = null
+    private var lifted = PlanOffset(0.0, 0.0)
+
+    /** 直前からの拡大の倍率 [zoom] と、回した角度 [rotationDeg]。 */
+    fun add(timeS: Double, zoom: Double, rotationDeg: Double) {
+        if (!zoom.isFinite() || zoom <= 0 || !rotationDeg.isFinite()) return
+        if (zoom == 1.0 && rotationDeg == 0.0) return
+        logZoom += ln(zoom)
+        rotation += rotationDeg
+        moves.add(timeS, logZoom, rotation)
+    }
+
+    /**
+     * 触れている指の数が [from] から [to] になった。二本指でなくなったら、そのときの速さを覚える。
+     * 二本以上のまま増減したら、操作を始め直したとみなし、前の動きは使わない。
+     */
+    fun fingersChanged(from: Int, to: Int, timeS: Double) {
+        if (from == to) return
+        if (to >= 2) {
+            moves = SwipeVelocity()
+            liftedAt = null
+        } else if (from >= 2) {
+            lifted = moves.at(timeS)
+            liftedAt = timeS
+        }
+    }
+
+    /** 時刻 [timeS] に最後の指が離れたときの慣性。遅かった、または 1 本を残して止めていたときは null。 */
+    fun flingAt(timeS: Double): PinchFling? {
+        val at = liftedAt ?: return null
+        return if (timeS - at > LIFT_GAP_S) null else PinchFling.of(lifted.x, lifted.y)
+    }
+
+    private companion object {
+        /** 1 本目が離れてから最後の指が離れるまでがこれ(秒)より長ければ、慣性を付けない。 */
+        const val LIFT_GAP_S = 0.15
+    }
+}
+
+/**
+ * 二本指の操作のあとの、拡大・縮小と回転の慣性。[Fling] と同じ減り方で遅くなって止まる。
+ * 拡大・縮小は倍率の自然対数で扱い、拡大と縮小が同じ効き具合になるようにする。
+ * 片方だけがゆっくりなら、そちらは流さない(拡大しただけで地図が回らないように)。
+ */
+class PinchFling private constructor(private val zoomSpeed: Double, private val rotationSpeed: Double) {
+    private val zoomS = duration(zoomSpeed, STOP_ZOOM_SPEED)
+    private val rotationS = duration(rotationSpeed, STOP_ROTATION_SPEED)
+
+    /** 止まるまでの時間(秒)。 */
+    val durationS: Double = max(zoomS, rotationS)
+
+    /** 指を離してから [timeS] 秒後までに拡大した倍率。 */
+    fun zoomAt(timeS: Double): Double = exp(zoomSpeed * travelled(timeS, zoomS))
+
+    /** 指を離してから [timeS] 秒後までに回った角度(°)。 */
+    fun rotationAt(timeS: Double): Double = rotationSpeed * travelled(timeS, rotationS)
+
+    companion object {
+        /** これより遅く離したら流さない。倍率の自然対数(毎秒)と、角度(°/秒)。 */
+        const val MIN_ZOOM_SPEED = 0.5
+        const val MIN_ROTATION_SPEED = 45.0
+
+        /** 速さの上限。拡大・縮小は約 2.6 倍、回転は約 115° まで流れる。 */
+        const val MAX_ZOOM_SPEED = 3.0
+        const val MAX_ROTATION_SPEED = 360.0
+
+        /** ここまで遅くなったら止める。 */
+        const val STOP_ZOOM_SPEED = 0.05
+        const val STOP_ROTATION_SPEED = 5.0
+
+        /** 離したときの、倍率の自然対数の速さ [zoomSpeed](毎秒)と回す速さ [rotationSpeed](°/秒)からの慣性。どちらも遅ければ null。 */
+        fun of(zoomSpeed: Double, rotationSpeed: Double): PinchFling? {
+            val zoom = limited(zoomSpeed, MIN_ZOOM_SPEED, MAX_ZOOM_SPEED)
+            val rotation = limited(rotationSpeed, MIN_ROTATION_SPEED, MAX_ROTATION_SPEED)
+            return if (zoom == 0.0 && rotation == 0.0) null else PinchFling(zoom, rotation)
+        }
+
+        private fun limited(speed: Double, min: Double, max: Double): Double =
+            if (!speed.isFinite() || abs(speed) < min) 0.0 else speed.coerceIn(-max, max)
+
+        private fun duration(speed: Double, stop: Double): Double =
+            if (speed == 0.0) 0.0 else Fling.DECAY_S * ln(abs(speed) / stop)
+
+        private fun travelled(timeS: Double, durationS: Double): Double =
+            Fling.DECAY_S * (1 - exp(-timeS.coerceIn(0.0, durationS) / Fling.DECAY_S))
     }
 }

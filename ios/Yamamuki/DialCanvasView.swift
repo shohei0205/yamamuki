@@ -107,7 +107,7 @@ struct DialCanvasView: View, Animatable {
     /// 半透明の白い下地(`mapPanelOpacity`)を敷く。
     var mapShown = false
     let fling: FlingRunner
-    /// 手動位置モードか。方位モードでは地図を動かせないので、慣性も付けない。
+    /// 手動位置モードか。方位モードでは地図を動かしたり回したりできないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Void

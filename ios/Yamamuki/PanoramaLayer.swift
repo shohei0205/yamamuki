@@ -368,7 +368,6 @@ actor PanoramaBuilder {
     }
 }
 
-/// 並行に計算している数を数える。
 /// 眺望を作るのをやめる旗。取り消されたときと、タイルを読めなかったときに立てる。
 private final class StopFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -697,7 +696,7 @@ struct PanoramaSceneView: View {
     let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void
     let fling: FlingRunner
-    /// 手動モードか。方位モードではスワイプで向きを変えないので、慣性も付けない。
+    /// 手動モードか。方位モードではスワイプで向きを変えないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
