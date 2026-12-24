@@ -83,7 +83,7 @@ class PanoramaFoot(val eyeM: Double, val targetM: Double?) {
                 }
                 out
             }
-            return PanoramaGrid(grid.rings, heights, foot)
+            return PanoramaGrid(grid.rings, heights, foot, grid)
         }
 
         /** 下げる範囲の端(km)。 */

@@ -96,4 +96,26 @@ final class PanoramaFootTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(found.first).angleDeg,
                        GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: target, distanceKm: 0.1), accuracy: 1e-9)
     }
+
+    func testLabelDoesNotFloatWhenTheDataIsLowerThanTheSummit() throws {
+        // 視点の北 100 m に、公表の標高より地形データが低い山頂がある。札と地面の差は、下げる前より広がらない。
+        let eye = TerrainPanorama.eyeAltitude(1000)
+        for ground in [1008.0, 1015, 1025, 1040] {
+            let original = grid { e, n in 1000 + (ground - 1000) * max(0, 1 - hypot(e, n - 0.1) / 0.1) }
+            let lowered = PanoramaFoot.lowered(original, eyeM: eye)
+            for gap in [0.0, 10, 20] {
+                let summit = lowered.loweredSummitM(ground + gap, distanceKm: 0.1, bearingDeg: 0)
+                let floating = summit - lowered.heightAt(0, 0.1)
+                XCTAssertTrue(floating >= -1e-3 && floating <= gap + 1e-3, "ground=\(ground) gap=\(gap) floating=\(floating)")
+                let peak = NearbyMountain(mountain: Mountain(id: "near", name: "near", latitude: 0, longitude: 0, elevationM: ground + gap),
+                                          distanceKm: 0.1, bearingDeg: 0)
+                let found = TerrainPanorama.visiblePeaks(lowered, eyeM: eye, peaks: [peak])
+                XCTAssertEqual(try XCTUnwrap(found.first).angleDeg,
+                               GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: summit, distanceKm: 0.1), accuracy: 1e-9)
+            }
+            // 下げる範囲の外の山と、下げていない格子では変えない。
+            XCTAssertEqual(lowered.loweredSummitM(1030, distanceKm: 0.5, bearingDeg: 0), 1030, accuracy: 1e-9)
+            XCTAssertEqual(original.loweredSummitM(1030, distanceKm: 0.1, bearingDeg: 0), 1030, accuracy: 1e-9)
+        }
+    }
 }

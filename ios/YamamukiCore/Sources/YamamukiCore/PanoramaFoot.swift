@@ -80,6 +80,6 @@ public struct PanoramaFoot: Sendable {
                 }
             }
         }
-        return PanoramaGrid(rings: grid.rings, heights: heights, foot: foot)
+        return PanoramaGrid(rings: grid.rings, heights: heights, foot: foot, original: grid)
     }
 }

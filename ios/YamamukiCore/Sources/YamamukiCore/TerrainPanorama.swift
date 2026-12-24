@@ -56,8 +56,9 @@ public final class PanoramaGrid: @unchecked Sendable {
     public let rings: [PanoramaRing]
     let heights: [[Float]]
     public let foot: PanoramaFoot?
+    private let original: PanoramaGrid?
 
-    public init(rings: [PanoramaRing], heights: [[Float]], foot: PanoramaFoot? = nil) {
+    public init(rings: [PanoramaRing], heights: [[Float]], foot: PanoramaFoot? = nil, original: PanoramaGrid? = nil) {
         precondition(!rings.isEmpty && rings.count == heights.count, "格子の段と標高の数が合わない")
         for k in rings.indices {
             precondition(heights[k].count == rings[k].samples * rings[k].samples, "\(k) 段目の標高の数が合わない")
@@ -66,6 +67,7 @@ public final class PanoramaGrid: @unchecked Sendable {
         self.rings = rings
         self.heights = heights
         self.foot = foot
+        self.original = original
     }
 
     /// 格子の外側の端(km)。
@@ -114,6 +116,19 @@ public final class PanoramaGrid: @unchecked Sendable {
             if k == rings.count - 1 { return weight > 0 ? sum / weight : .nan }
         }
         return .nan
+    }
+
+    /// 視点から `distanceKm` km・方位 `bearingDeg` にある標高 `summitM` m の山頂を、足もとの地面に合わせて下げた標高。
+    /// 地形データの山頂は公表の標高より低めなので、標高だけから下げる量を決めると、地面だけが大きく下がって札が浮くことがある。
+    /// その地点の地面が下がった分は、必ず下げる。
+    public func loweredSummitM(_ summitM: Double, distanceKm: Double, bearingDeg: Double) -> Double {
+        guard let foot, let original else { return summitM }
+        let east = distanceKm * sin(bearingDeg * .pi / 180)
+        let north = distanceKm * cos(bearingDeg * .pi / 180)
+        let drop = original.heightAt(east, north) - heightAt(east, north)
+        let lowered = foot.lower(summitM, distanceKm: distanceKm)
+        // 地面の標高が分からなければ(NaN)、山頂の標高だけで決める。
+        return drop > 0 ? min(lowered, summitM - drop) : lowered
     }
 
     /// `ring` 段目の点のうち、標高が求められた点の割合(0〜1)。
@@ -516,8 +531,8 @@ public enum TerrainPanorama {
         for p in peaks {
             if isCancelled() { return [] }
             guard let summit = p.mountain.elevationM, p.distanceKm >= 0.05 else { continue }
-            // 足もとを下げた範囲の山は、札が地面から浮かないよう、山頂も同じだけ下げる。
-            let elevation = grid.foot?.lower(summit, distanceKm: p.distanceKm) ?? summit
+            // 足もとを下げた範囲の山は、札が地面から浮かないよう、山頂も下げる。
+            let elevation = grid.loweredSummitM(summit, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg)
             // 画像の範囲の外の山は、地形をたどる前に除く。
             let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: elevation, distanceKm: p.distanceKm)
             if let view, angle < view.bottomDeg || angle > view.topDeg { continue }
