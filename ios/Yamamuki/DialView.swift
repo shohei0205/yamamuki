@@ -92,8 +92,10 @@ struct DialView: View {
                                 fovDeg: shownFov(geometry))
                         },
                         onZoom: {
-                            let zoomed = PanoramaScreen.zoomedFov(shownFov(geometry), zoom: $0)
+                            let fov = shownFov(geometry)
+                            let zoomed = PanoramaScreen.zoomedFov(fov, zoom: $0)
                             if landscape { landscapeFov = zoomed } else { panoramaFov = zoomed }
+                            return zoomed != fov
                         },
                         onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
@@ -135,7 +137,11 @@ struct DialView: View {
                         fling: model.fling,
                         canFling: { model.exploring },
                         onPan: { model.onPan(dx: $0, dy: $1, chartHeight: $2) },
-                        onTransform: { model.onTransform(zoom: $0, rotation: $1, previous: $2, midpoint: $3, chartHeight: $4) },
+                        onTransform: {
+                            let rangeKm = model.rangeKm
+                            model.onTransform(zoom: $0, rotation: $1, previous: $2, midpoint: $3, chartHeight: $4)
+                            return model.rangeKm != rangeKm
+                        },
                         onMountainTap: {
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = $0.mountain.id

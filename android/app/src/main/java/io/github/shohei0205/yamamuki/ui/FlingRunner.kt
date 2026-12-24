@@ -42,8 +42,12 @@ class FlingRunner(private val scope: CoroutineScope) {
         }
     }
 
-    /** 二本指の操作のあとの慣性 [fling] で動かし始め、描き直すたびに [step] へ前からの倍率と角度(°)を渡す。null なら動かさない。 */
-    fun start(fling: PinchFling?, step: (zoom: Double, rotationDeg: Double) -> Unit) {
+    /**
+     * 二本指の操作のあとの慣性 [fling] で動かし始め、描き直すたびに [step] へ前からの倍率と角度(°)を渡す。null なら動かさない。
+     * [step] は、拡縮で表示が変わったかを返す。限界に当たって変わらず、回転も残っていなければ終える(止まって見えるのに、
+     * 次のタップを慣性を止めるためのものとみなさないように)。
+     */
+    fun start(fling: PinchFling?, step: (zoom: Double, rotationDeg: Double) -> Boolean) {
         stop()
         if (fling == null) return
         var lastZoom = 1.0
@@ -51,9 +55,12 @@ class FlingRunner(private val scope: CoroutineScope) {
         run(fling.durationS) { elapsed ->
             val zoom = fling.zoomAt(elapsed)
             val rotation = fling.rotationAt(elapsed)
-            step(zoom / lastZoom, rotation - lastRotation)
+            val zoomStep = zoom / lastZoom
+            val rotationStep = rotation - lastRotation
             lastZoom = zoom
             lastRotation = rotation
+            val zoomed = step(zoomStep, rotationStep)
+            if (zoomStep != 1.0 && !zoomed && rotationStep == 0.0) stop()
         }
     }
 

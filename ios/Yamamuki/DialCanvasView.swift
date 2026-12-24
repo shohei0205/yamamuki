@@ -110,7 +110,7 @@ struct DialCanvasView: View, Animatable {
     /// 手動位置モードか。方位モードでは地図を動かしたり回したりできないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
     let onPan: (Double, Double, Double) -> Void
-    let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Void
+    let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
     let onMountainTap: (NearbyMountain) -> Void
     /// 重なる山をまとめた代表の山をタップしたとき。代表の山を先頭に、まとめた山を優先順に並べて渡す。
     let onGroupTap: ([NearbyMountain]) -> Void

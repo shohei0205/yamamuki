@@ -215,6 +215,8 @@ final class SurfaceLayerModel: ObservableObject {
             }
         }
         connected = request.connected
+        // 通信できないあいだに前の失敗の時刻を捨て、つながったらすぐ作り直す。
+        if !connected { lastAttempt = nil }
         // 地形データの眺望を出しているときも、出典を添える。
         terrain = request.online == nil && request.terrain && request.file != nil
         shown = renderer != nil || terrain

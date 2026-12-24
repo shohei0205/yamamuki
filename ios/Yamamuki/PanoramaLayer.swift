@@ -690,8 +690,8 @@ struct PanoramaSceneView: View {
     var chrome = PanoramaChrome.portrait
     /// 一本指で横に動かした量。一度ピンチしたら、全部の指を離すまで呼ばない(Android と同じ)。
     let onSwipe: (Double) -> Void
-    /// ピンチの、直前からの倍率。
-    let onZoom: (Double) -> Void
+    /// ピンチの、直前からの倍率。方位の幅が変わったかを返す(限界に当たっていれば false)。
+    let onZoom: (Double) -> Bool
     /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
     let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void

@@ -29,16 +29,19 @@ final class FlingRunner: NSObject {
     }
 
     /// 二本指の操作のあとの慣性 `fling` で動かし始め、描き直すたびに `step` へ前からの倍率と角度(°)を渡す。nil なら動かさない。
-    func start(_ fling: PinchFling?, step: @escaping (_ zoom: Double, _ rotationDeg: Double) -> Void) {
+    /// `step` は、拡縮で表示が変わったかを返す。限界に当たって変わらず、回転も残っていなければ終える(止まって見えるのに、
+    /// 次のタップを慣性を止めるためのものとみなさないように)。
+    func start(_ fling: PinchFling?, step: @escaping (_ zoom: Double, _ rotationDeg: Double) -> Bool) {
         stop()
         guard let fling else { return }
         var lastZoom = 1.0, lastRotation = 0.0
-        run(durationS: fling.durationS) { elapsed in
+        run(durationS: fling.durationS) { [weak self] elapsed in
             let zoom = fling.zoom(at: elapsed), rotation = fling.rotation(at: elapsed)
             let zoomStep = zoom / lastZoom, rotationStep = rotation - lastRotation
             lastZoom = zoom
             lastRotation = rotation
-            step(zoomStep, rotationStep)
+            let zoomed = step(zoomStep, rotationStep)
+            if zoomStep != 1 && !zoomed && rotationStep == 0 { self?.stop() }
         }
     }
 

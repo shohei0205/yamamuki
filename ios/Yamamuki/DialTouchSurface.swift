@@ -16,7 +16,8 @@ struct DialTouchSurface: UIViewRepresentable {
     /// 横の動きだけを使う(3D)。縦に払ったり二本指で回したりしても慣性が付かないよう、縦と回転の速さを数えない。
     var horizontalOnly = false
     let onPan: (Double, Double, Double) -> Void
-    let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Void
+    /// 拡縮で表示が変わったかを返す(限界に当たっていれば false)。
+    let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
     let onTap: (CGPoint) -> Void
 
     func makeUIView(context: Context) -> TouchView {
@@ -97,9 +98,10 @@ struct DialTouchSurface: UIViewRepresentable {
             callbacks.onPan(dx, dy, Double(bounds.height) - DialGeometry.chartInsetFor(originBottom: callbacks.originBottom))
         }
 
-        private func transform(_ zoom: Double, _ rotation: Double, from previous: PlanOffset, to midpoint: PlanOffset) {
-            guard let callbacks else { return }
-            callbacks.onTransform(zoom, rotation, previous, midpoint, Double(bounds.height) - DialGeometry.chartInsetFor(originBottom: callbacks.originBottom))
+        @discardableResult
+        private func transform(_ zoom: Double, _ rotation: Double, from previous: PlanOffset, to midpoint: PlanOffset) -> Bool {
+            guard let callbacks else { return false }
+            return callbacks.onTransform(zoom, rotation, previous, midpoint, Double(bounds.height) - DialGeometry.chartInsetFor(originBottom: callbacks.originBottom))
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -118,7 +120,7 @@ struct DialTouchSurface: UIViewRepresentable {
                 if multiTouch && active.isEmpty, let callbacks {
                     let center = pinchCenter
                     callbacks.fling.start(pinch.fling(at: time)) { [weak self] zoom, rotation in
-                        self?.transform(zoom, rotation, from: center, to: center)
+                        self?.transform(zoom, rotation, from: center, to: center) ?? false
                     }
                 }
             }

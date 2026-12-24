@@ -114,6 +114,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -707,10 +708,12 @@ fun DialScreen(
                             (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov,
                         )
                     }
-                    fun zoomBy(zoom: Float) {
+                    // 方位の幅が変わったかを返す(限界に当たっていれば false)。
+                    fun zoomBy(zoom: Float): Boolean {
                         val fov = (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov
                         val zoomed = PanoramaScreen.zoomedFov(fov, zoom)
                         if (landscape) landscapeFov = zoomed else panoramaFov = zoomed
+                        return zoomed != fov
                     }
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
@@ -719,12 +722,14 @@ fun DialScreen(
                         val pinch = PinchVelocity()
                         var fingers = 1
                         var releasedAt = 0.0
+                        var cancelled = false
                         var multiTouch = false
                         var dragging = false
                         var pendingDx = 0f
                         do {
                             val event = awaitPointerEvent()
                             releasedAt = event.changes.first().uptimeMillis / 1000.0
+                            cancelled = event.isCancellation()
                             val count = event.changes.count { it.pressed }
                             pinch.fingersChanged(fingers, count, releasedAt)
                             fingers = count
@@ -749,8 +754,8 @@ fun DialScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
-                        if (dragging && !multiTouch) fling.start(velocity.at(releasedAt)) { dx, _ -> swipe(dx * density.density) }
-                        if (multiTouch) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom.toFloat()) }
+                        if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, _ -> swipe(dx * density.density) }
+                        if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom.toFloat()) }
                     }
                     return@pointerInput
                 }
@@ -765,12 +770,14 @@ fun DialScreen(
                     var pinchCenter = PlanOffset(0.0, 0.0)
                     var fingers = 1
                     var releasedAt = 0.0
+                    var cancelled = false
                     var multiTouch = false
                     var dragging = false
                     var pendingPan = Offset.Zero
                     do {
                         val event = awaitPointerEvent()
                         releasedAt = event.changes.first().uptimeMillis / 1000.0
+                        cancelled = event.isCancellation()
                         val count = event.changes.count { it.pressed }
                         pinch.fingersChanged(fingers, count, releasedAt)
                         fingers = count
@@ -810,11 +817,13 @@ fun DialScreen(
                         }
                     } while (event.changes.any { it.pressed })
                     // 手動位置モードのときだけ流す(方位モードでは地図を動かせないので、あとで切り替えても動き出さないように)。
-                    if (dragging && !multiTouch && viewModel.state.value.exploring) {
+                    if (dragging && !multiTouch && !cancelled && viewModel.state.value.exploring) {
                         fling.start(velocity.at(releasedAt)) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
                     }
-                    if (multiTouch) fling.start(pinch.flingAt(releasedAt)) { zoom, rotation ->
+                    if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, rotation ->
+                        val rangeKm = viewModel.state.value.rangeKm
                         viewModel.onTransform(zoom.toFloat(), rotation.toFloat(), pinchCenter, pinchCenter, chartHeight())
+                        viewModel.state.value.rangeKm != rangeKm
                     }
                 }
             },
@@ -1391,6 +1400,12 @@ private fun PeakDataOfferDialog(manifest: PeakManifest, first: PeakDataset?, onA
 }
 
 /** 山データの取得に失敗したことを知らせ、再取得できるようにする。 */
+/**
+ * OS に操作を取り消された(通知の表示やシステムのジェスチャーなど)か。Compose は取り消しを、消費済みの「全部の指が離れた」
+ * イベントとして渡す。自分で消費する前に確かめる。
+ */
+private fun PointerEvent.isCancellation(): Boolean = changes.none { it.pressed } && changes.any { it.isConsumed }
+
 @Composable
 private fun FetchErrorDialog(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
