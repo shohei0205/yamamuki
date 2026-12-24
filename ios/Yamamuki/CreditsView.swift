@@ -69,7 +69,7 @@ struct CreditsView: View {
                 }
             }
             // 通信して取る地図を使っているときは、その出典を出す。
-            if Features.surface, model.settings.showSurface, let online = model.settings.onlineSurface {
+            if Features.surface, let online = model.settings.onlineSurface {
                 Section(Strings.text("credits_section_online_surface")) {
                     Text(online.label).font(.headline)
                     CreditsItems(items: [
@@ -94,6 +94,19 @@ struct CreditsView: View {
                             CreditsItem(Strings.text("credits_changes"), source.changes),
                         ])
                     }
+                }
+            }
+            // アプリに入れたライブラリのうち、ライセンスの全文を添える必要があるもの。
+            ForEach([BundledLicenses.zstd, BundledLicenses.delaunator], id: \.name) { library in
+                Section {
+                    Text(library.name).font(.headline)
+                    CreditsItems(items: [
+                        CreditsItem(Strings.text("credits_license"), library.license),
+                        CreditsItem(Strings.text("credits_source_url"), library.url),
+                    ])
+                    Text(library.text).font(.caption2).foregroundStyle(.secondary)
+                } header: {
+                    if library == BundledLicenses.zstd { Text(Strings.text("credits_section_libraries")) }
                 }
             }
         }

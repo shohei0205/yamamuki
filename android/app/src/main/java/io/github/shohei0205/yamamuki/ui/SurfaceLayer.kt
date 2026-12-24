@@ -32,11 +32,14 @@ import java.io.File
 
 /**
  * 方位盤の背景に貼る地表の画像と、その範囲。[complete] が false なら、通信に失敗して取れなかったタイルがあり、
- * その場所は透明になっている(しばらくしてから作り直す)。
+ * その場所は透明になっている(しばらくしてから作り直す)。[substitute] は、圏外で地図を描けず、代わりに地表データで作った画像。
  */
-class SurfaceImage(val bitmap: ImageBitmap, val frame: SurfaceFrame, val complete: Boolean = true)
+class SurfaceImage(val bitmap: ImageBitmap, val frame: SurfaceFrame, val complete: Boolean = true, val substitute: Boolean = false)
 
-/** 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。 */
+/**
+ * 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。
+ * 地形データは方位盤の代わりに眺望に使う([PanoramaBuilder])。
+ */
 interface SurfaceRenderer {
     /** [frame] の画像を作る。作れなければ null。 */
     suspend fun render(frame: SurfaceFrame): SurfaceImage?
@@ -82,33 +85,56 @@ class OnlineSurfaceRenderer(private val client: OnlineSurfaceClient, private val
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
-            val pixels = SurfaceRaster.renderImage(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decode) }
+            val pixels = SurfaceRaster.renderImage(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
         }
     }
+}
 
-    /** タイルの画像(PNG か JPEG)を、透明度を掛けていない 0xAARRGGBB の画素にする。読めない、大きさが違うときは null。 */
-    private fun decode(bytes: ByteArray): IntArray? {
-        val options = BitmapFactory.Options().apply {
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-            inPremultiplied = false
-        }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
-        try {
-            val tilePixels = OnlineSurface.TILE_PIXELS
-            if (bitmap.width != tilePixels || bitmap.height != tilePixels) return null
-            val pixels = IntArray(tilePixels * tilePixels)
-            bitmap.getPixels(pixels, 0, tilePixels, 0, 0, tilePixels, tilePixels)
-            return pixels
-        } finally {
-            bitmap.recycle()
-        }
+/**
+ * 地図([map])の画像を作る。圏外([connected] が false)で、メモリに覚えているタイルだけでは欠けるときは、代わりに
+ * 取得済みの地表データ([offline])で作る。
+ */
+class SubstitutingSurfaceRenderer(
+    private val map: SurfaceRenderer,
+    private val offline: SurfaceRenderer,
+    private val connected: () -> Boolean,
+) : SurfaceRenderer {
+    override suspend fun render(frame: SurfaceFrame): SurfaceImage? {
+        val image = map.render(frame)
+        if (image?.complete == true || connected()) return image
+        val substitute = offline.render(frame) ?: return image
+        return SurfaceImage(substitute.bitmap, substitute.frame, substitute.complete, substitute = true)
+    }
+
+    override suspend fun close() {
+        map.close()
+        offline.close()
+    }
+}
+
+/** 通信して取る地図のタイルの画像(PNG か JPEG)を、透明度を掛けていない 0xAARRGGBB の画素にする。読めない、大きさが違うときは null。 */
+internal fun decodeOnlineTile(bytes: ByteArray): IntArray? {
+    val options = BitmapFactory.Options().apply {
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inPremultiplied = false
+    }
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    try {
+        val tilePixels = OnlineSurface.TILE_PIXELS
+        if (bitmap.width != tilePixels || bitmap.height != tilePixels) return null
+        val pixels = IntArray(tilePixels * tilePixels)
+        bitmap.getPixels(pixels, 0, tilePixels, 0, 0, tilePixels, tilePixels)
+        return pixels
+    } finally {
+        bitmap.recycle()
     }
 }
 
 /**
  * 方位盤の背景に貼る地表の画像。[renderer] で、画面の基準の位置([centerLat]・[centerLon])と表示範囲に合わせて作り、
  * 大きく動かしたり拡縮したりしたときだけ作り直す。通信に失敗して欠けた画像は、しばらくしてから作り直す。
+ * 圏外のあいだ地表データで代わりに作った画像は、つながったら([connected])地図で作り直す。
  * 地表を表示しない([renderer] が null)あいだと、最初の画像ができるまでは null。
  */
 @Composable
@@ -117,6 +143,7 @@ fun rememberSurfaceImage(
     centerLat: Double?,
     centerLon: Double?,
     rangeKm: Double,
+    connected: Boolean,
 ): SurfaceImage? {
     // 地表の種類を変えたら、画像も捨てる。
     var image by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
@@ -135,6 +162,9 @@ fun rememberSurfaceImage(
         delay(RETRY_DELAY_MS)
         failed = false
         retryRequested = true
+    }
+    LaunchedEffect(renderer, connected, image) {
+        if (connected && image?.substitute == true) retryRequested = true
     }
     LaunchedEffect(renderer, centerLat, centerLon, rangeKm, retryRequested) {
         if (renderer == null || centerLat == null || centerLon == null) return@LaunchedEffect

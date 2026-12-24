@@ -41,16 +41,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.R
-import io.github.shohei0205.yamamuki.core.InstalledSurfaceData
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
-import io.github.shohei0205.yamamuki.core.SurfaceManifest
+import io.github.shohei0205.yamamuki.core.SurfaceDisplay
+import io.github.shohei0205.yamamuki.core.SurfaceSelection
+import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
+import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.settings.Settings
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** 地表データの種類の名前。アプリが名前を知らない種類(カタログに足した新しい種類)は、カタログのキーを出す。 */
 @Composable
@@ -59,6 +58,11 @@ fun SurfaceDataset.labelText(): String = when (this) {
     SurfaceDataset.ESA_WORLDCOVER_Z10 -> stringResource(R.string.surface_dataset_esa_worldcover_z10)
     SurfaceDataset.ESA_WORLDCOVER_Z11 -> stringResource(R.string.surface_dataset_esa_worldcover_z11)
     SurfaceDataset.ESA_WORLDCOVER_Z12 -> stringResource(R.string.surface_dataset_esa_worldcover_z12)
+    SurfaceDataset.GSI_TERRAIN_Z9 -> stringResource(R.string.surface_dataset_gsi_terrain_z9)
+    SurfaceDataset.GSI_TERRAIN_Z10 -> stringResource(R.string.surface_dataset_gsi_terrain_z10)
+    SurfaceDataset.GSI_TERRAIN_Z11 -> stringResource(R.string.surface_dataset_gsi_terrain_z11)
+    SurfaceDataset.GSI_TERRAIN_Z12 -> stringResource(R.string.surface_dataset_gsi_terrain_z12)
+    SurfaceDataset.GSI_TERRAIN_Z13 -> stringResource(R.string.surface_dataset_gsi_terrain_z13)
     else -> id
 }
 
@@ -81,9 +85,9 @@ val OnlineSurface.label: Int
         OnlineSurface.GSI_PHOTO -> R.string.online_surface_gsi_photo
     }
 
-/** 地表データの選択画面で選んでいるもの。 */
+/** 地表データの選択画面の、使うオフラインデータ。表示する地表は別に選ぶ([SurfaceSelection.display])。 */
 sealed interface SurfaceChoice {
-    /** 表示しない。 */
+    /** 使えるオフラインデータが無い。 */
     data object None : SurfaceChoice
 
     /** オフラインデータ(yamamuki-data の地表データ)のタイプ。 */
@@ -92,43 +96,43 @@ sealed interface SurfaceChoice {
     /** オフラインデータの種類を直接選んだもの(開発用のアプリだけ)。 */
     data class Offline(val dataset: SurfaceDataset) : SurfaceChoice
 
-    /** オンラインデータ(地理院タイル)。 */
-    data class Online(val surface: OnlineSurface) : SurfaceChoice
-
     companion object {
-        /** 設定から、選んでいるものを決める。取得していない地表データは「表示しない」とする(方位盤にも描かない)。 */
+        /** 設定から、使うデータを決める。取得していない地表データは使えない。 */
         fun of(settings: Settings, state: SurfaceUiState): SurfaceChoice {
-            if (!settings.showSurface) return None
-            settings.onlineSurface?.let { return Online(it) }
             settings.surfaceType?.let { t ->
                 return if (state.types.firstOrNull { it.type == t }?.installed != null) Type(t) else None
             }
-            return if (state.installed(settings.surfaceDataset)) Offline(settings.surfaceDataset) else None
+            return if (settings.showSurface && state.installed(settings.surfaceDataset)) Offline(settings.surfaceDataset) else None
         }
     }
 }
 
 /**
- * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景に描くものを、「表示しない」、オフラインデータ
- * (yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から 1 つ選ぶ。
- * オフラインデータはタイプ(「低精細」「標準」)を並べ、選ぶとそのタイプを表示する(取得していなければダウンロードするかを
- * 聞く)。取得済みのタイプは更新と削除ができ、陰影を重ねるかもここで切り替える。開発用のアプリは、取得済みの種類と
- * カタログで取得できる種類も並べ、種類を直接選べる。
- * オンラインデータはダウンロードせず、選ぶとすぐ表示する。
+ * 地表データの選択画面([SurfaceDataScreen])の中身。方位盤の背景と眺望に描くものを、「表示する地表」で 1 つ選ぶ
+ * (「表示しない」・森林と水域・地理院タイルの地図)。地図はダウンロードせず、選ぶとすぐ表示する。
+ * 「オフラインデータ」では、森林と水域・眺望・地図を読み込めないときの表示に使うデータを、タイプ(「低精細」「標準」)で選び、
+ * ダウンロード・更新・削除する。開発用のアプリは、取得済みの種類とカタログで取得できる種類も並べ、種類を直接選べる。
+ * 「表示の設定」には、陰影と眺望の設定を置く。
+ * 眺望の設定と説明は、眺望に使う地形があるときだけ出す([SurfaceUiState.panoramaOffered])。
  */
 @Composable
 fun SurfaceDataSection(
     state: SurfaceUiState,
     settings: Settings,
     onChooseNone: () -> Unit,
+    onChooseForestWater: () -> Unit,
     onChooseType: (SurfaceType) -> Unit,
     onUpdateType: (SurfaceType) -> Unit,
     onDeleteType: (SurfaceType) -> Unit,
     onChoose: (SurfaceDataset) -> Unit,
     onChooseOnline: (OnlineSurface) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
+    onHardwareAccelerationChange: (Boolean) -> Unit,
+    onPanoramaDistanceChange: (Int) -> Unit,
+    onOnlineSurfaceWifiOnlyChange: (Boolean) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
+    onCancelCheck: () -> Unit,
     onCancelDownload: () -> Unit,
     onAnswerOffer: (Boolean) -> Unit,
     onDismissError: () -> Unit,
@@ -137,39 +141,80 @@ fun SurfaceDataSection(
     var deletingType by remember { mutableStateOf<SurfaceType?>(null) }
     // 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える(画面を回しても残す)。
     var datasetsExpanded by rememberSaveable { mutableStateOf(false) }
+    // 使うオフラインデータと、表示する地表。
     val choice = SurfaceChoice.of(settings, state)
+    val display = settings.surfaceSelection.display(state.installedSurfaces)
     val enabled = !state.busy
     // 取得済みか、カタログで取得できるタイプだけを並べる。
     val types = state.types.filter { it.installed != null || it.available != null }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(R.string.surface_data_section_description), style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(if (state.panoramaOffered) R.string.surface_data_section_description else R.string.surface_data_section_description_2d),
+            style = MaterialTheme.typography.bodySmall,
+        )
+
+        SectionHeading(stringResource(R.string.surface_display_section_title), stringResource(R.string.online_surface_section_description))
         HorizontalDivider()
-        ChoiceRow(stringResource(R.string.surface_none), selected = choice == SurfaceChoice.None, enabled = enabled, onClick = onChooseNone)
+        ChoiceRow(stringResource(R.string.surface_none), selected = display == SurfaceDisplay.None, enabled = enabled, onClick = onChooseNone)
+        HorizontalDivider()
+        ChoiceRow(
+            stringResource(R.string.surface_forest_water),
+            selected = display == SurfaceDisplay.ForestWater,
+            enabled = state.forestWaterChoosable(settings.surfaceSelection),
+            description = stringResource(
+                if (state.forestWaterReady(settings.surfaceSelection)) {
+                    R.string.surface_forest_water_description
+                } else {
+                    R.string.surface_forest_water_download
+                },
+            ),
+            onClick = onChooseForestWater,
+        )
+        OnlineSurface.entries.forEach { surface ->
+            HorizontalDivider()
+            ChoiceRow(stringResource(surface.label), selected = display == SurfaceDisplay.Online(surface), enabled = enabled) { onChooseOnline(surface) }
+        }
+        HorizontalDivider()
+        SwitchRow(
+            title = stringResource(R.string.online_surface_wifi_only),
+            description = stringResource(R.string.online_surface_wifi_only_description),
+            checked = settings.onlineSurfaceWifiOnly,
+            onChange = onOnlineSurfaceWifiOnlyChange,
+        )
 
         // 開発用のビルドは試用版の地表データも選べるので、山データの試験版と同じ印を見出しに付ける。
         SectionHeading(
             stringResource(R.string.surface_offline_section_title),
-            stringResource(R.string.surface_offline_section_description),
+            stringResource(if (state.panoramaOffered) R.string.surface_offline_section_description else R.string.surface_offline_section_description_2d),
             badge = if (Features.SURFACE_EXPERIMENTAL_BADGE) stringResource(R.string.peak_data_list_experimental) else null,
         )
         if (state.checking) {
+            HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text(stringResource(R.string.surface_data_checking), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.surface_data_checking),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCancelCheck) { Text(stringResource(R.string.surface_data_cancel)) }
             }
         } else if (types.isEmpty() && state.entries.isEmpty()) {
-            Text(stringResource(R.string.surface_data_none), style = MaterialTheme.typography.bodyMedium)
+            HorizontalDivider()
+            val message = if (state.checkIncomplete) R.string.surface_data_unchecked else R.string.surface_data_none
+            Text(stringResource(message), style = MaterialTheme.typography.bodyMedium)
         }
         types.forEach { entry ->
             HorizontalDivider()
             SurfaceDataRow(
                 label = stringResource(entry.type.label),
-                installed = entry.installed,
+                installed = entry.installedSummary,
                 available = entry.available,
                 experimental = entry.experimental,
                 updateFound = entry.updateFound,
                 selected = choice == SurfaceChoice.Type(entry.type),
                 enabled = enabled,
+                dataEnabled = !state.dataLocked,
                 progress = state.progress.takeIf { state.updatingType == entry.type },
                 onChoose = { onChooseType(entry.type) },
                 onUpdate = { onUpdateType(entry.type) },
@@ -198,12 +243,13 @@ fun SurfaceDataSection(
             HorizontalDivider()
             SurfaceDataRow(
                 label = entry.dataset.labelText(),
-                installed = entry.installed,
-                available = entry.available,
+                installed = entry.installed?.let { SurfaceSetSummary(it.sizeBytes, it.releaseDate, it.experimental) },
+                available = entry.available?.let { SurfaceSetSummary(it.sizeBytes, it.releaseDate, it.experimental) },
                 experimental = entry.experimental,
                 updateFound = entry.updateFound,
                 selected = choice == SurfaceChoice.Offline(entry.dataset),
                 enabled = enabled,
+                dataEnabled = !state.dataLocked,
                 progress = state.progress.takeIf { state.updating == entry.dataset && state.updatingType == null },
                 onChoose = { onChoose(entry.dataset) },
                 onUpdate = { onUpdate(entry.dataset) },
@@ -211,6 +257,8 @@ fun SurfaceDataSection(
                 onCancel = onCancelDownload,
             )
         }
+
+        SectionHeading(stringResource(R.string.surface_settings_section_title))
         HorizontalDivider()
         SwitchRow(
             title = stringResource(R.string.settings_show_hillshade),
@@ -218,36 +266,28 @@ fun SurfaceDataSection(
             checked = settings.showHillshade,
             onChange = onHillshadeChange,
         )
-
-        SectionHeading(stringResource(R.string.online_surface_section_title), stringResource(R.string.online_surface_section_description))
-        OnlineSurface.entries.forEach { surface ->
+        if (state.panoramaOffered) {
             HorizontalDivider()
-            ChoiceRow(stringResource(surface.label), selected = choice == SurfaceChoice.Online(surface), enabled = enabled) { onChooseOnline(surface) }
+            SwitchRow(
+                title = stringResource(R.string.settings_hardware_acceleration),
+                description = stringResource(R.string.settings_hardware_acceleration_description),
+                checked = settings.hardwareAcceleration,
+                onChange = onHardwareAccelerationChange,
+            )
+            HorizontalDivider()
+            Choice(
+                title = stringResource(R.string.settings_panorama_distance),
+                description = stringResource(R.string.settings_panorama_distance_description),
+                options = TerrainPanorama.DISTANCE_CHOICES_KM,
+                selected = settings.panoramaDistanceKm,
+                label = { stringResource(R.string.settings_panorama_distance_km, it) },
+                onSelect = onPanoramaDistanceChange,
+            )
         }
     }
 
-    state.offer?.let { offer ->
-        val size = byteSizeText(offer.manifest.sizeBytes)
-        val detail = offer.manifest.releaseDate?.let { stringResource(R.string.peak_data_offer_detail, it, size) }
-            ?: stringResource(R.string.peak_data_offer_size, size)
-        val label = offer.type?.let { stringResource(it.label) } ?: offer.dataset.labelText()
-        AlertDialog(
-            onDismissRequest = { onAnswerOffer(false) },
-            title = { Text(stringResource(R.string.surface_data_offer_title)) },
-            text = { Text(stringResource(R.string.surface_data_offer_message, label, detail)) },
-            confirmButton = { TextButton(onClick = { onAnswerOffer(true) }) { Text(stringResource(R.string.peak_data_offer_download)) } },
-            dismissButton = { TextButton(onClick = { onAnswerOffer(false) }) { Text(stringResource(R.string.peak_data_offer_later)) } },
-        )
-    }
-
-    state.errorMessage?.let { message ->
-        AlertDialog(
-            onDismissRequest = onDismissError,
-            title = { Text(stringResource(R.string.surface_data_error_title)) },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = onDismissError) { Text(stringResource(R.string.common_close)) } },
-        )
-    }
+    state.offer?.let { offer -> SurfaceOfferDialog(offer, onAnswerOffer) }
+    state.errorMessage?.let { message -> SurfaceErrorDialog(message, onDismissError) }
 
     deleting?.let { d ->
         DeleteDialog(d.labelText(), onDismiss = { deleting = null }) { onDelete(d) }
@@ -255,6 +295,34 @@ fun SurfaceDataSection(
     deletingType?.let { t ->
         DeleteDialog(stringResource(t.label), onDismiss = { deletingType = null }) { onDeleteType(t) }
     }
+}
+
+/** 地表データの大きさ(タイプなら地表と地形の合計)を見せて、ダウンロードするかを聞く。方位盤の 2D/3D の切り替えからも使う。 */
+@Composable
+internal fun SurfaceOfferDialog(offer: SurfaceOffer, onAnswer: (Boolean) -> Unit) {
+    val summary = offer.summary
+    val size = byteSizeText(summary.sizeBytes)
+    val detail = summary.releaseDate?.let { stringResource(R.string.peak_data_offer_detail, it, size) }
+        ?: stringResource(R.string.peak_data_offer_size, size)
+    val label = offer.type?.let { stringResource(it.label) } ?: offer.parts.first().dataset.labelText()
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(stringResource(R.string.surface_data_offer_title)) },
+        text = { Text(stringResource(R.string.surface_data_offer_message, label, detail)) },
+        confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text(stringResource(R.string.peak_data_offer_download)) } },
+        dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text(stringResource(R.string.peak_data_offer_later)) } },
+    )
+}
+
+/** 地表データの取得・確認に失敗したことを知らせる。 */
+@Composable
+internal fun SurfaceErrorDialog(message: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.surface_data_error_title)) },
+        text = { Text(message) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+    )
 }
 
 /** [label] の地表データを削除するかを聞く。 */
@@ -274,17 +342,18 @@ private fun DeleteDialog(label: String, onDismiss: () -> Unit, onDelete: () -> U
     )
 }
 
-/** タイプ・種類ごとの行。名前と印(試験版・使用中・更新あり)、リリース日・取得日・大きさ、ダウンロード中は進み具合を出す。 */
+/** タイプ・種類ごとの行。名前と印(試験版・選択中・更新あり)、リリース日と大きさ(タイプなら、地表と地形の新しい方の日付と大きさの合計)、ダウンロード中は進み具合を出す。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SurfaceDataRow(
     label: String,
-    installed: InstalledSurfaceData?,
-    available: SurfaceManifest?,
+    installed: SurfaceSetSummary?,
+    available: SurfaceSetSummary?,
     experimental: Boolean,
     updateFound: Boolean,
     selected: Boolean,
     enabled: Boolean,
+    dataEnabled: Boolean,
     progress: Float?,
     onChoose: () -> Unit,
     onUpdate: () -> Unit,
@@ -292,16 +361,18 @@ private fun SurfaceDataRow(
     onCancel: () -> Unit,
 ) {
     val inUse = selected && installed != null
+    // 取得済みなら選ぶと表示を切り替えるだけ、まだならダウンロードするので、データを変えられないあいだは選べないようにする。
+    val choosable = enabled && (installed != null || dataEnabled)
     Row(
         Modifier
             .fillMaxWidth()
-            .selectable(selected = inUse, enabled = enabled, role = Role.RadioButton, onClick = onChoose)
-            .alpha(if (enabled || progress != null) 1f else DISABLED_ALPHA)
+            .selectable(selected = inUse, enabled = choosable, role = Role.RadioButton, onClick = onChoose)
+            .alpha(if (choosable || progress != null) 1f else DISABLED_ALPHA)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        RadioButton(selected = inUse, onClick = null, enabled = enabled)
+        RadioButton(selected = inUse, onClick = null, enabled = choosable)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -311,7 +382,7 @@ private fun SurfaceDataRow(
                 Text(label, style = MaterialTheme.typography.bodyLarge)
                 val badges = listOfNotNull(
                     R.string.peak_data_list_experimental.takeIf { experimental },
-                    R.string.peak_data_list_in_use.takeIf { inUse },
+                    R.string.surface_selected.takeIf { inUse },
                     R.string.peak_data_list_update_found.takeIf { updateFound },
                 )
                 if (badges.isNotEmpty()) {
@@ -320,20 +391,11 @@ private fun SurfaceDataRow(
                     }
                 }
             }
-            val summary = when {
-                installed != null -> {
-                    val installedDate = SimpleDateFormat("yyyy/MM/dd", Locale.JAPAN).format(Date(installed.installedAtMillis))
-                    val size = byteSizeText(installed.sizeBytes)
-                    installed.releaseDate?.let { stringResource(R.string.surface_data_summary_installed, it, installedDate, size) }
-                        ?: stringResource(R.string.surface_data_summary_installed_no_release, installedDate, size)
-                }
-                available != null -> {
-                    val size = byteSizeText(available.sizeBytes)
-                    available.releaseDate?.let { stringResource(R.string.surface_data_summary_available, it, size) }
-                        ?: stringResource(R.string.peak_data_offer_size, size)
-                }
-                else -> ""
-            }
+            val summary = (installed ?: available)?.let {
+                val size = byteSizeText(it.sizeBytes)
+                it.releaseDate?.let { date -> stringResource(R.string.surface_data_summary, date, size) }
+                    ?: stringResource(R.string.peak_data_offer_size, size)
+            }.orEmpty()
             Text(summary, style = MaterialTheme.typography.bodyMedium)
             if (progress != null) {
                 Text(stringResource(R.string.surface_data_fetching, (progress * 100).toInt()), style = MaterialTheme.typography.bodyMedium)
@@ -345,8 +407,8 @@ private fun SurfaceDataRow(
             TextButton(onClick = onCancel) { Text(stringResource(R.string.surface_data_cancel)) }
         } else if (installed != null) {
             Column(horizontalAlignment = Alignment.End) {
-                if (updateFound) TextButton(onClick = onUpdate, enabled = enabled) { Text(stringResource(R.string.surface_data_update)) }
-                TextButton(onClick = onDelete, enabled = enabled) { Text(stringResource(R.string.peak_data_list_delete)) }
+                if (updateFound) TextButton(onClick = onUpdate, enabled = dataEnabled) { Text(stringResource(R.string.surface_data_update)) }
+                TextButton(onClick = onDelete, enabled = dataEnabled) { Text(stringResource(R.string.peak_data_list_delete)) }
             }
         }
     }
@@ -355,9 +417,9 @@ private fun SurfaceDataRow(
 /** 押せない行の不透明度。Material の無効な部品と同じ値。 */
 private const val DISABLED_ALPHA = 0.38f
 
-/** 節の見出しと説明。[badge] があれば、見出しの右に印を付ける。 */
+/** 節の見出しと、あれば説明。[badge] があれば、見出しの右に印を付ける。 */
 @Composable
-private fun SectionHeading(title: String, description: String, badge: String? = null) {
+private fun SectionHeading(title: String, description: String? = null, badge: String? = null) {
     Row(
         Modifier.padding(top = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -366,7 +428,7 @@ private fun SectionHeading(title: String, description: String, badge: String? = 
         Text(title, style = MaterialTheme.typography.titleSmall)
         if (badge != null) Badge(badge)
     }
-    Text(description, style = MaterialTheme.typography.bodySmall)
+    if (description != null) Text(description, style = MaterialTheme.typography.bodySmall)
 }
 
 /**
@@ -400,9 +462,9 @@ private fun CollapsibleHeading(title: String, description: String, expanded: Boo
     }
 }
 
-/** 名前だけの選択肢の行。選んでいれば「使用中」の印を付ける。 */
+/** 名前(と短い説明)の選択肢の行。選んでいれば「選択中」の印を付ける。 */
 @Composable
-private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, description: String? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -413,7 +475,10 @@ private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClic
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         RadioButton(selected = selected, onClick = null, enabled = enabled)
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        if (selected) Badge(stringResource(R.string.peak_data_list_in_use))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (description != null) Text(description, style = MaterialTheme.typography.bodySmall)
+        }
+        if (selected) Badge(stringResource(R.string.surface_selected))
     }
 }

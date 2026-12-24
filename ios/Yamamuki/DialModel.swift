@@ -68,6 +68,9 @@ final class DialModel: ObservableObject {
     /// 右下のボタンで現在地へ戻っている途中。[exploring] は戻り終わるまで true のまま。
     @Published private(set) var returning = false
     @Published private(set) var lockedHeading: Double?
+    /// 地形データ(gsi-terrain)を選んでいて、方位盤の代わりに眺望を出している。手動位置モードは使わず、
+    /// 表示範囲の基準の地点([location])は双眼鏡の位置([observer])に置く。山は眺望で見える遠さまで読み込む。
+    @Published private(set) var panorama = false
     var displayHeading: Double { lockedHeading ?? heading ?? 0 }
 
     /// 現在地から見た山。最低標高で絞り込んだもの。表示する山の選び方と順は方位盤で決める。現在地が変わるたびに計算し直す。
@@ -90,6 +93,8 @@ final class DialModel: ObservableObject {
     @Published private(set) var loading = false
     /// 端末が通信できる状態か。圏外や機内モードでは false になり、山データの取得を試さない。
     @Published private(set) var isConnected = true
+    /// Wi-Fi(か有線)で通信している。回線の状態が届くまでは false。
+    @Published private(set) var isOnWifi = false
     /// 取り込み済みの全国の山データ(設定で選んだ種類の)。まだ取得していなければ nil。
     @Published private(set) var peakData: InstalledPeakData?
     /// 全国の山データを取得している。
@@ -117,7 +122,11 @@ final class DialModel: ObservableObject {
     @Published private(set) var fetchErrorMessage: String?
     /// 範囲内に一度も取得できていない地域がある。
     @Published private(set) var incomplete = false
-    @Published private(set) var settings: Settings
+    @Published private(set) var settings: Settings {
+        didSet { onlineSurfaceGate.set(wifiOnly: settings.onlineSurfaceWifiOnly) }
+    }
+    /// Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていない。
+    var mapBlocked: Bool { settings.onlineSurfaceWifiOnly && !isOnWifi }
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     /// 山の検索画面の状態。開いていなければ nil。
     @Published private(set) var search: SearchState?
@@ -165,6 +174,7 @@ final class DialModel: ObservableObject {
     private let surfaceCatalogCache: PeakCatalogCache
     /// 方位盤の背景に描く、通信して取る地図(地理院タイル)のタイルを取る。取ったタイルはメモリにだけ覚える。
     let onlineSurfaceClient: OnlineSurfaceClient
+    private let onlineSurfaceGate: OnlineSurfaceGate
 
     /// 地表データ(方位盤の背景)の確認・ダウンロード・削除。使うとき(方位盤の背景・更新の自動確認・選択画面)に作る。
     @MainActor private(set) lazy var surface = SurfaceDataModel(
@@ -183,6 +193,19 @@ final class DialModel: ObservableObject {
     private var fetchedRadiusKm = 0.0
     private var fetchTask: Task<Void, Never>?
     private var northUpTask: Task<Void, Never>?
+
+    /// フリックしたあとの慣性(2D の地図の移動と、3D の手動モードの向き)。
+    let fling = FlingRunner()
+
+    /// 地図を動かしている途中の動き(北を上にする・現在地へ戻る・慣性)を止める。
+    private func stopMoving() {
+        northUpTask?.cancel()
+        fling.stop()
+    }
+
+    /// 方位盤の描画原点(双眼鏡)の画面下端からの高さ(pt)。下部中央の 2D/3D の切り替えの上に載るよう、画面が
+    /// ボタンの位置から決めて伝える。山頂を中央に置く計算やコンパスで回す計算に使う。描き直しは要らないので公開しない。
+    var originBottom = DialGeometry.originBottom
     /// 検索画面を開いている間だけ持つ、全件の山の検索の下ごしらえ。
     private var searchIndex: MountainSearch?
     private var searchQuery = ""
@@ -237,7 +260,10 @@ final class DialModel: ObservableObject {
         rangeKm = Double(saved.initialRangeKm)
         surfaceUserAgent = userAgent
         surfaceCatalogCache = catalogCache
-        onlineSurfaceClient = OnlineSurfaceClient(userAgent: userAgent)
+        let gate = OnlineSurfaceGate()
+        gate.set(wifiOnly: saved.onlineSurfaceWifiOnly)
+        onlineSurfaceGate = gate
+        onlineSurfaceClient = OnlineSurfaceClient(userAgent: userAgent, allowed: { gate.allowed })
         authorization = locationService.authorization
         preciseLocation = locationService.isPreciseLocation
         locationService.apply(saved.sensorPrecision)
@@ -246,6 +272,11 @@ final class DialModel: ObservableObject {
         locationService.onHeading = { [weak self] in self?.heading = $0 }
         locationService.onHeadingAccuracyLow = { [weak self] in self?.headingAccuracyLow = $0 }
         networkMonitor.onChange = { [weak self] in self?.onConnectivity($0) }
+        networkMonitor.onWifiChange = { [weak self] onWifi in
+            guard let self, onWifi != isOnWifi else { return }
+            onlineSurfaceGate.set(onWifi: onWifi)
+            isOnWifi = onWifi
+        }
         // 事前ダウンロードで現在地の周辺が埋まったり消えたりしたら、表示を読み直す。
         areaDownload.onCacheChanged = { [weak self] in
             self?.reloadFromCache()
@@ -278,6 +309,11 @@ final class DialModel: ObservableObject {
         // 北向き・現在地への復帰のアニメーションは止めない。コントロールセンターを引き出すなど
         // 非アクティブになっただけで途中の位置と方角に取り残されないよう、戻ったら最後まで進める。
         locationService.stop()
+    }
+
+    /// 画面の向きが変わったときに、方位を測る基準の辺を合わせる。
+    @MainActor func updateHeadingOrientation() {
+        locationService.updateHeadingOrientation()
     }
 
     func requestLocationPermission() {
@@ -314,14 +350,15 @@ final class DialModel: ObservableObject {
 
     /// ピンチの倍率(前回からの変化分)。
     func onZoom(_ zoom: Double) {
-        northUpTask?.cancel()
+        guard !panorama else { return }
+        stopMoving()
         rangeKm = DialGeometry.zoomedRange(rangeKm, zoom: zoom)
-        if DialGeometry.fetchRadiusKm(rangeKm) > fetchedRadiusKm { fetch() }
+        if fetchRadiusKm > fetchedRadiusKm { fetch() }
     }
 
     /// 一本指のドラッグ。モードは右下のボタンだけで切り替えるので、ヘディングアップ中は何もしない。
     func onPan(dx: Double, dy: Double, chartHeight: Double) {
-        guard exploring else { return }
+        guard exploring, !panorama else { return }
         northUpTask?.cancel()
         guard let here = location else { return }
         let next = PanGeometry.drag(MapCenter(here.latitude, here.longitude), dx: dx, dy: dy,
@@ -334,8 +371,8 @@ final class DialModel: ObservableObject {
 
     /// 右下のボタンで手動位置モードにする。地図の向きは今の方位のまま止め、双眼鏡が上を向いたまま切り替わるようにする。
     func enterManual() {
-        northUpTask?.cancel()
-        guard location != nil else { return }
+        stopMoving()
+        guard location != nil, !panorama else { return }
         beginExploring()
     }
 
@@ -358,13 +395,14 @@ final class DialModel: ObservableObject {
     /// 双眼鏡が画面内なら双眼鏡、画面外なら画面中央を軸に、約0.5秒で地図を北(facingDevice なら端末の向き)へ回す。
     /// 回している間も端末は動くので、端末の向きは毎回読み直す。
     private func turnMap(from startHeading: Double, facingDevice: Bool, canvasWidth: Double, canvasHeight: Double) {
-        guard let viewport = location, canvasHeight.isFinite, canvasHeight > DialGeometry.chartInset else { return }
-        northUpTask?.cancel()
+        guard let viewport = location, canvasHeight.isFinite, canvasHeight > DialGeometry.chartInsetFor(originBottom: originBottom) else { return }
+        stopMoving()
         let observer = self.observer ?? viewport
         let aroundCenter = !PanGeometry.isObserverVisible(MapCenter(observer.latitude, observer.longitude),
             viewport: MapCenter(viewport.latitude, viewport.longitude), heading: startHeading,
-            rangeKm: rangeKm, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+            rangeKm: rangeKm, canvasWidth: canvasWidth, canvasHeight: canvasHeight, originBottom: originBottom)
         let range = rangeKm
+        let originBottom = self.originBottom
         beginExploring()
         northUpTask = Task { @MainActor [weak self] in
             var turn = HeadingTurn(start: startHeading, target: facingDevice ? self?.heading ?? startHeading : 0)
@@ -373,7 +411,8 @@ final class DialModel: ObservableObject {
                 let nextHeading = turn.heading(target: facingDevice ? self.heading ?? startHeading : 0, progress: progress)
                 let next = PanGeometry.rotateViewport(MapCenter(observer.latitude, observer.longitude),
                     viewport: MapCenter(viewport.latitude, viewport.longitude), heading: startHeading,
-                    nextHeading: nextHeading, rangeKm: range, canvasHeight: canvasHeight, aroundCenter: aroundCenter)
+                    nextHeading: nextHeading, rangeKm: range, canvasHeight: canvasHeight, aroundCenter: aroundCenter,
+                    originBottom: originBottom)
                 self.location = next == MapCenter(viewport.latitude, viewport.longitude) ? viewport
                     : GeoPoint(latitude: next.latitude, longitude: next.longitude, mslAltitudeM: nil)
                 self.lockedHeading = nextHeading
@@ -383,9 +422,9 @@ final class DialModel: ObservableObject {
         }
     }
 
-    /// 地図を動かす約0.5秒の間、約16ミリ秒ごとに `step` へ進み具合(0〜1)を渡す。最後は 1 を渡す。
+    /// 地図や眺望の向きを動かす約0.5秒の間、約16ミリ秒ごとに `step` へ進み具合(0〜1)を渡す。最後は 1 を渡す。
     /// `step` が false を返すか取り消されたら途中でやめて false を、最後まで動かしたら true を返す。
-    @MainActor private static func animateTurn(_ step: @MainActor (Double) -> Bool) async -> Bool {
+    @MainActor static func animateTurn(_ step: @MainActor (Double) -> Bool) async -> Bool {
         let started = ProcessInfo.processInfo.systemUptime
         while !Task.isCancelled {
             let progress = min(1, (ProcessInfo.processInfo.systemUptime - started) / 0.5)
@@ -397,7 +436,8 @@ final class DialModel: ObservableObject {
     }
 
     func onTransform(zoom: Double, rotation: Double, previous: PlanOffset, midpoint: PlanOffset, chartHeight: Double) {
-        northUpTask?.cancel()
+        guard !panorama else { return }
+        stopMoving()
         guard exploring, let oldHeading = lockedHeading else { onZoom(zoom); return }
         guard let observer, let viewport = location,
               rotation.isFinite, chartHeight.isFinite, chartHeight > 0 else { return }
@@ -414,7 +454,7 @@ final class DialModel: ObservableObject {
     }
 
     func resetCenter() {
-        northUpTask?.cancel()
+        stopMoving()
         guard let startLocation = location, let startObserver = gpsLocation else { return }
         let startHeading = displayHeading
         // 双眼鏡は現在地に付いているので、表示範囲と方角だけを戻す。途中で止めても双眼鏡は現在地に残る。
@@ -445,11 +485,13 @@ final class DialModel: ObservableObject {
     /// 検索で選んだ山を、検索位置モードで表示する。双眼鏡の代わりにその山頂を距離と方位の基準にし、画面の中央に置く。
     /// 向きは今の向きのまま止める(手動位置モードに入るときと同じ)。canvasHeight は pt。
     func showFromMountain(_ mountain: Mountain, canvasHeight: Double) {
-        northUpTask?.cancel()
+        stopMoving()
         closeSearch()
         let heading = displayHeading
-        let viewport = PanGeometry.centeredViewport(MapCenter(mountain.latitude, mountain.longitude),
-            heading: heading, rangeKm: rangeKm, canvasHeight: canvasHeight)
+        // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
+        let viewport = panorama ? MapCenter(mountain.latitude, mountain.longitude)
+            : PanGeometry.centeredViewport(MapCenter(mountain.latitude, mountain.longitude),
+                heading: heading, rangeKm: rangeKm, canvasHeight: canvasHeight, originBottom: originBottom)
         viewpoint = mountain
         location = GeoPoint(latitude: viewport.latitude, longitude: viewport.longitude, mslAltitudeM: nil)
         lockedHeading = heading
@@ -466,7 +508,7 @@ final class DialModel: ObservableObject {
     /// 画面が急に切り替わらないよう、手動位置モードから戻るときと同じく、約0.5秒で地図を現在地へ滑らせて端末の向きに回す。
     /// 現在地がまだ分からないときは、動かす先が無いのでそのままヘディングアップにする。
     func leaveViewpoint() {
-        northUpTask?.cancel()
+        stopMoving()
         viewpoint = nil
         returning = false
         guard let gps = gpsLocation else {
@@ -479,10 +521,39 @@ final class DialModel: ObservableObject {
             fetchedCenter = nil
             return
         }
+        // 眺望では地図を滑らせないので、すぐに現在地へ戻す。
+        if panorama {
+            location = gps
+            lockedHeading = nil
+            exploring = false
+            updatePeaks(at: gps)
+            fetchedCenter = nil
+            fetch()
+            return
+        }
         // 双眼鏡を現在地に戻してから、手動位置モードと同じ動きで現在地へ戻す。山は戻り終えたときに読み直す。
         exploring = true
         updatePeaks(at: gps)
         resetCenter()
+    }
+
+    /// 眺望を出すか(`on`)を切り替える。出すときは手動位置モードをやめ、表示範囲の基準を双眼鏡の位置(現在地か検索した山頂)に置いて、
+    /// 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
+    func setPanorama(_ on: Bool) {
+        guard on != panorama else { return }
+        stopMoving()
+        panorama = on
+        if on {
+            returning = false
+            if let viewpoint {
+                location = GeoPoint(latitude: viewpoint.latitude, longitude: viewpoint.longitude, mslAltitudeM: viewpoint.elevationM)
+            } else {
+                exploring = false
+                lockedHeading = nil
+                location = gpsLocation ?? location
+            }
+        }
+        fetch()
     }
 
     /// 山の検索画面を開き、端末に保存している山を読み込む。
@@ -528,7 +599,7 @@ final class DialModel: ObservableObject {
 
     private func fetchForViewport() {
         guard let here = location else { return }
-        if movedFromFetched(here) || DialGeometry.fetchRadiusKm(rangeKm) > fetchedRadiusKm { fetch() }
+        if movedFromFetched(here) || fetchRadiusKm > fetchedRadiusKm { fetch() }
     }
 
     /// まだ読み込んでいないか、前回読み込んだ地点から `refetchDistanceKm` より離れた。
@@ -756,7 +827,7 @@ final class DialModel: ObservableObject {
     /// 取得中の通信や、出ている知らせには触れない。
     private func reloadFromCache() {
         guard let here = location else { return }
-        let radius = DialGeometry.fetchRadiusKm(rangeKm)
+        let radius = fetchRadiusKm
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -772,7 +843,7 @@ final class DialModel: ObservableObject {
     /// (山データは初回の問い合わせか設定画面で、yamamuki-data から全国分をまとめて取得する)。
     private func fetch() {
         guard let here = location else { return }
-        let radius = DialGeometry.fetchRadiusKm(rangeKm)
+        let radius = fetchRadiusKm
         fetchedCenter = here
         fetchedRadiusKm = radius
         fetchTask?.cancel()
@@ -998,6 +1069,11 @@ final class DialModel: ObservableObject {
     private static func isOffline(_ error: Error) -> Bool {
         guard let e = error as? URLError else { return false }
         return [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff].contains(e.code)
+    }
+
+    /// 山を読み込む半径。眺望では見える遠さまで、方位盤では表示範囲に応じて。
+    private var fetchRadiusKm: Double {
+        panorama ? TerrainPanorama.maxDistanceKm : DialGeometry.fetchRadiusKm(rangeKm)
     }
 
     /// [p] から見た山の一覧と、山頂にいるならその山を入れ直す。

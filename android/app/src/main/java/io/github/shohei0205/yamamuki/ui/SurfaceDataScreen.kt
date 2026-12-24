@@ -30,8 +30,8 @@ import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.settings.Settings
 
 /**
- * 地表データの選択画面。方位盤の左下の地表データのボタンから開く。方位盤の背景に描くものを、「表示しない」、
- * オフラインデータ(yamamuki-data の地表データ)、オンラインデータ(地理院タイル)から選ぶ([SurfaceDataSection])。
+ * 地表データの選択画面。方位盤の左下の地表データのボタンから開く。方位盤の背景と眺望に描く地表と、使うオフラインデータを
+ * 選ぶ([SurfaceDataSection])。
  */
 @Composable
 fun SurfaceDataScreen(
@@ -62,14 +62,19 @@ fun SurfaceDataScreen(
                 state = state,
                 settings = settings,
                 onChooseNone = surface::chooseNone,
+                onChooseForestWater = surface::chooseForestWater,
                 onChooseType = surface::chooseType,
                 onUpdateType = surface::offerTypeDownload,
                 onDeleteType = surface::deleteType,
                 onChoose = surface::choose,
                 onChooseOnline = surface::chooseOnline,
                 onHillshadeChange = surface::setHillshade,
+                onHardwareAccelerationChange = surface::setHardwareAcceleration,
+                onPanoramaDistanceChange = surface::setPanoramaDistance,
+                onOnlineSurfaceWifiOnlyChange = surface::setOnlineSurfaceWifiOnly,
                 onUpdate = surface::offerDownload,
                 onDelete = surface::delete,
+                onCancelCheck = surface::cancelCheck,
                 onCancelDownload = surface::cancelDownload,
                 onAnswerOffer = surface::answerOffer,
                 onDismissError = surface::dismissError,

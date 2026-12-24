@@ -58,6 +58,17 @@ final class DialGeometryTests: XCTestCase {
         XCTAssertEqual(DialGeometry.ringLabel(10), "10km")
     }
 
+    func testTapeStepIsFineUpTo30Degrees() {
+        XCTAssertEqual(DialGeometry.tapeStepDeg(15), 1)
+        XCTAssertEqual(DialGeometry.tapeStepDeg(31), 5)
+        XCTAssertEqual(DialGeometry.tapeStepDeg(60), 5)
+        // 画素数から割り戻した幅は、30° をわずかに超えることがある。
+        XCTAssertGreaterThan(1344.0 / (1344.0 / 30.0), 30)
+        for widthPx in 300...3000 {
+            XCTAssertEqual(DialGeometry.tapeStepDeg(Double(widthPx) / (Double(widthPx) / 30)), 1)
+        }
+    }
+
     func testTapeTicksWrapAroundNorth() {
         let ticks = DialGeometry.tapeTicks(headingDeg: 3, spanDeg: 20)
         XCTAssertEqual(ticks.map(\.angleDeg), [355, 0, 5, 10])

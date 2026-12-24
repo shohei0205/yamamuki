@@ -16,6 +16,7 @@ import io.github.shohei0205.yamamuki.core.CatalogSurfaceTypesSource
 import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
 import io.github.shohei0205.yamamuki.core.SurfaceDataUpdater
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
+import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.data.CacheManager
 import io.github.shohei0205.yamamuki.data.MountainDatabase
 import io.github.shohei0205.yamamuki.data.PeakDataStores
@@ -24,6 +25,7 @@ import io.github.shohei0205.yamamuki.data.SavedAreas
 import io.github.shohei0205.yamamuki.data.SurfaceDataStores
 import io.github.shohei0205.yamamuki.data.SurfaceDatabaseValidator
 import io.github.shohei0205.yamamuki.data.SurfaceTypeRecords
+import io.github.shohei0205.yamamuki.sensor.isOnWifi
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -106,14 +108,19 @@ class YamamukiApp : Application() {
         CatalogSurfaceTypesSource(http, useDev = peakDataChannel == PeakDataChannel.DEV, userAgent = USER_AGENT, catalogCache = catalogCache)
     }
 
-    /** 種類ごとの取得元。カタログのタイプが指す、アプリが名前を知らない種類も、使うときに作る。 */
-    private val surfaceDataUpdaters = ConcurrentHashMap<SurfaceDataset, SurfaceDataUpdater>()
+    /**
+     * 種類ごとの取得元。カタログのタイプが指す、アプリが名前を知らない種類も、使うときに作る。
+     * 種類のキーが同じでも中身(地表か地形か)が違えば読み方が違うので、中身ごとに分けて持つ。
+     */
+    private val surfaceDataUpdaters = ConcurrentHashMap<Pair<SurfaceDataset, SurfaceKind>, SurfaceDataUpdater>()
 
     /** 方位盤の背景に描く、通信して取る地図(地理院タイル)のタイルを取る。取ったタイルはメモリにだけ覚える。 */
-    val onlineSurfaceClient: OnlineSurfaceClient by lazy { OnlineSurfaceClient(http, userAgent = USER_AGENT) }
+    val onlineSurfaceClient: OnlineSurfaceClient by lazy {
+        OnlineSurfaceClient(http, userAgent = USER_AGENT, allowed = { !settings.settings.value.onlineSurfaceWifiOnly || isOnWifi(this) })
+    }
 
     /** yamamuki-data が配る [dataset] の地表データを取得して、端末に置く。どこから読むかは山データと同じ。 */
-    fun surfaceDataUpdater(dataset: SurfaceDataset): SurfaceDataUpdater = surfaceDataUpdaters.getOrPut(dataset) {
+    fun surfaceDataUpdater(dataset: SurfaceDataset): SurfaceDataUpdater = surfaceDataUpdaters.getOrPut(dataset to dataset.kind) {
         SurfaceDataUpdater(
             CatalogSurfaceDataSource(
                 http, dataset, useDev = peakDataChannel == PeakDataChannel.DEV, userAgent = USER_AGENT, catalogCache = catalogCache,

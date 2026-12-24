@@ -102,7 +102,7 @@ private val LensBlue = Color(0xFF5B8DB8)
 private val SummitRock = Color(0xFF5D6D7E)
 private val FlagPole = Color(0xFF333333)
 private val FanShade = Color(0xFFB08D57)
-private val FanEdge = Color(0xFFF2A65A)
+internal val FanEdge = Color(0xFFF2A65A)
 private val ShadowColor = Color.Black.copy(alpha = 0.2f)
 /** 現在地をポイントで描くときの点の色。アプリアイコンの現在地の点と同じ。 */
 private val ObserverDot = Color(0xFF2E3A40)
@@ -126,7 +126,7 @@ private const val TAPE_SPAN_DEG = DialGeometry.TAPE_SPAN_DEG
  * 方位盤の文字。設定の文字サイズ([scale])を山名・距離の目盛り・方位の表示に掛ける。
  * 上端の方位目盛りは高さが決まっているので倍率を掛けない。
  */
-private class DialTextStyles(scale: Float) {
+internal class DialTextStyles(scale: Float) {
     val label = TextStyle(color = TapeInk, fontSize = 13.sp * scale, fontWeight = FontWeight.Bold)
     val others = TextStyle(color = TapeSubtle, fontSize = 11.sp * scale, fontWeight = FontWeight.Bold)
     val ringLabel = TextStyle(color = TapeSubtle, fontSize = 11.sp * scale, fontWeight = FontWeight.Bold)
@@ -195,6 +195,8 @@ fun DialCanvas(
      * 半透明の白い下地([MAP_PANEL_ALPHA])を敷く。
      */
     mapShown: Boolean = false,
+    /** 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。 */
+    originBottom: Dp = DialGeometry.ORIGIN_BOTTOM_DP.dp,
 ) {
     val styles = remember(textScale) { DialTextStyles(textScale) }
     val texts = rememberDialTexts()
@@ -228,7 +230,7 @@ fun DialCanvas(
         val headerHeight = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()
         val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
         val chartTop = DialGeometry.CHART_TOP_DP.dp.toPx()
-        val origin = Offset(size.width / 2, size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx())
+        val origin = Offset(size.width / 2, size.height - originBottom.toPx())
         val pxPerKm = ((origin.y - chartTop) / rangeKm).toFloat()
         val offset = if (latitude != null && longitude != null && viewportLatitude != null && viewportLongitude != null)
             PanGeometry.observerOffset(MapCenter(latitude, longitude), MapCenter(viewportLatitude, viewportLongitude), headingDeg)
@@ -252,15 +254,15 @@ fun DialCanvas(
             val point = observerStyle == ObserverStyle.POINT && !searched
             hitTargets.peaks = if (pxPerKm > 0f) {
                 // 方位線は円と距離の数字の下に引き、距離の数字を線で隠さない。方位名の札は円の上に置く。
-                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLines(observer, headingDeg, observerRotation, chartTop, point)
+                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLines(observer, headingDeg, observerRotation, chartTop, origin.y, point)
                 if (gridStyle != GridStyle.NONE) {
                     val previousAngle = RingLabelGeometry.rotatedAngle(hitTargets.ringLabelAngle, hitTargets.ringLabelHeading, headingDeg)
-                    hitTargets.ringLabelAngle = drawRings(observer, pxPerKm, rangeKm, chartTop, textMeasurer, styles, texts,
+                    hitTargets.ringLabelAngle = drawRings(observer, pxPerKm, rangeKm, chartTop, origin.y, textMeasurer, styles, texts,
                         previousAngle, headingUp, ticksHeadingDeg = headingDeg.takeIf { gridStyle == GridStyle.RING_TICKS })
                     hitTargets.ringLabelHeading = headingDeg
                 }
-                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, textMeasurer, styles, texts)
-                drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
+                if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, origin.y, textMeasurer, styles, texts)
+                drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, origin.y, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
                     othersPanel = mapShown)
             } else {
                 emptyList()
@@ -339,6 +341,8 @@ private fun DrawScope.drawRings(
     pxPerKm: Float,
     rangeKm: Double,
     chartTop: Float,
+    /** 地図の下端(描画原点の高さ)。 */
+    chartBottom: Float,
     textMeasurer: TextMeasurer,
     styles: DialTextStyles,
     texts: DialTexts,
@@ -357,7 +361,7 @@ private fun DrawScope.drawRings(
     var angle = -Math.PI / 2
     val pad = 3.dp.toPx()
     val padX = 6.dp.toPx()
-    clipRect(top = chartTop, bottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()) {
+    clipRect(top = chartTop, bottom = chartBottom) {
         while (step * i * pxPerKm <= farthestPx) {
             val km = step * i
             val radius = (km * pxPerKm).toFloat()
@@ -373,7 +377,7 @@ private fun DrawScope.drawRings(
             val labels = mutableListOf<Triple<TextLayoutResult, Offset, Box>>()
             for ((radius, label) in rings) {
             val anchor = RingLabelGeometry.place(observer.x.toDouble(), observer.y.toDouble(), radius.toDouble(),
-                0.0, chartTop.toDouble(), size.width.toDouble(), (size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()).toDouble(),
+                0.0, chartTop.toDouble(), size.width.toDouble(), chartBottom.toDouble(),
                 (label.size.width + padX * 2).toDouble(), (label.size.height + pad * 2).toDouble(),
                 direction)
             if (anchor != null) {
@@ -386,7 +390,7 @@ private fun DrawScope.drawRings(
             return labels
         }
         if (!headingUp) angle = RingLabelGeometry.direction(observer.x.toDouble(), observer.y.toDouble(),
-            0.0, chartTop.toDouble(), size.width.toDouble(), (size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()).toDouble(),
+            0.0, chartTop.toDouble(), size.width.toDouble(), chartBottom.toDouble(),
             previousAngle, visibleCount = { placements(it).size })
         for ((label, origin, box) in placements(angle)) {
             // 距離の数字は白い札に載せ、円や帯と重なっても読めるようにする。
@@ -398,7 +402,7 @@ private fun DrawScope.drawRings(
         // 角度の数字は 30° ごとに、数字がいちばん多く画面に入る円の内側に置く。距離の数字と重なる向きと、画面に入らない数字は省く。
         if (ticksHeadingDeg != null) {
             val margin = 10.dp.toPx().toDouble()
-            val bottom = (size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()).toDouble()
+            val bottom = chartBottom.toDouble()
             val bearings = (0 until 360 step 30).filter {
                 abs(Heading.delta(Math.toDegrees(angle), Math.toDegrees(screenAngle(ticksHeadingDeg, it.toDouble())))) >= 12.0
             }
@@ -443,12 +447,19 @@ private val BEARING_LINE_DEGS = (0 until 360 step 45).map { it.toDouble() }
  * 方位線。現在地から 45° ごとに細い破線を引く。方位名は [drawBearingLabels] で円の上に添える。
  * あわせて、端末を向けている方向へ青い破線を引く。手動位置モードで地図を回していても、双眼鏡と同じ向きを指す。
  */
-private fun DrawScope.drawBearingLines(observer: Offset, headingDeg: Double, observerRotation: Float, chartTop: Float, point: Boolean) {
+private fun DrawScope.drawBearingLines(
+    observer: Offset,
+    headingDeg: Double,
+    observerRotation: Float,
+    chartTop: Float,
+    chartBottom: Float,
+    point: Boolean,
+) {
     // 双眼鏡(またはポイント)の白い丸の外から引く。
     val start = (if (point) POINT_RADIUS_DP + 3f else 26f).dp.toPx()
     val reach = hypot(size.width, size.height) * 2
     fun direction(a: Double) = Offset(cos(a).toFloat(), sin(a).toFloat())
-    clipRect(top = chartTop, bottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()) {
+    clipRect(top = chartTop, bottom = chartBottom) {
         val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))
         for (bearing in BEARING_LINE_DEGS) {
             val dir = direction(screenAngle(headingDeg, bearing))
@@ -465,11 +476,13 @@ private fun DrawScope.drawBearingLabels(
     observer: Offset,
     headingDeg: Double,
     chartTop: Float,
+    /** 地図の下端(描画原点の高さ)。 */
+    chartBottom: Float,
     textMeasurer: TextMeasurer,
     styles: DialTextStyles,
     texts: DialTexts,
 ) {
-    val bottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()
+    val bottom = chartBottom
     val pad = 3.dp.toPx()
     val padX = 6.dp.toPx()
     clipRect(top = chartTop, bottom = bottom) {
@@ -602,6 +615,8 @@ private fun DrawScope.drawPeaks(
     mountains: List<NearbyMountain>,
     observerAltitudeM: Double?,
     chartTop: Float,
+    /** 地図の下端(描画原点の高さ)。 */
+    chartBottom: Float,
     textMeasurer: TextMeasurer,
     styles: DialTextStyles,
     texts: DialTexts,
@@ -612,7 +627,6 @@ private fun DrawScope.drawPeaks(
     othersPanel: Boolean = false,
 ): List<PlacedPeak> {
     val gap = 2.dp.toPx()
-    val chartBottom = size.height - DialGeometry.ORIGIN_BOTTOM_DP.dp.toPx()
 
     // 候補は、画面より一回り大きい、画面の周りの円から選ぶ。現在地の周り全体から選ぶと、ほかの方角の山に候補の数を取られ、
     // 向けた先に山が出なかったり、拡大率のわずかな違いで画面の山が候補から外れたり戻ったりする。
@@ -1021,7 +1035,6 @@ private fun DrawScope.drawSummit(
 ): PlacedPeak {
     val showLabel = !searched
     val u = 1.dp.toPx()
-    fun at(x: Float, y: Float) = Offset(center.x + x * u, center.y + y * u)
     val label = textMeasurer.measure(summit.mountain.name, styles.label)
     if (point) {
         val dot = drawObserverPoint(center, observerRotation, coneAlpha)
@@ -1029,23 +1042,62 @@ private fun DrawScope.drawSummit(
         return placeSummitLabel(summit, center, label, dot, labelLeft = center.x + (POINT_RADIUS_DP + 9f) * u, labelCenterY = center.y, showLabel)
     }
 
-    // 白い丸の真ん中に、灰色の三角の山と、頂上に立てた赤い旗を描く。
-    val peak = polygon(listOf(at(-15f, 12f), at(0f, -8f), at(15f, 12f)))
-    val flag = polygon(listOf(at(1f, -19f), at(10f, -15.5f), at(1f, -12f)))
-    val poleTop = at(1f, -19f)
-    val poleBottom = at(1f, -7f)
-
     if (coneAlpha > 0f) rotate(observerRotation, pivot = center) { drawViewCone(Offset(center.x, center.y - 10f * u), coneAlpha) }
     if (searched) drawSearchedDisc(center) else drawObserverDisc(center)
-
-    drawPath(peak, SummitRock)
-    drawLine(FlagPole, poleTop, poleBottom, strokeWidth = 2f * u, cap = StrokeCap.Round)
-    drawPath(flag, NorthRed)
+    drawSummitMark(center)
 
     // 白い丸の範囲。山名を出さないときは、これがタップの当たり判定になる。
     val disc = Box(left = center.x - 23f * u, top = center.y - 24f * u, right = center.x + 23f * u, bottom = center.y + 22f * u)
     return placeSummitLabel(summit, center, label, disc, labelLeft = center.x + 30f * u, labelCenterY = center.y - 1f * u, showLabel)
 }
+
+/** 白い丸の真ん中に、灰色の三角の山と、頂上に立てた赤い旗を描く。 */
+private fun DrawScope.drawSummitMark(center: Offset) {
+    val u = 1.dp.toPx()
+    fun at(x: Float, y: Float) = Offset(center.x + x * u, center.y + y * u)
+    drawPath(polygon(listOf(at(-15f, 12f), at(0f, -8f), at(15f, 12f))), SummitRock)
+    drawLine(FlagPole, at(1f, -19f), at(1f, -7f), strokeWidth = 2f * u, cap = StrokeCap.Round)
+    drawPath(polygon(listOf(at(1f, -19f), at(10f, -15.5f), at(1f, -12f))), NorthRed)
+}
+
+/**
+ * 眺望の画面の下部に出す、眺望の地点の印。方位盤の現在地の印(双眼鏡かポイント)を、白い丸の代わりに
+ * 左上から光の当たった白い球に載せ、地面に落ちる影を添えて立体的に描く。大きさは方位盤と同じ。
+ */
+internal fun DrawScope.drawGroundMarker(center: Offset, style: ObserverStyle) {
+    val u = 1.dp.toPx()
+    val radius = (if (style == ObserverStyle.POINT) POINT_RADIUS_DP else 23f) * u
+    // 地面に落ちる影。球の真下に、横長の楕円でぼかして描く。
+    val shadowCenter = Offset(center.x, center.y + radius * 0.95f)
+    drawOval(
+        Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent), center = shadowCenter, radius = radius * 1.1f),
+        topLeft = Offset(shadowCenter.x - radius * 1.1f, shadowCenter.y - radius * 0.35f),
+        size = Size(radius * 2.2f, radius * 0.7f),
+    )
+    // 左上から光が当たった球。明るい点から右下の縁へかげらせる。
+    drawCircle(
+        Brush.radialGradient(
+            0f to Color.White,
+            0.55f to SphereMid,
+            1f to SphereEdge,
+            center = Offset(center.x - radius * 0.35f, center.y - radius * 0.4f),
+            radius = radius * 1.45f,
+        ),
+        radius = radius,
+        center = center,
+    )
+    drawCircle(SphereRim, radius = radius - 0.5f * u, center = center, style = Stroke(width = 1f * u))
+    if (style == ObserverStyle.POINT) {
+        drawCircle(ObserverDot, radius = radius * 22f / 46f, center = center)
+    } else {
+        drawBinoculars(Offset(center.x, center.y + 1f * u), coneAlpha = 0f, disc = false)
+    }
+}
+
+/** 眺望の地点の印の球の、中ほどと縁の色。 */
+private val SphereMid = Color(0xFFE6EAED)
+private val SphereEdge = Color(0xFFAEB6BD)
+private val SphereRim = Color(0x33000000)
 
 /**
  * 現在地の山頂の山名を、[labelLeft] から白い下地付きで描き、[icon] と山名を合わせた範囲を返す。
@@ -1131,7 +1183,7 @@ private fun DrawScope.drawViewFan(apex: Offset, alpha: Float) {
  * 「前を覗いている」ように見せる。同心円や山と重なっても埋もれないよう、白い丸の上に置く。
  * タップの当たり判定用に、白い丸まで含めた範囲を返す。
  */
-private fun DrawScope.drawBinoculars(center: Offset, coneAlpha: Float): Box {
+private fun DrawScope.drawBinoculars(center: Offset, coneAlpha: Float, disc: Boolean = true): Box {
     val u = 1.dp.toPx()
 
     /** 中心からのずれ(dp)で矩形を描く。[grow] だけ四方に広げる。 */
@@ -1154,7 +1206,7 @@ private fun DrawScope.drawBinoculars(center: Offset, coneAlpha: Float): Box {
     }
 
     if (coneAlpha > 0f) drawViewCone(Offset(center.x, center.y - 10f * u), coneAlpha)
-    drawObserverDisc(center)
+    if (disc) drawObserverDisc(center)
     body(Color.White, grow = 2f)
     body(BinocularBody, grow = 0f)
     drawCircle(BinocularHinge, radius = 3f * u, center = Offset(center.x, center.y + 2.5f * u))
@@ -1217,10 +1269,15 @@ private fun DrawScope.drawSearchedDisc(center: Offset) {
     drawCircle(WoodEdge, radius = radius - border / 2, center = disc, style = Stroke(width = border))
 }
 
-/** 画面上部の方位目盛り。向いている方位が中央に来る。 */
-private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasurer: TextMeasurer) {
+/**
+ * 画面上部の方位目盛り。向いている方位が中央に来る。画面の幅に方位 [spanDeg] 度を入れる(眺望ではピンチで変わる)。
+ * 幅が 30° 以下のときは、1° ごとに線を引き、10° ごとに数字を出す。
+ */
+internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasurer: TextMeasurer, spanDeg: Double = TAPE_SPAN_DEG) {
     val center = size.width / 2
-    val half = TAPE_SPAN_DEG / 2
+    val half = spanDeg / 2
+    val stepDeg = DialGeometry.tapeStepDeg(spanDeg)
+    val fine = stepDeg == 1
     val baseline = 1.5.dp.toPx()
     // 帯は中央ほど明るく、左右の端で背景に溶かす。帯の両端は視野の扇の縁と同じ方位なので、下端の線も扇の縁と同じ橙色にする。
     // 上端も山並みに溶かし、ヘッダーとの境目に筋を作らない。横のぼかしに縦のぼかしを重ねるため、別の層に描いて上側を削る。
@@ -1247,12 +1304,12 @@ private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasur
         size = Size(size.width, baseline),
     )
     val labelBottom = tapeHeight - baseline - TAPE_MAJOR_TICK_DP.dp.toPx()
-    for (tick in DialGeometry.tapeTicks(headingDeg, TAPE_SPAN_DEG)) {
-        val x = center + (tick.offsetDeg / TAPE_SPAN_DEG * size.width).toFloat()
+    for (tick in DialGeometry.tapeTicks(headingDeg, spanDeg, stepDeg)) {
+        val x = center + (tick.offsetDeg / spanDeg * size.width).toFloat()
         // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
         val edge = (kotlin.math.abs(tick.offsetDeg) / half).toFloat().coerceAtMost(1f)
         val ink = TapeInk.copy(alpha = 1f - 0.4f * edge * edge)
-        val major = tick.angleDeg % 10 == 0
+        val major = tick.angleDeg % (if (fine) 5 else 10) == 0
         val length = (if (major) TAPE_MAJOR_TICK_DP else TAPE_MINOR_TICK_DP).dp.toPx()
         drawLine(
             ink,
@@ -1268,7 +1325,7 @@ private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasur
                 fontSize = if (cardinal.length == 1) 20.sp else 14.sp,
                 fontWeight = FontWeight.Bold,
             )
-            tick.angleDeg % 30 == 0 -> TextStyle(color = TapeSubtle.copy(alpha = ink.alpha), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            tick.angleDeg % (if (fine) 10 else 30) == 0 -> TextStyle(color = TapeSubtle.copy(alpha = ink.alpha), fontSize = 11.sp, fontWeight = FontWeight.Bold)
             else -> null
         } ?: continue
         val label = textMeasurer.measure(cardinal ?: tick.angleDeg.toString(), style)
@@ -1277,7 +1334,7 @@ private fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasur
 }
 
 /** 目盛りの中央を指す赤い印と、その下の淡い白の札に「北東 45°　標高 312m」(標高は分かるときだけ)。 */
-private fun DrawScope.drawReadout(
+internal fun DrawScope.drawReadout(
     headingDeg: Double,
     altitudeM: Double?,
     tapeHeight: Float,

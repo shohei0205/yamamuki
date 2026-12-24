@@ -28,30 +28,35 @@ object PanGeometry {
      * 双眼鏡を画面の中央に置く表示範囲の原点。検索した山頂を中央に出すときに使う。高さはdp。
      * 画面の大きさが分からないときは [observer] をそのまま返す(双眼鏡は下端の原点に出る)。
      */
-    fun centeredViewport(observer: MapCenter, heading: Double, rangeKm: Double, canvasHeight: Double): MapCenter {
-        if (!canvasHeight.isFinite() || canvasHeight <= DialGeometry.CHART_INSET_DP || !rangeKm.isFinite() || rangeKm <= 0) return observer
-        val scale = (canvasHeight - DialGeometry.CHART_INSET_DP) / rangeKm
-        return drag(observer, 0.0, -(canvasHeight / 2 - DialGeometry.ORIGIN_BOTTOM_DP), scale, heading)
+    fun centeredViewport(observer: MapCenter, heading: Double, rangeKm: Double, canvasHeight: Double,
+        originBottom: Double = DialGeometry.ORIGIN_BOTTOM_DP): MapCenter {
+        val inset = DialGeometry.chartInsetFor(originBottom)
+        if (!canvasHeight.isFinite() || canvasHeight <= inset || !rangeKm.isFinite() || rangeKm <= 0) return observer
+        val scale = (canvasHeight - inset) / rangeKm
+        return drag(observer, 0.0, -(canvasHeight / 2 - originBottom), scale, heading)
     }
 
     /** 描画される双眼鏡の中心が画面内にあるか。寸法はdp。 */
     fun isObserverVisible(observer: MapCenter, viewport: MapCenter, heading: Double,
-        rangeKm: Double, canvasWidth: Double, canvasHeight: Double): Boolean {
-        if (canvasWidth <= 0 || canvasHeight <= DialGeometry.CHART_INSET_DP || rangeKm <= 0) return false
-        val scale = (canvasHeight - DialGeometry.CHART_INSET_DP) / rangeKm
+        rangeKm: Double, canvasWidth: Double, canvasHeight: Double, originBottom: Double = DialGeometry.ORIGIN_BOTTOM_DP): Boolean {
+        val inset = DialGeometry.chartInsetFor(originBottom)
+        if (canvasWidth <= 0 || canvasHeight <= inset || rangeKm <= 0) return false
+        val scale = (canvasHeight - inset) / rangeKm
         val offset = observerOffset(observer, viewport, heading)
         val x = canvasWidth / 2 + offset.x * scale
-        val y = canvasHeight - DialGeometry.ORIGIN_BOTTOM_DP - offset.y * scale
+        val y = canvasHeight - originBottom - offset.y * scale
         return x in 0.0..canvasWidth && y in DialGeometry.CHART_TOP_DP..canvasHeight
     }
 
     /** 双眼鏡または画面中央を固定して方角を変える。 */
     fun rotateViewport(observer: MapCenter, viewport: MapCenter, heading: Double, nextHeading: Double,
-        rangeKm: Double, canvasHeight: Double, aroundCenter: Boolean): MapCenter {
-        if (!canvasHeight.isFinite() || canvasHeight <= DialGeometry.CHART_INSET_DP || !rangeKm.isFinite() || rangeKm <= 0 || heading == nextHeading || (!aroundCenter && observer == viewport)) return viewport
-        val scale = (canvasHeight - DialGeometry.CHART_INSET_DP) / rangeKm
+        rangeKm: Double, canvasHeight: Double, aroundCenter: Boolean,
+        originBottom: Double = DialGeometry.ORIGIN_BOTTOM_DP): MapCenter {
+        val inset = DialGeometry.chartInsetFor(originBottom)
+        if (!canvasHeight.isFinite() || canvasHeight <= inset || !rangeKm.isFinite() || rangeKm <= 0 || heading == nextHeading || (!aroundCenter && observer == viewport)) return viewport
+        val scale = (canvasHeight - inset) / rangeKm
         val offset = observerOffset(observer, viewport, heading)
-        val pivot = if (aroundCenter) PlanOffset(0.0, DialGeometry.ORIGIN_BOTTOM_DP - canvasHeight / 2)
+        val pivot = if (aroundCenter) PlanOffset(0.0, originBottom - canvasHeight / 2)
             else PlanOffset(offset.x * scale, -offset.y * scale)
         return transformViewport(observer, viewport, pivot, pivot, scale, scale, heading, nextHeading)
     }

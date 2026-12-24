@@ -29,11 +29,21 @@ object Heading {
      * 端末を立てて構えたときは背面(-Z)の向き、水平に持ったときは上端(+Y)の向きを使う。
      * 両者の水平成分は同じ向きになるため、Y - Z の水平成分を使えば途中の傾きでも向きが連続する。
      * 真上/真下を向いていて水平成分が無い場合は null。
+     *
+     * 画面を回して横向きに表示しているときは、画面の上に当たる端末の辺が変わる。[screenRotationDeg] は Android の
+     * `Display.getRotation` の角度(0・90・180・270)で、90 は端末を反時計回りに倒し、右の辺(+X)が上に来た状態。
      */
-    fun azimuthFromRotationMatrix(r: FloatArray): Double? {
+    fun azimuthFromRotationMatrix(r: FloatArray, screenRotationDeg: Int = 0): Double? {
         require(r.size >= 9)
-        val east = (r[1] - r[2]).toDouble()
-        val north = (r[4] - r[5]).toDouble()
+        // 画面の上に当たる軸の列と符号
+        val (column, sign) = when (screenRotationDeg) {
+            90 -> 0 to 1
+            180 -> 1 to -1
+            270 -> 0 to -1
+            else -> 1 to 1
+        }
+        val east = (sign * r[column] - r[2]).toDouble()
+        val north = (sign * r[3 + column] - r[5]).toDouble()
         if (hypot(east, north) < 1e-3) return null
         return normalize(Math.toDegrees(atan2(east, north)))
     }

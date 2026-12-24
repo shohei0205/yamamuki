@@ -47,7 +47,7 @@
 |---|---|
 | Mac + Xcode | Xcode 26 以上（CI は 26.6、手元は 27.2 で動作確認） |
 | XcodeGen | `brew install xcodegen` で入れる |
-| 実行する端末 | iOS 15 以上の iPhone（縦向き固定） |
+| 実行する端末 | iOS 15 以上の iPhone（縦向き固定。眺望の横画面プレビューだけ横向き） |
 
 - iOS アプリのビルドと iPhone への転送には Mac が必要。Mac が無くても、ビルドが通るかは GitHub Actions の「iOS」（`.github/workflows/ios.yml`）をブランチを選んで手動で動かすと確認できる（PR では自動で動かない）。
 - シミュレーターでも起動できるが、方位センサーが無いので方位盤は回らない。現在地はシミュレーターのメニュー（Features > Location）で指定する。
@@ -136,7 +136,7 @@ open Yamamuki.xcodeproj
 | [山の検索と検索位置モード](docs/search.md) | 山名の検索、選んだ山頂から見た方位盤 |
 | [山データの取得](docs/peak-data.md) | 山データのダウンロード、更新の確認、読める形式、山データの種類の選択 |
 | [山データのカタログと差し替え](docs/peak-data-catalog.md) | `site/data/` のカタログと参照先ファイル、差し替え PR の作り方と CI の確認 |
-| [地表データ](docs/surface-data.md) | 方位盤の背景に使う地表データのダウンロード、選択、保存 |
+| [地表データ](docs/surface-data.md) | 方位盤の背景と 3D の眺望に使う地表データ・地図のダウンロード、選択、保存 |
 | [設定](docs/settings.md) | 設定項目と既定値 |
 | [キャッシュの仕組みと通信量](docs/cache.md) | タイル単位のキャッシュ、自動バックアップ、通信量の目安 |
 | [広告](docs/ads.md) | 配布版のヘッダーのバナー広告（AdMob）、広告を入れるビルドと広告の ID の渡し方 |

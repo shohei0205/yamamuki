@@ -49,6 +49,32 @@ final class SurfaceTypesTests: XCTestCase {
         XCTAssertEqual(try SurfaceTypes.parse(body, useDev: true), [.low: .esaWorldcoverZ11, .standard: z10])
     }
 
+    func testTerrainRoleIsParsedFromTheSameChannel() throws {
+        let body = catalog("""
+            {"low":{"stable":{"surface":"esa-worldcover-z9"},"dev":{"surface":"esa-worldcover-z9","terrain":"gsi-terrain-z9"}},
+             "standard":{"stable":{"surface":"esa-worldcover-z10"},"dev":{"surface":"esa-worldcover-z10","terrain":"gsi-terrain-v2-z10"}}}
+            """)
+        // 配布用のアプリが読む stable には地形が無い。
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false, role: SurfaceTypes.roleTerrain), [:])
+        let terrain = try SurfaceTypes.parse(body, useDev: true, role: SurfaceTypes.roleTerrain)
+        XCTAssertEqual(terrain[.low], .gsiTerrainZ9)
+        XCTAssertEqual(terrain[.low]?.kind, .terrain)
+        // 名前を知らない種類は、役割から地形として扱う。
+        let unknown = try XCTUnwrap(terrain[.standard])
+        XCTAssertEqual(unknown.id, "gsi-terrain-v2-z10")
+        XCTAssertEqual(unknown.kind, .terrain)
+        XCTAssertFalse(unknown.isKnown)
+        // 地表の役割は今までどおり。
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: true), [.low: z9, .standard: z10])
+    }
+
+    func testRolePointingToTheWrongKindIsSkipped() throws {
+        let body = catalog(#"{"low":{"stable":{"surface":"gsi-terrain-z9","terrain":"esa-worldcover-z9"}}}"#)
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false), [:])
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false, role: SurfaceTypes.roleTerrain), [:])
+        XCTAssertEqual(try SurfaceTypes.parse(body, useDev: false, role: "photo"), [:])
+    }
+
     func testTypesMayPointToDatasetsThisAppDoesNotKnow() throws {
         let types = try SurfaceTypes.parse(catalog(#"{"low":{"stable":{"surface":"esa-worldcover-v2-z9"}}}"#), useDev: false)
         let dataset = try XCTUnwrap(types[.low])
@@ -169,6 +195,60 @@ final class SurfaceTypesTests: XCTestCase {
         XCTAssertEqual(SurfaceTypes.unused([z9], inUse: [z9, z10]), [])
     }
 
+    // MARK: 地表と地形の 1 組
+
+    private let v1 = "20261001T000000Z-1-1"
+    private let v2 = "20261204T232102Z-2-1"
+
+    private func download(_ dataset: SurfaceDataset, _ version: String, _ size: Int, terrain: Bool = false) -> SurfaceDownload {
+        let manifest = SurfaceManifest(version: version, downloadUrl: URL(string: "https://example.com/\(dataset.fileName)")!,
+                                       sha256: String(repeating: "0", count: 64), sizeBytes: size, datasetId: "test",
+                                       experimental: terrain)
+        return SurfaceDownload(dataset: dataset, offer: SurfaceDataOffer(manifest: manifest, manifestBody: Data("{}".utf8), etag: "etag"),
+                               terrain: terrain)
+    }
+
+    func testSetSummaryHasTheTotalSizeAndTheNewerReleaseDate() {
+        let surface = download(z10, v1, 42)
+        let terrain = download(.gsiTerrainZ10, v2, 20, terrain: true)
+        let expected = SurfaceSetSummary(sizeBytes: 62, releaseDate: "2026/12/04", experimental: true)
+        XCTAssertEqual(SurfaceSetSummary(downloads: [surface, terrain]), expected)
+        XCTAssertEqual(SurfaceSetSummary(downloads: [terrain, surface]), expected)
+        XCTAssertEqual(SurfaceSetSummary(installed: [installed(v2), installed(v1)]),
+                       SurfaceSetSummary(sizeBytes: 200, releaseDate: "2026/12/04", experimental: false))
+        // 日付を読めない版が混ざっても、読めた方の日付を出す。
+        XCTAssertEqual(SurfaceSetSummary(installed: [installed("x"), installed(v1)])?.releaseDate, "2026/10/01")
+        XCTAssertNil(SurfaceSetSummary(installed: [installed("x")])?.releaseDate)
+        XCTAssertNil(SurfaceSetSummary(installed: []))
+        XCTAssertNil(SurfaceSetSummary(downloads: []))
+    }
+
+    func testDownloadsAreTheMissingPartsOfTheSet() {
+        let surface = download(z10, v1, 42)
+        let terrain = download(.gsiTerrainZ10, v2, 20, terrain: true)
+        func ids(_ surfaceInstalled: Bool, _ s: SurfaceDownload?, _ t: SurfaceDownload?) -> [String] {
+            SurfaceTypes.downloads(surfaceInstalled: surfaceInstalled, surface: s, terrain: t).map(\.dataset.id)
+        }
+        XCTAssertEqual(ids(false, surface, terrain), [z10.id, SurfaceDataset.gsiTerrainZ10.id])
+        XCTAssertEqual(ids(true, surface, terrain), [z10.id, SurfaceDataset.gsiTerrainZ10.id])
+        // どちらか片方だけが新しければ、その片方だけを取る。
+        XCTAssertEqual(ids(true, nil, terrain), [SurfaceDataset.gsiTerrainZ10.id])
+        XCTAssertEqual(ids(true, surface, nil), [z10.id])
+        XCTAssertEqual(ids(true, nil, nil), [])
+        // 地表が無いのに、地形だけを取らない。
+        XCTAssertEqual(ids(false, nil, terrain), [])
+    }
+
+    func testOverallProgressIsWeightedBySize() {
+        let sizes = [300, 100]
+        XCTAssertEqual(SurfaceTypes.overallProgress(sizes: sizes, index: 0, progress: 0), 0)
+        XCTAssertEqual(SurfaceTypes.overallProgress(sizes: sizes, index: 0, progress: 0.5), 0.375)
+        XCTAssertEqual(SurfaceTypes.overallProgress(sizes: sizes, index: 0, progress: 1), 0.75)
+        XCTAssertEqual(SurfaceTypes.overallProgress(sizes: sizes, index: 1, progress: 0), 0.75)
+        XCTAssertEqual(SurfaceTypes.overallProgress(sizes: sizes, index: 1, progress: 1), 1)
+        XCTAssertEqual(SurfaceTypes.overallProgress(sizes: [0], index: 0, progress: 1), 0)
+    }
+
     // MARK: 取得元
 
     func testSourceReadsTheCatalogOnce() async throws {
@@ -181,6 +261,8 @@ final class SurfaceTypesTests: XCTestCase {
         let source = CatalogSurfaceTypesSource(session: session, useDev: false, catalogCache: PeakCatalogCache())
         let low = try await source.fetch()[.low]
         let standard = try await source.fetch()[.standard]
+        let terrain = try await source.fetch(role: SurfaceTypes.roleTerrain)
+        XCTAssertEqual(terrain, [:])
         XCTAssertEqual(low, z9)
         XCTAssertEqual(standard, z10)
         XCTAssertEqual(TypesStubProtocol.requests, [PeakData.catalogUrl])

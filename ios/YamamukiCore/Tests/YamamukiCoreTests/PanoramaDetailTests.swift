@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+import XCTest
+@testable import YamamukiCore
+
+/// Android の PanoramaDetailTest と同じ確認。
+final class PanoramaDetailTests: XCTestCase {
+    private let base = PanoramaView()
+
+    /// iPhone SE(750×1334 画素)で、方位の幅 `fov` 度を入れたときの画面。
+    private func screen(_ fov: Double, heading: Double = 100, width: Double = 750) -> PanoramaScreen {
+        PanoramaScreen(widthPx: width, headingDeg: heading, pxPerDeg: PanoramaScreen.pxPerDeg(widthPx: width, fovDeg: fov), horizonY: 700)
+    }
+
+    func testDrawsOnlyWhenMagnified() {
+        XCTAssertNil(PanoramaDetail.view(base: base, screen: screen(60), heightPx: 1334), "360° の画像で足りる")
+        XCTAssertNil(PanoramaDetail.view(base: base, screen: screen(31), heightPx: 1334))
+        XCTAssertEqual(PanoramaDetail.view(base: base, screen: screen(29), heightPx: 1334)?.degPerPx, 0.03)
+        XCTAssertEqual(PanoramaDetail.view(base: base, screen: screen(15), heightPx: 1334)!.degPerPx, 0.02, accuracy: 1e-12)
+        // 画素の多い端末でも、細かさは上限まで。
+        XCTAssertEqual(PanoramaDetail.view(base: base, screen: screen(15, width: 1320), heightPx: 2868)!.degPerPx, 0.015, accuracy: 1e-12)
+        XCTAssertNil(PanoramaDetail.view(base: base, screen: screen(15, width: 0), heightPx: 1334))
+    }
+
+    func testCoversTheScreenAndStaysInsideTheBase() {
+        for heading in [0.0, 3, 100, 359.9] {
+            let s = screen(15, heading: heading)
+            let view = PanoramaDetail.view(base: base, screen: s, heightPx: 1334)!
+            let center = Heading.delta(view.leftDeg + view.spanDeg / 2, heading)
+            XCTAssertLessThanOrEqual(abs(center) + 7.5, view.spanDeg / 2, "左右が画面を覆う")
+            // 上は地平線から 14°、下は 12.68°。
+            XCTAssertGreaterThanOrEqual(view.topDeg, 14)
+            XCTAssertEqual(view.topDeg, 14, accuracy: 0.0601)
+            XCTAssertLessThanOrEqual(view.bottomDeg, -12.68)
+            XCTAssertEqual(view.bottomDeg, -12.68, accuracy: 0.0601)
+            XCTAssertLessThan(view.width * view.height, base.width * base.height, "360° の画像より画素が少ない")
+        }
+        // 画像の範囲の外は描かない。
+        let narrow = PanoramaView(topDeg: 5, bottomDeg: -5)
+        let view = PanoramaDetail.view(base: narrow, screen: screen(15), heightPx: 1334)!
+        XCTAssertEqual(view.topDeg, 5, accuracy: 1e-9)
+        XCTAssertEqual(view.bottomDeg, -5, accuracy: 1e-9)
+    }
+
+    func testKeepsTheCurrentRangeWhileItIsEnough() {
+        let view = PanoramaDetail.view(base: base, screen: screen(15), heightPx: 1334)!
+        XCTAssertEqual(PanoramaDetail.view(base: base, screen: screen(15, heading: 104), heightPx: 1334, current: view), view)
+        XCTAssertEqual(PanoramaDetail.view(base: base, screen: screen(15.5), heightPx: 1300, current: view)?.degPerPx, view.degPerPx)
+        XCTAssertNotEqual(PanoramaDetail.view(base: base, screen: screen(15, heading: 110), heightPx: 1334, current: view), view, "端に近づいた")
+        XCTAssertNotEqual(PanoramaDetail.view(base: base, screen: screen(25), heightPx: 1334, current: view), view, "細かさが変わった")
+        XCTAssertNil(PanoramaDetail.view(base: base, screen: screen(60), heightPx: 1334, current: view))
+    }
+
+    func testLimitsPixelsOnLargeScreens() {
+        // 折りたたみ端末やタブレットでも、画素数の上限に収め、画面を覆う。
+        let sizes: [(width: Double, height: Double)] = [(2076, 2152), (1848, 2960), (2960, 1848)]
+        for size in sizes {
+            for fov in stride(from: 15.0, through: 120, by: 2.5) {
+                for bottomDeg in [-15.0, -60] {
+                    let large = PanoramaScreen(widthPx: size.width, headingDeg: 100,
+                                               pxPerDeg: PanoramaScreen.pxPerDeg(widthPx: size.width, fovDeg: fov), horizonY: size.height * 0.5)
+                    let base = PanoramaView(topDeg: 45, bottomDeg: bottomDeg)
+                    guard let view = PanoramaDetail.view(base: base, screen: large, heightPx: size.height) else { continue }
+                    XCTAssertLessThanOrEqual(Double(view.width * view.height), PanoramaDetail.maxPixels * 1.01, "\(size) \(fov)°")
+                    let center = Heading.delta(view.leftDeg + view.spanDeg / 2, 100)
+                    XCTAssertLessThanOrEqual(abs(center) + fov / 2, view.spanDeg / 2, "\(size) \(fov)°")
+                }
+            }
+        }
+        let fold = screen(60, width: 2076)
+        XCTAssertEqual(PanoramaDetail.view(base: base, screen: fold, heightPx: 2152)?.degPerPx, 0.03, "拡大しなくても粗く見える画面では描き直す")
+    }
+
+    private func hills() -> PanoramaGrid {
+        let ring = PanoramaRing(halfKm: 10, samples: 201)
+        // 古い Xcode でも型の推論が時間切れにならないよう、式を分けて型を書く。
+        let heights: [Float] = (0..<(201 * 201)).map { (i: Int) -> Float in
+            let east: Double = sin(Double(i % 201) / 9)
+            let north: Double = cos(Double(i / 201) / 7)
+            return Float(500 + 300 * east * north)
+        }
+        return PanoramaGrid(rings: [ring], heights: [heights])
+    }
+
+    func testPartOfTheViewMatchesTheWholeImage() {
+        // 同じ細かさなら、一部の方位・仰角だけを描いても 360° の画像と同じ絵になる(北をまたぐ範囲も)。
+        let grid = hills()
+        let eye = TerrainPanorama.eyeAltitude(grid.heightAt(0, 0))
+        let whole = PanoramaView(degPerPx: 0.5, topDeg: 20, bottomDeg: -30)
+        let part = PanoramaView(degPerPx: 0.5, topDeg: 10, bottomDeg: -30, leftDeg: 350, spanDeg: 30)
+        let a = TerrainPanorama.render(grid, eyeM: eye, view: whole, palette: .view)
+        let b = TerrainPanorama.render(grid, eyeM: eye, view: part, palette: .view)
+        XCTAssertEqual(part.width, 60)
+        XCTAssertEqual(part.x(355), 10, accuracy: 1e-9)
+        var different = 0
+        for y in 0..<part.height {
+            for x in 0..<part.width {
+                let inPart: Int = y * part.width + x
+                let inWhole: Int = (y + 20) * whole.width + (700 + x) % 720
+                if b[inPart] != a[inWhole] { different += 1 }
+            }
+        }
+        // 北をまたぐと角度の端数が変わるので、ごく一部の画素は違ってよい。
+        XCTAssertLessThan(Double(different) / Double(b.count), 0.01)
+    }
+
+    func testSlopeIsNotPaintedInFlatBands() {
+        // 1 歩(10 m)が 10 行ほどになる急な斜面でも、行ごとの標高の色で塗る。1 歩ごとの色なら 91 色までしか出ない。
+        let ring = PanoramaRing(halfKm: 4, samples: 321)
+        let heights: [Float] = (0..<(321 * 321)).map { (i: Int) -> Float in
+            let steps: Int = max(0, 160 - i / 321)
+            return Float(steps * 20)
+        }
+        let slope = PanoramaGrid(rings: [ring], heights: [heights])
+        let gray = PanoramaPalette([(0, 0x000000), (1100, 0xFFFFFF)], sea: 0, haze: 0, skyHorizon: 0, skyZenith: 0, shadeStrength: 0)
+        let view = PanoramaView(degPerPx: 0.015, topDeg: 36, bottomDeg: 30, leftDeg: 0, spanDeg: 0.15)
+        let image = TerrainPanorama.render(slope, eyeM: 100, view: view, palette: gray)
+        XCTAssertGreaterThan(Set((0..<view.height).map { image[$0 * view.width] }).count, 130)
+    }
+
+    func testFadesFootLikeTheWholeImage() {
+        let whole = PanoramaView(degPerPx: 0.5, topDeg: 20, bottomDeg: -20)
+        let part = PanoramaView(degPerPx: 0.25, topDeg: 0, bottomDeg: -20, leftDeg: 10, spanDeg: 5)
+        let foot: UInt32 = 0xFF000000
+        var image = [UInt32](repeating: 0xFFFFFFFF, count: part.width * part.height)
+        TerrainPanorama.fadeFoot(&image, view: part, base: whole, foot: foot)
+        // 360° の画像は 80 行のうち下の 5 行(2.5°)でなじませるので、倍の細かさでは 10 行になる。
+        XCTAssertEqual(image[69 * part.width], 0xFFFFFFFF)
+        XCTAssertNotEqual(image[70 * part.width], 0xFFFFFFFF)
+        XCTAssertEqual(image[79 * part.width], foot)
+    }
+
+    func testGpuInputHasTheLeftBearing() {
+        let part = PanoramaView(degPerPx: 0.5, topDeg: 10, bottomDeg: -10, leftDeg: 350, spanDeg: 30)
+        let input = PanoramaGpuInput(grid: hills(), eyeM: 0, view: part, palette: .view)
+        XCTAssertEqual(input.width, 60)
+        XCTAssertEqual(input.floats[7], 350)
+    }
+
+    #if canImport(Metal)
+    func testMetalDrawsThePartLikeCpu() throws {
+        guard let renderer = PanoramaGpuRenderer.make() else { throw XCTSkip("Metal を使えない環境") }
+        let grid = hills()
+        let eye = TerrainPanorama.eyeAltitude(grid.heightAt(0, 0))
+        let part = PanoramaView(degPerPx: 0.02, topDeg: 10, bottomDeg: -15, leftDeg: 350, spanDeg: 30)
+        let cpu = TerrainPanorama.render(grid, eyeM: eye, view: part, palette: .view)
+        var gpu = [UInt32](repeating: 0, count: cpu.count)
+        XCTAssertTrue(gpu.withUnsafeMutableBufferPointer {
+            renderer.render(PanoramaGpuInput(grid: grid, eyeM: eye, view: part, palette: .view), into: $0)
+        })
+        var different = 0
+        for i in cpu.indices {
+            var largest = 0
+            for shift: UInt32 in [0, 8, 16] {
+                let x = Int((cpu[i] >> shift) & 0xFF)
+                let y = Int((gpu[i] >> shift) & 0xFF)
+                largest = max(largest, abs(x - y))
+            }
+            if largest > 8 { different += 1 }
+        }
+        XCTAssertLessThan(Double(different) / Double(cpu.count), 0.005)
+    }
+    #endif
+}

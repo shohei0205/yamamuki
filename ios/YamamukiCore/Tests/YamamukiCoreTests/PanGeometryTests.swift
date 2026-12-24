@@ -215,6 +215,23 @@ final class PanGeometryTests: XCTestCase {
         }
     }
 
+    func testOriginHeightFromTheAppIsUsedForCenteringAndVisibility() {
+        // 双眼鏡を下端から 120pt に置くとき。1km = 10pt になる表示範囲。
+        let origin = 120.0
+        let range = (800 - DialGeometry.chartInsetFor(originBottom: origin)) / 10
+        let viewport = PanGeometry.centeredViewport(tokyo, heading: 30, rangeKm: range, canvasHeight: 800, originBottom: origin)
+        XCTAssertEqual(PanGeometry.observerOffset(tokyo, viewport: viewport, heading: 30).y * 10, 400 - origin, accuracy: 1e-6)
+        // 原点から 100pt 下は画面内(下端から 20pt)、150pt 下は画面の外。既定の高さ(68pt)なら 100pt 下でも外。
+        let down100 = PanGeometry.drag(tokyo, dx: 0, dy: 100, scale: 10, heading: 0)
+        let down150 = PanGeometry.drag(tokyo, dx: 0, dy: 150, scale: 10, heading: 0)
+        XCTAssertTrue(PanGeometry.isObserverVisible(tokyo, viewport: down100, heading: 0, rangeKm: range,
+            canvasWidth: 360, canvasHeight: 800, originBottom: origin))
+        XCTAssertFalse(PanGeometry.isObserverVisible(tokyo, viewport: down150, heading: 0, rangeKm: range,
+            canvasWidth: 360, canvasHeight: 800, originBottom: origin))
+        XCTAssertFalse(PanGeometry.isObserverVisible(tokyo, viewport: down100, heading: 0, rangeKm: range800,
+            canvasWidth: 360, canvasHeight: 800))
+    }
+
     func testCenteredViewportKeepsObserverWhenCanvasIsUnknown() {
         XCTAssertEqual(PanGeometry.centeredViewport(tokyo, heading: 30, rangeKm: range800, canvasHeight: 0), tokyo)
         XCTAssertEqual(PanGeometry.centeredViewport(tokyo, heading: 30, rangeKm: 0, canvasHeight: 800), tokyo)

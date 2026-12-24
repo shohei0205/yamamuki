@@ -40,6 +40,35 @@ class SurfaceTypesTest {
     }
 
     @Test
+    fun terrainRoleIsParsedFromTheSameChannel() {
+        val body = catalog(
+            """{"low":{"stable":{"surface":"esa-worldcover-z9"},"dev":{"surface":"esa-worldcover-z9","terrain":"gsi-terrain-z9"}},
+               "standard":{"stable":{"surface":"esa-worldcover-z10"},"dev":{"surface":"esa-worldcover-z10","terrain":"gsi-terrain-v2-z10"}}}""",
+        )
+        // 配布用のアプリが読む stable には地形が無い。
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false, role = SurfaceTypes.ROLE_TERRAIN))
+        val terrain = SurfaceTypes.parse(body, useDev = true, role = SurfaceTypes.ROLE_TERRAIN)
+        assertSame(SurfaceDataset.GSI_TERRAIN_Z9, terrain[SurfaceType.LOW])
+        // 名前を知らない種類は、役割から地形として扱う。
+        val unknown = terrain.getValue(SurfaceType.STANDARD)
+        assertEquals("gsi-terrain-v2-z10", unknown.id)
+        assertEquals(SurfaceKind.TERRAIN, unknown.kind)
+        assertFalse(unknown.known)
+        // 地表の役割は今までどおり。
+        assertEquals(mapOf(SurfaceType.LOW to z9, SurfaceType.STANDARD to z10), SurfaceTypes.parse(body, useDev = true))
+    }
+
+    @Test
+    fun rolePointingToTheWrongKindIsSkipped() {
+        val body = catalog(
+            """{"low":{"stable":{"surface":"gsi-terrain-z9","terrain":"esa-worldcover-z9"}}}""",
+        )
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false))
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false, role = SurfaceTypes.ROLE_TERRAIN))
+        assertEquals(emptyMap(), SurfaceTypes.parse(body, useDev = false, role = "photo"))
+    }
+
+    @Test
     fun typesMayPointToDatasetsThisAppDoesNotKnow() {
         val types = SurfaceTypes.parse(catalog("""{"low":{"stable":{"surface":"esa-worldcover-v2-z9"}}}"""), useDev = false)
         val dataset = types.getValue(SurfaceType.LOW)
@@ -163,6 +192,59 @@ class SurfaceTypesTest {
 
     // endregion
 
+    // region 地表と地形の 1 組
+
+    private val v1 = "20261001T000000Z-1-1"
+    private val v2 = "20261204T232102Z-2-1"
+
+    private fun download(dataset: SurfaceDataset, version: String, size: Long, terrain: Boolean = false) =
+        SurfaceDownload(dataset, SurfaceDataOffer(manifest(dataset, version).copy(sizeBytes = size, experimental = terrain), "{}", "etag"), terrain)
+
+    @Test
+    fun setSummaryHasTheTotalSizeAndTheNewerReleaseDate() {
+        val surface = download(z10, v1, 42)
+        val terrain = download(SurfaceDataset.GSI_TERRAIN_Z10, v2, 20, terrain = true)
+        val expected = SurfaceSetSummary(62, "2026/12/04", experimental = true)
+        assertEquals(expected, SurfaceSetSummary.ofDownloads(listOf(surface, terrain)))
+        assertEquals(expected, SurfaceSetSummary.ofDownloads(listOf(terrain, surface)))
+        assertEquals(
+            SurfaceSetSummary(200, "2026/12/04", experimental = false),
+            SurfaceSetSummary.ofInstalled(listOf(installed(v2), installed(v1))),
+        )
+        // 日付を読めない版が混ざっても、読めた方の日付を出す。
+        assertEquals("2026/10/01", SurfaceSetSummary.ofInstalled(listOf(installed("x"), installed(v1)))?.releaseDate)
+        assertNull(SurfaceSetSummary.ofInstalled(listOf(installed("x")))?.releaseDate)
+        assertNull(SurfaceSetSummary.ofInstalled(emptyList()))
+        assertNull(SurfaceSetSummary.ofDownloads(emptyList()))
+    }
+
+    @Test
+    fun downloadsAreTheMissingPartsOfTheSet() {
+        val surface = download(z10, v1, 42)
+        val terrain = download(SurfaceDataset.GSI_TERRAIN_Z10, v2, 20, terrain = true)
+        assertEquals(listOf(surface, terrain), SurfaceTypes.downloads(surfaceInstalled = false, surface, terrain))
+        assertEquals(listOf(surface, terrain), SurfaceTypes.downloads(surfaceInstalled = true, surface, terrain))
+        // どちらか片方だけが新しければ、その片方だけを取る。
+        assertEquals(listOf(terrain), SurfaceTypes.downloads(surfaceInstalled = true, null, terrain))
+        assertEquals(listOf(surface), SurfaceTypes.downloads(surfaceInstalled = true, surface, null))
+        assertEquals(emptyList(), SurfaceTypes.downloads(surfaceInstalled = true, null, null))
+        // 地表が無いのに、地形だけを取らない。
+        assertEquals(emptyList(), SurfaceTypes.downloads(surfaceInstalled = false, null, terrain))
+    }
+
+    @Test
+    fun overallProgressIsWeightedBySize() {
+        val sizes = listOf(300L, 100L)
+        assertEquals(0f, SurfaceTypes.overallProgress(sizes, 0, 0f))
+        assertEquals(0.375f, SurfaceTypes.overallProgress(sizes, 0, 0.5f))
+        assertEquals(0.75f, SurfaceTypes.overallProgress(sizes, 0, 1f))
+        assertEquals(0.75f, SurfaceTypes.overallProgress(sizes, 1, 0f))
+        assertEquals(1f, SurfaceTypes.overallProgress(sizes, 1, 1f))
+        assertEquals(0f, SurfaceTypes.overallProgress(listOf(0L), 0, 1f))
+    }
+
+    // endregion
+
     @Test
     fun sourceReadsTheCatalogOnce() = runTest {
         var requests = 0
@@ -176,6 +258,7 @@ class SurfaceTypesTest {
         val source = CatalogSurfaceTypesSource(client, useDev = false, catalogCache = cache)
         assertEquals(z9, source.fetch()[SurfaceType.LOW])
         assertEquals(z10, source.fetch()[SurfaceType.STANDARD])
+        assertEquals(emptyMap(), source.fetch(SurfaceTypes.ROLE_TERRAIN))
         assertEquals(1, requests)
         val failing = CatalogSurfaceTypesSource(HttpClient(MockEngine { respond("", HttpStatusCode.NotFound) }), useDev = false)
         assertFailsWith<SurfaceDataException> { failing.fetch() }

@@ -50,6 +50,46 @@ final class MainScreenUITests: XCTestCase {
         app.navigationBars["設定"].buttons["閉じる"].tap()
     }
 
+    /// 3D の左上のボタンで横画面プレビューを開き、縦画面に戻す。地形データをダウンロードしていない端末では飛ばす。
+    func testLandscapePreview() throws {
+        let open = app.buttons["横画面で表示"]
+        var switched = false
+        if !open.waitForExistence(timeout: 10) {
+            let to3D = app.buttons["眺望（3D）を表示"]
+            guard to3D.exists else { throw XCTSkip("2D/3D の切り替えが無い") }
+            to3D.tap()
+            guard open.waitForExistence(timeout: 5) else { throw XCTSkip("地形データが無い") }
+            switched = true
+        }
+        open.tap()
+        let back = app.buttons["縦画面に戻る"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitUntil { self.app.frame.width > self.app.frame.height }, "横向きにならない")
+        XCTAssertFalse(app.buttons["設定"].exists)
+        XCTAssertFalse(app.buttons["山を検索"].exists)
+        // 眺望を作り終えると、左下に地点の札が出る。
+        let origin = app.staticTexts["panoramaPreviewOrigin"]
+        XCTAssertTrue(origin.waitForExistence(timeout: 30))
+        attachScreenshot("横画面プレビュー")
+        app.buttons["左右のスワイプで向きを変えます"].tap()
+        app.swipeLeft()
+        attachScreenshot("横画面プレビューの手動モード")
+        app.buttons["端末の向きに合わせます"].tap()
+        // 地点の札をタップしても、詳細は開かない。
+        origin.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(app.buttons["閉じる"].waitForExistence(timeout: 2))
+        back.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitUntil { self.app.frame.width < self.app.frame.height }, "縦向きに戻らない")
+        attachScreenshot("縦画面に戻した眺望")
+        if switched { app.buttons["方位盤（2D）を表示"].tap() }
+    }
+
+    private func waitUntil(_ condition: @escaping () -> Bool) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        return XCTWaiter.wait(for: [expectation], timeout: 5) == .completed
+    }
+
     /// 下のボタンでシートを開き、画面を撮ってから「閉じる」で閉じる。
     private func openSheet(button: String, title: String) {
         let opener = app.buttons[button]

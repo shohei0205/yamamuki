@@ -123,7 +123,13 @@ ksp {
 }
 
 dependencies {
-    implementation("io.github.shohei0205.yamamuki:core")
+    // core は JVM 用の zstd-jni(jar)を使う。アプリでは Android 用のネイティブライブラリが入った aar に差し替える。
+    implementation("io.github.shohei0205.yamamuki:core") {
+        exclude(group = "com.github.luben", module = "zstd-jni")
+    }
+    implementation(libs.zstd.jni) {
+        artifact { type = "aar" }
+    }
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.ktor.client.okhttp)

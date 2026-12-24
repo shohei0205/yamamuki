@@ -54,6 +54,17 @@ class HeadingTest {
     }
 
     @Test
+    fun azimuthFollowsScreenRotation() {
+        // 北を向いて端末を立てたまま、反時計回り(90)・時計回り(270)に倒して横画面にする。どちらも北のまま。
+        assertEquals(0.0, Heading.azimuthFromRotationMatrix(floatArrayOf(0f, -1f, 0f, 0f, 0f, -1f, 1f, 0f, 0f), 90)!!, 1e-6)
+        assertEquals(0.0, Heading.azimuthFromRotationMatrix(floatArrayOf(0f, 1f, 0f, 0f, 0f, -1f, -1f, 0f, 0f), 270)!!, 1e-6)
+        // 水平に置き、画面の上を東へ向ける。
+        assertEquals(90.0, Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), 90)!!, 1e-6)
+        assertEquals(270.0, Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), 270)!!, 1e-6)
+        assertEquals(180.0, Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), 180)!!, 1e-6)
+    }
+
+    @Test
     fun filterFollowsAcrossNorth() {
         val filter = HeadingFilter(alpha = 0.5)
         assertEquals(350.0, filter.update(350.0), 1e-9)
@@ -113,6 +124,18 @@ class DialGeometryTest {
         assertEquals(0.5, DialGeometry.ringStepKm(0.5), 1e-9)
         assertEquals("500m", DialGeometry.ringLabel(0.5))
         assertEquals("10km", DialGeometry.ringLabel(10.0))
+    }
+
+    @Test
+    fun tapeStepIsFineUpTo30Degrees() {
+        assertEquals(1, DialGeometry.tapeStepDeg(15.0))
+        assertEquals(5, DialGeometry.tapeStepDeg(31.0))
+        assertEquals(5, DialGeometry.tapeStepDeg(60.0))
+        // 画素数から割り戻した幅は、30° をわずかに超えることがある。
+        assertTrue(1344.0 / (1344.0 / 30.0) > 30.0)
+        for (widthPx in 300..3000) {
+            assertEquals(1, DialGeometry.tapeStepDeg(widthPx / (widthPx / 30.0)))
+        }
     }
 
     @Test
