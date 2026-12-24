@@ -20,16 +20,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -659,19 +663,28 @@ fun PanoramaScene(
             visibleTop = if (chrome.skyBand) DialGeometry.HEADER_HEIGHT_DP.dp.toPx().toDouble() else 0.0,
         )
         val hits = ArrayList<Pair<Rect, Mountain>>()
-        for (p in placed) {
+        val corner = CornerRadius(4.dp.toPx())
+        val boxes = placed.map { p ->
             val c = candidates[p.index]
-            val text = texts[p.index]
-            val peakX = c.x.toFloat()
-            val peakY = c.peakY.toFloat()
-            val boxBottom = p.bottom.toFloat()
-            val box = Rect(Offset((c.x - c.width / 2).toFloat(), boxBottom - c.height.toFloat()), Size(c.width.toFloat(), c.height.toFloat()))
-            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
-            if (p.pointer) {
-                drawLine(PanoramaLabelLine, Offset(peakX, peakY), Offset(peakX, peakY.coerceIn(box.top, box.bottom)), strokeWidth = with(density) { 1.dp.toPx() })
-                drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = Offset(peakX, peakY))
+            Rect(Offset((c.x - c.width / 2).toFloat(), p.bottom.toFloat() - c.height.toFloat()), Size(c.width.toFloat(), c.height.toFloat()))
+        }
+        // 線と山頂の点は、札より先にまとめて描く。札は少し透けるので、ほかの山の札に重なる部分は描かない。
+        val boxArea = Path().apply { boxes.forEach { addRoundRect(RoundRect(it, corner)) } }
+        clipPath(boxArea, ClipOp.Difference) {
+            placed.forEachIndexed { i, p ->
+                // 大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
+                if (!p.pointer) return@forEachIndexed
+                val c = candidates[p.index]
+                val peak = Offset(c.x.toFloat(), c.peakY.toFloat())
+                // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。
+                drawLine(PanoramaLabelLine, peak, Offset(peak.x, peak.y.coerceIn(boxes[i].top, boxes[i].bottom)), strokeWidth = with(density) { 1.dp.toPx() })
+                drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = peak)
             }
-            drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, CornerRadius(4.dp.toPx()))
+        }
+        placed.forEachIndexed { i, p ->
+            val text = texts[p.index]
+            val box = boxes[i]
+            drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, corner)
             drawText(text, topLeft = Offset(box.left + padX, box.top + padY))
             hits += box to shown[p.index].peak.mountain
         }

@@ -882,16 +882,24 @@ struct PanoramaSceneView: View {
                 context.fill(Path(CGRect(x: 0, y: fadeEnd, width: size.width, height: size.height - fadeEnd)), with: .color(foot))
             }
         }
+        // 線と山頂の点は、札より先にまとめて描く。札は少し透けるので、ほかの山の札に重なる部分は描かない。Android と同じ。
+        var lines = context
+        if !labels.isEmpty {
+            var boxArea = Path()
+            for label in labels { boxArea.addPath(Path(roundedRect: label.box, cornerRadius: 4)) }
+            lines.clip(to: boxArea, options: .inverse)
+        }
+        // 大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
+        for label in labels where label.pointer {
+            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。
+            var leader = Path()
+            leader.move(to: label.peak)
+            leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
+            lines.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
+            lines.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
+                       with: .color(Self.labelText.opacity(0.8)))
+        }
         for label in labels {
-            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
-            if label.pointer {
-                var leader = Path()
-                leader.move(to: label.peak)
-                leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
-                context.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
-                context.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
-                             with: .color(Self.labelText.opacity(0.8)))
-            }
             context.fill(Path(roundedRect: label.box, cornerRadius: 4), with: .color(Color.white.opacity(0.85)))
             let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium)).foregroundColor(Self.labelText)
             context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)
