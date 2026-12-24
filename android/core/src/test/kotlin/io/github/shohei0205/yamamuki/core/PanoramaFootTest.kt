@@ -106,4 +106,25 @@ class PanoramaFootTest {
         val angle = TerrainPanorama.visiblePeaks(lowered, eye, listOf(peak)).single().angleDeg
         assertEquals(GeoMath.elevationAngleDeg(eye, lowered.foot!!.targetM!!, 0.1), angle, 1e-9)
     }
+
+    @Test
+    fun labelDoesNotFloatWhenTheDataIsLowerThanTheSummit() {
+        // 視点の北 100 m に、公表の標高より地形データが低い山頂がある。札と地面の差は、下げる前より広がらない。
+        val eye = TerrainPanorama.eyeAltitude(1000.0)
+        for (ground in listOf(1008.0, 1015.0, 1025.0, 1040.0)) {
+            val original = grid { e, n -> 1000 + (ground - 1000) * maxOf(0.0, 1 - hypot(e, n - 0.1) / 0.1) }
+            val lowered = PanoramaFoot.lowered(original, eye)
+            for (gap in listOf(0.0, 10.0, 20.0)) {
+                val summit = lowered.loweredSummitM(ground + gap, 0.1, 0.0)
+                val floating = summit - lowered.heightAt(0.0, 0.1)
+                assertTrue(floating in -1e-3..gap + 1e-3, "ground=$ground gap=$gap floating=$floating")
+                val peak = NearbyMountain(Mountain("near", "near", 0.0, 0.0, ground + gap), 0.1, 0.0)
+                assertEquals(GeoMath.elevationAngleDeg(eye, summit, 0.1),
+                    TerrainPanorama.visiblePeaks(lowered, eye, listOf(peak)).single().angleDeg, 1e-9)
+            }
+            // 下げる範囲の外の山と、下げていない格子では変えない。
+            assertEquals(1030.0, lowered.loweredSummitM(1030.0, 0.5, 0.0), 1e-9)
+            assertEquals(1030.0, original.loweredSummitM(1030.0, 0.1, 0.0), 1e-9)
+        }
+    }
 }

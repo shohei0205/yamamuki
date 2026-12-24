@@ -56,9 +56,15 @@ data class PanoramaView(
 
 /**
  * 視点のまわりの標高(m)。近いほど細かい段([rings]、細かい順)を重ね、各段の点の標高を [heights] に持つ
- * ([TerrainPanorama.ringPoints] と同じ並び。求められない点は NaN)。足もとを下げた格子([PanoramaFoot.lowered])なら、下げ方を [foot] に持つ。
+ * ([TerrainPanorama.ringPoints] と同じ並び。求められない点は NaN)。足もとを下げた格子([PanoramaFoot.lowered])なら、下げ方を [foot] に、
+ * 下げる前の格子を [original] に持つ。
  */
-class PanoramaGrid(val rings: List<PanoramaRing>, internal val heights: List<FloatArray>, val foot: PanoramaFoot? = null) {
+class PanoramaGrid(
+    val rings: List<PanoramaRing>,
+    internal val heights: List<FloatArray>,
+    val foot: PanoramaFoot? = null,
+    private val original: PanoramaGrid? = null,
+) {
     init {
         require(rings.isNotEmpty() && rings.size == heights.size) { "格子の段と標高の数が合わない" }
         for (k in rings.indices) {
@@ -112,6 +118,21 @@ class PanoramaGrid(val rings: List<PanoramaRing>, internal val heights: List<Flo
             if (k == rings.size - 1) return if (weight > 0) sum / weight else Double.NaN
         }
         return Double.NaN
+    }
+
+    /**
+     * 視点から [distanceKm] km・方位 [bearingDeg] にある標高 [summitM] m の山頂を、足もとの地面に合わせて下げた標高。
+     * 地形データの山頂は公表の標高より低めなので、標高だけから下げる量を決めると、地面だけが大きく下がって札が浮くことがある。
+     * その地点の地面が下がった分は、必ず下げる。
+     */
+    fun loweredSummitM(summitM: Double, distanceKm: Double, bearingDeg: Double): Double {
+        if (foot == null || original == null) return summitM
+        val east = distanceKm * sin(Math.toRadians(bearingDeg))
+        val north = distanceKm * cos(Math.toRadians(bearingDeg))
+        val drop = original.heightAt(east, north) - heightAt(east, north)
+        val lowered = foot.lower(summitM, distanceKm)
+        // 地面の標高が分からなければ(NaN)、山頂の標高だけで決める。
+        return if (drop > 0) min(lowered, summitM - drop) else lowered
     }
 
     /** [ring] 段目の点のうち、標高が求められた点の割合(0〜1)。 */
@@ -521,8 +542,8 @@ object TerrainPanorama {
             if (isCancelled()) return emptyList()
             val summit = p.mountain.elevationM ?: continue
             if (p.distanceKm < 0.05) continue
-            // 足もとを下げた範囲の山は、札が地面から浮かないよう、山頂も同じだけ下げる。
-            val elevation = grid.foot?.lower(summit, p.distanceKm) ?: summit
+            // 足もとを下げた範囲の山は、札が地面から浮かないよう、山頂も下げる。
+            val elevation = grid.loweredSummitM(summit, p.distanceKm, p.bearingDeg)
             // 画像の範囲の外の山は、地形をたどる前に除く。
             val angle = GeoMath.elevationAngleDeg(eyeM, elevation, p.distanceKm)
             if (view != null && angle !in view.bottomDeg..view.topDeg) continue
