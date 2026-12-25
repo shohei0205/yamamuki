@@ -192,7 +192,7 @@ class TerrainPanoramaTest {
     @Test
     fun previewIsCoarserOverTheSameArea() {
         val k = TerrainPanorama.PREVIEW_COARSENESS.toDouble()
-        TerrainPanorama.RINGS.zip(TerrainPanorama.PREVIEW_RINGS).forEach { (full, preview) ->
+        TerrainPanorama.RINGS.zip(TerrainPanorama.previewRings(TerrainPanorama.RINGS)).forEach { (full, preview) ->
             assertEquals(full.halfKm, preview.halfKm)
             assertEquals(full.stepKm * k, preview.stepKm, 1e-9)
         }
@@ -303,7 +303,6 @@ class TerrainPanoramaTest {
         // 下書きは同じ広さで、点を粗くする。
         val preview = TerrainPanorama.previewRings(TerrainPanorama.rings(30))
         assertEquals(listOf(4.0, 16.0, 30.0), preview.map { it.halfKm })
-        assertEquals(TerrainPanorama.PREVIEW_RINGS, TerrainPanorama.previewRings(TerrainPanorama.RINGS))
         // 遠い山は格子の外なので見えない。
         assertFalse(TerrainPanorama.isVisible(singleRing(30.0, 61) { _, _ -> 0.0 }, 100.0, 40.0, 0.0, 3000.0))
     }
@@ -424,15 +423,6 @@ class TerrainPanoramaTest {
         val peaks = listOf(NearbyMountain(Mountain("cone", "cone", 0.0, 0.0, 1100.0), 10.0, 0.0))
         assertEquals(1, TerrainPanorama.visiblePeaks(grid, eye, peaks).size)
         assertEquals(emptyList(), TerrainPanorama.visiblePeaks(grid, eye, peaks) { true })
-    }
-
-    @Test
-    fun cyclesExaggeration() {
-        assertEquals(1.0, PanoramaScreen.nextExaggeration(3.0))
-        assertEquals(2.0, PanoramaScreen.nextExaggeration(1.0))
-        assertEquals(3.0, PanoramaScreen.nextExaggeration(2.0))
-        assertEquals(1.0, PanoramaScreen.nextExaggeration(2.5))
-        assertTrue(PanoramaScreen.VERTICAL_EXAGGERATION in PanoramaScreen.EXAGGERATION_CHOICES)
     }
 
     @Test

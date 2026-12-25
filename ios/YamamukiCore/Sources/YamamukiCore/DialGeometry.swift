@@ -18,10 +18,8 @@ public enum DialGeometry {
     /// 描画原点(双眼鏡)の画面下端からの高さの既定値。アプリは、下部中央の 2D/3D の切り替えの上に双眼鏡が載るよう、
     /// ボタンの高さから決めた値を各計算に渡す(`chartInsetFor(originBottom:)`)。
     public static let originBottom = 68.0
-    /// 画面の高さから地図上端〜描画原点の高さ(表示範囲の距離に当たる)を引いた残り。
-    public static let chartInset = chartTop + originBottom
 
-    /// 描画原点が画面下端から `originBottom` の高さにあるときの、画面の高さから地図上端〜描画原点の高さを引いた残り。
+    /// 描画原点が画面下端から `originBottom` の高さにあるときの、画面の高さから地図上端〜描画原点の高さ(表示範囲の距離に当たる)を引いた残り。
     public static func chartInsetFor(originBottom: Double) -> Double { chartTop + originBottom }
 
     public static func swipedHeading(_ heading: Double, dx: Double, width: Double) -> Double {

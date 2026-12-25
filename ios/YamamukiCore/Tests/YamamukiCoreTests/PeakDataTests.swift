@@ -438,8 +438,8 @@ final class PeakDataTests: XCTestCase {
         let updater = PeakDataUpdater(source: source, cache: cache)
         let installed = try await updater.update(installed: nil).installed
 
-        // 以前 Overpass で取った山がキャッシュにある状態で、版だけが新しい manifest を返す。
-        let stale = Mountain(id: "osm:99", name: "以前 Overpass で取った山", latitude: 36.0, longitude: 138.0, elevationM: nil)
+        // 以前の版のアプリが取った山がキャッシュにある状態で、版だけが新しい manifest を返す。
+        let stale = Mountain(id: "osm:99", name: "以前の版のアプリが取った山", latitude: 36.0, longitude: 138.0, elevationM: nil)
         cache.mountains[stale.id] = stale
         source.manifestBody = manifest(version: "v2")
         source.etag = "\"e2\""

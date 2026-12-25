@@ -20,16 +20,6 @@ extension Mountain {
     public var tagCount: Int { tags.isEmpty ? 0 : Set(tags.filter { !$0.isEmpty }).count }
 }
 
-/// 表示の優先順: 仰角の大きい順、標高不明は後ろ、同じなら近い順。`sorted(by:)` に渡す。
-public func displayPriority(observerAltitudeM: Double?) -> (NearbyMountain, NearbyMountain) -> Bool {
-    { a, b in
-        let sa = a.displayScore(observerAltitudeM: observerAltitudeM)
-        let sb = b.displayScore(observerAltitudeM: observerAltitudeM)
-        if sa != sb { return sa > sb }
-        return a.distanceKm < b.distanceKm
-    }
-}
-
 /// 画面に描く山 1 件([peak])と、その山に重なるので山名を省き、アイコンだけを描く山([members]、優先順)。
 public struct PeakGroup<T> {
     public let peak: T
@@ -96,7 +86,7 @@ public enum PeakLayout {
     /// 一律に先にはせず、すぐ近くの大きく見える山や正面の山とは見かけの高さで比べる。
     public static let tagBonusDeg = 3.0
 
-    /// 選ぶ順。[displayPriority] の順に、タグの数([tagCount])× [tagBonusDeg] を上乗せし、
+    /// 選ぶ順。見上げる角度([displayScore])の大きい順で、同じなら近い順。角度には、タグの数([tagCount])× [tagBonusDeg] を上乗せし、
     /// 前回選んだ山([keptIds]、地点の ID)は [keptBonusDeg] だけ上乗せする。
     /// ヘディングアップでは向いている方角([headingDeg])と表示範囲([rangeKm])を渡し、
     /// 正面に近い山に [forwardBonus] を、表示範囲が広いときは高い山に [heightBonus] を上乗せする。
@@ -153,14 +143,6 @@ public enum PeakLayout {
     public static func planeDistanceKm(_ aKm: Double, _ aBearingDeg: Double, _ bKm: Double, _ bBearingDeg: Double) -> Double {
         let delta = Heading.delta(aBearingDeg, bBearingDeg) * .pi / 180
         return (max(0, aKm * aKm + bKm * bKm - 2 * aKm * bKm * cos(delta))).squareRoot()
-    }
-
-    /// 候補の円から選ぶ山の上限。画面に [maxPeaks] 件までの密度になるよう、
-    /// 半径 [reach] の円の面積と画面の面積 [viewArea] の比で増やす。
-    public static func aroundLimit(maxPeaks: Int, reach: Double, viewArea: Double) -> Int {
-        guard viewArea > 0, maxPeaks > 0 else { return max(maxPeaks, 0) }
-        let ratio = max(1, Double.pi * reach * reach / viewArea)
-        return Int(min((Double(maxPeaks) * ratio).rounded(.up), Double(Int.max / 2)))
     }
 
     /// 画面に描く山を決める。画面に入る山([visible]、優先順)を、今の向きの範囲([box]、画面上の位置)で重ならないように置く。

@@ -30,7 +30,7 @@ final class MainScreenUITests: XCTestCase {
         openSheet(button: "山を検索", title: "山の検索")
     }
 
-    /// 山データは設定画面から取得する(事前ダウンロードのボタンは Features.areaDownload で隠している)。
+    /// 山データは設定画面から取得する。
     func testSettingsShowsPeakDataButton() {
         let opener = app.buttons["設定"]
         XCTAssertTrue(opener.waitForExistence(timeout: 10))

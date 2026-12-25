@@ -4,9 +4,9 @@
 import Foundation
 
 /// 山頂 1 件。
-/// `nameReading` から下は、yamamuki-data の地点データ版 5 の項目。版 4 までのデータと Overpass から取った山には無い。
+/// `nameReading` から下は、yamamuki-data の地点データ版 5 の項目。版 4 までのデータから取り込んだ山には無い。
 public struct Mountain: Codable, Hashable, Sendable {
-    /// 山データの種類の中で一意な地点の ID。地点データの id のほか、OSM の山頂(osm-peaks・Overpass)では
+    /// 山データの種類の中で一意な地点の ID。地点データの id のほか、OSM の山頂(osm-peaks)では
     /// ノード番号から作った「osm:<番号>」。
     public let id: String
     public let name: String

@@ -96,17 +96,16 @@ final class PeakLayoutTests: XCTestCase {
 
     func testPriorityPrefersHigherLookingPeaks() {
         // 近くの低い山は、遠くの高い山より見かけが高いので先。標高不明は最後。
-        let sorted = [m("富士", 3776, 80), m("不明", nil, 0.5), m("裏山", 300, 2), m("遠い丘", 300, 30)]
-            .sorted(by: displayPriority(observerAltitudeM: 0))
-        XCTAssertEqual(sorted.map(\.mountain.name), ["裏山", "富士", "遠い丘", "不明"])
+        let mountains = [m("富士", 3776, 80), m("不明", nil, 0.5), m("裏山", 300, 2), m("遠い丘", 300, 30)]
+        XCTAssertEqual(PeakLayout.priorityOrder(mountains, observerAltitudeM: 0).map(\.mountain.name), ["裏山", "富士", "遠い丘", "不明"])
     }
 
     func testPriorityUsesObserverAltitude() {
         let near = m("近い", 1400, 1)
         let far = m("遠い", 2000, 20)
-        XCTAssertEqual([far, near].sorted(by: displayPriority(observerAltitudeM: nil)).map(\.mountain.name), ["近い", "遠い"])
+        XCTAssertEqual(PeakLayout.priorityOrder([far, near], observerAltitudeM: nil).map(\.mountain.name), ["近い", "遠い"])
         // 自分が 1500m にいると、1400m の山は見下ろすので後ろに回る。
-        XCTAssertEqual([near, far].sorted(by: displayPriority(observerAltitudeM: 1500)).map(\.mountain.name), ["遠い", "近い"])
+        XCTAssertEqual(PeakLayout.priorityOrder([near, far], observerAltitudeM: 1500).map(\.mountain.name), ["遠い", "近い"])
     }
 
     func testKeptPeaksGetBonus() {
@@ -187,12 +186,6 @@ final class PeakLayoutTests: XCTestCase {
         }
         XCTAssertTrue(PeakLayout.areNeighbors(at("奥穂高岳", 36.2894), at("ジャンダルム", 36.2862)))
         XCTAssertFalse(PeakLayout.areNeighbors(at("奥穂高岳", 36.2894), at("遠い山", 36.40)))
-    }
-
-    func testAroundLimitScalesWithArea() {
-        XCTAssertEqual(PeakLayout.aroundLimit(maxPeaks: 40, reach: 100, viewArea: Double.pi * 100 * 100 / 2), 80)
-        // 円が画面より狭くても、画面の上限より減らさない。
-        XCTAssertEqual(PeakLayout.aroundLimit(maxPeaks: 40, reach: 10, viewArea: 10000), 40)
     }
 
     private struct Group: Equatable {

@@ -75,7 +75,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -135,7 +134,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
@@ -276,7 +274,7 @@ private const val KEY_OPEN_SETTINGS_FOR_PRECISE = "open_settings_for_precise_loc
 @Composable
 fun DialScreen(
     viewModel: DialViewModel = viewModel(),
-    downloadViewModel: AreaDownloadViewModel = viewModel(),
+    surfaceViewModel: SurfaceDataViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -284,7 +282,7 @@ fun DialScreen(
     var canvasWidth by remember { mutableStateOf(0.0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val download by downloadViewModel.state.collectAsStateWithLifecycle()
+    val surfaceState by surfaceViewModel.state.collectAsStateWithLifecycle()
 
     var hasPermission by remember { mutableStateOf(isLocationGranted(context)) }
     // 「おおよその位置」だけを許可されると、位置は 1〜2km ずれ、更新は 10 分おきになり、標高も届かない。
@@ -352,14 +350,11 @@ fun DialScreen(
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.autoCheckPeakData() }
     }
     // 地表データも同じ時機に、取得済みのタイプ(「低精細」「標準」)に更新があるかを確かめる(同じく 30 日おき)。
-    val surfaceModel: SurfaceDataViewModel? = if (Features.SURFACE) viewModel() else null
-    LaunchedEffect(lifecycleOwner, surfaceModel) {
-        if (surfaceModel == null) return@LaunchedEffect
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { surfaceModel.autoCheck() }
+    LaunchedEffect(lifecycleOwner, surfaceViewModel) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { surfaceViewModel.autoCheck() }
     }
     // 更新が見つかったら、地表データのボタンに印を出す。設定で自動の確認をオフにしたときは出さない。
-    val surfaceUpdateFound = surfaceModel?.state?.collectAsStateWithLifecycle()?.value?.updateFound == true &&
-        state.settings.autoCheckPeakData
+    val surfaceUpdateFound = surfaceState.updateFound && state.settings.autoCheckPeakData
     // 設定の「位置と方位の精度」を変えたら、測り方を変えて頼み直す。
     val precision = state.settings.sensorPrecision
     // 位置の精度(おおよそか正確か)は頼んだときの権限で決まるので、正確な位置が許可されたら頼み直す。
@@ -402,11 +397,9 @@ fun DialScreen(
     val currentCompassHeading by rememberUpdatedState(compassHeading ?: heading ?: 0.0)
 
     // 方位盤の背景には、地図を選んでいれば地図、選んでいなければ取得済みの地表データを貼る。
-    val surfaceViewModel: SurfaceDataViewModel? = if (Features.SURFACE) viewModel() else null
-    val surfaceState = surfaceViewModel?.state?.collectAsStateWithLifecycle()?.value
     val surfaceDataset = state.settings.surfaceDataset
-    val onlineSurface = state.settings.onlineSurface?.takeIf { surfaceViewModel != null }
-    val surfaceInstalled = surfaceState?.installed?.get(surfaceDataset)
+    val onlineSurface = state.settings.onlineSurface
+    val surfaceInstalled = surfaceState.installed[surfaceDataset]
         ?.takeIf { state.settings.showSurface }
     // Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、方位盤の背景を取得済みの地表データに替える。地表データが
     // 無ければ地図のままにし、メモリに覚えているタイルだけで描く。眺望は途中で作り直さないよう、地図を選んだままにする。
@@ -420,24 +413,24 @@ fun DialScreen(
     val panoramaDataset: SurfaceDataset? = when {
         !state.settings.showSurface -> null
         state.settings.surfaceType != null ->
-            surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }?.terrain?.takeIf { state.settings.showPanorama }
+            surfaceState.types.firstOrNull { it.type == state.settings.surfaceType }?.terrain?.takeIf { state.settings.showPanorama }
         surfaceDataset.kind == SurfaceKind.TERRAIN -> surfaceDataset
         else -> null
     }
-    val panoramaInstalled = panoramaDataset?.let { surfaceState?.installed?.get(it) }
+    val panoramaInstalled = panoramaDataset?.let { surfaceState.installed[it] }
     val panorama = panoramaDataset != null && panoramaInstalled != null
     // 眺望の地面を森林・水域で塗り分ける地表データ。タイプを選んでいればそのタイプの地表、地形を直接選んでいれば
     // 取得済みのタイプの地表(細かい方)。無ければ標高だけで塗る。
     val coverDataset: SurfaceDataset? = when {
         !panorama -> null
-        state.settings.surfaceType != null -> surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }?.current
-        else -> surfaceState?.types?.lastOrNull { it.current != null }?.current
+        state.settings.surfaceType != null -> surfaceState.types.firstOrNull { it.type == state.settings.surfaceType }?.current
+        else -> surfaceState.types.lastOrNull { it.current != null }?.current
     }?.takeIf { it.kind == SurfaceKind.SURFACE }
-    val coverInstalled = coverDataset?.let { surfaceState?.installed?.get(it) }
+    val coverInstalled = coverDataset?.let { surfaceState.installed[it] }
     // オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形があれば、下部中央に 2D/3D の切り替えを出す。
-    val viewModeType = surfaceState?.types?.firstOrNull { it.type == state.settings.surfaceType }
+    val viewModeType = surfaceState.types.firstOrNull { it.type == state.settings.surfaceType }
         ?.takeIf { state.settings.showSurface }
-    LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel?.checkTerrainOffered() }
+    LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel.checkTerrainOffered() }
     val viewModeShown = viewModeType?.terrainOffered == true
     LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
     // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
@@ -584,7 +577,6 @@ fun DialScreen(
     var selectedId by remember { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showSurfaceData by rememberSaveable { mutableStateOf(false) }
-    var showDownload by rememberSaveable { mutableStateOf(false) }
     val showSearch = state.search != null
     var showObserver by remember { mutableStateOf(false) }
     var showPanoramaOrigin by remember { mutableStateOf(false) }
@@ -1080,13 +1072,13 @@ fun DialScreen(
 
         // 方位盤(2D)と眺望(3D)の切り替え。下部中央(双眼鏡・眺望の地点の印の下)に、左右の下の段のボタンと下端をそろえて置く。
         // 3D にするときに地形がまだ無ければ、大きさを見せてダウンロードするかを聞く(取り込めたら 3D にする)。
-        if (viewModeShown && viewModeType != null && surfaceViewModel != null) {
-            val terrainDownloading = surfaceState != null && surfaceState.updatingType == viewModeType.type &&
+        if (viewModeShown) {
+            val terrainDownloading = surfaceState.updatingType == viewModeType.type &&
                 surfaceState.updating?.kind == SurfaceKind.TERRAIN
             ViewModeToggle(
                 panorama = panorama,
-                progress = surfaceState?.progress?.takeIf { terrainDownloading },
-                enabled = surfaceState?.busy != true,
+                progress = surfaceState.progress.takeIf { terrainDownloading },
+                enabled = !surfaceState.busy,
                 onClick = { surfaceViewModel.setPanorama(!panorama) },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
             )
@@ -1172,70 +1164,41 @@ fun DialScreen(
             )
         }
 
-        // 左下: 設定と事前ダウンロード、設定の上に地表データ。右下のモード切替ボタンと同じ見た目・同じ高さにそろえる。
+        // 左下: 設定と、その上に地表データ。右下のモード切替ボタンと同じ見た目・同じ高さにそろえる。
         Column(
             Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = buttonsBottom),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (Features.SURFACE) {
-                Box {
-                    RoundMapButton(onClick = { showSurfaceData = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
-                        Icon(
-                            painterResource(R.drawable.ic_surface_layers),
-                            contentDescription = stringResource(
-                                if (surfaceUpdateFound) R.string.surface_data_button_update_found else R.string.surface_data_section_title,
-                            ),
-                            Modifier.size(28.dp),
-                        )
-                    }
-                    if (surfaceUpdateFound) {
-                        // 更新ありの印。ボタンの右上に小さな丸を重ねる。
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .size(14.dp)
-                                .background(Color.White, CircleShape)
-                                .padding(2.dp)
-                                .background(UPDATE_BADGE_COLOR, CircleShape),
-                        )
-                    }
+            Box {
+                RoundMapButton(onClick = { showSurfaceData = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
+                    Icon(
+                        painterResource(R.drawable.ic_surface_layers),
+                        contentDescription = stringResource(
+                            if (surfaceUpdateFound) R.string.surface_data_button_update_found else R.string.surface_data_section_title,
+                        ),
+                        Modifier.size(28.dp),
+                    )
+                }
+                if (surfaceUpdateFound) {
+                    // 更新ありの印。ボタンの右上に小さな丸を重ねる。
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .size(14.dp)
+                            .background(Color.White, CircleShape)
+                            .padding(2.dp)
+                            .background(UPDATE_BADGE_COLOR, CircleShape),
+                    )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                RoundMapButton(onClick = { showSettings = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
-                    Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.settings_title), Modifier.size(28.dp))
-                }
-                if (Features.AREA_DOWNLOAD) {
-                    RoundMapButton(onClick = { showDownload = true }, iconColor = DOWNLOAD_BUTTON_ICON_COLOR) {
-                        // ダウンロード中は画面を閉じていても進み具合が分かるよう、ボタンに出す。
-                        val running = download.running
-                        if (running != null && running.progress.doneTiles > 0) {
-                            CircularProgressIndicator(
-                                progress = { running.progress.fraction },
-                                modifier = Modifier.size(28.dp),
-                                color = LocalContentColor.current,
-                                strokeWidth = 3.dp,
-                                // 進みの少ないうちも輪の形が見えるよう、下地を描く。
-                                trackColor = LocalContentColor.current.copy(alpha = 0.25f),
-                            )
-                        } else if (running != null) {
-                            // 最初の区画が終わるまでは進みが 0 なので、回り続ける表示にする。
-                            CircularProgressIndicator(Modifier.size(28.dp), color = LocalContentColor.current, strokeWidth = 3.dp)
-                        } else {
-                            Icon(
-                                painterResource(R.drawable.ic_area_download),
-                                contentDescription = stringResource(R.string.dial_area_download),
-                                Modifier.size(28.dp),
-                            )
-                        }
-                    }
-                }
+            RoundMapButton(onClick = { showSettings = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
+                Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.settings_title), Modifier.size(28.dp))
             }
         }
 
-        if (Features.SURFACE && showSurfaceData) {
+        if (showSurfaceData) {
             SurfaceDataScreen(
-                surface = viewModel<SurfaceDataViewModel>(),
+                surface = surfaceViewModel,
                 settings = state.settings,
                 onBack = { showSurfaceData = false },
             )
@@ -1261,7 +1224,7 @@ fun DialScreen(
                 onClosePeakDataList = viewModel::closePeakDataList,
                 onChoosePeakData = viewModel::choosePeakData,
                 onDeletePeakData = viewModel::deletePeakData,
-                surface = if (Features.SURFACE) viewModel<SurfaceDataViewModel>() else null,
+                surface = surfaceViewModel,
             )
         }
 
@@ -1272,17 +1235,6 @@ fun DialScreen(
                 onQueryChange = viewModel::onSearchQuery,
                 onSelect = { viewModel.showFromMountain(it, heading ?: 0.0, canvasHeight) },
                 onClose = viewModel::closeSearch,
-            )
-        }
-
-        if (Features.AREA_DOWNLOAD && showDownload) {
-            AreaDownloadScreen(
-                state = download,
-                onStart = downloadViewModel::start,
-                onCancel = downloadViewModel::cancel,
-                onDismissNotice = downloadViewModel::dismissNotice,
-                onDelete = downloadViewModel::delete,
-                onClose = { showDownload = false },
             )
         }
     }
@@ -1309,7 +1261,7 @@ fun DialScreen(
         )
     }
 
-    val overlay = showSettings || showDownload || showSearch || showSurfaceData
+    val overlay = showSettings || showSearch || showSurfaceData
     if (selected != null && !overlay) {
         MountainDetailDialog(
             selected,
@@ -1361,7 +1313,7 @@ fun DialScreen(
         ObserverDetailDialog(location, onDismiss = { showObserver = false })
     }
     // 2D/3D の切り替えから地形をダウンロードするかを聞く。選択画面を開いているあいだは、その画面が聞く。
-    if (surfaceViewModel != null && surfaceState != null && !overlay) {
+    if (!overlay) {
         surfaceState.offer?.let { offer -> SurfaceOfferDialog(offer, surfaceViewModel::answerOffer) }
         surfaceState.errorMessage?.let { message -> SurfaceErrorDialog(message, surfaceViewModel::dismissError) }
     }
@@ -1966,7 +1918,7 @@ private fun PeakDataLabel(text: String, icon: ImageVector = Icons.Filled.Refresh
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = DOWNLOAD_BUTTON_ICON_COLOR, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = PEAK_DATA_LABEL_ICON_COLOR, modifier = Modifier.size(18.dp))
         Text(
             text,
             style = MaterialTheme.typography.bodySmall,

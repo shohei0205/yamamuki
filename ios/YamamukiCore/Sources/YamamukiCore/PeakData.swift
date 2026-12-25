@@ -273,7 +273,7 @@ public enum PeakData {
     public static let maxSizeBytes = 20_000_000
 
     /// 配信データが対象にする範囲。日本の端の島(沖ノ鳥島・南鳥島・与那国島・択捉島)まで入る矩形。
-    /// この範囲のタイル(`foreignAreas` を除く)はすべて取り込んだデータで置き換えるので、新しい版で消えた山や、以前 Overpass で取った山は残らない。
+    /// この範囲のタイル(`foreignAreas` を除く)はすべて取り込んだデータで置き換えるので、新しい版で消えた山や、以前の版のアプリが取った山は残らない。
     public static let coverage = BoundingBox(south: 20.0, west: 122.0, north: 46.0, east: 154.0)
 
     /// `coverage` のうち日本の外の陸地(配信データに山が無い所)。ここのタイルは取得済みにしないので、

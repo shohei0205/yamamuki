@@ -167,8 +167,6 @@ final class DialModel: ObservableObject {
     private var cache: FileMountainCache { caches[dataset]! }
     private var repository: MountainRepository { repositories[dataset]! }
     private func store(_ d: PeakDataset? = nil) -> PeakDataStore { peakDataStores[d ?? dataset]! }
-    /// 山データの事前ダウンロード。画面を閉じても続くよう、ここで持つ。
-    let areaDownload: AreaDownloadModel
     private let settingsStore = SettingsStore()
     private let surfaceUserAgent: String
     private let surfaceCatalogCache: PeakCatalogCache
@@ -225,7 +223,6 @@ final class DialModel: ObservableObject {
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let userAgent = "yamamuki-ios/0.1 (+https://github.com/shohei0205/yamamuki)"
-        let overpass = OverpassClient(userAgent: userAgent)
         // 種類ごとの取得元で、取ったカタログを使い回す(選択画面で種類の数だけ取り直さないように)。
         let catalogCache = PeakCatalogCache()
         var caches: [PeakDataset: FileMountainCache] = [:]
@@ -239,7 +236,7 @@ final class DialModel: ObservableObject {
             let store = PeakDataStore(dataset: d)
             caches[d] = cache
             stores[d] = store
-            repositories[d] = MountainRepository(remote: overpass, cache: cache)
+            repositories[d] = MountainRepository(cache: cache)
             updaters[d] = PeakDataUpdater(
                 source: PeakData.source(Self.peakDataChannel, dataset: d, userAgent: userAgent, catalogCache: catalogCache),
                 cache: cache,
@@ -254,8 +251,6 @@ final class DialModel: ObservableObject {
         let saved = SettingsStore().load()
         peakData = stores[saved.peakDataset]!.load()
         peakDataUpdateFound = stores[saved.peakDataset]!.updateFound
-        // 事前ダウンロード(止めている)は osm-peaks だけ。
-        areaDownload = AreaDownloadModel(repository: repositories[.osmPeaks]!, cache: caches[.osmPeaks]!)
         settings = saved
         rangeKm = Double(saved.initialRangeKm)
         surfaceUserAgent = userAgent
@@ -276,11 +271,6 @@ final class DialModel: ObservableObject {
             guard let self, onWifi != isOnWifi else { return }
             onlineSurfaceGate.set(onWifi: onWifi)
             isOnWifi = onWifi
-        }
-        // 事前ダウンロードで現在地の周辺が埋まったり消えたりしたら、表示を読み直す。
-        areaDownload.onCacheChanged = { [weak self] in
-            self?.reloadFromCache()
-            self?.refreshPeakGroups()
         }
         locationService.onAuthorizationChange = { [weak self] status in
             guard let self else { return }
@@ -755,7 +745,7 @@ final class DialModel: ObservableObject {
     /// `d` の取り込み済みの記録。記録があっても保存している山が 0 件なら(消去の途中でアプリが終わったときなど)、
     /// まだ取得していないものとして nil を返す。
     @MainActor private func installedWithMountains(_ d: PeakDataset) async -> InstalledPeakData? {
-        guard let installed = store(d).load(), await caches[d]!.info().mountainCount > 0 else { return nil }
+        guard let installed = store(d).load(), await caches[d]!.hasMountains() else { return nil }
         return installed
     }
 
@@ -792,16 +782,14 @@ final class DialModel: ObservableObject {
     }
 
     /// `d` の山データを消す(記録・端末に残した gz・保存した山)。使っている種類なら、方位盤は「山データ未取得」の状態になる。
-    /// 事前ダウンロードした地域(osm-peaks だけ)は残す。
     func deletePeakData(_ d: PeakDataset) {
         if d == dataset { fetchTask?.cancel() }
         autoCheckTask?.cancel()
-        let keep = d == .osmPeaks ? areaDownload.savedTiles : []
         Task { @MainActor in
             // 記録を先に消す。消している途中でアプリが終わっても、記録だけが残って「最新です」となり、
             // 取り直せなくなることがないように。
             store(d).clear()
-            await caches[d]!.clear(keeping: keep)
+            await caches[d]!.clear()
             // 行は「未取得」にしておき、取り込める版が分かったら選べるようにする。
             updateListEntry(d, PeakDataEntry(dataset: d, installed: nil, available: listOffers[d]?.manifest))
             if d == dataset {
@@ -824,7 +812,7 @@ final class DialModel: ObservableObject {
         }
     }
 
-    /// 通信せず、保存済みのデータだけで今の周辺を読み直す(事前ダウンロードで区画を書いた・消したとき)。
+    /// 通信せず、保存済みのデータだけで今の周辺を読み直す。
     /// 取得中の通信や、出ている知らせには触れない。
     private func reloadFromCache() {
         guard let here = location else { return }
@@ -870,7 +858,7 @@ final class DialModel: ObservableObject {
     /// 新しい読み込みに置き換わって取り消されていたら、古い結果で上書きせずに CancellationError を投げる。
     @MainActor private func loadPeaks(around here: GeoPoint, radiusKm radius: Double) async throws -> Bool {
         let result = try await repository.mountainsAround(
-            latitude: here.latitude, longitude: here.longitude, radiusKm: radius, allowNetwork: false,
+            latitude: here.latitude, longitude: here.longitude, radiusKm: radius,
             ignoreMissing: PeakData.ignoresMissing(latitude: here.latitude, longitude: here.longitude)
         )
         try Task.checkCancellation()

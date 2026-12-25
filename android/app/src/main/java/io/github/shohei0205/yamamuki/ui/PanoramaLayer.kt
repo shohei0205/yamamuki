@@ -149,7 +149,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     /**
      * 緯度 [lat]・経度 [lon] の眺望を作る。目の高さは、地面の標高 [groundM](山頂から見るときはその標高)に人の背丈を足す。
      * [groundM] が null なら格子の地面の高さを使う。地形データが無い・使えるレベルが無ければ null。
-     * 作るのに時間がかかる端末でも早めに見られるよう、先に粗い下書き([TerrainPanorama.PREVIEW_RINGS])を作って
+     * 作るのに時間がかかる端末でも早めに見られるよう、先に粗い下書き([TerrainPanorama.previewRings])を作って
      * [onPreview] に渡し、そのあと本番の眺望を作って返す。[gpu] なら、画像を GPU で描く(使えなければ CPU で描く)。
      * [distanceKm] km より遠くは描かない(短いほど早く作れる。[TerrainPanorama.rings])。
      * [map] があれば、本番の地面に地図を貼る。下書きは地図を待たずに地表データの色で描き、そのあいだに地図を取る。

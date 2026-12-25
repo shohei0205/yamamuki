@@ -69,7 +69,7 @@ struct CreditsView: View {
                 }
             }
             // 通信して取る地図を使っているときは、その出典を出す。
-            if Features.surface, let online = model.settings.onlineSurface {
+            if let online = model.settings.onlineSurface {
                 Section(Strings.text("credits_section_online_surface")) {
                     Text(online.label).font(.headline)
                     CreditsItems(items: [
@@ -115,7 +115,7 @@ struct CreditsView: View {
         // 山データを取り直したら読み直す。
         .task(id: model.peakData) {
             load = .loaded(model.peakData == nil ? nil : await model.peakDataCredits())
-            if Features.surface { surfaceCredits = model.surface.credits() }
+            surfaceCredits = model.surface.credits()
         }
     }
 }

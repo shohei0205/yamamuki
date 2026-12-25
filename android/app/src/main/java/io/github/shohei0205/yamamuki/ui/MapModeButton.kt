@@ -69,8 +69,8 @@ val MAP_BUTTON_ICON_COLOR = Color(0xFF5F6368)
 /** 設定ボタンのアイコンの色(緑)。 */
 val SETTINGS_BUTTON_ICON_COLOR = Color(0xFF43A047)
 
-/** 事前ダウンロードのボタンのアイコンの色(橙)。 */
-val DOWNLOAD_BUTTON_ICON_COLOR = Color(0xFFFB8C00)
+/** 山データの更新などを知らせるラベルのアイコンの色(橙)。 */
+val PEAK_DATA_LABEL_ICON_COLOR = Color(0xFFFB8C00)
 
 /** 山の検索ボタンのアイコンの色(紫)。 */
 val SEARCH_BUTTON_ICON_COLOR = Color(0xFF8E24AA)

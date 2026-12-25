@@ -63,7 +63,7 @@ final class SurfaceTypesTests: XCTestCase {
         let unknown = try XCTUnwrap(terrain[.standard])
         XCTAssertEqual(unknown.id, "gsi-terrain-v2-z10")
         XCTAssertEqual(unknown.kind, .terrain)
-        XCTAssertFalse(unknown.isKnown)
+        XCTAssertFalse(SurfaceDataset.allCases.contains(unknown))
         // 地表の役割は今までどおり。
         XCTAssertEqual(try SurfaceTypes.parse(body, useDev: true), [.low: z9, .standard: z10])
     }
@@ -79,7 +79,7 @@ final class SurfaceTypesTests: XCTestCase {
         let types = try SurfaceTypes.parse(catalog(#"{"low":{"stable":{"surface":"esa-worldcover-v2-z9"}}}"#), useDev: false)
         let dataset = try XCTUnwrap(types[.low])
         XCTAssertEqual(dataset.id, "esa-worldcover-v2-z9")
-        XCTAssertFalse(dataset.isKnown)
+        XCTAssertFalse(SurfaceDataset.allCases.contains(dataset))
     }
 
     func testUnknownOrBrokenEntriesAreSkipped() throws {

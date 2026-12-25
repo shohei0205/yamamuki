@@ -3,13 +3,6 @@
 
 import Foundation
 
-/// 設定画面に出すキャッシュの状況。
-public struct CacheInfo: Sendable {
-    public let mountainCount: Int
-    public let tileCount: Int
-    public let sizeBytes: Int64
-}
-
 /// 山データをタイルごとの JSON ファイルに保存するキャッシュ。
 /// Android 版は Room(SQLite) を使うが、1 タイルが数百件程度なので、ファイル単位で読み書きしても十分速い。
 /// 山が 0 件のタイルもファイルを作り、オフライン時に再取得しない。
@@ -61,34 +54,15 @@ public actor FileMountainCache: MountainCache {
         }
     }
 
-    public func info() -> CacheInfo {
-        var mountains = 0
-        var tiles = 0
-        var bytes: Int64 = 0
-        for url in tileFiles() {
-            guard let tile = tileIndex(of: url), let file = load(tile) else { continue }
-            tiles += 1
-            mountains += file.mountains.count
-            bytes += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        }
-        return CacheInfo(mountainCount: mountains, tileCount: tiles, sizeBytes: bytes)
+    /// 山を 1 件でも保存しているか。見つかったところで読むのをやめる(全国分のファイルをすべて読まないため)。
+    public func hasMountains() -> Bool {
+        tileFiles().contains { url in tileIndex(of: url).flatMap(load)?.mountains.isEmpty == false }
     }
 
-    /// 山と取得済みタイルを消す(keeping のタイルは残す)。
-    public func clear(keeping: Set<Tile> = []) {
-        for url in tileFiles() {
-            if let tile = tileIndex(of: url), keeping.contains(tile) { continue }
-            try? FileManager.default.removeItem(at: url)
-        }
+    /// 山と取得済みタイルをすべて消す。
+    public func clear() {
+        for url in tileFiles() { try? FileManager.default.removeItem(at: url) }
         loaded = [:]
-    }
-
-    /// 指定したタイルだけを消す(事前ダウンロードした地域の削除)。
-    public func remove(_ tiles: [Tile]) {
-        for tile in tiles {
-            try? FileManager.default.removeItem(at: url(of: tile))
-            loaded[tile] = .some(nil)
-        }
     }
 
     /// 保存先を作る。山データは取り直せるので iCloud バックアップから外す
@@ -119,7 +93,7 @@ public actor FileMountainCache: MountainCache {
     }
 
     private func tileFiles() -> [URL] {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return urls.filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("tile_") }
     }
 }

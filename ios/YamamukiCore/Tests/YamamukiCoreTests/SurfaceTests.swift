@@ -15,8 +15,18 @@ final class SurfaceTests: XCTestCase {
     private let palette = SurfacePalette(ground: 0xE0D8C4, forest: 0x6F9458, water: 0x72ACCC)
     private let shade = SurfaceShade(neutral: 136, strength: 0.65)
 
-    private func compose(_ tilePixels: Int, _ forest: [UInt8]?, _ hillshade: [UInt8]?, _ water: [UInt8]?, shade: SurfaceShade? = SurfaceShade(neutral: 136, strength: 0.65)) throws -> [UInt32] {
-        try SurfaceCompositor.compose(tilePixels: tilePixels, forest: forest, hillshade: hillshade, water: water, palette: palette, shade: shade)
+    /// 画素ごとの濃さを重ねた画像。無いレイヤーは nil。
+    private func compose(_ side: Int, _ forest: [UInt8]?, _ hillshade: [UInt8]?, _ water: [UInt8]?,
+                         shade: SurfaceShade? = SurfaceShade(neutral: 136, strength: 0.65)) -> [UInt32] {
+        let painter = SurfaceCompositor.Painter(palette: palette, shade: hillshade != nil ? shade : nil)
+        return (0..<side * side).map { i in
+            painter.paint(
+                ground: forest != nil ? 255 : 0,
+                forest: forest.map { Int($0[i]) } ?? 0,
+                hillshade: hillshade.map { Int($0[i]) } ?? painter.neutral,
+                water: water.map { Int($0[i]) } ?? 0
+            )
+        }
     }
 
     // MARK: - タイルの座標
@@ -120,14 +130,14 @@ final class SurfaceTests: XCTestCase {
     func testComposeMixesGroundAndForest() throws {
         // 森林 0 は地面の色、255 は森林の色、128 はその間。4 画素目は 1 画素目と同じ。
         XCTAssertEqual(
-            try compose(2, [0, 255, 128, 0], [136, 136, 136, 136], [0, 0, 0, 0]),
+            compose(2, [0, 255, 128, 0], [136, 136, 136, 136], [0, 0, 0, 0]),
             [0xFFE0D8C4, 0xFF6F9458, 0xFFA7B68E, 0xFFE0D8C4]
         )
     }
 
     func testComposeShadesTheGroundButNotTheWater() throws {
         XCTAssertEqual(
-            try compose(2, [0, 0, 0, 0], [68, 255, 68, 136], [0, 0, 255, 255]),
+            compose(2, [0, 0, 0, 0], [68, 255, 68, 136], [0, 0, 255, 255]),
             [
                 // 陰影 68 は 0.675 倍に暗くする。
                 0xFF979284,
@@ -142,22 +152,15 @@ final class SurfaceTests: XCTestCase {
 
     func testComposeWithoutHillshadeKeepsTheBrightness() throws {
         let expected: [UInt32] = [0xFFE0D8C4]
-        XCTAssertEqual(try compose(1, [0], nil, [0]), expected)
-        XCTAssertEqual(try compose(1, [0], [68], [0], shade: nil), expected)
-        XCTAssertEqual(try compose(1, [0], nil, nil, shade: nil), expected)
+        XCTAssertEqual(compose(1, [0], nil, [0]), expected)
+        XCTAssertEqual(compose(1, [0], [68], [0], shade: nil), expected)
+        XCTAssertEqual(compose(1, [0], nil, nil, shade: nil), expected)
     }
 
     func testComposeWithoutForestDrawsOnlyWater() throws {
         // 森林のタイルが無い場所は地面を塗らない。水域は濃さを透明度にして描く。
-        XCTAssertEqual(try compose(2, nil, [68, 68, 68, 68], [0, 128, 255, 1]), [0, 0x8072ACCC, 0xFF72ACCC, 0x0172ACCC])
-        XCTAssertEqual(try compose(2, nil, nil, nil), [0, 0, 0, 0])
-    }
-
-    func testComposeRejectsWrongSizes() {
-        XCTAssertThrowsError(try compose(2, [0, 0, 0], nil, nil))
-        XCTAssertThrowsError(try compose(2, nil, [0], nil))
-        XCTAssertThrowsError(try compose(2, nil, nil, [0, 0, 0, 0, 0]))
-        XCTAssertThrowsError(try compose(0, nil, nil, nil))
+        XCTAssertEqual(compose(2, nil, [68, 68, 68, 68], [0, 128, 255, 1]), [0, 0x8072ACCC, 0xFF72ACCC, 0x0172ACCC])
+        XCTAssertEqual(compose(2, nil, nil, nil), [0, 0, 0, 0])
     }
 
     // MARK: - manifest
@@ -276,12 +279,12 @@ final class SurfaceTests: XCTestCase {
     func testDatasetIsFoundById() throws {
         XCTAssertEqual(SurfaceDataset.of("esa-worldcover-z9"), .esaWorldcoverZ9)
         XCTAssertEqual(SurfaceDataset.esaWorldcoverZ9.fileName, "esa-worldcover-z9.sqlite3")
-        XCTAssertTrue(SurfaceDataset.esaWorldcoverZ9.isKnown)
+        XCTAssertTrue(SurfaceDataset.allCases.contains(SurfaceDataset.esaWorldcoverZ9))
         XCTAssertEqual(SurfaceDataset.esaWorldcoverZ9.order, 0)
         // カタログのタイプが指す、アプリの知らない種類も扱う。
         let unknown = try XCTUnwrap(SurfaceDataset.of("esa-worldcover-v2-z9"))
         XCTAssertEqual(SurfaceDataset.of("esa-worldcover-v2-z9"), unknown)
-        XCTAssertFalse(unknown.isKnown)
+        XCTAssertFalse(SurfaceDataset.allCases.contains(unknown))
         XCTAssertEqual(unknown.order, SurfaceDataset.allCases.count)
         XCTAssertEqual(unknown.fileName, "esa-worldcover-v2-z9.sqlite3")
         // 保存場所やファイル名に使うので、形の違うキーは受け付けない。

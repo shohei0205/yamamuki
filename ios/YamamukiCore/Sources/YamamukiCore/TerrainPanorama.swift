@@ -149,9 +149,9 @@ public final class PanoramaGrid: @unchecked Sendable {
 /// 1. 視点のまわりの標高を、近いほど細かい格子(`rings`)で求めておく(`ringPoints` の地点の標高を `PanoramaGrid` にする)。
 /// 2. 方位 1 列ごとに、視点から遠くへ向かって格子の標高をたどり、見上げる角度(地球の丸みと大気の屈折を考える)が
 ///    今までより高くなった所だけを塗る。手前の山に隠れる所は描かれない。
-/// 3. 色は標高の段彩と、北西から光を当てた陰影。遠いほど空の色にかすませる。手前の尾根の上端と稜線には線を引く。
+/// 3. 色は標高の段彩(地表データがあれば森林・水域で塗り分ける)と、北西から光を当てた陰影。遠いほど空の色にかすませる。手前の尾根の上端と稜線には線を引く。
 ///
-/// 端末の向きを変えても描き直さず、画像を送って見せる前提。山が見えているかは `isVisible` で確かめる。
+/// 端末の向きを変えても描き直さず、画像を送って見せる前提。見えている山は `visiblePeaks` で求める。
 /// Android の TerrainPanorama と同じ。
 public enum TerrainPanorama {
     /// 標高を求める格子の段。半径 4 km を約 25 m、16 km を 100 m、48 km を 300 m、144 km を 1 km おき。
@@ -163,9 +163,6 @@ public enum TerrainPanorama {
     /// 下書き(作るのに時間のかかる端末で、先に出す粗い眺望)を、本番より何倍粗くするか。格子の点の間隔と画像の 1 画素の角度に掛ける。
     /// 4 倍なら、PC での計算時間は本番の 2 割ほど(タイルを読む時間は点の数によらないので、1/16 にはならない)。
     public static let previewCoarseness = 4
-
-    /// 下書きの格子の段。`rings` と同じ広さで、点の間隔を `previewCoarseness` 倍にする。
-    public static let previewRings = previewRingsFor(rings)
 
     /// `rings` と同じ広さで、点の間隔を `previewCoarseness` 倍にした下書きの段。
     public static func previewRingsFor(_ rings: [PanoramaRing]) -> [PanoramaRing] {
@@ -228,10 +225,10 @@ public enum TerrainPanorama {
     private static let summitSteps = 1.5
     private static let summitMinKm = 0.05
 
-    /// 山頂が隠れているとみなす、手前の地形の見上げる角度の差(°)。`isVisible` の既定と同じ。
+    /// 山頂が隠れているとみなす、手前の地形の見上げる角度の差(°)。
     private static let visibleToleranceDeg = 0.1
 
-    /// 山頂から視点の方へ下っていき、最も低い所からこれだけ(m)上り返したら、そこまでの最も低い地点を麓とみなす(`apparentHeightDeg`)。
+    /// 山頂から視点の方へ下っていき、最も低い所からこれだけ(m)上り返したら、そこまでの最も低い地点を麓とみなす(`inspectPeak`)。
     private static let footRiseM = 100.0
 
     /// 眺望で山名の札を出す順の、タグ 1 つあたりの上乗せ(°)。`PanoramaPeak.priority`。
@@ -265,8 +262,16 @@ public enum TerrainPanorama {
     /// (どの段も粗いときは最も細かい段)。段が無ければ nil。
     public static func ringLevel(_ levels: [TerrainLevel], ring: PanoramaRing, lat: Double) -> TerrainLevel? {
         let coarseFirst = levels.sorted { $0.z < $1.z }
-        return coarseFirst.first { TerrainRaster.pointSpacing(z: $0.z, lat: lat) <= ring.stepKm * 1000 } ?? coarseFirst.last
+        return coarseFirst.first { pointSpacing(z: $0.z, lat: lat) <= ring.stepKm * 1000 } ?? coarseFirst.last
     }
+
+    /// ズーム `z` のタイルの、緯度 `lat` でのおおよその制御点の間隔(m)。
+    private static func pointSpacing(z: Int, lat: Double) -> Double {
+        TerrainData.worldWidthMetres * cos(lat * .pi / 180) / pow(2.0, Double(z)) / pointsPerTileSide
+    }
+
+    /// 1 枚のタイルの幅を、制御点のおおよその間隔で割った値。ズームを選ぶときの目安。
+    private static let pointsPerTileSide = 64.0
 
     /// 段 `ring` の点の緯度経度。北西の角から行ごとに並べ、点ごとに緯度・経度の順に入れる(長さは点の数の 2 乗の 2 倍)。
     public static func ringPoints(lat: Double, lon: Double, ring: PanoramaRing) -> [Double] {
@@ -414,50 +419,10 @@ public enum TerrainPanorama {
     }
 
     /// 視点(目の高さ `eyeM` m)から `distanceKm` 先・方位 `bearingDeg` の標高 `targetM` m の地点(山頂など)が、手前の地形に
-    /// 隠れずに見えるか。山頂までの地形の見上げる角度の最大が、山頂の角度を `toleranceDeg` より超えたら隠れているとみなす
-    /// (標高の補間の誤差の分)。地点のすぐ手前(`distanceKm` の 3% か 0.3 km の大きい方)は、その山自体の斜面のことが
-    /// 多いので、山頂より高い地形(手前の別の尾根)だけを数える。山頂の格子の点の間隔の 1.5 倍(最小 0.05 km)までは見ない。
-    public static func isVisible(
-        _ grid: PanoramaGrid,
-        eyeM: Double,
-        distanceKm: Double,
-        bearingDeg: Double,
-        targetM: Double,
-        toleranceDeg: Double = 0.1
-    ) -> Bool {
-        if distanceKm > min(maxDistanceKm, grid.reachKm) { return false }
-        let target = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: targetM, distanceKm: distanceKm)
-        let bearing = bearingDeg * .pi / 180
-        let se = sin(bearing)
-        let ce = cos(bearing)
-        let selfSlope = distanceKm - max(selfSlopeMinKm, distanceKm * selfSlopeRatio)
-        let until = distanceKm - max(summitMinKm, grid.stepAt(distanceKm * se, distanceKm * ce) * summitSteps)
-        var d = startKm
-        while d < until {
-            let h = surfaceM(grid.heightAt(d * se, d * ce))
-            if GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d) > target + toleranceDeg
-                && (d < selfSlope || h > targetM + higherThanSummitM) {
-                return false
-            }
-            d += max(minStepKm, d * stepRatio)
-        }
-        return true
-    }
-
-    /// 視点(目の高さ `eyeM` m)から方位 `bearingDeg`・距離 `distanceKm` km にある標高 `targetM` m の山が、眺望で山として
-    /// 見えている高さ(°)。山頂の見上げる角度から、山の麓までの手前の地形(尾根や麓そのもの)を見る角度の最大を引く。
-    /// 麓は、山頂から視点の方へ下っていき、最も低い所から `footRiseM` m 上り返す手前の、最も低い地点とする。
-    /// 目の前にそびえる山は大きく、遠くで頭だけ出ている山は小さくなる。山名の札を出す順(`PanoramaPeak.priority`)に使う。
-    /// 麓より低く見える山は 0。Android と同じ。
-    public static func apparentHeightDeg(
-        _ grid: PanoramaGrid,
-        eyeM: Double,
-        distanceKm: Double,
-        bearingDeg: Double,
-        targetM: Double
-    ) -> Double {
+    /// 隠れずに見えるか。1 つの地点だけを確かめるときに使う(アプリは山をまとめて `visiblePeaks` で調べる)。
+    static func isVisible(_ grid: PanoramaGrid, eyeM: Double, distanceKm: Double, bearingDeg: Double, targetM: Double) -> Bool {
         var ray = PeakRay()
-        return inspectPeak(grid, eyeM: eyeM, distanceKm: distanceKm, bearingDeg: bearingDeg, targetM: targetM, ray: &ray, checkVisible: false)
+        return !inspectPeak(grid, eyeM: eyeM, distanceKm: distanceKm, bearingDeg: bearingDeg, targetM: targetM, ray: &ray).isNaN
     }
 
     /// 1 つの山を調べるときの、道のりの地点ごとの標高と、そこまでの見上げる角度の最大。山ごとに作り直さずに使い回す。
@@ -471,18 +436,26 @@ public enum TerrainPanorama {
         }
     }
 
-    /// 山を 1 度たどるだけで、見えているか(`isVisible` と同じ判定)と、見えている高さ(`apparentHeightDeg`)を求める。
-    /// `checkVisible` で隠れていれば(または格子の外なら)NaN。道のりの記録には `ray` を使い回す。Android と同じ。
+    /// 視点(目の高さ `eyeM` m)から `distanceKm` 先・方位 `bearingDeg` の標高 `targetM` m の山を 1 度たどるだけで、手前の地形に
+    /// 隠れずに見えているかと、山として見えている高さ(°)を求める。隠れていれば(または格子の外なら)NaN。道のりの記録には `ray` を使い回す。
+    ///
+    /// 山頂までの地形の見上げる角度の最大が、山頂の角度を `visibleToleranceDeg` より超えたら隠れているとみなす(標高の補間の
+    /// 誤差の分)。山のすぐ手前(`distanceKm` の 3% か 0.3 km の大きい方)は、その山自体の斜面のことが多いので、山頂より高い地形
+    /// (手前の別の尾根)だけを数える。山頂の格子の点の間隔の 1.5 倍(最小 0.05 km)までは見ない。
+    ///
+    /// 見えている高さは、山頂の見上げる角度から、山の麓までの手前の地形(尾根や麓そのもの)を見る角度の最大を引いたもの。
+    /// 麓は、山頂から視点の方へ下っていき、最も低い所から `footRiseM` m 上り返す手前の、最も低い地点とする。
+    /// 目の前にそびえる山は大きく、遠くで頭だけ出ている山は小さくなる。山名の札を出す順(`PanoramaPeak.priority`)に使う。
+    /// 麓より低く見える山は 0。Android と同じ。
     private static func inspectPeak(
         _ grid: PanoramaGrid,
         eyeM: Double,
         distanceKm: Double,
         bearingDeg: Double,
         targetM: Double,
-        ray: inout PeakRay,
-        checkVisible: Bool
+        ray: inout PeakRay
     ) -> Double {
-        if checkVisible && distanceKm > min(maxDistanceKm, grid.reachKm) { return .nan }
+        if distanceKm > min(maxDistanceKm, grid.reachKm) { return .nan }
         let target = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: targetM, distanceKm: distanceKm)
         let bearing = bearingDeg * .pi / 180
         let se = sin(bearing)
@@ -497,7 +470,7 @@ public enum TerrainPanorama {
             let raw = grid.heightAt(d * se, d * ce)
             let h = surfaceM(raw)
             let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: h, distanceKm: d)
-            if checkVisible && angle > target + visibleToleranceDeg && (d < selfSlope || h > targetM + higherThanSummitM) {
+            if angle > target + visibleToleranceDeg && (d < selfSlope || h > targetM + higherThanSummitM) {
                 return .nan
             }
             // 見えている高さには、データのある地点だけを使う。
@@ -538,7 +511,7 @@ public enum TerrainPanorama {
             if let view, angle < view.bottomDeg || angle > view.topDeg { continue }
             // 見えているかと見えている高さを、1 度たどるだけで求める(山ごとに 2 度たどると、見える山が多い山頂で時間がかかるため)。
             let apparent = inspectPeak(grid, eyeM: eyeM, distanceKm: p.distanceKm, bearingDeg: p.bearingDeg, targetM: elevation,
-                                       ray: &ray, checkVisible: true)
+                                       ray: &ray)
             if apparent.isNaN { continue }
             out.append(PanoramaPeak(peak: p, angleDeg: angle, apparentDeg: apparent))
         }
@@ -792,7 +765,7 @@ public struct PanoramaPalette: Sendable {
 public struct PanoramaPeak: Equatable, Sendable {
     public let peak: NearbyMountain
     public let angleDeg: Double
-    /// 山として見えている高さ(°)。`TerrainPanorama.apparentHeightDeg`。
+    /// 山として見えている高さ(°)。山頂の見上げる角度から、山の麓までの手前の地形を見る角度の最大を引いたもの。
     public let apparentDeg: Double
 
     public init(peak: NearbyMountain, angleDeg: Double, apparentDeg: Double) {
@@ -844,18 +817,9 @@ public struct PanoramaScreen: Equatable, Sendable {
     /// 稜線が分からないときに地平線を置く高さ(画面の上からの割合)。
     public static let horizonRatio = 0.6
 
-    /// 縦の強調の倍率。遠くの山は見上げる角度が 1° 前後しかなく、縦横を同じ縮尺にすると細い帯になるので、
-    /// 山の眺望図と同じように縦だけ伸ばす。画面のタップで切り替えると誤作動しやすいので、今は 1 倍(強調しない)に固定する。
+    /// 縦の強調の倍率。1 倍(強調しない)に固定している。遠くの山は見上げる角度が 1° 前後しかなく細い帯になるので、
+    /// 以前は縦だけ伸ばしてタップで切り替えていたが、誤作動しやすいのでやめた。
     public static let verticalExaggeration = 1.0
-
-    /// 試しに切り替えられる縦の強調の倍率(試作)。山岳帯では近くの山が大きく見えるので、写真と見比べて倍率を決めるために使う。
-    public static let exaggerationChoices: [Double] = [1, 2, 3]
-
-    /// `current` の次の倍率(`exaggerationChoices` を順に回る)。選べる倍率でなければ最初の倍率。Android と同じ。
-    public static func nextExaggeration(_ current: Double) -> Double {
-        guard let i = exaggerationChoices.firstIndex(of: current) else { return exaggerationChoices[0] }
-        return exaggerationChoices[(i + 1) % exaggerationChoices.count]
-    }
 
     /// 稜線の目安(`TerrainPanorama.skylineDeg`)を置く高さ(画面の上からの割合)。上に山名の札を並べる余白を残す。
     public static let skylineRatio = 0.45

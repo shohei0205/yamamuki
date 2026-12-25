@@ -7,7 +7,7 @@ import kotlin.math.floor
 
 /**
  * キャッシュの単位となる緯度経度グリッドのタイル。
- * 取得済みかどうかをタイル単位で記録し、同じ範囲を何度も Overpass に問い合わせないようにする。
+ * 取得済みかどうかをタイル単位で記録し、まだ取得していない地域を見分ける。
  */
 data class Tile(val latIndex: Int, val lonIndex: Int) {
     val bounds: BoundingBox
@@ -31,17 +31,6 @@ data class Tile(val latIndex: Int, val lonIndex: Int) {
             return (sw.latIndex..ne.latIndex).flatMap { la ->
                 (sw.lonIndex..ne.lonIndex).map { lo -> Tile(la, lo) }
             }
-        }
-
-        /** タイル群をすべて含む最小の矩形。 */
-        fun union(tiles: Collection<Tile>): BoundingBox {
-            require(tiles.isNotEmpty())
-            return BoundingBox(
-                south = tiles.minOf { it.latIndex } * SIZE_DEG,
-                west = tiles.minOf { it.lonIndex } * SIZE_DEG,
-                north = (tiles.maxOf { it.latIndex } + 1) * SIZE_DEG,
-                east = (tiles.maxOf { it.lonIndex } + 1) * SIZE_DEG,
-            )
         }
     }
 }

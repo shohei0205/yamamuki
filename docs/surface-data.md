@@ -2,7 +2,7 @@
 
 方位盤の背景に描く地表（森林・水域）のデータ。[yamamuki-data](https://github.com/shohei0205/yamamuki-data) が配る SQLite を端末に置いて使う（Android・iOS）。
 
-配布用のビルドでも出す（`Features.SURFACE` / `Features.surface`）。方位盤の左下の地表データのボタン（設定の歯車の上）から開く選択画面で、方位盤の背景と 3D の眺望に描くものを選ぶ。
+方位盤の左下の地表データのボタン（設定の歯車の上）から開く選択画面で、方位盤の背景と 3D の眺望に描くものを選ぶ。
 
 オフラインデータは「低精細」「標準」のタイプで選ぶ（core の `SurfaceType`、1.1.0 から）。タイプがどの種類を指すかはカタログの `surfaceTypes` で決まり（[山データのカタログ](peak-data-catalog.md)の「地表データのタイプ」）、今は低精細が `z9`、標準が `z10`。開発用のビルド（Android の debug、iOS の Debug）は、タイプとは別に種類を直接選ぶ「個別のデータ」の一覧も出し、試用版だけの `z11`（高精細）・`z12`（超高精細）や、カタログに足した新しい種類を試せる（`Features.SURFACE_DATASET_LIST` / `Features.surfaceDatasetList`）。
 

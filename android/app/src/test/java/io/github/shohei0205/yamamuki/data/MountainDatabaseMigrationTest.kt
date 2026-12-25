@@ -68,7 +68,7 @@ class MountainDatabaseMigrationTest {
         }
     }
 
-    /** その版のスキーマ JSON のとおりに DB を作り、事前ダウンロードした山を 1 件入れておく。 */
+    /** その版のスキーマ JSON のとおりに DB を作り、取り込み済みの山を 1 件入れておく。 */
     private fun createDatabase(name: String, version: Int) {
         val schema = JSONObject(File(schemaDir, "$version.json").readText()).getJSONObject("database")
         val file = context.getDatabasePath(name)
@@ -127,7 +127,7 @@ class MountainDatabaseMigrationTest {
     }
 
     private companion object {
-        /** 事前ダウンロードした山と、その取得済みのタイル。移行のあとも残っていなければならない。 */
+        /** 取り込み済みの山と、その取得済みのタイル。移行のあとも残っていなければならない。 */
         val SAMPLE_ROWS: Map<String, Map<String, Any>> = mapOf(
             "mountains" to mapOf(
                 // 版 2 まで。

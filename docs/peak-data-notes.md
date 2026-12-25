@@ -2,15 +2,15 @@
 
 OpenStreetMap（OSM）から山データを取得しようとしてつまずいたことと、開発中に分かったことの記録。
 アプリは今、[yamamuki-data](https://github.com/shohei0205/yamamuki-data) が配る全国の山頂データだけを使い、Overpass API には問い合わせない。
-Overpass を使っていたころのコード（`OverpassClient` など）は事前ダウンロードの機能と一緒に残してあり、`Features.AREA_DOWNLOAD`（iOS は `Features.areaDownload`）で無効にしている。
+Overpass を使っていたころのコード（`OverpassClient` など）は、都道府県単位の事前ダウンロードの機能と一緒に、0.5.0 で無効にしたあと削除した。
 
 ## Overpass API から直接取得していたころ
 
 ### 応答が来るまで長く待つ
 
 - Overpass は集計が終わるまで何も返さない。0.5° 四方を数個まとめて問い合わせると 40 秒以上かかることがあった。
-- Android の OkHttp は読み込みのタイムアウト（socketTimeout）の既定が 10 秒で、届く前に打ち切られていた。今は接続 15 秒・読み込み 75 秒・全体 90 秒にしている（iOS も 75 秒・90 秒）。
-- 応答が届くまで受信量が増えないので、進み具合は「待っている秒数」で出すしかない（`DownloadProgress.statusText`）。
+- Android の OkHttp は読み込みのタイムアウト（socketTimeout）の既定が 10 秒で、届く前に打ち切られていた。接続 15 秒・読み込み 75 秒・全体 90 秒に延ばした（iOS も 75 秒・90 秒）。Android は今も同じ値を配布データの取得に使っている。
+- 応答が届くまで受信量が増えないので、進み具合は「待っている秒数」で出すしかなかった。
 
 ### サーバーの選び方と取り直し
 

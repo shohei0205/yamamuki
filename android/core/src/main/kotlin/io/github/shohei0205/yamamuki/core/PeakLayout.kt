@@ -3,9 +3,7 @@
 
 package io.github.shohei0205.yamamuki.core
 
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -32,11 +30,6 @@ fun NearbyMountain.displayScore(observerAltitudeM: Double?): Double {
  * 方位盤では、タグの多い山ほど山名を出しやすくする([PeakLayout.TAG_BONUS_DEG])。タグの無い山データでは、どの山も 0。
  */
 val Mountain.tagCount: Int get() = if (tags.isEmpty()) 0 else tags.filter { it.isNotEmpty() }.toSet().size
-
-/** 表示の優先順: 仰角の大きい順、標高不明は後ろ、同じなら近い順。 */
-fun displayPriority(observerAltitudeM: Double?): Comparator<NearbyMountain> =
-    compareByDescending<NearbyMountain> { it.displayScore(observerAltitudeM) }
-        .thenBy { it.distanceKm }
 
 /** 画面に描く山 1 件([peak])と、その山に重なるので山名を省き、アイコンだけを描く山([members]、優先順)。 */
 data class PeakGroup<T>(val peak: T, val members: List<T>)
@@ -106,7 +99,7 @@ object PeakLayout {
     const val TAG_BONUS_DEG = 3.0
 
     /**
-     * 選ぶ順。[displayPriority] の順に、タグの数([tagCount])× [TAG_BONUS_DEG] を上乗せし、
+     * 選ぶ順。見上げる角度([displayScore])の大きい順で、同じなら近い順。角度には、タグの数([tagCount])× [TAG_BONUS_DEG] を上乗せし、
      * 前回選んだ山([keptIds]、地点の ID)は [KEPT_BONUS_DEG] だけ上乗せする。
      * ヘディングアップでは向いている方角([headingDeg])と表示範囲([rangeKm])を渡し、
      * 正面に近い山に [forwardBonus] を、表示範囲が広いときは高い山に [heightBonus] を上乗せする。
@@ -159,16 +152,6 @@ object PeakLayout {
     fun planeDistanceKm(aKm: Double, aBearingDeg: Double, bKm: Double, bBearingDeg: Double): Double {
         val delta = Math.toRadians(Heading.delta(aBearingDeg, bBearingDeg))
         return sqrt(max(0.0, aKm * aKm + bKm * bKm - 2 * aKm * bKm * cos(delta)))
-    }
-
-    /**
-     * 候補の円から選ぶ山の上限。画面に [maxPeaks] 件までの密度になるよう、
-     * 半径 [reachPx] の円の面積と画面の面積 [viewAreaPx] の比で増やす。
-     */
-    fun aroundLimit(maxPeaks: Int, reachPx: Double, viewAreaPx: Double): Int {
-        if (viewAreaPx <= 0 || maxPeaks <= 0) return maxPeaks.coerceAtLeast(0)
-        val ratio = max(1.0, PI * reachPx * reachPx / viewAreaPx)
-        return ceil(maxPeaks * ratio).coerceAtMost(Int.MAX_VALUE.toDouble()).toInt()
     }
 
     /**

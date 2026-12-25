@@ -34,7 +34,6 @@ struct DialView: View {
     @State private var selectedId: String?
     @State private var showSettings = false
     @State private var showSurfaceData = false
-    @State private var showDownload = false
     @State private var showObserver = false
     /// 眺望の地点の詳細を開いている。
     @State private var showPanoramaOrigin = false
@@ -56,10 +55,8 @@ struct DialView: View {
         GeometryReader { geometry in
             ZStack {
                 dialGround.ignoresSafeArea()
-                if Features.surface {
-                    SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer)
-                    PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh)
-                }
+                SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer)
+                PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh)
                 // ステータスバーの裏は、ヘッダーの空の上端と同じ色で塗り、空がつながって見えるようにする。
                 VStack(spacing: 0) {
                     headerSkyTop.frame(height: geometry.safeAreaInsets.top)
@@ -322,14 +319,12 @@ struct DialView: View {
                                     // 2D/3D の切り替えとの間をあけ、押し間違えにくくする。
                                     .padding(.bottom, viewModeHeight > 0 ? 14 : 0)
                                 }
-                                if Features.surface {
-                                    ViewModeControl(
-                                        surface: model.surface,
-                                        settings: model.settings,
-                                        panorama: model.panorama,
-                                        alertsEnabled: !sheetShown
-                                    )
-                                }
+                                ViewModeControl(
+                                    surface: model.surface,
+                                    settings: model.settings,
+                                    panorama: model.panorama,
+                                    alertsEnabled: !sheetShown
+                                )
                             }
                             // 下端は左右の下の段のボタンとそろう。双眼鏡の高さを決めるため、画面下端からの高さを測る。
                             .background(GeometryReader { proxy in
@@ -440,9 +435,6 @@ struct DialView: View {
         .sheet(isPresented: $showSurfaceData) {
             SurfaceDataView(model: model).peakDataAlerts(model)
         }
-        .sheet(isPresented: $showDownload) {
-            AreaDownloadView(model: model, download: model.areaDownload).peakDataAlerts(model)
-        }
         .sheet(item: selectedMountain) { nearby in
             // 横画面プレビューは見るだけの画面なので、別の山頂へは移らない。
             MountainDetailView(nearby: nearby, viewpoint: model.viewpoint, current: model.gpsLocation, onGoToSummit: landscape ? nil : {
@@ -504,7 +496,7 @@ struct DialView: View {
 
     /// いずれかのシートを開いている。
     private var sheetShown: Bool {
-        showSettings || showSurfaceData || showDownload || selectedMountain.wrappedValue != nil || showGroup.wrappedValue || showObserver
+        showSettings || showSurfaceData || selectedMountain.wrappedValue != nil || showGroup.wrappedValue || showObserver
             || showPanoramaOrigin || showViewpointDetail || showSearch.wrappedValue
     }
 
@@ -636,29 +628,21 @@ struct DialView: View {
 
     /// 山データと同じ時機に、取得済みの地表データのタイプ(「低精細」「標準」)に更新があるかを確かめる(同じく 30 日おき)。
     @MainActor private func autoCheckSurface() {
-        guard Features.surface else { return }
         model.surface.settleSelection()
         model.surface.autoCheck()
     }
 
-    /// 左下: 設定と事前ダウンロード。右下のモード切替ボタンと同じ見た目にする。
+    /// 左下: 地表データと設定。右下のモード切替ボタンと同じ見た目にする。
     private var bottomButtons: some View {
         VStack(alignment: .leading, spacing: 12) {
             // 地表データ(方位盤の背景)の選択画面を、設定の上のボタンから開く。
-            if Features.surface {
-                SurfaceDataButton(surface: model.surface, autoCheck: model.settings.autoCheckPeakData) {
-                    showSurfaceData = true
-                }
+            SurfaceDataButton(surface: model.surface, autoCheck: model.settings.autoCheckPeakData) {
+                showSurfaceData = true
             }
-            HStack(spacing: 12) {
-                RoundButton(label: Strings.text("settings_title"), iconColor: settingsButtonIconColor) {
-                    Image(systemName: "gearshape.fill")
-                } action: {
-                    showSettings = true
-                }
-                if Features.areaDownload {
-                    AreaDownloadButton(download: model.areaDownload) { showDownload = true }
-                }
+            RoundButton(label: Strings.text("settings_title"), iconColor: settingsButtonIconColor) {
+                Image(systemName: "gearshape.fill")
+            } action: {
+                showSettings = true
             }
         }
     }
@@ -964,8 +948,8 @@ private extension View {
 
 /// 設定ボタンのアイコンの色(緑)。
 private let settingsButtonIconColor = Color(hex: 0x43A047)
-/// 事前ダウンロードのボタンのアイコンの色(橙)。
-private let downloadButtonIconColor = Color(hex: 0xFB8C00)
+/// 山データの更新などを知らせるラベルのアイコンの色(橙)。
+private let peakDataLabelIconColor = Color(hex: 0xFB8C00)
 /// モード切替ボタンのアイコンの色(青)。
 private let modeButtonIconColor = Color(hex: 0x1A73E8)
 /// 2D/3D の切り替えの、選んでいない方の字の色(灰色)。
@@ -1090,28 +1074,6 @@ private struct SurfaceDataButton: View {
                     .background(Circle().fill(Color.white))
                     .allowsHitTesting(false)
             }
-        }
-    }
-}
-
-/// 事前ダウンロードの画面を開くボタン。ダウンロード中は画面を閉じていても進み具合が分かるよう、ボタンに出す。
-private struct AreaDownloadButton: View {
-    @ObservedObject var download: AreaDownloadModel
-    let action: () -> Void
-
-    var body: some View {
-        RoundButton(label: Strings.text("dial_area_download"), iconColor: downloadButtonIconColor) {
-            if let running = download.running, running.progress.doneTiles > 0 {
-                ProgressView(value: running.progress.fraction)
-                    .progressViewStyle(.circular)
-            } else if download.running != nil {
-                // 最初の区画が終わるまでは進みが 0 なので、回り続ける表示にする。
-                ProgressView()
-            } else {
-                Image(systemName: "arrow.down.circle")
-            }
-        } action: {
-            action()
         }
     }
 }
@@ -1285,7 +1247,7 @@ private struct PeakDataLabel: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: systemImage).foregroundStyle(downloadButtonIconColor)
+                Image(systemName: systemImage).foregroundStyle(peakDataLabelIconColor)
                 Text(text).foregroundStyle(tapeInk)
             }
             .font(.footnote.bold())
