@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+import XCTest
+@testable import YamamukiCore
+
+final class PanoramaLabelTrackerTests: XCTestCase {
+    /// 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。
+    @discardableResult
+    private func at(
+        _ tracker: PanoramaLabelTracker, _ ms: Double, _ peaks: [(String, Double)], max: Int = 15, key: Double = 0,
+        avoid: [PanoramaLabels.Area] = []
+    ) -> [String: PanoramaLabelTracker.Shown] {
+        let shown = tracker.update(
+            nowMs: ms, ids: peaks.map(\.0), candidates: peaks.map { PanoramaLabels.Candidate(x: $0.1, bottom: 200, width: 80, height: 20) },
+            widthPx: 600, maxCount: max, layoutKey: [key], edgeMargin: 8, avoid: avoid)
+        return Dictionary(uniqueKeysWithValues: shown.map { (peaks[$0.index].0, $0) })
+    }
+
+    func testFadesInAndThenStops() throws {
+        let tracker = PanoramaLabelTracker()
+        XCTAssertEqual(0.0, at(tracker, 0, [("a", 300)])["a"]?.alpha)
+        let half = try XCTUnwrap(at(tracker, 150, [("a", 300)])["a"])
+        XCTAssertEqual(half.alpha, 0.5, accuracy: 1e-9)
+        XCTAssertTrue(half.tappable)
+        XCTAssertTrue(tracker.animating)
+        XCTAssertEqual(1.0, at(tracker, 300, [("a", 300)])["a"]?.alpha)
+        XCTAssertFalse(tracker.animating)
+        // 長く止まっていたあとに出る札も、薄いところから出す。
+        XCTAssertEqual(0.0, at(tracker, 60_000, [("a", 300), ("b", 100)])["b"]?.alpha)
+    }
+
+    func testFadesOutAtTheEdgeAndReturnsOnlyFromInside() throws {
+        let tracker = PanoramaLabelTracker()
+        at(tracker, 0, [("a", 45)]) // 端から 5。まだ出さない。
+        XCTAssertTrue(at(tracker, 10, [("a", 45)]).isEmpty)
+        at(tracker, 1000, [("a", 50)])
+        XCTAssertEqual(1.0, at(tracker, 1300, [("a", 41)])["a"]?.alpha) // 出したあとは、端に触れるまで残す。
+        at(tracker, 1310, [("a", 39)])
+        let fading = try XCTUnwrap(at(tracker, 1510, [("a", 39)])["a"])
+        XCTAssertEqual(fading.alpha, 1.0 / 3, accuracy: 1e-9)
+        XCTAssertFalse(fading.tappable)
+        // 端のすぐ内側へ戻っただけでは出し直さない。
+        XCTAssertTrue(at(tracker, 1650, [("a", 42)]).isEmpty)
+        // 消しきる前に十分内側へ戻ったら、途中の濃さから出し直す。
+        at(tracker, 5000, [("a", 60)])
+        at(tracker, 5300, [("a", 39)])
+        at(tracker, 5400, [("a", 60)])
+        XCTAssertEqual(try XCTUnwrap(at(tracker, 5500, [("a", 60)])["a"]).alpha, 1.0, accuracy: 1e-9)
+    }
+
+    func testKeepsLabelsOverTheLimitForAWhile() throws {
+        let tracker = PanoramaLabelTracker()
+        at(tracker, 0, [("b", 100), ("c", 300)], max: 2)
+        at(tracker, 300, [("b", 100), ("c", 300)], max: 2)
+        // 先の順の山が入ると上限を超えるが、c はしばらく残す。
+        let all: [(String, Double)] = [("a", 500), ("b", 100), ("c", 300)]
+        XCTAssertEqual(["a", "b", "c"], at(tracker, 1000, all, max: 2).keys.sorted())
+        XCTAssertEqual(1.0, at(tracker, 2990, all, max: 2)["c"]?.alpha)
+        at(tracker, 3000, all, max: 2)
+        XCTAssertEqual(try XCTUnwrap(at(tracker, 3150, all, max: 2)["c"]).alpha, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(["a", "b"], at(tracker, 3300, all, max: 2).keys.sorted())
+        // 消えた直後に枠が空いても、すぐには出し直さない。
+        XCTAssertEqual(["b"], at(tracker, 3400, [("b", 100), ("c", 300)], max: 2).keys.sorted())
+        XCTAssertEqual(["b", "c"], at(tracker, 5300, [("b", 100), ("c", 300)], max: 2).keys.sorted())
+    }
+
+    func testReturningUnderTheLimitCancelsTheRemoval() throws {
+        let tracker = PanoramaLabelTracker()
+        at(tracker, 0, [("b", 100)], max: 1)
+        at(tracker, 1000, [("a", 500), ("b", 100)], max: 1)
+        at(tracker, 2500, [("b", 100)], max: 1)
+        at(tracker, 2600, [("a", 500), ("b", 100)], max: 1)
+        XCTAssertEqual(1.0, at(tracker, 4500, [("a", 500), ("b", 100)], max: 1)["b"]?.alpha)
+    }
+
+    func testTurningDoesNotMoveLabelsToAnotherLevel() throws {
+        let tracker = PanoramaLabelTracker()
+        at(tracker, 0, [("a", 500), ("b", 550)])
+        XCTAssertEqual(176.0, at(tracker, 300, [("a", 500), ("b", 550)])["b"]?.bottom)
+        // a が左へ出ても b は上の段のまま。先の順の c が入っても、今ある札は動かさず c が避ける。
+        for step in 1...100 {
+            let dx = Double(step) * 5
+            let shown = at(tracker, 300 + Double(step) * 16, [("c", 1040 - dx), ("a", 500 - dx), ("b", 550 - dx)])
+            if let label = shown["b"] { XCTAssertEqual(label.bottom, 176.0) }
+            if let label = shown["c"] { XCTAssertEqual(label.bottom, 200.0) }
+        }
+    }
+
+    func testBlockedPeakWaitsAndThenTakesThePlace() throws {
+        let tracker = PanoramaLabelTracker()
+        let low: [(String, Double)] = [("b", 300), ("c", 310), ("d", 320)]
+        at(tracker, 0, low)
+        at(tracker, 300, low)
+        let all: [(String, Double)] = [("a", 305)] + low
+        XCTAssertEqual(["b", "c", "d"], at(tracker, 1000, all).keys.sorted())
+        XCTAssertTrue(tracker.animating)
+        XCTAssertEqual(1.0, at(tracker, 2900, all)["d"]?.alpha)
+        at(tracker, 3000, all) // いちばん後の d を消し始める。
+        XCTAssertNil(at(tracker, 3200, all)["a"])
+        let shown = at(tracker, 3300, all)
+        XCTAssertEqual(["a", "b", "c"], shown.keys.sorted())
+        XCTAssertEqual(152.0, shown["a"]?.bottom)
+        at(tracker, 3600, all)
+        XCTAssertFalse(at(tracker, 6000, all).isEmpty)
+        XCTAssertFalse(tracker.animating)
+    }
+
+    func testZoomSlidesLabelsInsteadOfJumping() throws {
+        let tracker = PanoramaLabelTracker()
+        at(tracker, 0, [("a", 300), ("b", 350)], key: 1)
+        XCTAssertEqual(176.0, at(tracker, 300, [("a", 300), ("b", 350)], key: 1)["b"]?.bottom)
+        // 広がって重ならなくなると、下の段へ滑る。
+        XCTAssertEqual(176.0, at(tracker, 316, [("a", 300), ("b", 400)], key: 2)["b"]?.bottom)
+        let sliding = try XCTUnwrap(at(tracker, 400, [("a", 300), ("b", 400)], key: 2)["b"]).bottom
+        XCTAssertTrue((180...199).contains(sliding))
+        XCTAssertEqual(200.0, at(tracker, 900, [("a", 300), ("b", 400)], key: 2)["b"]?.bottom)
+    }
+
+    func testAvoidsButtonsWhileTurning() throws {
+        let tracker = PanoramaLabelTracker()
+        let button = [PanoramaLabels.Area(left: 0, top: 170, right: 100, bottom: 210)]
+        at(tracker, 0, [("a", 160)], avoid: button)
+        at(tracker, 300, [("a", 160)], avoid: button)
+        at(tracker, 316, [("a", 140)], avoid: button)
+        XCTAssertEqual(152.0, at(tracker, 900, [("a", 140)], avoid: button)["a"]?.bottom)
+    }
+
+    /// 上限を超える山を並べて 1 周し、濃さが急に変わらず、止まっている札どうしが重ならず、消えてすぐ戻る札が無いことを確かめる。
+    func testFullTurnHasNoBlinking() {
+        let fov = 60.0
+        let peaks: [(id: String, bearing: Double, angle: Double, width: Double)] = (0..<600).map { i in
+            let bearing = (Double(i) * 137.508).truncatingRemainder(dividingBy: 360)
+            let angle = Double(i * 53 % 300) / 100 - 1.5
+            return ("\(i)", bearing, angle, Double(40 + i * 17 % 60))
+        }
+        for speed in [3.0, 10.0] {
+            let tracker = PanoramaLabelTracker()
+            var before: [String: Double] = [:]
+            var goneAt: [String: Double] = [:]
+            var offsetsBefore: [String: Double] = [:]
+            var ms = 0.0
+            while ms * speed / 1000 < 380 {
+                let screen = PanoramaScreen(
+                    widthPx: 844, headingDeg: (ms * speed / 1000).truncatingRemainder(dividingBy: 360), pxPerDeg: 844 / fov, horizonY: 195,
+                    verticalScale: 1)
+                let near = peaks.filter { abs(Heading.delta(screen.headingDeg, $0.bearing)) < fov / 2 + 6 }
+                let candidates = near.map {
+                    PanoramaLabels.Candidate(x: screen.x($0.bearing), bottom: screen.y($0.angle) - 10, width: $0.width, height: 23,
+                                             peakY: screen.y($0.angle))
+                }
+                let shown = tracker.update(nowMs: ms, ids: near.map(\.id), candidates: candidates, widthPx: 844, maxCount: 15,
+                                           layoutKey: [0], edgeMargin: 8, minTop: 100, maxBottom: 330)
+                let now = Dictionary(uniqueKeysWithValues: shown.map { (near[$0.index].id, $0.alpha) })
+                for id in Set(now.keys).union(before.keys) {
+                    XCTAssertLessThanOrEqual(abs((now[id] ?? 0) - (before[id] ?? 0)), 16 / PanoramaLabelTracker.fadeMs + 1e-9, "\(id) at \(ms)")
+                    if now[id] == nil { goneAt[id] = ms }
+                    if before[id] == nil, let gone = goneAt[id] {
+                        XCTAssertGreaterThan(ms - gone, PanoramaLabelTracker.holdMs - 100, "\(id) returned at \(ms)")
+                    }
+                }
+                // 札どうしが重なるのは、滑っている札がほかの札の前を通るあいだだけ。
+                let offsets = Dictionary(uniqueKeysWithValues: shown.map { (near[$0.index].id, $0.bottom - candidates[$0.index].bottom) })
+                let sliding = Set(offsets.filter { abs($0.value - (offsetsBefore[$0.key] ?? $0.value)) > 0.01 }.keys)
+                offsetsBefore = offsets
+                for (n, a) in shown.enumerated() {
+                    for b in shown.dropFirst(n + 1) {
+                        let (ca, cb) = (candidates[a.index], candidates[b.index])
+                        if abs(ca.x - cb.x) < (ca.width + cb.width) / 2, abs(a.bottom - b.bottom) < 22.9 {
+                            XCTAssertTrue(sliding.contains(near[a.index].id) || sliding.contains(near[b.index].id), "overlap at \(ms)")
+                        }
+                    }
+                }
+                before = now
+                ms += 16
+            }
+        }
+    }
+}

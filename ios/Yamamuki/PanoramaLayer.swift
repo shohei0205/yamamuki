@@ -667,9 +667,23 @@ struct PanoramaChrome {
     }
 }
 
+/// 眺望の山名の札の、前に描いたときからの続きの状態。描くたびに書き換えるが、画面を作り直すきっかけにはしない。
+@MainActor
+final class PanoramaLabelState {
+    let tracker = PanoramaLabelTracker()
+    /// 最後に描いた札のうち、タップを受けるもの(出す順)。
+    fileprivate(set) var hits: [(box: CGRect, mountain: Mountain)] = []
+
+    /// 札の少し外側までを含めて、`point` にある札の山を探す。
+    func mountain(at point: CGPoint) -> Mountain? {
+        hits.first { $0.box.insetBy(dx: -8, dy: -8).contains(point) }?.mountain
+    }
+}
+
 /// 眺望の画像を、端末の向き `headingDeg` が画面の中央に来るように描き、見えている山に山名の札を付ける。
 /// 画面の幅に入る方位の幅は `fovDeg`。縦は `verticalScale` 倍に強調し、地平線は稜線の目安が
-/// 画面の中ほどに来る高さに置く。札はタップできる(`onMountainTap`)。札の外をタップすると `onBackgroundTap` を呼ぶ。
+/// 画面の中ほどに来る高さに置く。札は `PanoramaLabelTracker` で出し入れをなめらかにし、半分より濃く見えているものだけ
+/// タップできる(`onMountainTap`)。札の外をタップすると `onBackgroundTap` を呼ぶ。
 /// 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高(`altitudeM`。分からなければ出さない)の札を出す。
 /// 目盛りの幅は `fovDeg` に合わせ、目盛りの方位と眺望の方位をそろえる。これらの置き方は `chrome` で決める(横画面プレビューでは
 /// 目盛りを画面の中央に狭めて出す)。Android 版の PanoramaScene と同じ。
@@ -700,7 +714,14 @@ struct PanoramaSceneView: View {
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
 
+    /// 札の状態。動画の書き出しのように 1 コマずつ描くときは、同じものを渡し続け、`labelTimeMs` にそのコマの時刻を渡す。
+    var labelState: PanoramaLabelState
+    /// 札の濃さを決める時刻(ミリ秒)。nil なら端末の時計を使い、変わっている途中は画面の更新ごとに描き直す。
+    var labelTimeMs: Double?
+
     @Environment(\.displayScale) private var displayScale
+    /// 札の濃さや位置が変わっている途中か。
+    @State private var labelsAnimating = false
 
     /// 細かく描き直すきっかけ。
     private struct DetailKey: Equatable {
@@ -713,6 +734,10 @@ struct PanoramaSceneView: View {
 
     private static let labelText = Color(hex: 0x2E3A40)
     private static let leader: CGFloat = 10
+    /// 札を出し始める、画面の横の端からの距離。端を行き来して点滅しないようにする。
+    private static let labelEdgeMargin = 8.0
+    /// 山頂が画面の横の端からこれだけ外に出るまで、消えかけの札を描く。
+    private static let labelOutside = 80.0
     /// 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。
     private static let footFade: CGFloat = 48
     private static let padX: CGFloat = 6
@@ -721,9 +746,14 @@ struct PanoramaSceneView: View {
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let labels = layout(size)
-            Canvas { context, size in
-                draw(&context, size: size, labels: labels)
+            TimelineView(.animation(paused: labelTimeMs != nil || !labelsAnimating)) { _ in
+                // 止まっているあいだの `TimelineView` の時刻は進まないので、描くときの時計を読む。
+                let labels = layout(size, nowMs: labelTimeMs ?? CACurrentMediaTime() * 1000)
+                Canvas { context, size in
+                    draw(&context, size: size, labels: labels)
+                }
+                .onChange(of: image != nil && labelState.tracker.animating) { labelsAnimating = $0 }
+                .onAppear { labelsAnimating = image != nil && labelState.tracker.animating }
             }
             .overlay {
                 DialTouchSurface(
@@ -734,8 +764,8 @@ struct PanoramaSceneView: View {
                     onPan: { dx, _, _ in onSwipe(dx) },
                     onTransform: { zoom, _, _, _, _ in onZoom(zoom) }
                 ) { point in
-                    if let hit = labels.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(point) }) {
-                        onMountainTap(hit.mountain)
+                    if let mountain = labelState.mountain(at: point) {
+                        onMountainTap(mountain)
                     } else {
                         onBackgroundTap()
                     }
@@ -769,6 +799,7 @@ struct PanoramaSceneView: View {
         let box: CGRect
         /// 山頂へ線を引き、点を描くか(`PanoramaLabels.Placed.pointer`)。
         let pointer: Bool
+        let alpha: Double
     }
 
     private var font: UIFont { UIFont.systemFont(ofSize: 14 * textScale, weight: .medium) }
@@ -782,10 +813,14 @@ struct PanoramaSceneView: View {
     }
 
     /// 画面に入る山の札を、出す順に測って並べる。
-    private func layout(_ size: CGSize) -> [Label] {
-        guard image != nil, size.width > 0 else { return [] }
+    private func layout(_ size: CGSize, nowMs: Double) -> [Label] {
+        guard image != nil, size.width > 0 else {
+            labelState.hits = []
+            return []
+        }
         let screen = screen(size)
-        let half = screen.fovDeg / 2 + 5
+        // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
+        let half = screen.fovDeg / 2 + max(5, Self.labelOutside / screen.pxPerDeg)
         let shown = visible.filter { abs(Heading.delta(headingDeg, $0.peak.bearingDeg)) < half }
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
         let sizes = shown.map { ($0.peak.mountain.name as NSString).size(withAttributes: attributes) }
@@ -806,14 +841,16 @@ struct PanoramaSceneView: View {
                 PanoramaLabels.Area(left: Double(size.width) - side, top: top, right: Double(size.width), bottom: Double(size.height)),
             ]
         } ?? []
-        let placedLabels = PanoramaLabels.place(
-            candidates, widthPx: Double(size.width), maxCount: maxPeaks,
+        let placedLabels = labelState.tracker.update(
+            nowMs: nowMs, ids: shown.map(\.peak.mountain.id), candidates: candidates, widthPx: Double(size.width), maxCount: maxPeaks,
+            layoutKey: [screen.pxPerDeg, screen.horizonY, Double(size.width), Double(size.height), textScale],
+            edgeMargin: Self.labelEdgeMargin,
             minTop: Double(chrome.labelTop), maxBottom: Double(size.height - chrome.insetBottom) - DialGeometry.originBottom,
             avoid: buttonAreas,
             // 縦画面の最上部は不透明な帯に隠れる。
             visibleTop: chrome.skyBand ? DialGeometry.headerHeight : 0
         )
-        return placedLabels.map { placed in
+        let labels = placedLabels.map { placed in
             let c = candidates[placed.index]
             let p = shown[placed.index]
             return Label(
@@ -821,9 +858,13 @@ struct PanoramaSceneView: View {
                 name: p.peak.mountain.name,
                 peak: CGPoint(x: c.x, y: c.peakY),
                 box: CGRect(x: c.x - c.width / 2, y: placed.bottom - c.height, width: c.width, height: c.height),
-                pointer: placed.pointer
+                pointer: placed.pointer,
+                alpha: placed.alpha
             )
         }
+        // 消えかけの札はタップを受けない。
+        labelState.hits = zip(placedLabels, labels).filter { $0.0.tappable }.map { ($0.1.box, $0.1.mountain) }
+        return labels
     }
 
     private func draw(_ context: inout GraphicsContext, size: CGSize, labels: [Label]) {
@@ -893,13 +934,14 @@ struct PanoramaSceneView: View {
             var leader = Path()
             leader.move(to: label.peak)
             leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
-            lines.stroke(leader, with: .color(Self.labelText.opacity(0.8)), lineWidth: 1)
+            lines.stroke(leader, with: .color(Self.labelText.opacity(0.8 * label.alpha)), lineWidth: 1)
             lines.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
-                       with: .color(Self.labelText.opacity(0.8)))
+                       with: .color(Self.labelText.opacity(0.8 * label.alpha)))
         }
         for label in labels {
-            context.fill(Path(roundedRect: label.box, cornerRadius: 4), with: .color(Color.white.opacity(0.85)))
-            let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium)).foregroundColor(Self.labelText)
+            context.fill(Path(roundedRect: label.box, cornerRadius: 4), with: .color(Color.white.opacity(0.85 * label.alpha)))
+            let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium))
+                .foregroundColor(Self.labelText.opacity(label.alpha))
             context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)
         }
     }

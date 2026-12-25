@@ -12,10 +12,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -55,6 +57,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaDetail
 import io.github.shohei0205.yamamuki.core.PanoramaFoot
 import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
+import io.github.shohei0205.yamamuki.core.PanoramaLabelTracker
 import io.github.shohei0205.yamamuki.core.PanoramaLabels
 import io.github.shohei0205.yamamuki.core.PanoramaPalette
 import io.github.shohei0205.yamamuki.core.PanoramaPeak
@@ -91,6 +94,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -485,7 +489,8 @@ private val READOUT_GAP = 4.dp
 /**
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
  * 画面の幅に入る方位の幅は [fovDeg]。縦は [verticalScale] 倍に強調し、地平線は稜線の目安が
- * 画面の中ほどに来る高さに置く。札はタップできる([onMountainTap])。札の外をタップすると [onBackgroundTap] を呼ぶ。
+ * 画面の中ほどに来る高さに置く。札は [PanoramaLabelTracker] で出し入れをなめらかにし、半分より濃く見えているものだけ
+ * タップできる([onMountainTap])。札の外をタップすると [onBackgroundTap] を呼ぶ。
  * 足もとの地面は、画面下端の余白(ナビゲーションバーなど)の高さ [bottomBleed] だけ下まで描き足す。
  * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
  * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。これらの置き方は [chrome] で決める(横画面プレビューでは目盛りを画面の中央に狭めて出す)。
@@ -549,6 +554,13 @@ fun PanoramaScene(
     val layouts = remember(visible, textScale) { HashMap<String, TextLayoutResult>() }
     // タップを受けたときに、最後に描いた札から山を探す。
     val placedLabels = remember { ArrayList<Pair<Rect, Mountain>>() }
+    val tracker = remember { PanoramaLabelTracker() }
+    // 札の濃さや位置が変わっている途中は、向きが変わらなくても画面の更新ごとに描き直す。
+    var labelsAnimating by remember { mutableStateOf(false) }
+    var labelFrame by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(labelsAnimating) {
+        while (labelsAnimating) withFrameMillis { labelFrame = it }
+    }
     val currentOnTap by rememberUpdatedState(onMountainTap)
     val currentOnBackgroundTap by rememberUpdatedState(onBackgroundTap)
     val density = LocalDensity.current
@@ -573,6 +585,7 @@ fun PanoramaScene(
         drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
         if (image == null) {
             synchronized(placedLabels) { placedLabels.clear() }
+            labelsAnimating = false
             if (chrome.skyBand) drawSkyBand(screen, view, palette)
             drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
             return@Canvas
@@ -630,7 +643,8 @@ fun PanoramaScene(
         }
 
         // 山名の札。画面に入る山だけを、出す順に測って並べる。
-        val half = screen.fovDeg / 2 + 5
+        // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
+        val half = screen.fovDeg / 2 + max(5.0, LABEL_OUTSIDE.toPx() / pxPerDeg)
         val shown = visible.filter { abs(Heading.delta(headingDeg, it.peak.bearingDeg)) < half }
         val padX = 6.dp.toPx()
         val padY = 3.dp.toPx()
@@ -657,14 +671,18 @@ fun PanoramaScene(
                 PanoramaLabels.Area(size.width - side, top, size.width.toDouble(), size.height.toDouble()),
             )
         }.orEmpty()
-        val placed = PanoramaLabels.place(
-            candidates, size.width.toDouble(), maxPeaks,
+        labelFrame // 読んでおき、変わるたびに描き直す。
+        val placed = tracker.update(
+            SystemClock.uptimeMillis(), shown.map { it.peak.mountain.id }, candidates, size.width.toDouble(), maxPeaks,
+            layoutKey = listOf(pxPerDeg, screen.horizonY, size.width, size.height, textScale),
+            edgeMargin = LABEL_EDGE_MARGIN.toPx().toDouble(),
             minTop = chrome.labelTop.toPx().toDouble(),
             maxBottom = size.height - (DialGeometry.ORIGIN_BOTTOM_DP.dp + chrome.insetBottom).toPx().toDouble(),
             avoid = buttonAreas,
             // 縦画面の最上部は不透明な帯に隠れる。
             visibleTop = if (chrome.skyBand) DialGeometry.HEADER_HEIGHT_DP.dp.toPx().toDouble() else 0.0,
         )
+        labelsAnimating = tracker.animating
         val hits = ArrayList<Pair<Rect, Mountain>>()
         val corner = CornerRadius(4.dp.toPx())
         val boxes = placed.map { p ->
@@ -680,16 +698,18 @@ fun PanoramaScene(
                 val c = candidates[p.index]
                 val peak = Offset(c.x.toFloat(), c.peakY.toFloat())
                 // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。
-                drawLine(PanoramaLabelLine, peak, Offset(peak.x, peak.y.coerceIn(boxes[i].top, boxes[i].bottom)), strokeWidth = with(density) { 1.dp.toPx() })
-                drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = peak)
+                drawLine(PanoramaLabelLine, peak, Offset(peak.x, peak.y.coerceIn(boxes[i].top, boxes[i].bottom)),
+                    strokeWidth = with(density) { 1.dp.toPx() }, alpha = p.alpha.toFloat())
+                drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = peak, alpha = p.alpha.toFloat())
             }
         }
         placed.forEachIndexed { i, p ->
             val text = texts[p.index]
             val box = boxes[i]
-            drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, corner)
-            drawText(text, topLeft = Offset(box.left + padX, box.top + padY))
-            hits += box to shown[p.index].peak.mountain
+            drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, corner, alpha = p.alpha.toFloat())
+            drawText(text, topLeft = Offset(box.left + padX, box.top + padY), alpha = p.alpha.toFloat())
+            // 消えかけの札はタップを受けない。
+            if (p.tappable) hits += box to shown[p.index].peak.mountain
         }
         synchronized(placedLabels) {
             placedLabels.clear()
@@ -746,6 +766,12 @@ private fun DrawScope.drawHeadingTape(
         drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts)
     }
 }
+
+/** 札を出し始める、画面の横の端からの距離。端を行き来して点滅しないようにする。 */
+private val LABEL_EDGE_MARGIN = 8.dp
+
+/** 山頂が画面の横の端からこれだけ外に出るまで、消えかけの札を描く。 */
+private val LABEL_OUTSIDE = 80.dp
 
 private val PanoramaLabelText = Color(0xFF2E3A40)
 private val PanoramaLabelBackground = Color(0xD9FFFFFF)
