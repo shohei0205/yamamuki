@@ -31,8 +31,8 @@ class SwipeVelocity {
     }
 
     private companion object {
-        /** 速さを求めるのに使う、直近の時間(秒)。 */
-        const val WINDOW_S = 0.1
+        /** 速さを求めるのに使う、直近の時間(秒)。長いと、加速しながら離したときに実際より遅くなる。 */
+        const val WINDOW_S = 0.05
 
         /** 最後に動いてからこれだけ(秒)たって離したら、止めてから離したとみなす。 */
         const val STILL_S = 0.05
@@ -55,13 +55,13 @@ class Fling private constructor(private val vx: Double, private val vy: Double) 
 
     companion object {
         /** 速さが約 37 % に減るまでの時間(秒)。 */
-        const val DECAY_S = 0.325
+        const val DECAY_S = 0.15
 
         /** これより遅く離したら、慣性を付けない(dp/秒)。位置を細かく合わせたいときに流れないようにする。 */
         const val MIN_SPEED = 120.0
 
         /** 速さの上限(dp/秒)。強く払っても行き過ぎないようにする。 */
-        const val MAX_SPEED = 3000.0
+        const val MAX_SPEED = 6000.0
 
         /** ここまで遅くなったら止める(dp/秒)。 */
         const val STOP_SPEED = 15.0
@@ -149,9 +149,9 @@ class PinchFling private constructor(private val zoomSpeed: Double, private val 
         const val MIN_ZOOM_SPEED = 0.5
         const val MIN_ROTATION_SPEED = 45.0
 
-        /** 速さの上限。拡大・縮小は約 2.6 倍、回転は約 58° まで流れる。 */
-        const val MAX_ZOOM_SPEED = 3.0
-        const val MAX_ROTATION_SPEED = 360.0
+        /** 速さの上限。拡大・縮小は約 2.4 倍、回転は約 54° まで流れる。 */
+        const val MAX_ZOOM_SPEED = 6.0
+        const val MAX_ROTATION_SPEED = 720.0
 
         /** ここまで遅くなったら止める。 */
         const val STOP_ZOOM_SPEED = 0.05

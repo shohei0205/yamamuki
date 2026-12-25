@@ -5,8 +5,8 @@ import Foundation
 
 /// ドラッグ中の指の位置から、離したときの速さを求める。位置は pt(Android は dp)、時刻は秒。
 public struct SwipeVelocity {
-    /// 速さを求めるのに使う、直近の時間(秒)。
-    private static let windowS = 0.1
+    /// 速さを求めるのに使う、直近の時間(秒)。長いと、加速しながら離したときに実際より遅くなる。
+    private static let windowS = 0.05
 
     /// 最後に動いてからこれだけ(秒)たって離したら、止めてから離したとみなす。
     private static let stillS = 0.05
@@ -33,13 +33,13 @@ public struct SwipeVelocity {
 /// 地図の移動(2D)と、眺望の左右の向き(3D)に使う。
 public struct Fling {
     /// 速さが約 37 % に減るまでの時間(秒)。
-    public static let decayS = 0.325
+    public static let decayS = 0.15
 
     /// これより遅く離したら、慣性を付けない(pt/秒)。位置を細かく合わせたいときに流れないようにする。
     public static let minSpeed = 120.0
 
     /// 速さの上限(pt/秒)。強く払っても行き過ぎないようにする。
-    public static let maxSpeed = 3000.0
+    public static let maxSpeed = 6000.0
 
     /// ここまで遅くなったら止める(pt/秒)。
     public static let stopSpeed = 15.0
@@ -121,9 +121,9 @@ public struct PinchFling {
     public static let minZoomSpeed = 0.5
     public static let minRotationSpeed = 45.0
 
-    /// 速さの上限。拡大・縮小は約 2.6 倍、回転は約 58° まで流れる。
-    public static let maxZoomSpeed = 3.0
-    public static let maxRotationSpeed = 360.0
+    /// 速さの上限。拡大・縮小は約 2.4 倍、回転は約 54° まで流れる。
+    public static let maxZoomSpeed = 6.0
+    public static let maxRotationSpeed = 720.0
 
     /// ここまで遅くなったら止める。
     public static let stopZoomSpeed = 0.05

@@ -24,6 +24,15 @@ class FlingTest {
     }
 
     @Test
+    fun acceleratingReleaseKeepsMostOfTheSpeed() {
+        val v = SwipeVelocity()
+        // 0.1 秒かけて、止まった状態から 1 秒あたり 2,000 まで加速しながら離す。
+        for (i in 0..10) v.add(i * 0.01, 10_000 * (i * 0.01) * (i * 0.01), 0.0)
+        val at = v.at(0.105)
+        assertTrue(at.x in 1400.0..2000.0, "at=$at")
+    }
+
+    @Test
     fun stoppingBeforeReleaseLeavesNoVelocity() {
         val v = SwipeVelocity()
         assertEquals(PlanOffset(0.0, 0.0), v.at(0.0))
@@ -60,6 +69,17 @@ class FlingTest {
     fun strongFlickIsLimited() {
         val limited = Fling.of(PlanOffset(Fling.MAX_SPEED * 5, 0.0))!!
         assertEquals(Fling.of(PlanOffset(Fling.MAX_SPEED, 0.0))!!.offsetAt(10.0).x, limited.offsetAt(10.0).x, 1e-6)
+    }
+
+    @Test
+    fun fastestFlingsStopSoon() {
+        val fling = Fling.of(PlanOffset(Fling.MAX_SPEED, 0.0))!!
+        assertEquals(0.9, fling.durationS, 0.05)
+        assertEquals(900.0, fling.offsetAt(10.0).x, 10.0)
+        val pinch = PinchFling.of(PinchFling.MAX_ZOOM_SPEED, PinchFling.MAX_ROTATION_SPEED)!!
+        assertEquals(0.72, pinch.durationS, 0.05)
+        assertEquals(2.44, pinch.zoomAt(10.0), 0.05)
+        assertEquals(54.0, pinch.rotationAt(10.0), 1.0)
     }
 
     /** 0.1 秒かけて、1 秒あたりの倍率の自然対数が [zoomSpeed]、角度が [rotationSpeed] になるよう動かす。 */

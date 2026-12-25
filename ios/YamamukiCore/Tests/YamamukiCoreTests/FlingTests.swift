@@ -16,6 +16,14 @@ final class FlingTests: XCTestCase {
         XCTAssertEqual(at.y, -500, accuracy: 1)
     }
 
+    func testAcceleratingReleaseKeepsMostOfTheSpeed() {
+        var v = SwipeVelocity()
+        // 0.1 秒かけて、止まった状態から 1 秒あたり 2,000 まで加速しながら離す。
+        for i in 0...10 { v.add(timeS: Double(i) * 0.01, x: 10_000 * pow(Double(i) * 0.01, 2), y: 0) }
+        let at = v.at(timeS: 0.105)
+        XCTAssertTrue((1400...2000).contains(at.x), "at=\(at)")
+    }
+
     func testStoppingBeforeReleaseLeavesNoVelocity() {
         var v = SwipeVelocity()
         XCTAssertEqual(v.at(timeS: 0).x, 0)
@@ -49,6 +57,16 @@ final class FlingTests: XCTestCase {
         let limited = try XCTUnwrap(Fling(velocity: PlanOffset(x: Fling.maxSpeed * 5, y: 0)))
         let fastest = try XCTUnwrap(Fling(velocity: PlanOffset(x: Fling.maxSpeed, y: 0)))
         XCTAssertEqual(limited.offset(at: 10).x, fastest.offset(at: 10).x, accuracy: 1e-6)
+    }
+
+    func testFastestFlingsStopSoon() throws {
+        let fling = try XCTUnwrap(Fling(velocity: PlanOffset(x: Fling.maxSpeed, y: 0)))
+        XCTAssertEqual(fling.durationS, 0.9, accuracy: 0.05)
+        XCTAssertEqual(fling.offset(at: 10).x, 900, accuracy: 10)
+        let pinch = try XCTUnwrap(PinchFling(zoomSpeed: PinchFling.maxZoomSpeed, rotationSpeed: PinchFling.maxRotationSpeed))
+        XCTAssertEqual(pinch.durationS, 0.72, accuracy: 0.05)
+        XCTAssertEqual(pinch.zoom(at: 10), 2.44, accuracy: 0.05)
+        XCTAssertEqual(pinch.rotation(at: 10), 54, accuracy: 1)
     }
 
     /// 0.1 秒かけて、1 秒あたりの倍率の自然対数が `zoomSpeed`、角度が `rotationSpeed` になるよう動かす。
