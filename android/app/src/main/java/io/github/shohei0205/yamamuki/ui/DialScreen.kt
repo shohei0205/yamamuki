@@ -221,7 +221,7 @@ private val PREVIEW_BAR_SIDE = VIEW_MODE_ICONS_WIDTH / 2 + 8.dp
 /** 横画面プレビューで、ピンチするまでの方位の幅を決めるときに、眺望の画像の下端を合わせる高さ(左下の地点の札の中ほど)。 */
 private val PREVIEW_ORIGIN_CENTER = 30.dp
 
-/** 横画面プレビューの横画面プレビューの方位目盛りの幅が、画面の幅に占める割合。中央に置く。 */
+/** 横画面プレビューの方位目盛りの幅が、画面の幅に占める割合。中央に置く。 */
 private const val PREVIEW_TAPE_SHARE = 2f / 3
 
 /** 横画面プレビューの左下の地点の稜線の頂と、その上の山名の札の間。 */
@@ -481,7 +481,7 @@ fun DialScreen(
     val flingScope = rememberCoroutineScope()
     val fling = remember { FlingRunner(flingScope) }
     val panoramaDeviceHeading by rememberUpdatedState(compassHeading ?: 0.0)
-    // 眺望の左下のボタンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
+    // 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     var landscapeRequested by rememberSaveable { mutableStateOf(false) }
     var landscapeFov by rememberSaveable { mutableStateOf<Double?>(null) }
     val landscape = panorama && landscapeRequested
@@ -1080,6 +1080,8 @@ fun DialScreen(
                 enabled = !surfaceState.busy,
                 onToggle = { surfaceViewModel.setPanorama(!panorama) },
                 iconsShown = panoramaIconsShown,
+                // 左右の丸いボタンとの間を 4dp ずつあける。
+                maxWidth = canvasWidth.dp - (MAP_BUTTON_MARGIN + MAP_BUTTON_SIZE + 4.dp) * 2,
                 manual = panoramaManualHeading != null,
                 // 2D にした直後の、消えていく途中のアイコンは押しても何もしない。
                 onOpenLandscape = { if (panorama) landscapeRequested = true },
@@ -1510,6 +1512,10 @@ private fun PanoramaPreviewOverlay(
         Modifier.fillMaxWidth().padding(top = statusTop, start = 80.dp, end = 80.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) { status() }
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))) {
+        Box(Modifier.align(Alignment.BottomStart).padding(PREVIEW_MARGIN)) { origin() }
+    }
+    // 長い山名の札の帯の端がかからないよう、地点の札より後に描く。
     // 方位目盛りと中央がそろうよう、カメラの切り欠きがある側へは寄せない。
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
         PanoramaPreviewBar(
@@ -1518,9 +1524,6 @@ private fun PanoramaPreviewOverlay(
             onToggleMode = onToggleMode,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = PREVIEW_MARGIN - VIEW_MODE_TOUCH_MARGIN),
         )
-    }
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))) {
-        Box(Modifier.align(Alignment.BottomStart).padding(PREVIEW_MARGIN)) { origin() }
     }
 }
 

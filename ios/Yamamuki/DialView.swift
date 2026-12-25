@@ -20,7 +20,7 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
-    /// 眺望の左下のボタンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
+    /// 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
     @State private var landscapeFov: Double?
     /// 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
@@ -283,10 +283,10 @@ struct DialView: View {
 
                     VStack(spacing: 0) {
                         Spacer()
-                        HStack(alignment: .bottom) {
+                        HStack(alignment: .bottom, spacing: 0) {
                             bottomButtons
                                 .padding(.leading, 8)
-                            Spacer()
+                            Spacer(minLength: 0)
                             // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
                             // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
                             // 検索した山から見ているときはその山の札(タップで山の詳細)、現在地から見ているときは
@@ -305,6 +305,8 @@ struct DialView: View {
                                     settings: model.settings,
                                     panorama: model.panorama,
                                     manual: panoramaManualHeading != nil,
+                                    // 左右の丸いボタンとの間を 4pt ずつあける。
+                                    maxWidth: geometry.size.width - (Self.mapButtonMargin + Self.mapButtonSize + 4) * 2,
                                     alertsEnabled: !sheetShown,
                                     // 2D にした直後の、消えていく途中のアイコンは押しても何もしない。
                                     onOpenLandscape: { if model.panorama { landscapeRequested = true } },
@@ -318,7 +320,7 @@ struct DialView: View {
                             })
                             // 長い山名の札の帯の端が、左右のボタンの上に重ならないようにする。
                             .zIndex(-1)
-                            Spacer()
+                            Spacer(minLength: 0)
                             VStack(alignment: .trailing, spacing: Self.mapButtonGap) {
                                 // 山の検索。どちらのモードからでも使える。
                                 RoundButton(label: Strings.text("search_open"), iconColor: searchButtonIconColor) {
@@ -1072,13 +1074,18 @@ private struct ViewModeControl: View {
     let panorama: Bool
     /// 眺望が手動モードか。
     let manual: Bool
+    /// 広がったバーを収める幅。収まらない狭い画面では、両端のアイコンの幅を縮める。
+    let maxWidth: CGFloat
     /// ほかのシートを開いていない。開いているあいだは、ダウンロードの確認などはその画面が出す。
     let alertsEnabled: Bool
     let onOpenLandscape: () -> Void
     let onToggleMode: () -> Void
 
     /// 広がったときのバーの幅。広がる途中も中央からずれないよう、場所はいつもこの幅でとる。
-    private static let fullWidth: CGFloat = viewModeIconWidth * 2 + 40 * 2 + 3 * 2
+    private var fullWidth: CGFloat { iconWidth * 2 + Self.toggleWidth }
+    private var iconWidth: CGFloat { min(viewModeIconWidth, max(22, (maxWidth - Self.toggleWidth) / 2)) }
+    /// 「2D」「3D」と、バーの左右の余白の幅。
+    private static let toggleWidth: CGFloat = 40 * 2 + 3 * 2
 
     private var entry: SurfaceTypeEntry? {
         guard settings.showSurface, let t = settings.surfaceType else { return nil }
@@ -1094,11 +1101,11 @@ private struct ViewModeControl: View {
         ZStack {
             Color.clear.frame(width: 0, height: 0)
             if toggleShown || panorama {
-                ViewModeBar(shown: panorama, landscape: false, manual: manual,
+                ViewModeBar(shown: panorama, landscape: false, manual: manual, iconWidth: iconWidth,
                             onToggleOrientation: onOpenLandscape, onToggleMode: onToggleMode) {
                     if toggleShown { toggle }
                 }
-                    .frame(width: Self.fullWidth)
+                    .frame(width: fullWidth)
                     .animation(.easeInOut(duration: 0.35), value: panorama)
                     .background(GeometryReader { proxy in
                         Color.clear.preference(key: ViewModeHeightKey.self, value: proxy.size.height)
@@ -1190,6 +1197,7 @@ private struct ViewModeBar<Toggle: View>: View {
     let landscape: Bool
     /// 眺望が手動モードか。
     let manual: Bool
+    var iconWidth = viewModeIconWidth
     let onToggleOrientation: () -> Void
     let onToggleMode: () -> Void
     @ViewBuilder let toggle: () -> Toggle
@@ -1222,7 +1230,7 @@ private struct ViewModeBar<Toggle: View>: View {
             content()
                 .frame(width: 22, height: 22)
                 .foregroundStyle(modeButtonIconColor)
-                .frame(width: shown ? viewModeIconWidth : 0, height: viewModeTouchHeight)
+                .frame(width: shown ? iconWidth : 0, height: viewModeTouchHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

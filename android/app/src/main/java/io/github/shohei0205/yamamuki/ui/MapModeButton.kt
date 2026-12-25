@@ -200,6 +200,9 @@ private val VIEW_MODE_TOUCH_HEIGHT = 48.dp
 private val VIEW_MODE_ICON_WIDTH = 48.dp
 private val VIEW_MODE_PADDING = 3.dp
 
+/** 「2D」「3D」の片方の幅。 */
+private val VIEW_MODE_SEGMENT_WIDTH = 40.dp
+
 /** バーの下地の不透明度。 */
 private const val VIEW_MODE_BAR_ALPHA = 0.82f
 
@@ -289,6 +292,7 @@ fun PanoramaActionButton(progress: Float?, searching: Boolean, enabled: Boolean,
  * 代わりに進み具合([progress]、0〜1)を輪で出す。[toggleShown] が false なら切り替えを出さない(地形を直接選んでいる開発用のとき)。
  * 横画面プレビュー([PanoramaPreviewBar])にも、切り替えを除いた同じ見た目のバーを出す。
  *
+ * 広がったときに [maxWidth] に収まらない狭い画面では、両端のアイコンの幅を縮める。
  * 見た目の高さは 36dp で、押せる範囲は上下に 6dp ずつ広げる。
  */
 @Composable
@@ -299,15 +303,17 @@ fun ViewModeBar(
     enabled: Boolean,
     onToggle: () -> Unit,
     iconsShown: Float,
+    maxWidth: Dp,
     manual: Boolean,
     onOpenLandscape: () -> Unit,
     onToggleMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val iconWidth = ((maxWidth - VIEW_MODE_SEGMENT_WIDTH * 2 - VIEW_MODE_PADDING * 2) / 2).coerceIn(PANORAMA_ICON_SIZE, VIEW_MODE_ICON_WIDTH)
     BarFrame(modifier) {
-        OrientationIcon(iconsShown, landscape = false, onOpenLandscape)
+        OrientationIcon(iconsShown, landscape = false, onOpenLandscape, iconWidth)
         if (toggleShown) ViewModeToggle(panorama, progress, enabled, onToggle)
-        PanoramaModeIcon(iconsShown, manual, onToggleMode)
+        PanoramaModeIcon(iconsShown, manual, onToggleMode, iconWidth)
     }
 }
 
@@ -335,8 +341,8 @@ private fun BarFrame(modifier: Modifier, content: @Composable () -> Unit) {
 
 /** 縦画面と横画面プレビューの切り替え。押したあとの画面の向きの端末を描く。[landscape] は今が横画面か。 */
 @Composable
-private fun OrientationIcon(shown: Float, landscape: Boolean, onClick: () -> Unit) {
-    BarIcon(shown, stringResource(if (landscape) R.string.panorama_to_portrait else R.string.panorama_to_landscape), state = null, onClick) {
+private fun OrientationIcon(shown: Float, landscape: Boolean, onClick: () -> Unit, width: Dp = VIEW_MODE_ICON_WIDTH) {
+    BarIcon(shown, width, stringResource(if (landscape) R.string.panorama_to_portrait else R.string.panorama_to_landscape), state = null, onClick) {
         PhoneIcon(PANORAMA_ICON_SIZE, landscape = !landscape)
     }
 }
@@ -346,9 +352,10 @@ private fun OrientationIcon(shown: Float, landscape: Boolean, onClick: () -> Uni
  * 右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは違うアイコンにする。
  */
 @Composable
-private fun PanoramaModeIcon(shown: Float, manual: Boolean, onClick: () -> Unit) {
+private fun PanoramaModeIcon(shown: Float, manual: Boolean, onClick: () -> Unit, width: Dp = VIEW_MODE_ICON_WIDTH) {
     BarIcon(
         shown,
+        width,
         stringResource(if (manual) R.string.panorama_mode_to_compass else R.string.panorama_mode_to_manual),
         state = stringResource(if (manual) R.string.panorama_mode_manual else R.string.panorama_mode_compass),
         onClick,
@@ -359,12 +366,12 @@ private fun PanoramaModeIcon(shown: Float, manual: Boolean, onClick: () -> Unit)
 
 /** [ViewModeBar] の端のアイコン。[shown](0〜1)に合わせて幅を広げながら濃くする。 */
 @Composable
-private fun BarIcon(shown: Float, action: String, state: String?, onClick: () -> Unit, icon: @Composable () -> Unit) {
+private fun BarIcon(shown: Float, width: Dp, action: String, state: String?, onClick: () -> Unit, icon: @Composable () -> Unit) {
     if (shown <= 0f) return
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .width(VIEW_MODE_ICON_WIDTH * shown)
+            .width(width * shown)
             .fillMaxHeight()
             .alpha(shown)
             .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
@@ -399,7 +406,7 @@ private fun ViewModeToggle(panorama: Boolean, progress: Float?, enabled: Boolean
         Row(Modifier.clip(RoundedCornerShape(50)).indication(interaction, ripple())) {
             ViewModeSegment(stringResource(R.string.view_mode_2d), selected = !panorama, enabled = enabled)
             if (progress != null) {
-                Box(Modifier.size(width = 40.dp, height = 30.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = VIEW_MODE_SEGMENT_WIDTH, height = 30.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.size(18.dp),
@@ -421,7 +428,7 @@ private fun ViewModeSegment(text: String, selected: Boolean, enabled: Boolean) {
     val accent = if (enabled) MODE_BUTTON_ICON_COLOR else Color.LightGray
     Box(
         Modifier
-            .size(width = 40.dp, height = 30.dp)
+            .size(width = VIEW_MODE_SEGMENT_WIDTH, height = 30.dp)
             .then(if (selected) Modifier.background(accent, RoundedCornerShape(50)) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
