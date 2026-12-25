@@ -50,7 +50,7 @@ final class MainScreenUITests: XCTestCase {
         app.navigationBars["設定"].buttons["閉じる"].tap()
     }
 
-    /// 3D の左下のボタンで横画面プレビューを開き、縦画面に戻す。地形データをダウンロードしていない端末では飛ばす。
+    /// 3D の下部中央のバーの左端のアイコンで横画面プレビューを開き、縦画面に戻す。地形データをダウンロードしていない端末では飛ばす。
     func testLandscapePreview() throws {
         let open = app.buttons["横画面で表示"]
         var switched = false

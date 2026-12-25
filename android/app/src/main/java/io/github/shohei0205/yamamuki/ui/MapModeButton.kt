@@ -5,10 +5,17 @@ package io.github.shohei0205.yamamuki.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,9 +25,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -28,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -37,8 +49,8 @@ import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.R
 
 /**
- * 方位盤の下の角に置く丸いボタン。白地に影を付け、地図の上でも見分けやすくする。屋外で押しやすいよう 56dp にする
- * (眺望だけの小さなボタンは [size] で小さくする)。アイコンはボタンごとに色を変える([iconColor])。
+ * 方位盤の下の角に置く丸いボタン。白地に影を付け、地図の上でも見分けやすくする。屋外で押しやすいよう 56dp にする。
+ * アイコンはボタンごとに色を変える([iconColor])。
  */
 @Composable
 fun RoundMapButton(
@@ -46,7 +58,6 @@ fun RoundMapButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     iconColor: Color = MAP_BUTTON_ICON_COLOR,
-    size: Dp = MAP_BUTTON_SIZE,
     content: @Composable () -> Unit,
 ) {
     Surface(
@@ -56,7 +67,7 @@ fun RoundMapButton(
         color = Color.White,
         contentColor = iconColor,
         shadowElevation = 6.dp,
-        modifier = modifier.size(size),
+        modifier = modifier.size(MAP_BUTTON_SIZE),
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
     }
@@ -102,40 +113,6 @@ fun MapModeButton(manual: Boolean, enabled: Boolean, onClick: () -> Unit, modifi
         },
     ) {
         ModeIcon(manual, enabled)
-    }
-}
-
-/**
- * 眺望(3D)の、方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
- * 片手でも届くよう、右下の検索ボタンの上に小さな丸いボタンで置く(横画面プレビューでは右上)。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
- * 違うアイコンにする。
- */
-@Composable
-fun PanoramaModeButton(manual: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val state = stringResource(if (manual) R.string.panorama_mode_manual else R.string.panorama_mode_compass)
-    val action = stringResource(if (manual) R.string.panorama_mode_to_compass else R.string.panorama_mode_to_manual)
-    RoundMapButton(
-        onClick = onClick,
-        modifier = modifier.semantics {
-            stateDescription = state
-            contentDescription = action
-        },
-        size = PANORAMA_BUTTON_SIZE,
-    ) {
-        if (manual) SwipeIcon(PANORAMA_ICON_SIZE) else CompassIcon(PANORAMA_ICON_SIZE)
-    }
-}
-
-/** 眺望(3D)の、横画面プレビューとの切り替え。左下の地表データのボタンの上に置く(横画面プレビューでは左上)。アイコンは、押したあとの画面の向きの端末を描く。 */
-@Composable
-fun PanoramaOrientationButton(landscape: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val action = stringResource(if (landscape) R.string.panorama_to_portrait else R.string.panorama_to_landscape)
-    RoundMapButton(
-        onClick = onClick,
-        modifier = modifier.semantics { contentDescription = action },
-        size = PANORAMA_BUTTON_SIZE,
-    ) {
-        PhoneIcon(PANORAMA_ICON_SIZE, landscape = !landscape)
     }
 }
 
@@ -214,9 +191,22 @@ private fun CompassIcon(iconSize: Dp) {
 /** 方位盤の下の角に置く丸いボタンの大きさ。 */
 val MAP_BUTTON_SIZE = 56.dp
 
-/** 眺望だけに出す小さな丸いボタン(方位モードと手動モードの切り替え、横画面プレビューとの切り替え)の大きさ。 */
-val PANORAMA_BUTTON_SIZE = 44.dp
+/** 下部中央のバー([ViewModeBar])の、端のアイコンの大きさ。 */
 private val PANORAMA_ICON_SIZE = 22.dp
+
+/** 下部中央のバー([ViewModeBar])の見た目の高さと、押せる範囲の高さ、端のアイコンの幅。 */
+val VIEW_MODE_HEIGHT = 36.dp
+private val VIEW_MODE_TOUCH_HEIGHT = 48.dp
+private val VIEW_MODE_ICON_WIDTH = 48.dp
+private val VIEW_MODE_PADDING = 3.dp
+
+/** バーの下地の不透明度。 */
+private const val VIEW_MODE_BAR_ALPHA = 0.82f
+
+/** 切り替えを出さず、両端のアイコンだけのとき(横画面プレビュー)のバーの幅。 */
+val VIEW_MODE_ICONS_WIDTH = (VIEW_MODE_ICON_WIDTH + VIEW_MODE_PADDING) * 2
+/** 押せる範囲が、バーの見た目より上下にはみ出す長さ。 */
+val VIEW_MODE_TOUCH_MARGIN = (VIEW_MODE_TOUCH_HEIGHT - VIEW_MODE_HEIGHT) / 2
 
 /** モード切替のアイコン。手動なら照準マーク、そうでなければ青い矢印。 */
 @Composable
@@ -291,25 +281,122 @@ fun PanoramaActionButton(progress: Float?, searching: Boolean, enabled: Boolean,
 }
 
 /**
- * 方位盤(2D)と眺望(3D)を切り替えるボタン。方位盤の下部中央(双眼鏡の下)に置く。「2D」「3D」を並べ、今の表示を青地に白い字で示し、
- * どこを押しても切り替わる。地形をダウンロードしているあいだは、「3D」の代わりに進み具合([progress]、0〜1)を輪で出す。
+ * 下部中央(双眼鏡の下)に置く横長のバー。方位盤(2D)と眺望(3D)の切り替えを持ち、眺望では左右に広がって、左端に横画面プレビューを開く
+ * アイコン、右端に方位モードと手動モードの切り替えを出す([iconsShown] は広がり具合、0〜1)。左右の丸いボタンを 2D と同じ数に保つため、
+ * 眺望だけの操作はここにまとめる。
+ *
+ * 切り替えは「2D」「3D」を並べ、今の表示を青地に白い字で示し、どこを押しても切り替わる。地形をダウンロードしているあいだは、「3D」の
+ * 代わりに進み具合([progress]、0〜1)を輪で出す。[toggleShown] が false なら切り替えを出さない(地形を直接選んでいる開発用のとき)。
+ * 横画面プレビュー([PanoramaPreviewBar])にも、切り替えを除いた同じ見た目のバーを出す。
+ *
+ * 見た目の高さは 36dp で、押せる範囲は上下に 6dp ずつ広げる。
  */
 @Composable
-fun ViewModeToggle(panorama: Boolean, progress: Float?, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun ViewModeBar(
+    panorama: Boolean,
+    toggleShown: Boolean,
+    progress: Float?,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    iconsShown: Float,
+    manual: Boolean,
+    onOpenLandscape: () -> Unit,
+    onToggleMode: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BarFrame(modifier) {
+        OrientationIcon(iconsShown, landscape = false, onOpenLandscape)
+        if (toggleShown) ViewModeToggle(panorama, progress, enabled, onToggle)
+        PanoramaModeIcon(iconsShown, manual, onToggleMode)
+    }
+}
+
+/** 横画面プレビューの下部中央に置くバー。縦画面のバーと同じ並びで、左に縦画面へ戻るアイコン、右に方位モードと手動モードの切り替えを出す。 */
+@Composable
+fun PanoramaPreviewBar(manual: Boolean, onExit: () -> Unit, onToggleMode: () -> Unit, modifier: Modifier = Modifier) {
+    BarFrame(modifier) {
+        OrientationIcon(shown = 1f, landscape = true, onExit)
+        PanoramaModeIcon(shown = 1f, manual, onToggleMode)
+    }
+}
+
+/** バーの下地。景色や地図に馴染むよう半透明の白にする。影は半透明の下地に透けて濁るので付けない。 */
+@Composable
+private fun BarFrame(modifier: Modifier, content: @Composable () -> Unit) {
+    Box(modifier.height(VIEW_MODE_TOUCH_HEIGHT)) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = Color.White.copy(alpha = VIEW_MODE_BAR_ALPHA),
+            modifier = Modifier.matchParentSize().padding(vertical = VIEW_MODE_TOUCH_MARGIN),
+        ) {}
+        Row(Modifier.fillMaxHeight().padding(horizontal = VIEW_MODE_PADDING), verticalAlignment = Alignment.CenterVertically) { content() }
+    }
+}
+
+/** 縦画面と横画面プレビューの切り替え。押したあとの画面の向きの端末を描く。[landscape] は今が横画面か。 */
+@Composable
+private fun OrientationIcon(shown: Float, landscape: Boolean, onClick: () -> Unit) {
+    BarIcon(shown, stringResource(if (landscape) R.string.panorama_to_portrait else R.string.panorama_to_landscape), state = null, onClick) {
+        PhoneIcon(PANORAMA_ICON_SIZE, landscape = !landscape)
+    }
+}
+
+/**
+ * 方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
+ * 右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは違うアイコンにする。
+ */
+@Composable
+private fun PanoramaModeIcon(shown: Float, manual: Boolean, onClick: () -> Unit) {
+    BarIcon(
+        shown,
+        stringResource(if (manual) R.string.panorama_mode_to_compass else R.string.panorama_mode_to_manual),
+        state = stringResource(if (manual) R.string.panorama_mode_manual else R.string.panorama_mode_compass),
+        onClick,
+    ) {
+        if (manual) SwipeIcon(PANORAMA_ICON_SIZE) else CompassIcon(PANORAMA_ICON_SIZE)
+    }
+}
+
+/** [ViewModeBar] の端のアイコン。[shown](0〜1)に合わせて幅を広げながら濃くする。 */
+@Composable
+private fun BarIcon(shown: Float, action: String, state: String?, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    if (shown <= 0f) return
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .width(VIEW_MODE_ICON_WIDTH * shown)
+            .fillMaxHeight()
+            .alpha(shown)
+            .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = action
+                if (state != null) stateDescription = state
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.height(30.dp).fillMaxWidth().clip(RoundedCornerShape(50)).indication(interaction, ripple()),
+            contentAlignment = Alignment.Center,
+        ) { icon() }
+    }
+}
+
+@Composable
+private fun ViewModeToggle(panorama: Boolean, progress: Float?, enabled: Boolean, onClick: () -> Unit) {
     val state = stringResource(if (panorama) R.string.view_mode_3d else R.string.view_mode_2d)
     val action = stringResource(if (panorama) R.string.view_mode_to_dial else R.string.view_mode_to_panorama)
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(50),
-        color = Color.White,
-        shadowElevation = 6.dp,
-        modifier = modifier.semantics {
-            stateDescription = state
-            contentDescription = action
-        },
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .fillMaxHeight()
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                stateDescription = state
+                contentDescription = action
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Row(Modifier.padding(3.dp)) {
+        Row(Modifier.clip(RoundedCornerShape(50)).indication(interaction, ripple())) {
             ViewModeSegment(stringResource(R.string.view_mode_2d), selected = !panorama, enabled = enabled)
             if (progress != null) {
                 Box(Modifier.size(width = 40.dp, height = 30.dp), contentAlignment = Alignment.Center) {
