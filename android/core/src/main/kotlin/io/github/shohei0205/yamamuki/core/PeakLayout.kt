@@ -99,7 +99,7 @@ object PeakLayout {
     const val TAG_BONUS_DEG = 3.0
 
     /**
-     * 選ぶ順。[displayPriority] の順に、タグの数([tagCount])× [TAG_BONUS_DEG] を上乗せし、
+     * 選ぶ順。見上げる角度([displayScore])の大きい順で、同じなら近い順。角度には、タグの数([tagCount])× [TAG_BONUS_DEG] を上乗せし、
      * 前回選んだ山([keptIds]、地点の ID)は [KEPT_BONUS_DEG] だけ上乗せする。
      * ヘディングアップでは向いている方角([headingDeg])と表示範囲([rangeKm])を渡し、
      * 正面に近い山に [forwardBonus] を、表示範囲が広いときは高い山に [heightBonus] を上乗せする。
