@@ -20,7 +20,7 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
-    /// 眺望の左上のボタンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
+    /// 眺望の左下のボタンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
     @State private var landscapeFov: Double?
     /// 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
@@ -37,7 +37,7 @@ struct DialView: View {
     @State private var showObserver = false
     /// 眺望の地点の詳細を開いている。
     @State private var showPanoramaOrigin = false
-    /// 眺望の下部の、検索した山の標識をタップしたときに開く、その山の詳細。
+    /// 眺望の下部の、検索した山の札をタップしたときに開く、その山の詳細。
     @State private var showViewpointDetail = false
     /// 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
     @State private var groupIds: [String]?
@@ -80,7 +80,8 @@ struct DialView: View {
                         altitudeM: model.viewpoint == nil && !landscape ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale,
-                        chrome: landscape ? previewChrome(geometry) : .portrait,
+                        chrome: landscape ? previewChrome(geometry)
+                            : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.panoramaButtonsHeight),
                         onSwipe: { dx in
                             // 向きを変えるのは手動モードだけ。
                             guard let heading = panoramaManualHeading else { return }
@@ -229,15 +230,14 @@ struct DialView: View {
                             Spacer()
                         }
                         .padding(.top, statusTop)
-                        // 眺望では、右上の方位モードと手動モードの切り替えに重ならない幅にする(中央からずれないよう左右とも空ける)。
-                        .padding(.horizontal, model.panorama ? Self.panoramaButtonMargin + Self.panoramaButtonSize + 8 : 16)
+                        .padding(.horizontal, 16)
                     }
 
                     // 手動位置モードでは、方位目盛りの代わりに左上の向きの表示と右上のコンパスを左右から出す。どちらもヘッダーの下に置く。
                     VStack {
                         HStack(alignment: .top) {
                             // 眺望では上部に方位目盛りと方位・標高の札を出す(PanoramaSceneView)ので、左上には検索した山だけを出す。
-                            // 眺望では、検索した山の標識は下部中央に出す。
+                            // 眺望では、検索した山の札は下部中央に出す。
                             if manualChrome {
                                 // 検索位置モードでは、手動位置モードと見分けられるよう、向きの代わりに選んだ山の札を出す。
                                 Group {
@@ -281,25 +281,6 @@ struct DialView: View {
                     .animation(modeAnimation, value: manualChrome)
                     .onPreferenceChange(ViewpointLabelHeightKey.self) { viewpointLabelHeight = $0 }
 
-                    // 眺望の方位モードと手動モードの切り替え。右上の、方位目盛りの下に置く。2D のコンパスと同じく、右端から出し入れする。
-                    // 左上には、横画面プレビューを開くボタンを対に置く。
-                    VStack {
-                        HStack {
-                            if model.panorama {
-                                orientationButton
-                                    .transition(.move(edge: .leading).combined(with: .opacity))
-                            }
-                            Spacer()
-                            if model.panorama {
-                                panoramaModeButton
-                                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                            }
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, Self.panoramaButtonTop)
-                    .animation(modeAnimation, value: model.panorama)
-
                     VStack(spacing: 0) {
                         Spacer()
                         HStack(alignment: .bottom) {
@@ -308,13 +289,13 @@ struct DialView: View {
                             Spacer()
                             // 眺望を作った地点を、下部の左右のボタンの間に、方位盤の現在地の印を斜め上から見たように描いて出す。
                             // タップすると、その地点の緯度経度・標高・今の現在地からの距離を出す。
-                            // 検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
+                            // 検索した山から見ているときはその山の札(タップで山の詳細)、現在地から見ているときは
                             // 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
                             // その下に、方位盤(2D)と眺望(3D)の切り替えを、左右の下の段のボタンと下端をそろえて置く
                             // (印の中心が方位盤の双眼鏡の位置のあたりに来る)。
                             VStack(spacing: 0) {
                                 if model.panorama, panorama.image != nil {
-                                    // 左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
+                                    // 札の文字が、左右の丸いボタン(端から 16pt、幅 56pt)に重ならない幅にする。
                                     panoramaOrigin(labelWidth: min(260, geometry.size.width - 160))
                                     // 2D/3D の切り替えとの間をあけ、押し間違えにくくする。
                                     .padding(.bottom, viewModeHeight > 0 ? 14 : 0)
@@ -331,8 +312,12 @@ struct DialView: View {
                                 Color.clear.preference(key: ButtonsBottomKey.self,
                                                        value: geometry.size.height - proxy.frame(in: .named(dialSpace)).maxY)
                             })
+                            // 長い山名の札の帯の端が、左右のボタンの上に重ならないようにする。
+                            .zIndex(-1)
                             Spacer()
-                            VStack(alignment: .trailing, spacing: 12) {
+                            VStack(alignment: .trailing, spacing: Self.mapButtonGap) {
+                                panoramaSlot(edge: 1) { panoramaModeButton }
+                                    .padding(.trailing, 8)
                                 // 山の検索。どちらのモードからでも使える。
                                 RoundButton(label: Strings.text("search_open"), iconColor: searchButtonIconColor) {
                                     Image(systemName: "magnifyingglass")
@@ -547,11 +532,14 @@ struct DialView: View {
         .padding(.trailing, 8)
     }
 
-    /// 眺望の右上に置く、方位モードと手動モードの切り替えの大きさと、画面の右端からの間(右下のボタンと右端をそろえる)。Android と同じ。
+    /// 左右の下の丸いボタンの大きさと、画面の端からの間、縦に並べたボタンの間。Android と同じ。
+    static let mapButtonSize: CGFloat = 56
+    static let mapButtonMargin: CGFloat = 16
+    private static let mapButtonGap: CGFloat = 12
+    /// 眺望だけに出す小さな丸いボタン(方位モードと手動モードの切り替え、横画面プレビューとの切り替え)の大きさ。
     static let panoramaButtonSize: CGFloat = 44
-    static let panoramaButtonMargin: CGFloat = 16
-    /// その切り替えの、画面の上端からの位置(方位目盛りのすぐ下)。眺望の山名の札も、ここを避けて並べる。
-    static let panoramaButtonTop = CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + 8
+    /// 眺望での、左右の下のボタンの列(小さいボタン 1 つと、その下の 2 つ)の高さ。山名の札も、ここを避けて並べる。
+    private static let panoramaButtonsHeight = panoramaButtonSize + (mapButtonGap + mapButtonSize) * 2
 
     /// 眺望で今見ている向き。
     private var panoramaHeading: Double { panoramaManualHeading ?? panoramaReturnHeading ?? model.heading ?? 0 }
@@ -581,7 +569,7 @@ struct DialView: View {
     }
 
     /// 眺望の、方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
-    /// 右上(方位目盛りの下)に、小さな丸いボタンで置く。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
+    /// 片手でも届くよう、右下の検索ボタンの上に小さな丸いボタンで置く(横画面プレビューでは右上)。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
     /// 違うアイコンにする。
     private var panoramaModeButton: some View {
         let manual = panoramaManualHeading != nil
@@ -603,7 +591,6 @@ struct DialView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Strings.text(manual ? "panorama_mode_to_compass" : "panorama_mode_to_manual"))
         .accessibilityValue(Strings.text(manual ? "panorama_mode_manual" : "panorama_mode_compass"))
-        .padding(.trailing, Self.panoramaButtonMargin)
     }
 
     /// ヘディングアップと手動位置モードを切り替えるときの、方位目盛り・コンパス・視野の扇の動き。
@@ -632,9 +619,24 @@ struct DialView: View {
         model.surface.autoCheck()
     }
 
-    /// 左下: 地表データと設定。右下のモード切替ボタンと同じ見た目にする。
+    /// 眺望だけに出す小さなボタン(左は横画面プレビューを開くボタン、右は方位モードと手動モードの切り替え)の置き場所。片手で持ったまま
+    /// 親指が届くよう、左右の下のボタンの上に載せる。2D のコンパスと同じく、画面の左右の端(`edge` が -1 なら左、1 なら右)から
+    /// 出し入れする。Android と同じ。
+    private func panoramaSlot<Content: View>(edge: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        ZStack {
+            if model.panorama {
+                content()
+                    .transition(.offset(x: edge * (Self.mapButtonSize + Self.mapButtonMargin)).combined(with: .opacity))
+            }
+        }
+        .frame(width: Self.mapButtonSize, height: Self.panoramaButtonSize)
+        .animation(modeAnimation, value: model.panorama)
+    }
+
+    /// 左下: (眺望では横画面プレビューを開くボタン、)地表データと設定。右下のモード切替ボタンと同じ見た目にする。
     private var bottomButtons: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Self.mapButtonGap) {
+            panoramaSlot(edge: -1) { orientationButton }
             // 地表データ(方位盤の背景)の選択画面を、設定の上のボタンから開く。
             SurfaceDataButton(surface: model.surface, autoCheck: model.settings.autoCheckPeakData) {
                 showSurfaceData = true
@@ -711,7 +713,8 @@ struct DialView: View {
         let insets = geometry.safeAreaInsets
         return PanoramaChrome(
             skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop, labelTop: insets.top + previewLabelTop,
-            buttonTop: insets.top + Self.previewMargin, insetLeading: insets.leading, insetTrailing: insets.trailing,
+            buttonTop: insets.top + Self.previewMargin, buttonBottom: insets.top + Self.previewMargin + Self.panoramaButtonSize,
+            buttonSize: Self.panoramaButtonSize, insetLeading: insets.leading, insetTrailing: insets.trailing,
             insetBottom: insets.bottom + Self.previewOriginOverhang + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
             skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
@@ -739,6 +742,7 @@ struct DialView: View {
             Spacer()
         }
         .padding(.top, Self.previewMargin)
+        .padding(.horizontal, Self.mapButtonMargin)
         ZStack(alignment: .bottom) {
             Color.clear.allowsHitTesting(false)
             // 地点の札と出典が重ならないよう、画面の左半分と右半分に分けて収める。
@@ -755,16 +759,13 @@ struct DialView: View {
         .padding(.bottom, Self.previewMargin)
     }
 
-    /// 眺望を作った地点。検索した山から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
+    /// 眺望を作った地点。検索した山から見ているときはその山の札(タップで山の詳細)、現在地から見ているときは
     /// 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
-    /// 標識の幅は `labelWidth`。
+    /// 札の文字の幅は `labelWidth` まで。
     @ViewBuilder private func panoramaOrigin(labelWidth: CGFloat) -> some View {
         if let viewpoint = model.viewpoint {
-            ViewpointLabel(mountain: viewpoint, headingDeg: nil, textScale: model.settings.textScale,
-                           width: labelWidth, showHeading: false)
-                .contentShape(Rectangle())
-                .onTapGesture { showViewpointDetail = true }
-                .accessibilityAddTraits(.isButton)
+            PanoramaViewpointCaption(mountain: viewpoint, textScale: CGFloat(model.settings.textScale)) { showViewpointDetail = true }
+                .frame(maxWidth: labelWidth)
         } else {
             PanoramaOriginMarker(style: model.settings.observerStyle) { showPanoramaOrigin = true }
         }
@@ -804,7 +805,7 @@ struct DialView: View {
             .fill(Color.white.opacity(model.panorama || mapShown ? attributionPanelOpacity : 0)))
     }
 
-    /// 眺望の左上に置く、横画面プレビューとの切り替え。アイコンは、押したあとの画面の向きの端末を描く。
+    /// 眺望の、横画面プレビューとの切り替え。左下の地表データのボタンの上に置く(横画面プレビューでは左上)。アイコンは、押したあとの画面の向きの端末を描く。
     private var orientationButton: some View {
         Button {
             // 2D にした直後の、消えていく途中のボタンは押しても何もしない。
@@ -820,7 +821,6 @@ struct DialView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Strings.text(landscape ? "panorama_to_portrait" : "panorama_to_landscape"))
-        .padding(.leading, Self.panoramaButtonMargin)
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。
@@ -831,7 +831,7 @@ struct DialView: View {
     /// 上部の案内(状態表示)の上端。検索した山の札を出しているときは、案内がその下に隠れないよう、札の下から並べる
     /// (2D・眺望とも。Android と同じ)。
     private var statusTop: CGFloat {
-        // 眺望では、検索した山の標識は下部中央に出すので、上部の案内は動かさない。
+        // 眺望では、検索した山の札は下部中央に出すので、上部の案内は動かさない。
         let labelShown = model.viewpoint != nil && manualChrome
         guard labelShown, viewpointLabelHeight > 0 else { return CGFloat(DialGeometry.chartTop) }
         return max(CGFloat(DialGeometry.chartTop), viewpointLabelTop + viewpointLabelHeight + 8)
@@ -1336,10 +1336,6 @@ private struct ViewpointLabel: View {
     let mountain: Mountain
     let headingDeg: Double?
     let textScale: Double
-    /// 札の幅。眺望では画面の下部中央に出し、左右のボタンに重ならないよう狭めることがある。
-    var width: CGFloat = 260
-    /// 支柱の横に向きの小札を出すか。眺望では上部の方位目盛りに任せて出さない(支柱は残す)。
-    var showHeading = true
 
     var body: some View {
         let lat = Strings.format(mountain.latitude >= 0 ? "detail_latitude_north" : "detail_latitude_south", degreeText(mountain.latitude))
@@ -1353,7 +1349,7 @@ private struct ViewpointLabel: View {
                 (Text(mountain.name).font(.system(size: 21 * textScale, weight: .black, design: .serif)).kerning(21 * textScale * 0.12)
                     + Text("  " + elevationListLabel(mountain.elevationM)).font(.system(size: 12.5 * textScale, weight: .bold)))
                     .foregroundColor(woodInk)
-                // 狭い札で折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。Android と同じ。
+                // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。Android と同じ。
                 Text(verbatim: "\(lat.replacingOccurrences(of: " ", with: "\u{00A0}"))  \(lon.replacingOccurrences(of: " ", with: "\u{00A0}"))").font(.system(size: 11 * textScale, weight: .medium)).foregroundColor(woodInkSubtle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1365,26 +1361,23 @@ private struct ViewpointLabel: View {
                     .overlay(board.strokeBorder(woodEdge, lineWidth: 2))
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 2)
             )
-            // 支柱と、その横の向きの小札。向きの小札を出さないとき(眺望の下部中央)は、支柱を札の真ん中に立てる。Android と同じ。
+            // 支柱と、その横の向きの小札。Android と同じ。
             HStack(alignment: .top, spacing: 10) {
                 LinearGradient(colors: [postDark, postLight], startPoint: .leading, endPoint: .trailing)
                     .frame(width: 10, height: 14)
                     .overlay(HStack(spacing: 0) { woodEdge.frame(width: 1); Spacer(minLength: 0); woodEdge.frame(width: 1) })
-                    .padding(.leading, showHeading ? 24 : 0)
-                if showHeading {
-                    Text(heading)
-                        .font(.system(size: 12 * textScale, weight: .bold))
-                        .foregroundColor(tapeInk)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.white).shadow(color: .black.opacity(0.25), radius: 1.5, y: 1))
-                        .padding(.top, 3)
-                }
+                    .padding(.leading, 24)
+                Text(heading)
+                    .font(.system(size: 12 * textScale, weight: .bold))
+                    .foregroundColor(tapeInk)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.white).shadow(color: .black.opacity(0.25), radius: 1.5, y: 1))
+                    .padding(.top, 3)
             }
-            .frame(maxWidth: .infinity, alignment: showHeading ? .leading : .center)
         }
         // 山名の長さによらず、札の幅は決まった幅にする。撮った画面の見た目がそろう。長い山名は折り返す。
-        .frame(width: width, alignment: .leading)
+        .frame(width: 260, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -1526,11 +1519,14 @@ private struct PanoramaOriginMarker: View {
     }
 }
 
-/// 横画面プレビューの左下の地点の飾り枠。景色が透ける暗い帯で、文字の右端から先(`tail`)は景色に溶けて消える。
-/// 上の縁の白い細線は途中で稜線の形(`ridge`)に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。Android の drawPreviewOriginFrame と同じ。
+/// 眺望の地点の飾り枠。景色が透ける暗い帯で、文字の右端から先(`tail`)は景色に溶けて消える。
+/// 上の縁の白い細線は途中で稜線の形(`ridge`)に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。
+/// `centered` なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。Android の drawPreviewOriginFrame と同じ。
 private struct PreviewOriginFrame: View {
     /// 文字の右端から先で、景色に溶けて消えるまでの長さ。
     static let tail: CGFloat = 56
+    /// `centered` のときの、文字の左右の端から先で消えるまでの長さ。
+    static let centeredTail: CGFloat = 36
     /// 上の縁の稜線の高さ。
     static let ridgeHeight: CGFloat = 11
 
@@ -1542,16 +1538,21 @@ private struct PreviewOriginFrame: View {
     /// 帯の色。
     private static let panel = Color(hex: 0x0E1822)
 
+    var centered = false
+
     var body: some View {
         // 頂の線が上で切れないよう、上を 2pt 広げて描く(呼び出し側で同じだけ上へ広げる)。
         Canvas { context, size in
             let base = Self.ridgeHeight + 2
-            func points(_ values: [(CGFloat, CGFloat)]) -> [CGPoint] { values.map { CGPoint(x: $0.0, y: base - $0.1) } }
+            let shift = centered ? size.width / 2 - Self.ridgeTop[1].0 : 0
+            let edgeShare = min(0.5, (centered ? Self.centeredTail : Self.tail) / max(size.width, 1))
+            func points(_ values: [(CGFloat, CGFloat)]) -> [CGPoint] { values.map { CGPoint(x: shift + $0.0, y: base - $0.1) } }
             func fade(_ color: Color, _ opacity: Double) -> GraphicsContext.Shading {
                 .linearGradient(
                     Gradient(stops: [
-                        .init(color: color.opacity(opacity), location: 0),
-                        .init(color: color.opacity(opacity), location: max(0, size.width - Self.tail) / max(size.width, 1)),
+                        .init(color: color.opacity(centered ? 0 : opacity), location: 0),
+                        .init(color: color.opacity(opacity), location: centered ? edgeShare : 0),
+                        .init(color: color.opacity(opacity), location: 1 - edgeShare),
                         .init(color: color.opacity(0), location: 1),
                     ]),
                     startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
@@ -1570,6 +1571,43 @@ private struct PreviewOriginFrame: View {
             top.addLines(points(Self.ridgeTop))
             context.stroke(top, with: .color(fanEdge), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
         }
+    }
+}
+
+/// 縦画面の下部中央に出す、眺望を作った検索した山の札。横画面プレビューの左下の地点(`PanoramaPreviewOrigin`)と同じ飾り枠と文字で、
+/// 中央に置くのに合わせて文字を中央にそろえ、帯の左右とも景色に溶かし、稜線の頂を真ん中に置く。
+/// 山名が長いときは折り返す。タップ(`onTap`)で山の詳細を開く。Android の PanoramaViewpointCaption と同じ。
+private struct PanoramaViewpointCaption: View {
+    let mountain: Mountain
+    let textScale: CGFloat
+    let onTap: () -> Void
+
+    private var elevation: String {
+        mountain.elevationM.map { Strings.format("panorama_origin_elevation", groupedInteger(Int($0.rounded()))) }
+            // 長い山名で折り返すときに「標高不明」の途中で行が分かれないよう、折り返さない印でつなぐ。
+            ?? Strings.text("elevation_unknown").map(String.init).joined(separator: "\u{2060}")
+    }
+
+    var body: some View {
+        VStack(spacing: 2 * textScale) {
+            Text(mountain.name).font(.system(size: 20 * textScale, weight: .bold)).kerning(1)
+                + Text("  " + elevation).font(.system(size: 14 * textScale, weight: .medium))
+            // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
+            Text(coordinateLabel(latitude: mountain.latitude, longitude: mountain.longitude, separator: "　")
+                .replacingOccurrences(of: " ", with: "\u{00A0}"))
+                .font(.system(size: 11 * textScale))
+        }
+        .multilineTextAlignment(.center)
+        .foregroundStyle(.white)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(EdgeInsets(top: PreviewOriginFrame.ridgeHeight + 5, leading: 8, bottom: 6, trailing: 8))
+        .background(PreviewOriginFrame(centered: true)
+            .padding(.horizontal, -PreviewOriginFrame.centeredTail).padding(.top, -2).allowsHitTesting(false))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("panoramaViewpointCaption")
     }
 }
 

@@ -35,11 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.shohei0205.yamamuki.R
-import io.github.shohei0205.yamamuki.core.DialGeometry
 
 /**
  * 方位盤の下の角に置く丸いボタン。白地に影を付け、地図の上でも見分けやすくする。屋外で押しやすいよう 56dp にする
- * (眺望の右上の小さなボタンは [size] で小さくする)。アイコンはボタンごとに色を変える([iconColor])。
+ * (眺望だけの小さなボタンは [size] で小さくする)。アイコンはボタンごとに色を変える([iconColor])。
  */
 @Composable
 fun RoundMapButton(
@@ -47,7 +46,7 @@ fun RoundMapButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     iconColor: Color = MAP_BUTTON_ICON_COLOR,
-    size: Dp = 56.dp,
+    size: Dp = MAP_BUTTON_SIZE,
     content: @Composable () -> Unit,
 ) {
     Surface(
@@ -108,7 +107,7 @@ fun MapModeButton(manual: Boolean, enabled: Boolean, onClick: () -> Unit, modifi
 
 /**
  * 眺望(3D)の、方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。
- * 右上(方位目盛りの下)に、小さな丸いボタンで置く。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
+ * 片手でも届くよう、右下の検索ボタンの上に小さな丸いボタンで置く(横画面プレビューでは右上)。右下の照準マーク(現在地へ戻る)と見分けられるよう、方位盤のモード切替とは
  * 違うアイコンにする。
  */
 @Composable
@@ -127,7 +126,7 @@ fun PanoramaModeButton(manual: Boolean, onClick: () -> Unit, modifier: Modifier 
     }
 }
 
-/** 眺望(3D)の左上に置く、横画面プレビューとの切り替え。アイコンは、押したあとの画面の向きの端末を描く。 */
+/** 眺望(3D)の、横画面プレビューとの切り替え。左下の地表データのボタンの上に置く(横画面プレビューでは左上)。アイコンは、押したあとの画面の向きの端末を描く。 */
 @Composable
 fun PanoramaOrientationButton(landscape: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val action = stringResource(if (landscape) R.string.panorama_to_portrait else R.string.panorama_to_landscape)
@@ -212,11 +211,11 @@ private fun CompassIcon(iconSize: Dp) {
     }
 }
 
-/** 眺望の右上に置く、方位モードと手動モードの切り替えの大きさ。 */
-val PANORAMA_BUTTON_SIZE = 44.dp
+/** 方位盤の下の角に置く丸いボタンの大きさ。 */
+val MAP_BUTTON_SIZE = 56.dp
 
-/** その切り替えの、画面の上端からの位置(方位目盛りのすぐ下)。眺望の山名の札も、ここを避けて並べる。 */
-val PANORAMA_BUTTON_TOP = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + 8.dp
+/** 眺望だけに出す小さな丸いボタン(方位モードと手動モードの切り替え、横画面プレビューとの切り替え)の大きさ。 */
+val PANORAMA_BUTTON_SIZE = 44.dp
 private val PANORAMA_ICON_SIZE = 22.dp
 
 /** モード切替のアイコン。手動なら照準マーク、そうでなければ青い矢印。 */

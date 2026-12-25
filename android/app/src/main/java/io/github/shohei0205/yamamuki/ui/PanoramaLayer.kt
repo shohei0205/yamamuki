@@ -451,7 +451,8 @@ private val LABEL_LEADER = 10.dp
 /**
  * 眺望の上に重ねる部品の置き方。最上部に空の色の帯を敷くか([skyBand])、方位目盛りの幅が画面の幅に占める割合([tapeShare]。中央に置く)、
  * 方位と標高の札の上端([readoutTop]。方位目盛りはそのすぐ上)、山名の札を置ける上端([labelTop])、
- * 左上と右上の丸いボタンの上端([buttonTop])と、画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
+ * 左右の丸いボタンのある範囲([buttonTop] から [buttonBottom] まで。[buttonBottom] が null なら画面の下端まで)と幅([buttonSize])、
+ * 画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。[buttonTop] は、[buttonBottom] が null のときは画面の下端から測る。
  * [skylineRatio] は稜線の目安を置く高さ([PanoramaScreen.horizonY])。
  * [insetBottom] は、画面下端の余白(ナビゲーションバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
  */
@@ -461,19 +462,23 @@ data class PanoramaChrome(
     val readoutTop: Dp,
     val labelTop: Dp,
     val buttonTop: Dp,
+    val buttonBottom: Dp?,
+    val buttonSize: Dp,
     val insetLeft: Dp = 0.dp,
     val insetRight: Dp = 0.dp,
     val insetBottom: Dp = 0.dp,
     val skylineRatio: Double = PanoramaScreen.SKYLINE_RATIO,
 ) {
     companion object {
-        /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。 */
-        val Portrait = PanoramaChrome(
+        /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。[buttonsHeight] は、画面の下端から左右の下のボタンの列の上端までの高さ。 */
+        fun portrait(buttonsHeight: Dp) = PanoramaChrome(
             skyBand = true,
             tapeShare = 1f,
             readoutTop = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + READOUT_GAP,
             labelTop = DialGeometry.CHART_TOP_DP.dp,
-            buttonTop = PANORAMA_BUTTON_TOP,
+            buttonTop = buttonsHeight,
+            buttonBottom = null,
+            buttonSize = MAP_BUTTON_SIZE,
         )
     }
 }
@@ -505,7 +510,7 @@ fun PanoramaScene(
     renderDetail: suspend (PanoramaImage, PanoramaView) -> PanoramaDetailImage?,
     onBackgroundTap: () -> Unit = {},
     bottomBleed: Dp = 0.dp,
-    chrome: PanoramaChrome = PanoramaChrome.Portrait,
+    chrome: PanoramaChrome,
     modifier: Modifier = Modifier,
 ) {
     // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
@@ -647,10 +652,10 @@ fun PanoramaScene(
                 peakY = screen.y(p.angleDeg),
             )
         }
-        // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
-        val buttonTop = chrome.buttonTop.toPx().toDouble()
-        val buttonBottom = buttonTop + PANORAMA_BUTTON_SIZE.toPx()
-        val buttonSide = PANORAMA_BUTTON_MARGIN + PANORAMA_BUTTON_SIZE
+        // 札は上の方位の目盛りと、左右の丸いボタンに重ねない。
+        val buttonTop = chrome.buttonTop.toPx().toDouble().let { if (chrome.buttonBottom == null) size.height - it else it }
+        val buttonBottom = chrome.buttonBottom?.toPx()?.toDouble() ?: size.height.toDouble()
+        val buttonSide = MAP_BUTTON_MARGIN + chrome.buttonSize
         val placed = PanoramaLabels.place(
             candidates, size.width.toDouble(), maxPeaks,
             minTop = chrome.labelTop.toPx().toDouble(),
