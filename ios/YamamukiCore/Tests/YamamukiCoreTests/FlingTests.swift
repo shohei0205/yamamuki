@@ -16,6 +16,33 @@ final class FlingTests: XCTestCase {
         XCTAssertEqual(at.y, -500, accuracy: 1)
     }
 
+    func testAcceleratingReleaseKeepsMostOfTheSpeed() {
+        var v = SwipeVelocity()
+        // 0.1 秒かけて、止まった状態から 1 秒あたり 2,000 まで加速しながら離す。
+        for i in 0...10 { v.add(timeS: Double(i) * 0.01, x: 10_000 * pow(Double(i) * 0.01, 2), y: 0) }
+        let at = v.at(timeS: 0.105)
+        XCTAssertTrue((1400...2000).contains(at.x), "at=\(at)")
+    }
+
+    func testSparseMovesStillGiveVelocity() throws {
+        // 指の位置が 0.06 秒おきにしか届かなくても、最後の 2 点から速さを求める。
+        var v = SwipeVelocity()
+        for i in 0...3 { v.add(timeS: Double(i) * 0.06, x: Double(i) * 60, y: Double(i) * -30) }
+        let at = v.at(timeS: 0.19)
+        XCTAssertEqual(at.x, 1000, accuracy: 1e-6)
+        XCTAssertEqual(at.y, -500, accuracy: 1e-6)
+        // 止めてから離したら 0 のまま。
+        XCTAssertEqual(v.at(timeS: 0.24).x, 0)
+        XCTAssertEqual(v.at(timeS: 0.24).y, 0)
+
+        var pinch = PinchVelocity()
+        for i in 0...3 { pinch.add(timeS: Double(i) * 0.06, zoom: exp(2 * 0.06), rotationDeg: 100 * 0.06) }
+        pinch.fingersChanged(from: 2, to: 1, timeS: 0.19)
+        let fling = try XCTUnwrap(pinch.fling(at: 0.2))
+        XCTAssertEqual(fling.zoom(at: 10), exp(Fling.decayS * (2 - PinchFling.stopZoomSpeed)), accuracy: 1e-6)
+        XCTAssertEqual(fling.rotation(at: 10), PinchFling.rotationDecayS * (100 - PinchFling.stopRotationSpeed), accuracy: 1e-6)
+    }
+
     func testStoppingBeforeReleaseLeavesNoVelocity() {
         var v = SwipeVelocity()
         XCTAssertEqual(v.at(timeS: 0).x, 0)
@@ -49,6 +76,16 @@ final class FlingTests: XCTestCase {
         let limited = try XCTUnwrap(Fling(velocity: PlanOffset(x: Fling.maxSpeed * 5, y: 0)))
         let fastest = try XCTUnwrap(Fling(velocity: PlanOffset(x: Fling.maxSpeed, y: 0)))
         XCTAssertEqual(limited.offset(at: 10).x, fastest.offset(at: 10).x, accuracy: 1e-6)
+    }
+
+    func testFastestFlingsStopSoon() throws {
+        let fling = try XCTUnwrap(Fling(velocity: PlanOffset(x: Fling.maxSpeed, y: 0)))
+        XCTAssertEqual(fling.durationS, 0.9, accuracy: 0.05)
+        XCTAssertEqual(fling.offset(at: 10).x, 900, accuracy: 10)
+        let pinch = try XCTUnwrap(PinchFling(zoomSpeed: PinchFling.maxZoomSpeed, rotationSpeed: PinchFling.maxRotationSpeed))
+        XCTAssertEqual(pinch.durationS, 0.72, accuracy: 0.05)
+        XCTAssertEqual(pinch.zoom(at: 10), 2.44, accuracy: 0.05)
+        XCTAssertEqual(pinch.rotation(at: 10), 54, accuracy: 1)
     }
 
     /// 0.1 秒かけて、1 秒あたりの倍率の自然対数が `zoomSpeed`、角度が `rotationSpeed` になるよう動かす。
