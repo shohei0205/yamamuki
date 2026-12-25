@@ -20,11 +20,11 @@ class PinchLockTest {
     }
 
     @Test
-    fun rotationKeepsTheScale() {
+    fun rotationAlsoZooms() {
         val lock = PinchLock()
         assertEquals(none, lock.filter(1.01, -5.0, 200.0))
-        assertEquals(PinchStep(1.0, -3.0), lock.filter(1.02, -3.0, 200.0))
-        assertEquals(PinchStep(1.0, 0.5), lock.filter(0.5, 0.5, 200.0))
+        assertEquals(PinchStep(1.02, -3.0), lock.filter(1.02, -3.0, 200.0))
+        assertEquals(PinchStep(0.5, 0.5), lock.filter(0.5, 0.5, 200.0))
     }
 
     @Test
@@ -48,7 +48,7 @@ class PinchLockTest {
         lock.fingersChanged(2, 1)
         lock.fingersChanged(1, 2)
         assertEquals(none, lock.filter(1.0, 10.0, 200.0))
-        assertEquals(PinchStep(1.0, 10.0), lock.filter(1.1, 10.0, 200.0))
+        assertEquals(PinchStep(1.1, 10.0), lock.filter(1.1, 10.0, 200.0))
     }
 
     @Test

@@ -11,7 +11,7 @@ import kotlin.math.max
 data class PinchStep(val zoom: Double, val rotationDeg: Double)
 
 /**
- * 二本指の操作を、拡大・縮小か回転のどちらか一方だけにする(設定の「別々」)。
+ * 二本指で拡大・縮小を始めたら、地図を回さないようにする(設定の「別々」)。回転を始めたときは、拡大・縮小も一緒にできる。
  * 指が [SLOP] だけ動くまではどちらもせず、そこまでの動きが大きかった方に決める。決めたら、二本指でなくなるまで変えない。
  */
 class PinchLock {
@@ -29,12 +29,12 @@ class PinchLock {
         rotationRad = 0.0
     }
 
-    /** 直前からの倍率 [zoom] と角度 [rotationDeg] のうち、使う方だけを返す。[span] は二本の指の間隔(dp)。 */
+    /** 直前からの倍率 [zoom] と角度 [rotationDeg] のうち、使うものだけを返す。[span] は二本の指の間隔(dp)。 */
     fun filter(zoom: Double, rotationDeg: Double, span: Double): PinchStep {
         if (!zoom.isFinite() || zoom <= 0 || !rotationDeg.isFinite() || !span.isFinite()) return NONE
         when (mode) {
             Mode.ZOOM -> return PinchStep(zoom, 0.0)
-            Mode.ROTATE -> return PinchStep(1.0, rotationDeg)
+            Mode.ROTATE -> return PinchStep(zoom, rotationDeg)
             null -> Unit
         }
         logZoom += ln(zoom)

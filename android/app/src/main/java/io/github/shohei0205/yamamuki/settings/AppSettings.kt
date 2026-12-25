@@ -132,7 +132,7 @@ enum class ObserverStyle(@StringRes val label: Int) {
 enum class PinchMode(@StringRes val label: Int) {
     /** 拡大・縮小と回転を同時にする。 */
     TOGETHER(R.string.settings_pinch_mode_together),
-    /** 1 回の操作では、拡大・縮小か回転のどちらか一方だけにする(core の PinchLock)。 */
+    /** 拡大・縮小を始めたら、二本指を置き直すまで地図を回さない。回転を始めたときは、拡大・縮小もできる(core の PinchLock)。 */
     SEPARATE(R.string.settings_pinch_mode_separate),
 }
 

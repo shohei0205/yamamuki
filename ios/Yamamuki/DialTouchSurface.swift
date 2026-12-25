@@ -15,7 +15,7 @@ struct DialTouchSurface: UIViewRepresentable {
     let canFling: () -> Bool
     /// 横の動きだけを使う(3D)。縦に払ったり二本指で回したりしても慣性が付かないよう、縦と回転の速さを数えない。
     var horizontalOnly = false
-    /// 二本指の操作を、拡大・縮小か回転のどちらか一方だけにするか(`PinchLock`)。
+    /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか(`PinchLock`)。
     var separatesPinch: () -> Bool = { false }
     let onPan: (Double, Double, Double) -> Void
     /// 拡縮で表示が変わったかを返す(限界に当たっていれば false)。

@@ -176,7 +176,7 @@ enum ObserverStyle: String, Codable, CaseIterable {
 enum PinchMode: String, Codable, CaseIterable {
     /// 拡大・縮小と回転を同時にする。
     case together
-    /// 1 回の操作では、拡大・縮小か回転のどちらか一方だけにする(core の PinchLock)。
+    /// 拡大・縮小を始めたら、二本指を置き直すまで地図を回さない。回転を始めたときは、拡大・縮小もできる(core の PinchLock)。
     case separate
 
     var label: String {

@@ -109,7 +109,7 @@ struct DialCanvasView: View, Animatable {
     let fling: FlingRunner
     /// 手動位置モードか。方位モードでは地図を動かしたり回したりできないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
-    /// 二本指の操作を、拡大・縮小か回転のどちらか一方だけにするか。
+    /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか。
     let separatesPinch: () -> Bool
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool

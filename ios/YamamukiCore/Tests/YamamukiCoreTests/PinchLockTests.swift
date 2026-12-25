@@ -17,11 +17,11 @@ final class PinchLockTests: XCTestCase {
         XCTAssertEqual(lock.filter(zoom: 1, rotationDeg: -40, span: 210), PinchStep(zoom: 1, rotationDeg: 0))
     }
 
-    func testRotationKeepsTheScale() {
+    func testRotationAlsoZooms() {
         var lock = PinchLock()
         XCTAssertEqual(lock.filter(zoom: 1.01, rotationDeg: -5, span: 200), none)
-        XCTAssertEqual(lock.filter(zoom: 1.02, rotationDeg: -3, span: 200), PinchStep(zoom: 1, rotationDeg: -3))
-        XCTAssertEqual(lock.filter(zoom: 0.5, rotationDeg: 0.5, span: 200), PinchStep(zoom: 1, rotationDeg: 0.5))
+        XCTAssertEqual(lock.filter(zoom: 1.02, rotationDeg: -3, span: 200), PinchStep(zoom: 1.02, rotationDeg: -3))
+        XCTAssertEqual(lock.filter(zoom: 0.5, rotationDeg: 0.5, span: 200), PinchStep(zoom: 0.5, rotationDeg: 0.5))
     }
 
     func testSmallMovesAddUpBeforeDeciding() {
@@ -43,7 +43,7 @@ final class PinchLockTests: XCTestCase {
         lock.fingersChanged(from: 2, to: 1)
         lock.fingersChanged(from: 1, to: 2)
         XCTAssertEqual(lock.filter(zoom: 1, rotationDeg: 10, span: 200), none)
-        XCTAssertEqual(lock.filter(zoom: 1.1, rotationDeg: 10, span: 200), PinchStep(zoom: 1, rotationDeg: 10))
+        XCTAssertEqual(lock.filter(zoom: 1.1, rotationDeg: 10, span: 200), PinchStep(zoom: 1.1, rotationDeg: 10))
     }
 
     func testBrokenMovesAreIgnored() {

@@ -140,7 +140,7 @@
     <string name="settings_pinch_mode">地図の拡大・縮小と回転</string>
     <string name="settings_pinch_mode_together">同時</string>
     <string name="settings_pinch_mode_separate">別々</string>
-    <string name="settings_pinch_mode_description">「別々」を選ぶと、手動位置モードの二本指の操作で、拡大・縮小と回転のどちらか一方だけが働きます。</string>
+    <string name="settings_pinch_mode_description">「別々」を選ぶと、手動位置モードでは、二本指で拡大・縮小を始めてから指を置き直すまで、地図が回転しません。</string>
     <string name="settings_section_battery">バッテリー</string>
     <string name="settings_hardware_acceleration">ハードウェアアクセラレーション</string>
     <string name="settings_hardware_acceleration_description">3D の眺望を GPU で描き、表示までの時間を短くします。GPU を使えない端末では、オンでも CPU で描きます。</string>
