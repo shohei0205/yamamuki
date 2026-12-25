@@ -17,7 +17,8 @@ public struct SwipeVelocity {
 
     public mutating func add(timeS: Double, x: Double, y: Double) {
         samples.append((timeS, x, y))
-        samples.removeAll { $0.time < timeS - Self.windowS }
+        // 指の位置が届く間隔が `windowS` より長くても速さを求められるよう、最後の 2 点は残す。
+        while samples.count > 2 && samples[0].time < timeS - Self.windowS { samples.removeFirst() }
     }
 
     /// 時刻 `timeS` に指を離したときの速さ(1 秒あたり)。離す前に指を止めていたら 0。

@@ -24,6 +24,25 @@ final class FlingTests: XCTestCase {
         XCTAssertTrue((1400...2000).contains(at.x), "at=\(at)")
     }
 
+    func testSparseMovesStillGiveVelocity() throws {
+        // 指の位置が 0.06 秒おきにしか届かなくても、最後の 2 点から速さを求める。
+        var v = SwipeVelocity()
+        for i in 0...3 { v.add(timeS: Double(i) * 0.06, x: Double(i) * 60, y: Double(i) * -30) }
+        let at = v.at(timeS: 0.19)
+        XCTAssertEqual(at.x, 1000, accuracy: 1e-6)
+        XCTAssertEqual(at.y, -500, accuracy: 1e-6)
+        // 止めてから離したら 0 のまま。
+        XCTAssertEqual(v.at(timeS: 0.24).x, 0)
+        XCTAssertEqual(v.at(timeS: 0.24).y, 0)
+
+        var pinch = PinchVelocity()
+        for i in 0...3 { pinch.add(timeS: Double(i) * 0.06, zoom: exp(2 * 0.06), rotationDeg: 100 * 0.06) }
+        pinch.fingersChanged(from: 2, to: 1, timeS: 0.19)
+        let fling = try XCTUnwrap(pinch.fling(at: 0.2))
+        XCTAssertEqual(fling.zoom(at: 10), exp(Fling.decayS * (2 - PinchFling.stopZoomSpeed)), accuracy: 1e-6)
+        XCTAssertEqual(fling.rotation(at: 10), PinchFling.rotationDecayS * (100 - PinchFling.stopRotationSpeed), accuracy: 1e-6)
+    }
+
     func testStoppingBeforeReleaseLeavesNoVelocity() {
         var v = SwipeVelocity()
         XCTAssertEqual(v.at(timeS: 0).x, 0)

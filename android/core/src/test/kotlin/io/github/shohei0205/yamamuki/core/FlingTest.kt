@@ -33,6 +33,25 @@ class FlingTest {
     }
 
     @Test
+    fun sparseMovesStillGiveVelocity() {
+        // 指の位置が 0.06 秒おきにしか届かなくても、最後の 2 点から速さを求める。
+        val v = SwipeVelocity()
+        for (i in 0..3) v.add(i * 0.06, i * 60.0, i * -30.0)
+        val at = v.at(0.19)
+        assertEquals(1000.0, at.x, 1e-6)
+        assertEquals(-500.0, at.y, 1e-6)
+        // 止めてから離したら 0 のまま。
+        assertEquals(PlanOffset(0.0, 0.0), v.at(0.24))
+
+        val pinch = PinchVelocity()
+        for (i in 0..3) pinch.add(i * 0.06, exp(2 * 0.06), 100 * 0.06)
+        pinch.fingersChanged(2, 1, 0.19)
+        val fling = pinch.flingAt(0.2)!!
+        assertEquals(exp(Fling.DECAY_S * (2 - PinchFling.STOP_ZOOM_SPEED)), fling.zoomAt(10.0), 1e-6)
+        assertEquals(PinchFling.ROTATION_DECAY_S * (100 - PinchFling.STOP_ROTATION_SPEED), fling.rotationAt(10.0), 1e-6)
+    }
+
+    @Test
     fun stoppingBeforeReleaseLeavesNoVelocity() {
         val v = SwipeVelocity()
         assertEquals(PlanOffset(0.0, 0.0), v.at(0.0))

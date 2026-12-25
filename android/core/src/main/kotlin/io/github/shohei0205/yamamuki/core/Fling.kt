@@ -18,7 +18,8 @@ class SwipeVelocity {
 
     fun add(timeS: Double, x: Double, y: Double) {
         samples.addLast(Sample(timeS, x, y))
-        while (samples.first().time < timeS - WINDOW_S) samples.removeFirst()
+        // 指の位置が届く間隔が [WINDOW_S] より長くても速さを求められるよう、最後の 2 点は残す。
+        while (samples.size > 2 && samples.first().time < timeS - WINDOW_S) samples.removeFirst()
     }
 
     /** 時刻 [timeS] に指を離したときの速さ(1 秒あたり)。離す前に指を止めていたら 0。 */
