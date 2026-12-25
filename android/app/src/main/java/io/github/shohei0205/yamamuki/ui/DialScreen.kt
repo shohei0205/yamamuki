@@ -22,7 +22,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -113,7 +115,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -165,6 +169,7 @@ import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
 import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.util.Log
+import android.view.accessibility.AccessibilityManager
 import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.HeadingTurn
@@ -172,6 +177,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -221,6 +227,9 @@ private val PREVIEW_MARGIN = 8.dp
 
 /** 横画面プレビューの左下の地点と右下の出典が、下部中央のバーに重ならないよう、画面の中央からあける幅。 */
 private val PREVIEW_BAR_SIDE = VIEW_MODE_ICONS_WIDTH / 2 + 8.dp
+
+/** 横画面プレビューの下部中央のバーを、最後に指を離してから隠すまでの時間。 */
+private const val PREVIEW_BAR_MS = 4_000L
 
 /** 横画面プレビューで、ピンチするまでの方位の幅を決めるときに、眺望の画像の下端を合わせる高さ(左下の地点の札の中ほど)。 */
 private val PREVIEW_ORIGIN_CENTER = 30.dp
@@ -675,6 +684,8 @@ fun DialScreen(
             skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
         )
     } else null
+    // 横画面プレビューは、バーを隠した状態から始める。
+    val previewBar = remember(landscape) { PreviewBarState() }
     Box(
         Modifier
             .fillMaxSize()
@@ -687,6 +698,20 @@ fun DialScreen(
                 if (showSearch) return@onSizeChanged
                 canvasHeight = it.height / density.density.toDouble()
                 canvasWidth = it.width / density.density.toDouble()
+            }
+            .pointerInput(landscape, previewBar) {
+                // 触れたことだけを見て、動きは眺望の操作や山名の札・バーに任せる。
+                if (landscape) awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    previewBar.touchDown()
+                    try {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        previewBar.touching = false
+                    }
+                }
             }
             .pointerInput(showSettings, showSearch, showSurfaceData, panorama, landscape) {
                 // 画面や表示を切り替えたら、慣性の動きは続けない。
@@ -955,6 +980,7 @@ fun DialScreen(
         if (previewChrome != null) {
             // 横画面プレビューには、設定・検索・更新・2D/3D の切り替えなどのボタンを出さない。
             PanoramaPreviewOverlay(
+                bar = previewBar,
                 manual = panoramaManualHeading != null,
                 onToggleMode = togglePanoramaMode,
                 onExit = { landscapeRequested = false },
@@ -1514,11 +1540,15 @@ private fun PanoramaOrigin(
 }
 
 /**
- * 横画面プレビューで眺望の上に重ねる部品。左上に縦画面へ戻るボタン、右上に方位モードと手動モードの切り替え、
- * 上部の札の下([statusTop])に案内([status])、左下に眺望の地点([origin])を置く。
+ * 横画面プレビューで眺望の上に重ねる部品。上部の札の下([statusTop])に案内([status])、左下に眺望の地点([origin])、
+ * 下部中央に縦画面へ戻るアイコンと方位モードと手動モードの切り替えのバーを置く。
+ *
+ * バーは、景色と見比べているときに邪魔にならないよう隠しておき、画面のどこかに触れたら下から出す。触れているあいだは出したままにし、
+ * 指を離してしばらくしたら([PREVIEW_BAR_MS])画面の下の外へ隠す。触れて出す操作に気づきにくいので、TalkBack では隠さない。
  */
 @Composable
 private fun PanoramaPreviewOverlay(
+    bar: PreviewBarState,
     manual: Boolean,
     onToggleMode: () -> Unit,
     onExit: () -> Unit,
@@ -1526,6 +1556,14 @@ private fun PanoramaPreviewOverlay(
     status: @Composable () -> Unit,
     origin: @Composable () -> Unit,
 ) {
+    val talkBack = touchExplorationEnabled()
+    // ユーザー補助の「操作までの時間」を長くしている端末では、その分だけ長く出しておく。
+    val barMs = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(PREVIEW_BAR_MS, containsControls = true) ?: PREVIEW_BAR_MS
+    LaunchedEffect(bar, bar.touches, bar.touching, barMs) {
+        if (bar.touching || !bar.shown) return@LaunchedEffect
+        delay(barMs)
+        bar.shown = false
+    }
     Column(
         Modifier.fillMaxWidth().padding(top = statusTop, start = 80.dp, end = 80.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1535,13 +1573,23 @@ private fun PanoramaPreviewOverlay(
     }
     // 長い山名の札の帯の端がかからないよう、地点の札より後に描く。
     // 方位目盛りと中央がそろうよう、カメラの切り欠きがある側へは寄せない。
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-        PanoramaPreviewBar(
-            manual = manual,
-            onExit = onExit,
-            onToggleMode = onToggleMode,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = PREVIEW_MARGIN - VIEW_MODE_TOUCH_MARGIN),
-        )
+    Box(Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = bar.shown || talkBack,
+            // ナビゲーションバーの分の余白も中に入れて、画面の下の外から出し入れする。
+            enter = slideInVertically(tween(MODE_ANIMATION_MS)) { it },
+            exit = slideOutVertically(tween(MODE_ANIMATION_MS)) { it },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            PanoramaPreviewBar(
+                manual = manual,
+                onExit = onExit,
+                onToggleMode = onToggleMode,
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                    .padding(bottom = PREVIEW_MARGIN - VIEW_MODE_TOUCH_MARGIN),
+            )
+        }
     }
 }
 
@@ -1665,6 +1713,36 @@ private fun DrawScope.drawPreviewOriginFrame(centered: Boolean = false) {
     drawPath(line(edge), fade(PreviewOriginPanel.copy(alpha = 0.4f)), style = Stroke(2.8.dp.toPx(), join = StrokeJoin.Round))
     drawPath(line(edge), fade(Color.White), style = Stroke(1.4.dp.toPx(), join = StrokeJoin.Round))
     drawPath(line(PreviewRidgeTop.map(::ridge)), FanEdge, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
+}
+
+/** 横画面プレビューの下部中央のバーを出しているかと、画面に触れているか。 */
+private class PreviewBarState {
+    var shown by mutableStateOf(false)
+    var touching by mutableStateOf(false)
+
+    /** 触れた回数。短いタップでも、隠すまでの時間を数え直すきっかけにする。 */
+    var touches by mutableIntStateOf(0)
+        private set
+
+    fun touchDown() {
+        shown = true
+        touching = true
+        touches++
+    }
+}
+
+/** TalkBack などで、画面をなぞって読み上げる操作になっているか。 */
+@Composable
+private fun touchExplorationEnabled(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var enabled by remember(manager) { mutableStateOf(manager.isTouchExplorationEnabled) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return enabled
 }
 
 /**

@@ -617,6 +617,18 @@ final class PanoramaModel: ObservableObject {
         if id == imageId, detailView != nil { detail = built }
     }
 
+    #if PROMO_EXPORT
+    /// 方位 `center` のまわり `spanDeg` を、360° の画像の `factor` 倍の細かさで描く。動画に書き出すとき(`PanoramaExport`)に使う。
+    func exportDetail(center: Double, spanDeg: Double, factor: Int, gpu: Bool) async -> PanoramaDetailImage? {
+        guard let image, let builder else { return nil }
+        // 360° の画像と画素の境をそろえる(`PanoramaDetail.view` と同じ)。
+        func snap(_ deg: Double) -> Double { (deg / image.view.degPerPx).rounded() * image.view.degPerPx }
+        let view = PanoramaView(degPerPx: image.view.degPerPx / Double(factor), topDeg: image.view.topDeg, bottomDeg: image.view.bottomDeg,
+                                leftDeg: Heading.normalize(snap(center - spanDeg / 2)), spanDeg: min(snap(spanDeg), 360))
+        return await builder.renderDetail(image, view: view, gpu: gpu)
+    }
+    #endif
+
     /// 画像を作った場所から見て、地形に隠れていない山を選び直す。
     func updateVisible(_ mountains: [Mountain]) async {
         guard let image else {
@@ -694,11 +706,15 @@ struct PanoramaSceneView: View {
     /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
     let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void
+    /// 最初の指が触れたとき(true)と、すべての指が離れたとき(false)に呼ぶ。
+    var onTouch: (Bool) -> Void = { _ in }
     let fling: FlingRunner
     /// 手動モードか。方位モードではスワイプで向きを変えないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
+    /// 指の操作を受け取るか。動画に書き出すとき(`PanoramaExport`)は受け取らない。
+    var interactive = true
 
     @Environment(\.displayScale) private var displayScale
 
@@ -726,18 +742,21 @@ struct PanoramaSceneView: View {
                 draw(&context, size: size, labels: labels)
             }
             .overlay {
-                DialTouchSurface(
-                    originBottom: DialGeometry.originBottom,
-                    fling: fling,
-                    canFling: canFling,
-                    horizontalOnly: true,
-                    onPan: { dx, _, _ in onSwipe(dx) },
-                    onTransform: { zoom, _, _, _, _ in onZoom(zoom) }
-                ) { point in
-                    if let hit = labels.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(point) }) {
-                        onMountainTap(hit.mountain)
-                    } else {
-                        onBackgroundTap()
+                if interactive {
+                    DialTouchSurface(
+                        originBottom: DialGeometry.originBottom,
+                        fling: fling,
+                        canFling: canFling,
+                        horizontalOnly: true,
+                        onPan: { dx, _, _ in onSwipe(dx) },
+                        onTransform: { zoom, _, _, _, _ in onZoom(zoom) },
+                        onTouch: onTouch
+                    ) { point in
+                        if let hit = labels.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(point) }) {
+                            onMountainTap(hit.mountain)
+                        } else {
+                            onBackgroundTap()
+                        }
                     }
                 }
             }

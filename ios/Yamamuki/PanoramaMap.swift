@@ -24,7 +24,18 @@ final class PanoramaMap: Sendable {
     private static let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "PanoramaMap")
 
     /// 地形の計算が終わってから、地図がそろうのを待つ時間の上限(秒)。
+    #if PROMO_EXPORT
+    private static let waitSeconds = 240.0
+    #else
     private static let waitSeconds = 15.0
+    #endif
+
+    /// 1 枚の画像の一辺の画素数。動画の素材(`PanoramaExport`)は 4K で描くので、画面より細かくする(取るタイルは約 4 倍になる)。
+    #if PROMO_EXPORT
+    private static let textureSize = PanoramaTexture.size * 2
+    #else
+    private static let textureSize = PanoramaTexture.size
+    #endif
 
     /// 緯度 `lat`・経度 `lon` から `reachKm` km 先までの地図を取り始める。
     init(client: OnlineSurfaceClient, surface: OnlineSurface, lat: Double, lon: Double, reachKm: Double) {
@@ -69,8 +80,11 @@ final class PanoramaMap: Sendable {
 
     /// `frame` の範囲の画像を作る。1 枚も取れない、作れないときは nil(眺望は地表データの色で描く)。
     private static func load(_ client: OnlineSurfaceClient, _ surface: OnlineSurface, _ frame: SurfaceFrame) async -> LoadedLayer? {
-        let size = PanoramaTexture.size
-        guard let level = PanoramaTexture.level(surface.levels, frame: frame),
+        let size = textureSize
+        // 段は一辺 `PanoramaTexture.size` の画像として選ばれるので、1 画素の大きさが同じになる範囲で選ぶ。
+        let levelFrame = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon,
+                                      radiusKm: frame.radiusKm * Double(PanoramaTexture.size) / Double(size))
+        guard let level = PanoramaTexture.level(surface.levels, frame: levelFrame),
               let fetched = try? await client.fetch(surface, tiles: SurfaceRaster.imageTiles(frame, level: level, size: size)),
               !fetched.tiles.isEmpty,
               let pixels = try? SurfaceRaster.renderImage(frame, level: level, size: size, tile: { tile in
