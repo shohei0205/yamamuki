@@ -55,6 +55,7 @@ import io.github.shohei0205.yamamuki.core.TagGroup
 import io.github.shohei0205.yamamuki.core.TagGroups
 import io.github.shohei0205.yamamuki.settings.GridStyle
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
+import io.github.shohei0205.yamamuki.settings.PinchMode
 import io.github.shohei0205.yamamuki.settings.SensorPrecision
 import io.github.shohei0205.yamamuki.settings.Settings
 import java.text.SimpleDateFormat
@@ -169,6 +170,18 @@ fun SettingsScreen(
                 label = { "$it" },
                 onSelect = { v -> onSettingsChange { it.copy(initialRangeKm = v) } },
             )
+
+            HorizontalDivider()
+            SectionTitle(stringResource(R.string.settings_section_controls))
+            Choice(
+                title = stringResource(R.string.settings_pinch_mode),
+                options = PinchMode.entries,
+                selected = settings.pinchMode,
+                label = { stringResource(it.label) },
+                description = stringResource(R.string.settings_pinch_mode_description),
+                onSelect = { v -> onSettingsChange { it.copy(pinchMode = v) } },
+            )
+
             HorizontalDivider()
             SectionTitle(stringResource(R.string.settings_section_battery))
             SwitchRow(

@@ -41,6 +41,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
+import io.github.shohei0205.yamamuki.settings.PinchMode
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +52,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -144,6 +146,8 @@ import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
+import io.github.shohei0205.yamamuki.core.PinchLock
+import io.github.shohei0205.yamamuki.core.PinchStep
 import io.github.shohei0205.yamamuki.core.PinchVelocity
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import io.github.shohei0205.yamamuki.core.SwipeVelocity
@@ -758,6 +762,7 @@ fun DialScreen(
                     fling.touchDown()
                     val velocity = SwipeVelocity()
                     val pinch = PinchVelocity()
+                    val pinchLock = PinchLock()
                     // 二本指の中間点。慣性で拡大・縮小と回転を続けるときの中心にする。
                     var pinchCenter = PlanOffset(0.0, 0.0)
                     var fingers = 1
@@ -772,6 +777,7 @@ fun DialScreen(
                         cancelled = event.isCancellation()
                         val count = event.changes.count { it.pressed }
                         pinch.fingersChanged(fingers, count, releasedAt)
+                        pinchLock.fingersChanged(fingers, count)
                         fingers = count
                         if (count == 1 && !multiTouch) {
                             val pan = event.calculatePan()
@@ -790,18 +796,30 @@ fun DialScreen(
                             }
                         } else if (count >= 2) {
                             multiTouch = true
-                            val zoom = event.calculateZoom()
+                            // 方位モードでは地図を回せず、拡大・縮小しかしないので、設定が「別々」でもそのまま使う。
+                            val exploring = viewModel.state.value.exploring
+                            val separate = exploring && viewModel.state.value.settings.pinchMode == PinchMode.SEPARATE
+                            fun step(rotationDeg: Float): PinchStep {
+                                val zoom = event.calculateZoom().toDouble()
+                                if (!separate) return PinchStep(zoom, rotationDeg.toDouble())
+                                // calculateCentroidSize は中間点から指までの長さなので、2 倍が指の間隔になる。
+                                val span = event.calculateCentroidSize(useCurrent = false) * 2 / density.density
+                                return pinchLock.filter(zoom, rotationDeg.toDouble(), span.toDouble())
+                            }
                             if (count == 2 && event.changes.count { it.pressed && it.previousPressed } == 2) {
                                 val origin = Offset(size.width / 2f, size.height - currentOriginBottom.toPx())
                                 val previous = event.calculateCentroid(useCurrent = false) - origin
                                 val current = event.calculateCentroid(useCurrent = true) - origin
-                                val rotation = event.calculateRotation()
+                                val step = step(event.calculateRotation())
                                 pinchCenter = PlanOffset(current.x.toDouble(), current.y.toDouble())
                                 // 方位モードでは地図を回せないので、回転の慣性は付けない。
-                                pinch.add(releasedAt, zoom.toDouble(), if (viewModel.state.value.exploring) rotation.toDouble() else 0.0)
-                                viewModel.onTransform(zoom, rotation,
+                                pinch.add(releasedAt, step.zoom, if (exploring) step.rotationDeg else 0.0)
+                                viewModel.onTransform(step.zoom.toFloat(), step.rotationDeg.toFloat(),
                                     PlanOffset(previous.x.toDouble(), previous.y.toDouble()), pinchCenter, chartHeight())
-                            } else if (zoom != 1f) viewModel.onZoom(zoom)
+                            } else {
+                                val zoom = step(0f).zoom.toFloat()
+                                if (zoom != 1f) viewModel.onZoom(zoom)
+                            }
                             event.changes.forEach { it.consume() }
                         } else if (multiTouch || dragging) {
                             // Finish a pinch without turning the remaining finger into a drag/tap.
