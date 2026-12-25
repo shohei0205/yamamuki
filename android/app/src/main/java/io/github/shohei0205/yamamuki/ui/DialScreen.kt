@@ -62,7 +62,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -96,8 +95,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -201,37 +198,34 @@ private const val PANORAMA_REUSE_M = 30.0
 /** 最後に作った本番の眺望。[key] は地形・地表の版、[viewpointId] は検索した山(現在地から見たなら null)。 */
 private class CachedPanorama(val key: String, val viewpointId: String?, val image: PanoramaImage)
 
-/** 下部中央の 2D/3D の切り替えの高さ。眺望の地点の印・標識は、この上に置く。 */
-private val VIEW_MODE_HEIGHT = 36.dp
-
 /**
  * 双眼鏡(描画原点)の、2D/3D の切り替えの上端からの高さ。双眼鏡の白い丸(半径 23dp と影)と切り替えの間を
  * 12dp ほどあけ、押し間違えにくくする。
  */
 private val ORIGIN_ABOVE_VIEW_MODE = 42.dp
 
-/** 眺望の地点の印・標識と、2D/3D の切り替えの間。 */
+/** 眺望の地点の印・札と、2D/3D の切り替えの間。 */
 private val VIEW_MODE_GAP = 14.dp
 
-/** 眺望の右上に置く、方位モードと手動モードの切り替えの、画面の右端からの間(右下のボタンと右端をそろえる)。 */
-internal val PANORAMA_BUTTON_MARGIN = 16.dp
+/** 左右の丸いボタンの、画面の端からの間。 */
+internal val MAP_BUTTON_MARGIN = 16.dp
 
-/**
- * 影の付いたボタンを [alpha] で薄くする。ふつうの alpha は別の画像に描いてから重ねるので、ボタンの外に出る影が四角く切れる。
- * 描くものごとに薄くして、影を切らない。
- */
-private fun Modifier.fadeWithShadow(alpha: Float): Modifier = graphicsLayer {
-    this.alpha = alpha
-    compositingStrategy = CompositingStrategy.ModulateAlpha
-}
+/** 左右の下の、縦に並べた丸いボタンの間。 */
+private val MAP_BUTTON_GAP = 12.dp
+
+/** 左右の下のボタンの列(2 つずつ)の高さ。 */
+private val MAP_BUTTONS_HEIGHT = MAP_BUTTON_SIZE * 2 + MAP_BUTTON_GAP
 
 /** 横画面プレビューの、画面の上下の端から部品までの間。 */
 private val PREVIEW_MARGIN = 8.dp
 
+/** 横画面プレビューの左下の地点と右下の出典が、下部中央のバーに重ならないよう、画面の中央からあける幅。 */
+private val PREVIEW_BAR_SIDE = VIEW_MODE_ICONS_WIDTH / 2 + 8.dp
+
 /** 横画面プレビューで、ピンチするまでの方位の幅を決めるときに、眺望の画像の下端を合わせる高さ(左下の地点の札の中ほど)。 */
 private val PREVIEW_ORIGIN_CENTER = 30.dp
 
-/** 横画面プレビューの方位目盛りの幅が、画面の幅に占める割合。左上と右上のボタンの間に収める。 */
+/** 横画面プレビューの方位目盛りの幅が、画面の幅に占める割合。中央に置く。 */
 private const val PREVIEW_TAPE_SHARE = 2f / 3
 
 /** 横画面プレビューの左下の地点の稜線の頂と、その上の山名の札の間。 */
@@ -239,6 +233,9 @@ private val PREVIEW_ORIGIN_GAP = 2.dp
 
 /** 左下の地点の飾り枠が、文字の右端から先で景色に溶けて消えるまでの長さ。 */
 private val PREVIEW_ORIGIN_TAIL = 56.dp
+
+/** 縦画面の下部中央の、検索した山の札の飾り枠が、文字の左右の端から先で景色に溶けて消えるまでの長さ。 */
+private val VIEWPOINT_CAPTION_TAIL = 36.dp
 
 /** 左下の地点の飾り枠の、上の縁の稜線の高さ。 */
 private val PREVIEW_RIDGE_HEIGHT = 11.dp
@@ -436,6 +433,8 @@ fun DialScreen(
         ?.takeIf { state.settings.showSurface }
     LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel.checkTerrainOffered() }
     val viewModeShown = viewModeType?.terrainOffered == true
+    // 切り替えを置く下部中央のバー。眺望では横画面プレビューと方位モードの操作もここに出すので、切り替えが無くても出す。
+    val viewModeBarShown = viewModeShown || panorama
     LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
     // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
     val panoramaCacheKey = listOf(
@@ -486,7 +485,7 @@ fun DialScreen(
     val flingScope = rememberCoroutineScope()
     val fling = remember { FlingRunner(flingScope) }
     val panoramaDeviceHeading by rememberUpdatedState(compassHeading ?: 0.0)
-    // 眺望の左上のボタンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
+    // 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     var landscapeRequested by rememberSaveable { mutableStateOf(false) }
     var landscapeFov by rememberSaveable { mutableStateOf<Double?>(null) }
     val landscape = panorama && landscapeRequested
@@ -584,7 +583,7 @@ fun DialScreen(
     val showSearch = state.search != null
     var showObserver by remember { mutableStateOf(false) }
     var showPanoramaOrigin by remember { mutableStateOf(false) }
-    // 眺望の下部の、検索した山の標識をタップしたときに開く、その山の詳細。
+    // 眺望の下部の、検索した山の札をタップしたときに開く、その山の詳細。
     var showViewpointDetail by remember { mutableStateOf(false) }
     // 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
     var groupIds by remember { mutableStateOf<List<String>?>(null) }
@@ -608,7 +607,7 @@ fun DialScreen(
     }
     // 方位盤の双眼鏡(描画原点)の高さ。下部中央に 2D/3D の切り替えを出しているときはその上に載せ、出していなければ
     // 左右の下の段のボタンの少し上に置く。眺望の地点の印も同じ高さに来る。
-    val originBottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + ORIGIN_ABOVE_VIEW_MODE else ORIGIN_ABOVE_BUTTONS
+    val originBottom = buttonsBottom + if (viewModeBarShown) VIEW_MODE_HEIGHT + ORIGIN_ABOVE_VIEW_MODE else ORIGIN_ABOVE_BUTTONS
     val originBottomDp = originBottom.value.toDouble()
     SideEffect { viewModel.originBottomDp = originBottomDp }
     val currentOriginBottom by rememberUpdatedState(originBottom)
@@ -664,11 +663,10 @@ fun DialScreen(
         PanoramaChrome(
             skyBand = false,
             tapeShare = PREVIEW_TAPE_SHARE,
-            // 方位目盛りは、同じ高さの左右のボタンと同じ行に置く。
             readoutTop = top + PREVIEW_MARGIN + DialGeometry.TAPE_HEIGHT_DP.dp + 4.dp,
             // 方位の札は、端末の設定の文字サイズでも大きくなる。
             labelTop = top + PREVIEW_MARGIN + DialGeometry.TAPE_HEIGHT_DP.dp + 4.dp + 28.dp * ((15 * state.settings.textScale).sp.toDp() / 15.dp),
-            buttonTop = top + PREVIEW_MARGIN,
+            buttonsHeight = null,
             insetLeft = safeDrawing.getLeft(this, direction).toDp(),
             insetRight = safeDrawing.getRight(this, direction).toDp(),
             // 左下の地点が山名の札のふだんの下限より上に出る分だけ、下限を上げる。
@@ -880,7 +878,7 @@ fun DialScreen(
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.id },
             renderDetail = { panoramaImage, view -> panoramaBuilder?.renderDetail(panoramaImage, view, currentGpu) },
             bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
-            chrome = previewChrome ?: PanoramaChrome.Portrait,
+            chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),
             modifier = Modifier.fillMaxSize(),
         ) else DialCanvas(
             headingDeg = heading ?: 0.0,
@@ -925,7 +923,7 @@ fun DialScreen(
                     if (previewChrome == null) Modifier else {
                         Modifier
                             .windowInsetsPadding(safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
-                            .widthIn(max = (canvasWidth.dp / 2 - previewChrome.insetRight).coerceAtLeast(120.dp))
+                            .widthIn(max = (canvasWidth.dp / 2 - previewChrome.insetRight - PREVIEW_BAR_SIDE).coerceAtLeast(120.dp))
                     },
                 )
                 .padding(ATTRIBUTION_MARGIN)
@@ -984,7 +982,7 @@ fun DialScreen(
                             current = state.gpsLocation,
                             textScale = state.settings.textScale,
                             modifier = Modifier
-                                .widthIn(max = canvasWidth.dp / 2 - previewChrome.insetLeft - PREVIEW_MARGIN)
+                                .widthIn(max = canvasWidth.dp / 2 - previewChrome.insetLeft - PREVIEW_MARGIN - PREVIEW_BAR_SIDE)
                                 .onSizeChanged { previewOriginHeightPx = it.height },
                         )
                     }
@@ -993,7 +991,7 @@ fun DialScreen(
             return@Box
         }
 
-        // 左上の検索した山の札。眺望では方位目盛りの下、2D の検索位置モードではヘッダーの下に出す。
+        // 左上の検索した山の札。2D の検索位置モードで、ヘッダーの下に出す。
         // 眺望では、検索した山の札は下部中央に出すので、上部の案内は動かさない。
         val viewpointLabelShown = state.viewpoint != null && manualChrome
         val viewpointLabelTop = DialGeometry.HEADER_HEIGHT_DP.dp + 8.dp
@@ -1010,9 +1008,7 @@ fun DialScreen(
             } else {
                 DialGeometry.CHART_TOP_DP.dp
             }
-            // 眺望では、右上の方位モードと手動モードの切り替えに重ならない幅にする(中央からずれないよう左右とも空ける)。
-            val statusSide = if (panorama) PANORAMA_BUTTON_MARGIN + PANORAMA_BUTTON_SIZE + 8.dp else 16.dp
-            Column(Modifier.align(Alignment.TopCenter).padding(top = statusTop, start = statusSide, end = statusSide), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.align(Alignment.TopCenter).padding(top = statusTop, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 // 方位センサーの精度が低いときは、上部の情報ラベルの下に案内を出す。
                 StatusLine(
                     message = if (headingAccuracyLow && compassHeading != null) stringResource(R.string.dial_heading_accuracy_low) else null,
@@ -1090,39 +1086,25 @@ fun DialScreen(
 
         // 方位盤(2D)と眺望(3D)の切り替え。下部中央(双眼鏡・眺望の地点の印の下)に、左右の下の段のボタンと下端をそろえて置く。
         // 3D にするときに地形がまだ無ければ、大きさを見せてダウンロードするかを聞く(取り込めたら 3D にする)。
-        if (viewModeShown) {
-            val terrainDownloading = surfaceState.updatingType == viewModeType.type &&
+        // 眺望では、横画面プレビューを開くアイコンと、方位モードと手動モードの切り替えを、バーの両端に広げて出す。
+        val panoramaIconsShown by animateFloatAsState(if (panorama) 1f else 0f, tween(MODE_ANIMATION_MS), label = "panoramaIcons")
+        if (viewModeBarShown) {
+            val terrainDownloading = surfaceState.updatingType == viewModeType?.type &&
                 surfaceState.updating?.kind == SurfaceKind.TERRAIN
-            ViewModeToggle(
+            ViewModeBar(
                 panorama = panorama,
+                toggleShown = viewModeShown,
                 progress = surfaceState.progress.takeIf { terrainDownloading },
                 enabled = !surfaceState.busy,
-                onClick = { surfaceViewModel.setPanorama(!panorama) },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
-            )
-        }
-
-        // 眺望の方位モードと手動モードの切り替え。右上の、方位目盛りの下に置く。2D のコンパスと同じく、右端から出し入れする。
-        val modeButtonShown by animateFloatAsState(if (panorama) 1f else 0f, tween(MODE_ANIMATION_MS), label = "panoramaModeButton")
-        if (modeButtonShown > 0f) {
-            PanoramaModeButton(
+                onToggle = { surfaceViewModel.setPanorama(!panorama) },
+                iconsShown = panoramaIconsShown,
+                // 左右の丸いボタンとの間を 4dp ずつあける。
+                maxWidth = canvasWidth.dp - (MAP_BUTTON_MARGIN + MAP_BUTTON_SIZE + 4.dp) * 2,
                 manual = panoramaManualHeading != null,
-                onClick = togglePanoramaMode,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = PANORAMA_BUTTON_TOP, end = PANORAMA_BUTTON_MARGIN)
-                    .offset(x = (PANORAMA_BUTTON_SIZE + PANORAMA_BUTTON_MARGIN) * (1f - modeButtonShown))
-                    .fadeWithShadow(modeButtonShown),
-            )
-            // 横画面プレビューを開くボタン。左上に、右上のモードの切り替えと対に置き、左端から出し入れする。
-            PanoramaOrientationButton(
-                landscape = false,
-                onClick = { if (panorama) landscapeRequested = true },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = PANORAMA_BUTTON_TOP, start = PANORAMA_BUTTON_MARGIN)
-                    .offset(x = (PANORAMA_BUTTON_SIZE + PANORAMA_BUTTON_MARGIN) * (modeButtonShown - 1f))
-                    .fadeWithShadow(modeButtonShown),
+                // 2D にした直後の、消えていく途中のアイコンは押しても何もしない。
+                onOpenLandscape = { if (panorama) landscapeRequested = true },
+                onToggleMode = togglePanoramaMode,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = buttonsBottom),
             )
         }
 
@@ -1132,13 +1114,13 @@ fun DialScreen(
                 viewpoint = state.viewpoint,
                 style = state.settings.observerStyle,
                 textScale = state.settings.textScale,
-                // 左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする(ボタンとの間は 4dp)。
+                // 札の文字が、左右の丸いボタン(端から 16dp、幅 56dp)に重ならない幅にする(ボタンとの間は 4dp)。
                 labelWidth = minOf(260.dp, LocalConfiguration.current.screenWidthDp.dp - 152.dp),
                 onViewpointClick = { showViewpointDetail = true },
                 onOriginClick = { showPanoramaOrigin = true },
                 // 2D/3D の切り替えを出しているときは、その上に置く(印の中心が方位盤の双眼鏡の位置のあたりに来る)。
                 modifier = Modifier.align(Alignment.BottomCenter).padding(
-                    bottom = buttonsBottom + if (viewModeShown) VIEW_MODE_HEIGHT + VIEW_MODE_GAP else 0.dp,
+                    bottom = buttonsBottom + if (viewModeBarShown) VIEW_MODE_HEIGHT + VIEW_MODE_GAP else 0.dp,
                 ),
             )
         }
@@ -1146,8 +1128,9 @@ fun DialScreen(
         // 右下: 山の検索と、モードの切り替え。検索はどちらのモードからでも使える。
         // 右下の出典が 2 行(地表の出典と山データの出典)になっても重ならないよう、出典の上に置く。
         Column(
-            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = buttonsBottom),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.align(Alignment.BottomEnd).padding(end = MAP_BUTTON_MARGIN, bottom = buttonsBottom),
+            verticalArrangement = Arrangement.spacedBy(MAP_BUTTON_GAP),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             RoundMapButton(
                 onClick = viewModel::openSearch,
@@ -1184,8 +1167,9 @@ fun DialScreen(
 
         // 左下: 設定と、その上に地表データ。右下のモード切替ボタンと同じ見た目・同じ高さにそろえる。
         Column(
-            Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = buttonsBottom),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.align(Alignment.BottomStart).padding(start = MAP_BUTTON_MARGIN, bottom = buttonsBottom),
+            verticalArrangement = Arrangement.spacedBy(MAP_BUTTON_GAP),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box {
                 RoundMapButton(onClick = { showSurfaceData = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
@@ -1506,9 +1490,9 @@ private fun coordinateLabel(latitude: Double, longitude: Double, separator: Stri
 }
 
 /**
- * 眺望を作った地点。検索した山([viewpoint])から見ているときはその山の標識(タップで山の詳細)、現在地から見ているときは
+ * 眺望を作った地点。検索した山([viewpoint])から見ているときはその山の札(タップで山の詳細)、現在地から見ているときは
  * 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。
- * 標識の幅は [labelWidth]。
+ * 札の文字の幅は [labelWidth] まで。
  */
 @Composable
 private fun PanoramaOrigin(
@@ -1522,9 +1506,7 @@ private fun PanoramaOrigin(
 ) {
     Box(modifier) {
         if (viewpoint != null) {
-            Box(Modifier.clickable(role = Role.Button, onClick = onViewpointClick)) {
-                ViewpointLabel(viewpoint, headingDeg = null, textScale = textScale, width = labelWidth, showHeading = false)
-            }
+            PanoramaViewpointCaption(viewpoint, textScale, onViewpointClick, Modifier.widthIn(max = labelWidth))
         } else {
             PanoramaOriginMarker(style = style, onClick = onOriginClick)
         }
@@ -1548,20 +1530,18 @@ private fun PanoramaPreviewOverlay(
         Modifier.fillMaxWidth().padding(top = statusTop, start = 80.dp, end = 80.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) { status() }
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        PanoramaOrientationButton(
-            landscape = true,
-            onClick = onExit,
-            modifier = Modifier.align(Alignment.TopStart).padding(top = PREVIEW_MARGIN, start = PANORAMA_BUTTON_MARGIN),
-        )
-        PanoramaModeButton(
-            manual = manual,
-            onClick = onToggleMode,
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = PREVIEW_MARGIN, end = PANORAMA_BUTTON_MARGIN),
-        )
-    }
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))) {
         Box(Modifier.align(Alignment.BottomStart).padding(PREVIEW_MARGIN)) { origin() }
+    }
+    // 長い山名の札の帯の端がかからないよう、地点の札より後に描く。
+    // 方位目盛りと中央がそろうよう、カメラの切り欠きがある側へは寄せない。
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+        PanoramaPreviewBar(
+            manual = manual,
+            onExit = onExit,
+            onToggleMode = onToggleMode,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = PREVIEW_MARGIN - VIEW_MODE_TOUCH_MARGIN),
+        )
     }
 }
 
@@ -1623,19 +1603,64 @@ private fun PanoramaPreviewOrigin(
 }
 
 /**
- * 横画面プレビューの左下の地点の飾り枠。景色が透ける暗い帯で、文字の右端([DrawScope.size] の幅)から先は景色に溶けて消える。
- * 上の縁の白い細線は途中で稜線の形([PreviewRidge])に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。iOS と同じ。
+ * 縦画面の下部中央に出す、眺望を作った検索した山の札。横画面プレビューの左下の地点([PanoramaPreviewOrigin])と同じ飾り枠と文字で、
+ * 中央に置くのに合わせて文字を中央にそろえ、帯の左右とも景色に溶かし、稜線の頂を真ん中に置く。
+ * 山名が長いときは折り返す。タップ([onClick])で山の詳細を開く。
  */
-private fun DrawScope.drawPreviewOriginFrame() {
-    val right = size.width + PREVIEW_ORIGIN_TAIL.toPx()
+@Composable
+private fun PanoramaViewpointCaption(mountain: Mountain, textScale: Float, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val detail = TextStyle(
+        fontSize = (11 * textScale).sp, lineHeight = (15 * textScale).sp, color = Color.White, textAlign = TextAlign.Center,
+    )
+    val elevation = mountain.elevationM?.let { stringResource(R.string.panorama_origin_elevation, Math.round(it)) }
+        // 長い山名で折り返すときに「標高不明」の途中で行が分かれないよう、折り返さない印でつなぐ。
+        ?: stringResource(R.string.elevation_unknown).toList().joinToString("\u2060")
+    Column(
+        modifier
+            .drawBehind { drawPreviewOriginFrame(centered = true) }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 8.dp, top = PREVIEW_RIDGE_HEIGHT + 5.dp, end = 8.dp, bottom = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            buildAnnotatedString {
+                append(mountain.name)
+                withStyle(SpanStyle(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp)) {
+                    append("  $elevation")
+                }
+            },
+            style = detail.copy(
+                fontSize = (20 * textScale).sp, lineHeight = (26 * textScale).sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+            ),
+        )
+        // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
+        Text(coordinateLabel(mountain.latitude, mountain.longitude, separator = "　").replace(' ', '\u00A0'), style = detail)
+    }
+}
+
+/**
+ * 眺望の地点の飾り枠。景色が透ける暗い帯で、文字の右端([DrawScope.size] の幅)から先は景色に溶けて消える。
+ * 上の縁の白い細線は途中で稜線の形([PreviewRidge])に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。
+ * [centered] なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。iOS と同じ。
+ */
+private fun DrawScope.drawPreviewOriginFrame(centered: Boolean = false) {
+    val tail = (if (centered) VIEWPOINT_CAPTION_TAIL else PREVIEW_ORIGIN_TAIL).toPx()
+    val left = if (centered) -tail else 0f
+    val right = size.width + tail
     val base = PREVIEW_RIDGE_HEIGHT.toPx()
-    fun ridge(point: Pair<Float, Float>) = Offset(point.first.dp.toPx(), base - point.second.dp.toPx())
+    val shift = if (centered) size.width / 2 - PreviewRidgeTop[1].first.dp.toPx() else 0f
+    fun ridge(point: Pair<Float, Float>) = Offset(shift + point.first.dp.toPx(), base - point.second.dp.toPx())
     fun line(points: List<Offset>) = Path().apply {
         points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
     }
-    fun fade(color: Color) = Brush.horizontalGradient(0f to color, size.width / right to color, 1f to color.copy(alpha = 0f), endX = right)
-    val edge = listOf(Offset(0f, base)) + PreviewRidge.map(::ridge) + Offset(right, base)
-    drawPath(line(edge + Offset(right, size.height) + Offset(0f, size.height)).apply { close() }, fade(PreviewOriginPanel.copy(alpha = 0.6f)))
+    fun fade(color: Color): Brush {
+        val clear = color.copy(alpha = 0f)
+        val edge = tail / (right - left)
+        return if (centered) Brush.horizontalGradient(0f to clear, edge to color, 1 - edge to color, 1f to clear, startX = left, endX = right)
+        else Brush.horizontalGradient(0f to color, 1 - edge to color, 1f to clear, endX = right)
+    }
+    val edge = listOf(Offset(left, base)) + PreviewRidge.map(::ridge) + Offset(right, base)
+    drawPath(line(edge + Offset(right, size.height) + Offset(left, size.height)).apply { close() }, fade(PreviewOriginPanel.copy(alpha = 0.6f)))
     // 雪面のような白い景色の上でも見えるよう、白い細線の下に濃い線を敷く。
     drawPath(line(edge), fade(PreviewOriginPanel.copy(alpha = 0.4f)), style = Stroke(2.8.dp.toPx(), join = StrokeJoin.Round))
     drawPath(line(edge), fade(Color.White), style = Stroke(1.4.dp.toPx(), join = StrokeJoin.Round))
@@ -1760,12 +1785,9 @@ private fun HeadingLabel(headingDeg: Double?, altitudeM: Double?, textScale: Flo
  * 検索位置モードの左上に出す、選んだ山の札。山頂の標識をまねた木の横板に、山名と標高、緯度経度を書き、
  * 支柱の横の白い小札に端末の向きを出す。向きは手動位置モードの左上の表示と同じく、端末が向いている方位にする。
  * そのまま画面を撮っても、どの山から見た方位盤かが分かるようにする。
- *
- * 眺望では画面の下部中央に出し([showHeading] を false にして支柱だけを残し、向きは上部の方位目盛りに任せる)、
- * 左右のボタンに重ならないよう幅 [width] を狭めることがある。
  */
 @Composable
-private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: Float, width: Dp = 260.dp, showHeading: Boolean = true) {
+private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: Float) {
     val texts = rememberDialTexts()
     val lat = stringResource(
         if (mountain.latitude >= 0) R.string.detail_latitude_north else R.string.detail_latitude_south,
@@ -1780,7 +1802,7 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
     val elevation = elevationListLabel(mountain.elevationM)
     val boardShape = RoundedCornerShape(6.dp)
     // 山名の長さによらず、札の幅は決まった幅にする。撮った画面の見た目がそろう。長い山名は折り返す。
-    Column(Modifier.width(width)) {
+    Column(Modifier.width(260.dp)) {
         // 木の板。木目と、左右のビスを描く。
         Column(
             Modifier
@@ -1804,19 +1826,18 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
                 // 既定の文字の様式の行の高さ(24sp)のままだと、小さい文字の行間が広がる。iOS に合わせて文字の大きさの 1.2 倍にする。
                 lineHeight = 1.2.em,
             )
-            // 狭い札で折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
+            // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
             Text("${lat.replace(' ', '\u00A0')}  ${lon.replace(' ', '\u00A0')}", color = WoodInkSubtle, fontSize = 11.sp * textScale,
                 fontWeight = FontWeight.Medium, lineHeight = 1.2.em)
         }
-        // 支柱と、その横の向きの小札。向きの小札を出さないとき(眺望の下部中央)は、支柱を札の真ん中に立てる。
+        // 支柱と、その横の向きの小札。
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = if (showHeading) Arrangement.Start else Arrangement.Center,
             verticalAlignment = Alignment.Top,
         ) {
             Box(
                 Modifier
-                    .padding(start = if (showHeading) 24.dp else 0.dp)
+                    .padding(start = 24.dp)
                     .size(width = 10.dp, height = 14.dp)
                     .background(Brush.horizontalGradient(listOf(PostDark, PostLight)))
                     .drawBehind {
@@ -1825,7 +1846,7 @@ private fun ViewpointLabel(mountain: Mountain, headingDeg: Double?, textScale: F
                         drawRect(WoodEdge, topLeft = Offset(size.width - w, 0f), size = Size(w, size.height))
                     },
             )
-            if (showHeading) Text(
+            Text(
                 heading,
                 color = TapeInk,
                 fontSize = 12.sp * textScale,

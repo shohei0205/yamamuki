@@ -649,11 +649,8 @@ struct PanoramaChrome {
     let readoutTop: CGFloat
     /// 山名の札を置ける上端。
     let labelTop: CGFloat
-    /// 左上と右上の丸いボタンの上端。
-    let buttonTop: CGFloat
-    /// 画面の左右の端からの、カメラの切り欠きなどの幅。
-    var insetLeading: CGFloat = 0
-    var insetTrailing: CGFloat = 0
+    /// 画面の下端から、左右の下の丸いボタンの列の上端までの高さ。横画面プレビューには無いので nil。
+    let buttonsHeight: CGFloat?
     /// 画面下端の余白(ホームバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
     var insetBottom: CGFloat = 0
     /// 稜線の目安を置く高さ(`PanoramaScreen.horizonY`)。
@@ -662,10 +659,12 @@ struct PanoramaChrome {
     /// 方位目盛りの下端から、方位と標高の札までの間(`drawHeadingReadout` が空ける)。
     static let readoutGap: CGFloat = 4
 
-    /// 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。
-    static let portrait = PanoramaChrome(
-        skyBand: true, tapeShare: 1, readoutTop: CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + readoutGap,
-        labelTop: CGFloat(DialGeometry.chartTop), buttonTop: DialView.panoramaButtonTop)
+    /// 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。`buttonsHeight` は、画面の下端から左右の下のボタンの列の上端までの高さ。
+    static func portrait(buttonsHeight: CGFloat) -> PanoramaChrome {
+        PanoramaChrome(
+            skyBand: true, tapeShare: 1, readoutTop: CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) + readoutGap,
+            labelTop: CGFloat(DialGeometry.chartTop), buttonsHeight: buttonsHeight)
+    }
 }
 
 /// 眺望の画像を、端末の向き `headingDeg` が画面の中央に来るように描き、見えている山に山名の札を付ける。
@@ -687,7 +686,7 @@ struct PanoramaSceneView: View {
     let altitudeM: Double?
     let maxPeaks: Int
     let textScale: Double
-    var chrome = PanoramaChrome.portrait
+    let chrome: PanoramaChrome
     /// 一本指で横に動かした量。一度ピンチしたら、全部の指を離すまで呼ばない(Android と同じ)。
     let onSwipe: (Double) -> Void
     /// ピンチの、直前からの倍率。方位の幅が変わったかを返す(限界に当たっていれば false)。
@@ -799,18 +798,18 @@ struct PanoramaSceneView: View {
                 peakY: screen.y(p.angleDeg)
             )
         }
-        // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
-        let buttonTop = Double(chrome.buttonTop)
-        let buttonBottom = buttonTop + Double(DialView.panoramaButtonSize)
-        let buttonSide = DialView.panoramaButtonMargin + DialView.panoramaButtonSize
+        // 札は上の方位の目盛りと、左右の丸いボタンに重ねない。
+        let buttonAreas = chrome.buttonsHeight.map { height -> [PanoramaLabels.Area] in
+            let top = Double(size.height - height), side = Double(DialView.mapButtonMargin + DialView.mapButtonSize)
+            return [
+                PanoramaLabels.Area(left: 0, top: top, right: side, bottom: Double(size.height)),
+                PanoramaLabels.Area(left: Double(size.width) - side, top: top, right: Double(size.width), bottom: Double(size.height)),
+            ]
+        } ?? []
         let placedLabels = PanoramaLabels.place(
             candidates, widthPx: Double(size.width), maxCount: maxPeaks,
             minTop: Double(chrome.labelTop), maxBottom: Double(size.height - chrome.insetBottom) - DialGeometry.originBottom,
-            avoid: [
-                PanoramaLabels.Area(left: 0, top: buttonTop, right: Double(chrome.insetLeading + buttonSide), bottom: buttonBottom),
-                PanoramaLabels.Area(left: Double(size.width - chrome.insetTrailing - buttonSide), top: buttonTop,
-                                    right: Double(size.width), bottom: buttonBottom),
-            ],
+            avoid: buttonAreas,
             // 縦画面の最上部は不透明な帯に隠れる。
             visibleTop: chrome.skyBand ? DialGeometry.headerHeight : 0
         )

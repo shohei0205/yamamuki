@@ -451,7 +451,8 @@ private val LABEL_LEADER = 10.dp
 /**
  * 眺望の上に重ねる部品の置き方。最上部に空の色の帯を敷くか([skyBand])、方位目盛りの幅が画面の幅に占める割合([tapeShare]。中央に置く)、
  * 方位と標高の札の上端([readoutTop]。方位目盛りはそのすぐ上)、山名の札を置ける上端([labelTop])、
- * 左上と右上の丸いボタンの上端([buttonTop])と、画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
+ * 画面の下端から左右の下の丸いボタンの列の上端までの高さ([buttonsHeight]。横画面プレビューには無いので null)、
+ * 画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
  * [skylineRatio] は稜線の目安を置く高さ([PanoramaScreen.horizonY])。
  * [insetBottom] は、画面下端の余白(ナビゲーションバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
  */
@@ -460,20 +461,20 @@ data class PanoramaChrome(
     val tapeShare: Float,
     val readoutTop: Dp,
     val labelTop: Dp,
-    val buttonTop: Dp,
+    val buttonsHeight: Dp?,
     val insetLeft: Dp = 0.dp,
     val insetRight: Dp = 0.dp,
     val insetBottom: Dp = 0.dp,
     val skylineRatio: Double = PanoramaScreen.SKYLINE_RATIO,
 ) {
     companion object {
-        /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。 */
-        val Portrait = PanoramaChrome(
+        /** 縦画面。ヘッダーの下に方位目盛り、その下に札を出す。[buttonsHeight] は、画面の下端から左右の下のボタンの列の上端までの高さ。 */
+        fun portrait(buttonsHeight: Dp) = PanoramaChrome(
             skyBand = true,
             tapeShare = 1f,
             readoutTop = (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp + READOUT_GAP,
             labelTop = DialGeometry.CHART_TOP_DP.dp,
-            buttonTop = PANORAMA_BUTTON_TOP,
+            buttonsHeight = buttonsHeight,
         )
     }
 }
@@ -505,7 +506,7 @@ fun PanoramaScene(
     renderDetail: suspend (PanoramaImage, PanoramaView) -> PanoramaDetailImage?,
     onBackgroundTap: () -> Unit = {},
     bottomBleed: Dp = 0.dp,
-    chrome: PanoramaChrome = PanoramaChrome.Portrait,
+    chrome: PanoramaChrome,
     modifier: Modifier = Modifier,
 ) {
     // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
@@ -647,18 +648,20 @@ fun PanoramaScene(
                 peakY = screen.y(p.angleDeg),
             )
         }
-        // 札は上の方位の目盛りと、左上の横画面・右上のモードの切り替え、下のボタンに重ねない。
-        val buttonTop = chrome.buttonTop.toPx().toDouble()
-        val buttonBottom = buttonTop + PANORAMA_BUTTON_SIZE.toPx()
-        val buttonSide = PANORAMA_BUTTON_MARGIN + PANORAMA_BUTTON_SIZE
+        // 札は上の方位の目盛りと、左右の丸いボタンに重ねない。
+        val buttonAreas = chrome.buttonsHeight?.let { height ->
+            val top = size.height - height.toPx().toDouble()
+            val side = (MAP_BUTTON_MARGIN + MAP_BUTTON_SIZE).toPx().toDouble()
+            listOf(
+                PanoramaLabels.Area(0.0, top, side, size.height.toDouble()),
+                PanoramaLabels.Area(size.width - side, top, size.width.toDouble(), size.height.toDouble()),
+            )
+        }.orEmpty()
         val placed = PanoramaLabels.place(
             candidates, size.width.toDouble(), maxPeaks,
             minTop = chrome.labelTop.toPx().toDouble(),
             maxBottom = size.height - (DialGeometry.ORIGIN_BOTTOM_DP.dp + chrome.insetBottom).toPx().toDouble(),
-            avoid = listOf(
-                PanoramaLabels.Area(0.0, buttonTop, (chrome.insetLeft + buttonSide).toPx().toDouble(), buttonBottom),
-                PanoramaLabels.Area(size.width - (chrome.insetRight + buttonSide).toPx().toDouble(), buttonTop, size.width.toDouble(), buttonBottom),
-            ),
+            avoid = buttonAreas,
             // 縦画面の最上部は不透明な帯に隠れる。
             visibleTop = if (chrome.skyBand) DialGeometry.HEADER_HEIGHT_DP.dp.toPx().toDouble() else 0.0,
         )
