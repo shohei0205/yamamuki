@@ -40,6 +40,8 @@ data class Settings(
     val gridStyle: GridStyle = GridStyle.RINGS,
     /** 方位盤の現在地の描き方。 */
     val observerStyle: ObserverStyle = ObserverStyle.ICON,
+    /** 手動位置モードで、二本指の拡大・縮小と回転を同時にするか、別々にするか。 */
+    val pinchMode: PinchMode = PinchMode.TOGETHER,
     /** 起動時の表示範囲(現在地から画面上端までの距離)。 */
     val initialRangeKm: Int = DialGeometry.DEFAULT_RANGE_KM.toInt(),
     /** 現在地と方位をどのくらいこまめに測るか。こまめなほど電池を使う。 */
@@ -126,6 +128,14 @@ enum class ObserverStyle(@StringRes val label: Int) {
     POINT(R.string.settings_observer_style_point),
 }
 
+/** 手動位置モードでの、二本指の拡大・縮小と回転のしかた。設定画面ではこの順に並ぶ。 */
+enum class PinchMode(@StringRes val label: Int) {
+    /** 拡大・縮小と回転を同時にする。 */
+    TOGETHER(R.string.settings_pinch_mode_together),
+    /** 1 回の操作では、拡大・縮小か回転のどちらか一方だけにする(core の PinchLock)。 */
+    SEPARATE(R.string.settings_pinch_mode_separate),
+}
+
 /**
  * [Settings] を端末内(SharedPreferences)に保存する。
  * [Settings.peakDataAsked] だけは、自動バックアップに入れない first_launch に置く。settings と一緒に戻ると、入れ直したあと
@@ -150,6 +160,7 @@ class AppSettings(private val context: Context) {
             .putFloat(KEY_TEXT_SCALE, next.textScale)
             .putString(KEY_GRID_STYLE, next.gridStyle.name)
             .putString(KEY_OBSERVER_STYLE, next.observerStyle.name)
+            .putString(KEY_PINCH_MODE, next.pinchMode.name)
             .putInt(KEY_INITIAL_RANGE, next.initialRangeKm)
             .putInt(KEY_SENSOR_PRECISION, next.sensorPrecision.ordinal)
             .putStringSet(KEY_PEAK_GROUPS, next.peakGroups)
@@ -218,6 +229,7 @@ class AppSettings(private val context: Context) {
             gridStyle = GridStyle.entries.firstOrNull { it.name == prefs.getString(KEY_GRID_STYLE, null) } ?: d.gridStyle,
             observerStyle = ObserverStyle.entries.firstOrNull { it.name == prefs.getString(KEY_OBSERVER_STYLE, null) }
                 ?: d.observerStyle,
+            pinchMode = PinchMode.entries.firstOrNull { it.name == prefs.getString(KEY_PINCH_MODE, null) } ?: d.pinchMode,
             initialRangeKm = prefs.getInt(KEY_INITIAL_RANGE, d.initialRangeKm),
             sensorPrecision = SensorPrecision.entries.getOrNull(prefs.getInt(KEY_SENSOR_PRECISION, -1))
                 ?: d.sensorPrecision,
@@ -251,6 +263,7 @@ class AppSettings(private val context: Context) {
         private const val KEY_TEXT_SCALE = "text_scale"
         private const val KEY_GRID_STYLE = "grid_style"
         private const val KEY_OBSERVER_STYLE = "observer_style"
+        private const val KEY_PINCH_MODE = "pinch_mode"
         private const val KEY_INITIAL_RANGE = "initial_range_km"
         private const val KEY_SENSOR_PRECISION = "sensor_precision"
         private const val KEY_PEAK_DATA_ASKED = "peak_data_asked"

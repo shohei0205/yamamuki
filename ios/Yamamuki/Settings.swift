@@ -22,6 +22,8 @@ struct Settings: Codable, Equatable {
     var gridStyle = GridStyle.rings
     /// 方位盤の現在地の描き方。
     var observerStyle = ObserverStyle.icon
+    /// 手動位置モードで、二本指の拡大・縮小と回転を同時にするか、別々にするか。
+    var pinchMode = PinchMode.together
     /// 起動時の表示範囲(現在地から画面上端までの距離)。
     var initialRangeKm = Int(DialGeometry.defaultRangeKm)
     /// 現在地と方位をどのくらいこまめに測るか。こまめなほど電池を使う。
@@ -92,6 +94,7 @@ struct Settings: Codable, Equatable {
         textScale = try c.decodeIfPresent(Double.self, forKey: .textScale) ?? d.textScale
         gridStyle = (try? c.decodeIfPresent(GridStyle.self, forKey: .gridStyle)) ?? d.gridStyle
         observerStyle = (try? c.decodeIfPresent(ObserverStyle.self, forKey: .observerStyle)) ?? d.observerStyle
+        pinchMode = (try? c.decodeIfPresent(PinchMode.self, forKey: .pinchMode)) ?? d.pinchMode
         initialRangeKm = try c.decodeIfPresent(Int.self, forKey: .initialRangeKm) ?? d.initialRangeKm
         sensorPrecision = (try? c.decodeIfPresent(SensorPrecision.self, forKey: .sensorPrecision)) ?? d.sensorPrecision
         peakDataAsked = try c.decodeIfPresent(Bool.self, forKey: .peakDataAsked) ?? d.peakDataAsked
@@ -165,6 +168,21 @@ enum ObserverStyle: String, Codable, CaseIterable {
         switch self {
         case .icon: return Strings.text("settings_observer_style_icon")
         case .point: return Strings.text("settings_observer_style_point")
+        }
+    }
+}
+
+/// 手動位置モードでの、二本指の拡大・縮小と回転のしかた。設定画面ではこの順に並ぶ。
+enum PinchMode: String, Codable, CaseIterable {
+    /// 拡大・縮小と回転を同時にする。
+    case together
+    /// 1 回の操作では、拡大・縮小か回転のどちらか一方だけにする(core の PinchLock)。
+    case separate
+
+    var label: String {
+        switch self {
+        case .together: return Strings.text("settings_pinch_mode_together")
+        case .separate: return Strings.text("settings_pinch_mode_separate")
         }
     }
 }

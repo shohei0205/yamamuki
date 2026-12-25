@@ -2048,6 +2048,50 @@
         }
       }
     },
+    "settings_pinch_mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地図の拡大・縮小と回転"
+          }
+        }
+      }
+    },
+    "settings_pinch_mode_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「別々」を選ぶと、手動位置モードの二本指の操作で、拡大・縮小と回転のどちらか一方だけが働きます。"
+          }
+        }
+      }
+    },
+    "settings_pinch_mode_separate": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別々"
+          }
+        }
+      }
+    },
+    "settings_pinch_mode_together": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同時"
+          }
+        }
+      }
+    },
     "settings_section_about": {
       "extractionState": "manual",
       "localizations": {
@@ -2066,6 +2110,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "バッテリー"
+          }
+        }
+      }
+    },
+    "settings_section_controls": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作"
           }
         }
       }

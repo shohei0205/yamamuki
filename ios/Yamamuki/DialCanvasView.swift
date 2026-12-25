@@ -109,6 +109,8 @@ struct DialCanvasView: View, Animatable {
     let fling: FlingRunner
     /// 手動位置モードか。方位モードでは地図を動かしたり回したりできないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
+    /// 二本指の操作を、拡大・縮小か回転のどちらか一方だけにするか。
+    let separatesPinch: () -> Bool
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
     let onMountainTap: (NearbyMountain) -> Void
@@ -143,7 +145,7 @@ struct DialCanvasView: View, Animatable {
         }
         .padding(.bottom, -bottomBleed)
         .overlay {
-            DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling, onPan: onPan, onTransform: onTransform) { point in
+            DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform) { point in
                 if hitTargets.hitsObserver(point, slop: 8) {
                     onObserverTap()
                 } else if let peak = hitTargets.find(point, slop: 8) {

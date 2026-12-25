@@ -133,6 +133,8 @@ struct DialView: View {
                         mapShown: mapShown,
                         fling: model.fling,
                         canFling: { model.exploring },
+                        // 方位モードでは地図を回せず、拡大・縮小しかしないので、設定が「別々」でもそのまま使う。
+                        separatesPinch: { model.exploring && model.settings.pinchMode == .separate },
                         onPan: { model.onPan(dx: $0, dy: $1, chartHeight: $2) },
                         onTransform: {
                             let rangeKm = model.rangeKm

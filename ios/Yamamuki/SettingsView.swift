@@ -79,6 +79,16 @@ struct SettingsView: View {
                     ) { v in model.updateSettings { $0.initialRangeKm = v } }
                 }
 
+                Section(Strings.text("settings_section_controls")) {
+                    Choice(
+                        title: Strings.text("settings_pinch_mode"),
+                        options: PinchMode.allCases,
+                        selected: settings.pinchMode,
+                        label: { $0.label },
+                        description: Strings.text("settings_pinch_mode_description")
+                    ) { v in model.updateSettings { $0.pinchMode = v } }
+                }
+
                 Section(Strings.text("settings_section_battery")) {
                     SwitchRow(
                         title: Strings.text("settings_keep_screen_on"),

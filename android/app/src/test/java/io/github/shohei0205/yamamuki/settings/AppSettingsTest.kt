@@ -92,6 +92,14 @@ class AppSettingsTest {
         assertEquals(OnlineSurface.GSI_PALE, AppSettings(context).settings.value.onlineSurface)
     }
 
+    @Test
+    fun pinchModeIsTogetherUntilChosen() {
+        assertEquals(PinchMode.TOGETHER, AppSettings(context).settings.value.pinchMode)
+
+        AppSettings(context).update { it.copy(pinchMode = PinchMode.SEPARATE) }
+        assertEquals(PinchMode.SEPARATE, AppSettings(context).settings.value.pinchMode)
+    }
+
     private fun prefs(name: String) = context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
     private fun installed() = InstalledPeakData(

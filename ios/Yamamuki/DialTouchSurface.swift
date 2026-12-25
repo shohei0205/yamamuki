@@ -15,6 +15,8 @@ struct DialTouchSurface: UIViewRepresentable {
     let canFling: () -> Bool
     /// 横の動きだけを使う(3D)。縦に払ったり二本指で回したりしても慣性が付かないよう、縦と回転の速さを数えない。
     var horizontalOnly = false
+    /// 二本指の操作を、拡大・縮小か回転のどちらか一方だけにするか(`PinchLock`)。
+    var separatesPinch: () -> Bool = { false }
     let onPan: (Double, Double, Double) -> Void
     /// 拡縮で表示が変わったかを返す(限界に当たっていれば false)。
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
@@ -41,6 +43,7 @@ struct DialTouchSurface: UIViewRepresentable {
         private var stoppedFling = false
         private var velocity = SwipeVelocity()
         private var pinch = PinchVelocity()
+        private var pinchLock = PinchLock()
         /// 二本指の中間点。慣性で拡大・縮小と回転を続けるときの中心にする。
         private var pinchCenter = PlanOffset(x: 0, y: 0)
 
@@ -56,6 +59,7 @@ struct DialTouchSurface: UIViewRepresentable {
             let count = active.count
             active.append(contentsOf: touches)
             if active.count > 1 { multiTouch = true }
+            pinchLock.fingersChanged(from: count, to: active.count)
             if let time = touches.first?.timestamp { pinch.fingersChanged(from: count, to: active.count, timeS: time) }
             previous = active.map { $0.location(in: self) }
         }
@@ -83,13 +87,16 @@ struct DialTouchSurface: UIViewRepresentable {
                     PlanOffset(x: Double((p.x + q.x - bounds.width) / 2),
                         y: Double((p.y + q.y) / 2 - bounds.height) + originBottom)
                 }
-                let rotation = Heading.delta(0, angle)
+                var step = PinchStep(zoom: zoom, rotationDeg: Heading.delta(0, angle))
+                if callbacks?.separatesPinch() == true {
+                    step = pinchLock.filter(zoom: step.zoom, rotationDeg: step.rotationDeg, span: Double(oldDistance))
+                }
                 pinchCenter = midpoint(c, d)
                 if let callbacks, let time = touches.first?.timestamp {
                     let rotates = !callbacks.horizontalOnly && callbacks.canFling()
-                    pinch.add(timeS: time, zoom: zoom, rotationDeg: rotates ? rotation : 0)
+                    pinch.add(timeS: time, zoom: step.zoom, rotationDeg: rotates ? step.rotationDeg : 0)
                 }
-                transform(zoom, rotation, from: midpoint(a, b), to: pinchCenter)
+                transform(step.zoom, step.rotationDeg, from: midpoint(a, b), to: pinchCenter)
             }
         }
 
