@@ -780,6 +780,17 @@ struct DialView: View {
             .fixedSize()
     }
 
+    /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面より小さく描く。
+    /// 文字や線は動画の解像度で描くので、小さくてもぼやけない。空いた分だけ、山名の札を上まで置ける。
+    private var promoChrome: PanoramaChrome {
+        let zoom: CGFloat = 0.55
+        let base = previewChrome(EdgeInsets())
+        return PanoramaChrome(
+            skyBand: false, tapeShare: 0.5, readoutTop: Self.previewMargin + (base.readoutTop - Self.previewMargin) * zoom,
+            labelTop: Self.previewMargin + (base.labelTop - Self.previewMargin) * zoom, buttonsHeight: nil,
+            insetBottom: base.insetBottom, tapeZoom: zoom, skylineRatio: base.skylineRatio)
+    }
+
     /// 山頂から見た横画面プレビューを、1 コマずつ描いて動画に書き出す(`PanoramaExport`)。バーは描かない。
     @available(iOS 16, *)
     private func exportPanorama(_ job: PanoramaExport.Job, to url: URL, fps: Int) async throws {
@@ -822,7 +833,7 @@ struct DialView: View {
                 PanoramaSceneView(
                     image: image, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
                     verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
-                    textScale: model.settings.textScale, chrome: previewChrome(EdgeInsets()),
+                    textScale: model.settings.textScale, chrome: promoChrome,
                     onSwipe: { _ in }, onZoom: { _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
                     fling: model.fling, canFling: { false }, interactive: false)
                 HStack(alignment: .bottom) {
