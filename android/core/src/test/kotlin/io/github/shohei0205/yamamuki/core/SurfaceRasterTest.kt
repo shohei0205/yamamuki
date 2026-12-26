@@ -16,6 +16,38 @@ class SurfaceRasterTest {
     private val z9Levels = (5..9).map { SurfaceLevel(it, 512) }
 
     @Test
+    fun gpuUsesTheSameTilesAndLocalCoordinates() {
+        val frame = SurfaceFrame(0.0, 0.0, 1.0)
+        val level = SurfaceLevel(12, 16)
+        val seen = mutableListOf<SurfaceTile>()
+        val input = requireNotNull(SurfaceRaster.gpuInput(frame, level, OnlineSurface.GSI_STD, image = {
+            seen.add(it)
+            if (seen.size == 1) IntArray(256) { 0x80402010.toInt() } else null
+        }))
+        assertEquals(SurfaceRaster.imageTiles(frame, level), seen)
+        assertEquals(4, seen.size)
+        assertEquals(1, input.meta[6])
+        assertEquals(0x80402010.toInt(), input.pixels[255])
+        assertEquals(0, input.pixels[256])
+        val center = 12 + input.meta[4] * input.meta[4] / 2 * 2
+        assertEquals(16f, Float.fromBits(input.meta[center]))
+        assertEquals(16f, Float.fromBits(input.meta[center + 1]))
+        val photo = requireNotNull(SurfaceRaster.gpuInput(frame, level, OnlineSurface.GSI_PHOTO))
+        assertEquals(2, photo.meta[6])
+    }
+
+    @Test
+    fun gpuPacksMasksAndLimitsMemoryBeforeLoading() {
+        val frame = SurfaceFrame(0.0, 0.0, 1.0)
+        val input = requireNotNull(SurfaceRaster.gpuInput(frame, SurfaceLevel(12, 16), shade = SurfaceShade(100, 0.5)) {
+            SurfaceRaster.TileLayers(ByteArray(256) { -2 }, null, ByteArray(256) { 7 })
+        })
+        assertEquals(0, input.meta[6])
+        assertTrue(input.pixels.all { it == 0xfffe6407.toInt() })
+        assertNull(SurfaceRaster.gpuInput(frame, SurfaceLevel(21, 512)) { error("転送量の上限を超えた") })
+    }
+
+    @Test
     fun tileBoundariesDoNotChangePixels() {
         val frame = SurfaceFrame(0.0, 0.0, 1500.0)
         fun draw(level: SurfaceLevel): IntArray {

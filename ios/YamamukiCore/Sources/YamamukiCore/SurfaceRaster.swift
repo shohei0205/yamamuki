@@ -319,7 +319,75 @@ public enum SurfaceRaster {
     /// `frame` の画像を地図の画像のタイル(`OnlineSurface`)から作るのに読む、`level` のタイル。画像の範囲にかかるものだけ
     /// (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
     public static func imageTiles(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size) -> [SurfaceTile] {
-        let worldGrid = WorldGrid(frame, size: size)
+        let (xs, ys) = tileBounds(WorldGrid(frame, size: size), level: level)
+        return ys.flatMap { y in xs.map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+    }
+
+    /// Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。
+    public struct GpuInput {
+        public let meta: [UInt32]
+        public let pixels: [UInt32]
+    }
+
+    public static func gpuInput(
+        _ frame: SurfaceFrame, level: SurfaceLevel, online: OnlineSurface? = nil, shade: SurfaceShade? = nil,
+        image: (SurfaceTile) -> [UInt32]? = { _ in nil },
+        layers: (SurfaceTile) -> TileLayers? = { _ in nil }
+    ) -> GpuInput? {
+        let side = level.tilePixels
+        guard (1...2048).contains(side) else { return nil }
+        let points = WorldGrid(frame, size: size)
+        let (xs, ys) = tileBounds(points, level: level)
+        // 転送する画素は 32 MiB まで。範囲が広いときは従来の描画に戻す。
+        guard xs.count * ys.count <= 8_388_608 / (side * side) else { return nil }
+        let mode: Int
+        switch online {
+        case nil: mode = 0
+        case .gsiPhoto, .gsiHillshade: mode = 2
+        default: mode = 1
+        }
+        let neutral = shade?.neutral ?? 128
+        let palette = SurfacePalette.dial
+        var meta = [size, side, xs.count, ys.count, points.nodes, grid, mode, neutral].map { UInt32($0) }
+        meta.append(Float(shade?.strength ?? 0).bitPattern)
+        meta += [UInt32(palette.ground), UInt32(palette.forest), UInt32(palette.water)]
+        // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
+        let world = SurfaceTiles.tileCount(level.z) * Double(side)
+        for i in points.us.indices {
+            meta.append(Float(points.us[i] * world - Double(xs.lowerBound * side)).bitPattern)
+            meta.append(Float(points.vs[i] * world - Double(ys.lowerBound * side)).bitPattern)
+        }
+        var pixels = [UInt32](repeating: 0, count: xs.count * ys.count * side * side)
+        var offset = 0
+        for y in ys {
+            for x in xs {
+                if Task.isCancelled { return nil }
+                let tile = SurfaceTile(z: level.z, x: x, y: y)
+                if online != nil {
+                    if let data = image(tile) {
+                        guard data.count == side * side else { return nil }
+                        pixels.replaceSubrange(offset..<(offset + data.count), with: data)
+                    }
+                } else if let data = layers(tile) {
+                    for mask in [data.forest, data.hillshade, data.water] {
+                        if let mask, mask.count != side * side { return nil }
+                    }
+                    for i in 0..<(side * side) {
+                        var land: UInt32 = 0
+                        if let forest = data.forest {
+                            let hill = data.hillshade?[i] ?? UInt8(neutral)
+                            land = 0xff000000 | (UInt32(forest[i]) << 16) | (UInt32(hill) << 8)
+                        }
+                        pixels[offset + i] = land | UInt32(data.water?[i] ?? 0)
+                    }
+                }
+                offset += side * side
+            }
+        }
+        return GpuInput(meta: meta, pixels: pixels)
+    }
+
+    private static func tileBounds(_ worldGrid: WorldGrid, level: SurfaceLevel) -> (ClosedRange<Int>, ClosedRange<Int>) {
         let tilesPerSide = Int(SurfaceTiles.tileCount(level.z))
         let worldPixels = Double(tilesPerSide * level.tilePixels)
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -332,7 +400,7 @@ public enum SurfaceRaster {
         }
         let x0 = tileIndex(minU, -1), x1 = tileIndex(maxU, 1)
         let y0 = tileIndex(minV, -1), y1 = tileIndex(maxV, 1)
-        return (y0...y1).flatMap { y in (x0...x1).map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+        return (x0...x1, y0...y1)
     }
 
     /// `frame` の画像を、地図の画像のタイル(`OnlineSurface`)から作る。左上から行ごとに並べた一辺 `size` の画像で、

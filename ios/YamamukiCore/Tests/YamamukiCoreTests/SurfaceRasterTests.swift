@@ -9,6 +9,42 @@ final class SurfaceRasterTests: XCTestCase {
     private let fujiLon = 138.7274
     private let z9Levels = (5...9).map { SurfaceLevel(z: $0, tilePixels: 512) }
 
+    func testGpuUsesTheSameTilesAndLocalCoordinates() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1)
+        let level = SurfaceLevel(z: 12, tilePixels: 16)
+        var seen: [SurfaceTile] = []
+        let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level, online: .gsiStd, image: { tile in
+            seen.append(tile)
+            return seen.count == 1 ? [UInt32](repeating: 0x80402010, count: 256) : nil
+        }))
+        XCTAssertEqual(SurfaceRaster.imageTiles(frame, level: level), seen)
+        XCTAssertEqual(seen.count, 4)
+        XCTAssertEqual(input.meta[6], 1)
+        XCTAssertEqual(input.pixels[255], 0x80402010)
+        XCTAssertEqual(input.pixels[256], 0)
+        let nodes = Int(input.meta[4])
+        let center = 12 + nodes * nodes / 2 * 2
+        XCTAssertEqual(Float(bitPattern: input.meta[center]), 16)
+        XCTAssertEqual(Float(bitPattern: input.meta[center + 1]), 16)
+        let photo = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level, online: .gsiPhoto))
+        XCTAssertEqual(photo.meta[6], 2)
+    }
+
+    func testGpuPacksMasksAndLimitsMemoryBeforeLoading() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1)
+        let shade = SurfaceShade(neutral: 100, strength: 0.5)
+        let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: SurfaceLevel(z: 12, tilePixels: 16), shade: shade) { _ in
+            SurfaceRaster.TileLayers(forest: [UInt8](repeating: 254, count: 256), hillshade: nil,
+                                     water: [UInt8](repeating: 7, count: 256))
+        })
+        XCTAssertEqual(input.meta[6], 0)
+        XCTAssertTrue(input.pixels.allSatisfy { $0 == 0xfffe6407 })
+        XCTAssertNil(SurfaceRaster.gpuInput(frame, level: SurfaceLevel(z: 21, tilePixels: 512)) { _ in
+            XCTFail("転送量の上限を超えた")
+            return nil
+        })
+    }
+
     func testTileBoundariesDoNotChangePixels() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
         func draw(_ level: SurfaceLevel) throws -> [UInt32] {

@@ -137,6 +137,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.shohei0205.yamamuki.BuildConfig
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
@@ -865,13 +866,18 @@ fun DialScreen(
         // 地図のタイルを取りに行けるか。圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない。
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
-        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
-            val offline = surfaceInstalled?.let { FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade) }
+        val gpuAssets = if (BuildConfig.DEBUG && state.settings.hardwareAcceleration) app.assets else null
+        val surfaceRenderer: SurfaceRenderer? = remember(
+            dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade, gpuAssets,
+        ) {
+            val offline = surfaceInstalled?.takeUnless { panorama }?.let {
+                FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade, gpuAssets)
+            }
             when {
                 // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
                 panorama -> null
                 dialOnlineSurface != null -> {
-                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
+                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface, gpuAssets)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
                     if (offline != null) SubstitutingSurfaceRenderer(map, offline) { currentReachable } else map
                 }

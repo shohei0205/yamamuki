@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+// yamamuki-data 3b1daba viewer/terrain/src/edge_interpolation.wgsl の輪郭優先を移植。
+// Metal と OpenGL ES で数式を共有する。GL 側では読み込み時に #version を先頭に付ける。
+#ifdef __METAL_VERSION__
+#include <metal_stdlib>
+using namespace metal;
+#define vec2 float2
+#define vec3 float3
+#define vec4 float4
+#define ivec2 int2
+#define LOCAL thread
+#define META device const uint *meta,
+#define DATA device const uint *tiles,
+#define BITS(x) as_type<float>(x)
+#define ROOT rsqrt
+#define PARAM meta,
+#define INPUT tiles,
+#else
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=8) in;
+layout(std430,binding=0) readonly buffer Parameters {uint meta[];};
+layout(std430,binding=1) readonly buffer Tiles {uint tiles[];};
+layout(std430,binding=2) writeonly buffer OutputPixels {uint pixels[];};
+#define LOCAL
+#define META
+#define DATA
+#define BITS(x) uintBitsToFloat(x)
+#define ROOT inversesqrt
+#define PARAM
+#define INPUT
+#endif
+
+// 近傍の固定位置を展開し、端末のコンパイラーが大きな配列を動的に参照する箇所を減らす。
+#define FOR25(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7) F(8) F(9) F(10) F(11) F(12) \
+    F(13) F(14) F(15) F(16) F(17) F(18) F(19) F(20) F(21) F(22) F(23) F(24)
+#define FOR36(F) FOR25(F) F(25) F(26) F(27) F(28) F(29) F(30) F(31) F(32) F(33) F(34) F(35)
+
+float windowWeight(float t) {
+    float a=clamp(1.-abs(t),0.,1.);
+    return a*a*(3.-2.*a);
+}
+vec4 channels(vec4 c) { return vec4(sqrt(max(c.rgb,vec3(0.))),c.a); }
+float luma(vec4 c) { return dot(channels(c).rgb,vec3(.5,1.,.5)); }
+vec3 tensor(vec4 a,vec4 b,vec4 c,vec4 d) {
+    vec4 gx=b-a+d-c, gy=c-a+d-b;
+    return vec3(dot(gx,gx),dot(gy,gy),dot(gx,gy));
+}
+vec2 direction(vec3 t) {
+    float x=t.x-t.y;
+    vec2 v=vec2(x+sqrt(x*x+4.*t.z*t.z),2.*t.z);
+    return dot(v,v)>1e-12 ? normalize(v) : vec2(0.,1.);
+}
+
+// 色ごとの単調三次補間。勾配の符号が変わるところで行き過ぎないようにする。
+float slope(float a,float b) { return a*b>0. && abs(a+b)>1e-8 ? 2.*a*b/(a+b) : 0.; }
+vec4 slopes(vec4 a,vec4 b) {
+    return vec4(slope(a.r,b.r),slope(a.g,b.g),slope(a.b,b.b),slope(a.a,b.a));
+}
+vec4 curve(vec4 a,vec4 b,vec4 c,vec4 d,float u) {
+    float u2=u*u, u3=u2*u;
+    return clamp((2.*u3-3.*u2+1.)*b+(u3-2.*u2+u)*slopes(b-a,c-b)
+        +(-2.*u3+3.*u2)*c+(u3-u2)*slopes(c-b,d-c),min(b,c),max(b,c));
+}
+
+// 5×5 の近傍で色の中間点を横切る辺を探し、接線方向の二次曲線を当てはめる。
+vec4 boundaryFit(LOCAL vec4 n[25],vec3 low,vec3 axis,float axis2,vec2 normal,float seed) {
+    vec2 tangent=vec2(-normal.y,normal.x);
+    float projection[25];
+#define PROJECT(k) projection[k]=dot(n[k].rgb-low,axis)/axis2;
+    FOR25(PROJECT)
+#undef PROJECT
+    float m0=0.,m1=0.,m2=0.,m3=0.,m4=0.,minimum=1e9,maximum=-1e9;
+    vec3 rhs=vec3(0.);
+    bool vertical=abs(normal.y)>abs(normal.x);
+    for (int k=0;k<20;k++) {
+        int j=vertical?k:(k/4)*5+k%4;
+        float t0=projection[j], t1=projection[j+(vertical?5:1)];
+        minimum=min(minimum,t1-t0);
+        maximum=max(maximum,t1-t0);
+        if ((t0-.5)*(t1-.5)>=0. || abs(t1-t0)<.02) continue;
+        float f=clamp((.5-t0)/(t1-t0),0.,1.);
+        vec2 q=vec2(float(j%5)-2.,float(j/5)-2.)+(vertical?vec2(0.,f):vec2(f,0.));
+        float along=dot(tangent,q), across=dot(normal,q);
+        float w=(1.-smoothstep(.5,1.25,abs(across-seed)))*windowWeight(along/3.);
+        float u=along*.5, u2=u*u;
+        m0+=w; m1+=w*u; m2+=w*u2; m3+=w*u2*u; m4+=w*u2*u2;
+        rhs+=w*across*vec3(1.,u,u2);
+    }
+    if (minimum>1e-4 || maximum< -1e-4 || m0<1.) return vec4(0.);
+    float ridge=m0*.001;
+    vec3 r0=vec3(m0+ridge,m1,m2), r1=vec3(m1,m2+ridge,m3), r2=vec3(m2,m3,m4+m0*.04);
+    float det=dot(r0,cross(r1,r2));
+    if (det<1e-6*m0*m0*m0) return vec4(0.);
+    vec3 fit=vec3(dot(cross(r1,r2),rhs),dot(cross(r2,r0),rhs),dot(cross(r0,r1),rhs))/det;
+    return vec4(clamp(fit,vec3(seed-.5,-1.,-1.),vec3(seed+.5,1.,1.)),1.);
+}
+
+vec4 profile(LOCAL vec4 n[25],vec2 q,int radius) {
+    int x=q.x>=0.?radius:-radius, y=q.y>=0.?5*radius:-5*radius;
+    return mix(mix(n[12],n[12+x],abs(q.x)),mix(n[12+y],n[12+y+x],abs(q.x)),abs(q.y));
+}
+
+struct Patch { vec4 color; float weight; float boundary; vec3 flow; };
+Patch reconstruct(LOCAL vec4 n[25],vec2 offset,vec3 nearFlow,vec3 farFlow,float variation) {
+    Patch result;
+    result.color=n[12];
+    result.weight=0.;
+    result.boundary=0.;
+    result.flow=vec3(0.);
+    if (nearFlow.x+nearFlow.y<1e-10) return result;
+    vec3 t=mix(nearFlow/max(nearFlow.x+nearFlow.y,1e-8),farFlow/max(farFlow.x+farFlow.y,1e-8),.75);
+    float coherence=length(vec2(t.x-t.y,2.*t.z))/max(t.x+t.y,1e-8);
+    if (coherence<=.2) return result;
+    result.flow=t;
+    vec2 normal=direction(t), tangent=vec2(-normal.y,normal.x);
+    vec4 low=n[6], high=low;
+    float lowL=luma(low), highL=lowL;
+    for (int k=0;k<9;k++) {
+        vec4 c=n[6+k%3+5*(k/3)];
+        float l=luma(c);
+        if (l<lowL) { low=c; lowL=l; }
+        if (l>highL) { high=c; highL=l; }
+    }
+    vec3 axis=high.rgb-low.rgb;
+    float axis2=max(dot(axis,axis),1e-8);
+    float sumHigh=0., residual=0., coverage[9];
+    for (int k=0;k<9;k++) {
+        vec3 q=n[6+k%3+5*(k/3)].rgb-low.rgb;
+        coverage[k]=clamp(dot(q,axis)/axis2,0.,1.);
+        sumHigh+=coverage[k];
+        vec3 diff=q-axis*coverage[k];
+        residual=max(residual,dot(diff,diff)/axis2);
+    }
+    // 少数色を細線の候補にし、重心と共分散から幅と傾きを推定する。
+    bool bright=sumHigh<4.5;
+    float mass=0.;
+    vec2 center=vec2(0.);
+    vec3 moments=vec3(0.);
+    for (int k=0;k<9;k++) {
+        vec2 q=vec2(float(k%3)-1.,float(k/3)-1.);
+        vec2 at=vec2(dot(normal,q),dot(tangent,q));
+        float c=bright?coverage[k]:1.-coverage[k];
+        mass+=c; center+=c*at; moments+=c*vec3(at*at,at.x*at.y);
+    }
+    center/=max(mass,1e-6);
+    moments=moments/max(mass,1e-6)-vec3(center*center,center.x*center.y);
+    vec4 far0=profile(n,-normal,2), far1=profile(n,normal,2);
+    float v0=clamp(dot(far0.rgb-low.rgb,axis)/axis2,0.,1.);
+    float v1=clamp(dot(far1.rgb-low.rgb,axis)/axis2,0.,1.);
+    float outside=bright?max(v0,v1):1.-min(v0,v1);
+    float confidence=1.-smoothstep(.01,.08,residual);
+    float line=(1.-smoothstep(.25,.55,outside))*(1.-smoothstep(.12,.35,max(moments.x,0.)/max(moments.y,.05)));
+    float strength=confidence*line*smoothstep(.8,1.6,mass)*smoothstep(.2,.75,coherence);
+    float tilt=clamp(moments.z/max(moments.y,.05),-.5,.5);
+    float along=dot(tangent,offset);
+    float across=(dot(normal,offset)-center.x-tilt*(along-center.y))*ROOT(1.+tilt*tilt);
+    float width=clamp(mass/sqrt(12.*max(moments.y,0.)+1.),.35,3.);
+    float amount=1.-smoothstep(width*.5-.25,width*.5+.25,abs(across));
+    result.color=mix(low,high,bright?amount:1.-amount);
+    float window=windowWeight(offset.x)*windowWeight(offset.y);
+    float opposing=length(far0.rgb-far1.rgb)/sqrt(axis2);
+    float boundary=smoothstep(.45,.9,coherence)*smoothstep(.35,.8,variation);
+    result.boundary=window*boundary*smoothstep(.1,.35,opposing);
+    vec3 inner=profile(n,normal,1).rgb-profile(n,-normal,1).rgb;
+    float jump=abs(dot(inner,axis))/max(abs(dot(far1.rgb-far0.rgb,axis)),axis2*1e-6);
+    float sharp=smoothstep(.6,.9,jump)*smoothstep(.65,.95,coherence)
+        *(1.-smoothstep(.04,.25,residual))*smoothstep(.04,.12,length(axis));
+    float geometric=max(boundary*confidence,sharp)*(1.-strength);
+    vec2 gradient=vec2(dot(n[13].rgb-n[11].rgb,axis),dot(n[17].rgb-n[7].rgb,axis))/(2.*axis2);
+    float derivative=dot(gradient,normal);
+    if (geometric>1e-4 && abs(derivative)>.05) {
+        float seed=clamp((.5-dot(n[12].rgb-low.rgb,axis)/axis2)/derivative,-1.5,1.5);
+        vec4 fit=boundaryFit(n,low.rgb,axis,axis2,normal,seed);
+        if (fit.w>0.) {
+            float u=along*.5, m=.5*(fit.y+fit.z*along);
+            float d=(dot(normal,offset)-dot(fit.xyz,vec3(1.,u,u*u)))*ROOT(1.+m*m)*sign(derivative);
+            result.color=mix(result.color,mix(low,high,smoothstep(-.5,.5,d)),geometric);
+            strength=max(strength,geometric);
+        }
+    }
+    result.weight=window*strength;
+    return result;
+}
+
+// タイルをまたぐ 6×6 の近傍から、中心の 4 点の復元結果を重ねる。
+vec4 contour(LOCAL vec4 s[36],vec2 delta) {
+    vec4 ch[36];
+    vec3 cells[25];
+#define CHANNEL(k) ch[k]=channels(s[k]);
+    FOR36(CHANNEL)
+#undef CHANNEL
+#define TENSOR(k) { \
+        int j=k%5+6*(k/5); \
+        cells[k]=tensor(ch[j],ch[j+1],ch[j+6],ch[j+7]); \
+    }
+    FOR25(TENSOR)
+#undef TENSOR
+    vec4 total=vec4(0.);
+    vec3 boundaryFlow=vec3(0.);
+    float weight=0., boundary=0.;
+    for (int p=0;p<4;p++) {
+        vec4 n[25];
+#define NEIGHBOR(i) n[i]=s[p%2+6*(p/2)+i%5+6*(i/5)];
+        FOR25(NEIGHBOR)
+#undef NEIGHBOR
+        vec3 nearFlow=vec3(0.),farFlow=vec3(0.);
+        float mn=1e9,mx=0.;
+        for (int k=0;k<16;k++) {
+            int x=k%4,y=k/4;
+            vec3 c=cells[p%2+5*(p/2)+x+5*y];
+            float w=(x==1||x==2)?2.:1., h=(y==1||y==2)?2.:1.;
+            if (w*h==4.) nearFlow+=c;
+            farFlow+=c*w*h;
+            mn=min(mn,c.x+c.y); mx=max(mx,c.x+c.y);
+        }
+        float variation=(mx-mn)/max(mx,1e-8)*(1.-smoothstep(1e-8,1e-6,mn));
+        Patch piece=reconstruct(n,delta-vec2(float(p%2),float(p/2)),nearFlow,farFlow,variation);
+        total+=piece.color*piece.weight;
+        weight+=piece.weight;
+        boundary+=piece.boundary;
+        boundaryFlow+=piece.flow*piece.boundary;
+    }
+    vec4 row[4];
+    for (int y=0;y<4;y++) {
+        int j=7+6*y;
+        row[y]=curve(s[j],s[j+1],s[j+2],s[j+3],delta.x);
+    }
+    vec4 base=curve(row[0],row[1],row[2],row[3],delta.y);
+    if (boundary>1e-4) {
+        vec2 normal=direction(boundaryFlow), tangent=vec2(-normal.y,normal.x);
+        vec4 sum=vec4(0.);
+        float weights=0.;
+        for (int k=0;k<16;k++) {
+            vec2 q=vec2(float(k%4)-1.,float(k/4)-1.)-delta;
+            float a=dot(normal,q), b=dot(tangent,q);
+            float w=exp2(-3.*a*a-.35*b*b)*windowWeight(q.x/3.)*windowWeight(q.y/3.);
+            sum+=s[7+k%4+6*(k/4)]*w;
+            weights+=w;
+        }
+        base=mix(base,sum/max(weights,1e-8),clamp(boundary,0.,1.));
+    }
+    return mix(base,total/max(weight,1e-8),clamp(weight,0.,1.));
+}
+
+// meta は画像の一辺、タイルの一辺・列数・行数、格子の点数・間隔、種類、陰影の基準・強さ、配色、格子点の順。
+vec2 node(META int i) { return vec2(BITS(meta[12+2*i]),BITS(meta[13+2*i])); }
+vec4 unpackColor(uint c) {
+    return vec4(float((c>>16)&255u),float((c>>8)&255u),float(c&255u),float(c>>24))/255.;
+}
+vec4 readPixel(DATA ivec2 pos,int side,int cols,int rows,bool masks) {
+    if (pos.x<0 || pos.y<0 || pos.x>=cols*side || pos.y>=rows*side) return vec4(0.);
+    int tile=(pos.y/side)*cols+pos.x/side;
+    vec4 c=unpackColor(tiles[tile*side*side+(pos.y%side)*side+pos.x%side]);
+    // 地図は透明度を掛けて補間する。地表は森林・陰影・水域を独立に扱う。
+    return masks ? c : vec4(c.rgb*c.a,c.a);
+}
+#ifdef __METAL_VERSION__
+kernel void drawSurface(device const uint *meta [[buffer(0)]], device const uint *tiles [[buffer(1)]],
+                        device uint *pixels [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+#else
+void main() {
+    uvec2 gid=gl_GlobalInvocationID.xy;
+#endif
+    if (gid.x>=meta[0] || gid.y>=meta[0]) return;
+    int side=int(meta[1]),cols=int(meta[2]),rows=int(meta[3]),nodes=int(meta[4]);
+    bool masks=meta[6]==0u;
+    vec2 uv=(vec2(gid)+.5)/float(meta[5]);
+    vec2 f=fract(uv);
+    int j=int(uv.y)*nodes+int(uv.x);
+    vec2 a=node(PARAM j), b=node(PARAM j+1), c=node(PARAM j+nodes), d=node(PARAM j+nodes+1);
+    vec2 q=mix(mix(a,b,f.x),mix(c,d,f.x),f.y)-.5;
+    float footprint=max(length(mix(b-a,d-c,f.y)),length(mix(c-a,d-b,f.x)))/float(meta[5]);
+    ivec2 anchor=ivec2(floor(q));
+    vec2 delta=fract(q);
+    vec4 base=mix(mix(readPixel(INPUT anchor,side,cols,rows,masks),
+                      readPixel(INPUT anchor+ivec2(1,0),side,cols,rows,masks),delta.x),
+                  mix(readPixel(INPUT anchor+ivec2(0,1),side,cols,rows,masks),
+                      readPixel(INPUT anchor+ivec2(1,1),side,cols,rows,masks),delta.x),delta.y);
+    // 元解像度に近づくと通常補間へ戻す。欠損の縁には架空の輪郭を作らない。
+    if (footprint<1. && meta[6]!=2u && anchor.x>=2 && anchor.y>=2
+        && anchor.x+3<cols*side && anchor.y+3<rows*side) {
+        vec4 samples[36];
+        bool complete=true;
+        vec4 spread=vec4(0.);
+        vec4 center=readPixel(INPUT anchor,side,cols,rows,masks);
+#define SAMPLE_POINT(k) { \
+            vec4 value=readPixel(INPUT anchor+ivec2(k%6-2,k/6-2),side,cols,rows,masks); \
+            if (value.a<1.) complete=false; \
+            if (k%6>=1 && k%6<=4 && k>=6 && k<30) spread=max(spread,abs(center-value)); \
+            samples[k]=value; \
+        }
+        FOR36(SAMPLE_POINT)
+#undef SAMPLE_POINT
+        if (complete) {
+            float blend=1.-smoothstep(.7,1.,footprint);
+            // 森林と水域を別々に復元し、陰影は線の判定に含めない。平坦な層の復元を省く。
+            for (int passIndex=0;passIndex<(masks?2:1);passIndex++) {
+                bool forest=passIndex==0;
+                if (masks ? (forest?spread.r:spread.b)==0. : dot(spread,spread)==0.) continue;
+                vec4 layer[36];
+#define LAYER_POINT(k) { \
+                    vec4 value=samples[k]; \
+                    layer[k]=masks?vec4(vec3(forest?value.r:value.b),1.):value; \
+                }
+                FOR36(LAYER_POINT)
+#undef LAYER_POINT
+                vec4 color=contour(layer,delta);
+                if (!masks) base=mix(base,color,blend);
+                else if (forest) base.r=mix(base.r,color.r,blend);
+                else base.b=mix(base.b,color.r,blend);
+            }
+        }
+    }
+    if (masks) {
+        float neutral=float(meta[7])/255.;
+        float gain=1.+BITS(meta[8])*(base.g/max(base.a,1e-8)-neutral)/neutral;
+        vec3 ground=mix(unpackColor(meta[9]).rgb,unpackColor(meta[10]).rgb,base.r/max(base.a,1e-8));
+        vec3 land=clamp(ground*gain,vec3(0.),vec3(1.))*base.a;
+        base=mix(vec4(land,base.a),vec4(unpackColor(meta[11]).rgb,1.),base.b);
+    }
+    vec3 rgb=clamp(base.rgb/max(base.a,1e-8),vec3(0.),vec3(1.))*255.+.5;
+    uint alpha=uint(clamp(base.a,0.,1.)*255.+.5);
+    pixels[gid.y*meta[0]+gid.x]=alpha==0u?0u:(alpha<<24)|(uint(rgb.r)<<16)|(uint(rgb.g)<<8)|uint(rgb.b);
+}

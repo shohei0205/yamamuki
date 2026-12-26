@@ -56,8 +56,10 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     private let datasetId: String
     private let hillshade: Bool
     private var source: SurfaceTileSource?
+    private let gpu: SurfaceGpuRenderer?
 
-    init(file: URL, datasetId: String, hillshade: Bool) {
+    init(file: URL, datasetId: String, hillshade: Bool, useGpu: Bool) {
+        gpu = useGpu ? SurfaceGpuRenderer() : nil
         self.file = file
         self.datasetId = datasetId
         self.hillshade = hillshade
@@ -67,8 +69,14 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame) else { return nil }
         let size = SurfaceRaster.size
-        guard let pixels = try? SurfaceRaster.render(
-            frame, level: level, palette: .dial, shade: hillshade ? source.shade : nil, size: size,
+        let shade = hillshade ? source.shade : nil
+        let rendered = gpu?.render {
+            SurfaceRaster.gpuInput(frame, level: level, shade: shade) {
+                source.tile($0, level: level, hillshade: hillshade)
+            }
+        }
+        guard !Task.isCancelled, let pixels = try? rendered ?? SurfaceRaster.render(
+            frame, level: level, palette: .dial, shade: shade, size: size,
             checkCancellation: { try Task.checkCancellation() },
             tile: { source.tile($0, level: level, hillshade: hillshade) }
         ), let image = makeImage(pixels, size: size) else { return nil }
@@ -82,7 +90,10 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
     private let client: OnlineSurfaceClient
     private let surface: OnlineSurface
 
-    init(client: OnlineSurfaceClient, surface: OnlineSurface) {
+    private let gpu: SurfaceGpuRenderer?
+
+    init(client: OnlineSurfaceClient, surface: OnlineSurface, useGpu: Bool) {
+        gpu = useGpu ? SurfaceGpuRenderer() : nil
         self.client = client
         self.surface = surface
     }
@@ -94,7 +105,10 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         else { return nil }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
-        guard let pixels = try? SurfaceRaster.renderImage(
+        let rendered = gpu?.render {
+            SurfaceRaster.gpuInput(frame, level: level, online: surface, image: { fetched.tiles[$0].flatMap(decodeOnlineTile) })
+        }
+        guard !Task.isCancelled, let pixels = try? rendered ?? SurfaceRaster.renderImage(
             frame, level: level, size: size, checkCancellation: { try Task.checkCancellation() },
             tile: { fetched.tiles[$0].flatMap(decodeOnlineTile) }
         ), let image = makeImage(pixels, size: size) else { return nil }
@@ -167,6 +181,7 @@ final class SurfaceLayerModel: ObservableObject {
         var hillshade = false
         /// 表示するデータが地形データ(`SurfaceKind.terrain`)。
         var terrain = false
+        var useGpu = false
     }
 
     private var renderer: (any SurfaceRenderer)?
@@ -194,7 +209,7 @@ final class SurfaceLayerModel: ObservableObject {
     func update(_ request: Request, onlineClient: OnlineSurfaceClient) async {
         let key = [
             request.online?.id, request.file?.path, request.datasetId, request.version, request.hillshade ? "hillshade" : nil,
-            request.terrain ? "terrain" : nil,
+            request.terrain ? "terrain" : nil, request.useGpu ? "gpu" : nil,
         ]
         if key != rendererKey {
             // 地表の種類や地表データが変わったら、作り直す。地表を表示しなくなったら、画像も捨てる。
@@ -205,15 +220,15 @@ final class SurfaceLayerModel: ObservableObject {
             lastAttempt = nil
             substituteRenderer = nil
             if let online = request.online {
-                renderer = OnlineSurfaceRenderer(client: onlineClient, surface: online)
+                renderer = OnlineSurfaceRenderer(client: onlineClient, surface: online, useGpu: request.useGpu)
                 if !request.terrain, let file = request.file, let datasetId = request.datasetId {
-                    substituteRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
+                    substituteRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade, useGpu: request.useGpu)
                 }
             } else if request.terrain {
                 // 地形データは眺望に使うので、方位盤の画像は作らない。
                 renderer = nil
             } else if let file = request.file, let datasetId = request.datasetId {
-                renderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
+                renderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade, useGpu: request.useGpu)
             } else {
                 renderer = nil
             }
@@ -280,6 +295,11 @@ struct SurfaceLayerDriver: View {
         // 替える。地表データが無ければ地図のままにし、メモリに覚えているタイルだけで描く。
         let offline = model.settings.showSurface ? surface.installedData[dataset] : nil
         let online = model.panorama || (model.mapBlocked && offline != nil) ? nil : model.settings.onlineSurface
+        #if DEBUG
+        let useGpu = model.settings.hardwareAcceleration
+        #else
+        let useGpu = false
+        #endif
         return SurfaceLayerModel.Request(
             file: offline.map { _ in surface.databaseFile(dataset) },
             datasetId: offline?.datasetId,
@@ -291,7 +311,8 @@ struct SurfaceLayerDriver: View {
             rangeKm: model.rangeKm,
             hillshade: model.settings.showHillshade,
             // 眺望を出しているあいだは、方位盤の画像は作らず、地形データの出典を添える。
-            terrain: dataset.kind == .terrain || model.panorama
+            terrain: dataset.kind == .terrain || model.panorama,
+            useGpu: useGpu
         )
     }
 }

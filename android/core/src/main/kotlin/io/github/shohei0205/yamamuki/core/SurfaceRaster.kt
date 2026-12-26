@@ -324,7 +324,79 @@ object SurfaceRaster {
      * (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
      */
     fun imageTiles(frame: SurfaceFrame, level: SurfaceLevel, size: Int = SIZE): List<SurfaceTile> {
-        val grid = WorldGrid(frame, size)
+        val bounds = tileBounds(WorldGrid(frame, size), level)
+        return bounds.y.flatMap { y -> bounds.x.map { x -> SurfaceTile(level.z, x, y) } }
+    }
+
+    /** Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。 */
+    class GpuInput(val meta: IntArray, val pixels: IntArray)
+
+    fun gpuInput(
+        frame: SurfaceFrame,
+        level: SurfaceLevel,
+        online: OnlineSurface? = null,
+        shade: SurfaceShade? = null,
+        checkCancellation: () -> Unit = {},
+        image: (SurfaceTile) -> IntArray? = { null },
+        layers: (SurfaceTile) -> TileLayers? = { null },
+    ): GpuInput? {
+        val side = level.tilePixels
+        if (side !in 1..2048) return null
+        val grid = WorldGrid(frame, SIZE)
+        val bounds = tileBounds(grid, level)
+        val cols = bounds.x.count()
+        val rows = bounds.y.count()
+        // 転送する画素は 32 MiB まで。範囲が広いときは従来の描画に戻す。
+        if (cols.toLong() * rows > 8_388_608 / (side * side)) return null
+        val mode = when (online) {
+            null -> 0
+            OnlineSurface.GSI_PHOTO, OnlineSurface.GSI_HILLSHADE -> 2
+            else -> 1
+        }
+        val neutral = shade?.neutral ?: 128
+        val palette = SurfacePalette.DIAL
+        val meta = intArrayOf(
+            SIZE, side, cols, rows, grid.nodes, GRID, mode, neutral,
+            (shade?.strength ?: 0.0).toFloat().toBits(), palette.ground, palette.forest, palette.water,
+        ).copyOf(12 + grid.us.size * 2)
+        // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
+        val world = SurfaceTiles.tileCount(level.z) * side
+        for (i in grid.us.indices) {
+            meta[12 + i * 2] = (grid.us[i] * world - bounds.x.first.toDouble() * side).toFloat().toBits()
+            meta[13 + i * 2] = (grid.vs[i] * world - bounds.y.first.toDouble() * side).toFloat().toBits()
+        }
+        val pixels = IntArray(cols * rows * side * side)
+        var offset = 0
+        for (y in bounds.y) for (x in bounds.x) {
+            checkCancellation()
+            val tile = SurfaceTile(level.z, x, y)
+            if (online != null) {
+                image(tile)?.let {
+                    if (it.size != side * side) return null
+                    it.copyInto(pixels, offset)
+                }
+            } else {
+                layers(tile)?.let {
+                    val forest = it.forest
+                    val water = it.water
+                    val hill = it.hillshade
+                    if (listOfNotNull(forest, water, hill).any { mask -> mask.size != side * side }) return null
+                    for (i in 0 until side * side) {
+                        val land = if (forest == null) 0 else
+                            (0xFF shl 24) or ((forest[i].toInt() and 255) shl 16) or
+                                (((hill?.get(i)?.toInt() ?: neutral) and 255) shl 8)
+                        pixels[offset + i] = land or ((water?.get(i)?.toInt() ?: 0) and 255)
+                    }
+                }
+            }
+            offset += side * side
+        }
+        return GpuInput(meta, pixels)
+    }
+
+    private class TileBounds(val x: IntRange, val y: IntRange)
+
+    private fun tileBounds(grid: WorldGrid, level: SurfaceLevel): TileBounds {
         val worldPixels = SurfaceTiles.tileCount(level.z) * level.tilePixels
         val last = SurfaceTiles.tileCount(level.z).toInt() - 1
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -344,7 +416,7 @@ object SurfaceRaster {
         val x1 = tileIndex(maxU, 1.0)
         val y0 = tileIndex(minV, -1.0)
         val y1 = tileIndex(maxV, 1.0)
-        return (y0..y1).flatMap { y -> (x0..x1).map { x -> SurfaceTile(level.z, x, y) } }
+        return TileBounds(x0..x1, y0..y1)
     }
 
     /**

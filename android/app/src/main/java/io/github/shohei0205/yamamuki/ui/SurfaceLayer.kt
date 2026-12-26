@@ -3,6 +3,7 @@
 
 package io.github.shohei0205.yamamuki.ui
 
+import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
@@ -52,7 +53,13 @@ interface SurfaceRenderer {
  * 地表データの SQLite から、方位盤に貼る画像を作る。SQLite は最初に画像を作るときに開く。
  * 作るのは重い(タイルの復号と並べ直し)ので、画面を描くスレッドとは別のところで、1 つずつ順に行う。
  */
-class FileSurfaceRenderer(private val file: File, private val datasetId: String, private val hillshade: Boolean) : SurfaceRenderer {
+class FileSurfaceRenderer(
+    private val file: File,
+    private val datasetId: String,
+    private val hillshade: Boolean,
+    assets: AssetManager?,
+) : SurfaceRenderer {
+    private val gpu = assets?.let(::SurfaceGpuRenderer)
     private val mutex = Mutex()
     private var source: SurfaceTileSource? = null
 
@@ -61,15 +68,22 @@ class FileSurfaceRenderer(private val file: File, private val datasetId: String,
             val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
             val level = SurfaceRaster.chooseLevel(source.levels, frame) ?: return@withContext null
             val size = SurfaceRaster.SIZE
-            val pixels = SurfaceRaster.render(
-                frame, level, SurfacePalette.DIAL, source.shade.takeIf { hillshade }, size,
+            val shade = source.shade.takeIf { hillshade }
+            val pixels = gpu?.render {
+                SurfaceRaster.gpuInput(frame, level, shade = shade, checkCancellation = { coroutineContext.ensureActive() }) {
+                    source.tile(it, level, hillshade)
+                }
+            } ?: SurfaceRaster.render(
+                frame, level, SurfacePalette.DIAL, shade, size,
                 checkCancellation = { coroutineContext.ensureActive() },
             ) { tile -> source.tile(tile, level, hillshade) }
+            coroutineContext.ensureActive()
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
         }
     }
 
     override suspend fun close() = mutex.withLock {
+        gpu?.close()
         source?.close()
         source = null
     }
@@ -79,8 +93,17 @@ class FileSurfaceRenderer(private val file: File, private val datasetId: String,
  * 通信して取る地図(地理院タイル)から、方位盤に貼る画像を作る。画像の範囲にかかるタイルをまとめて取り、並べ直す。
  * 取ったタイルは [client] がメモリにだけ覚え、ファイルには保存しない。通信できなければ画像を作らない。
  */
-class OnlineSurfaceRenderer(private val client: OnlineSurfaceClient, private val surface: OnlineSurface) : SurfaceRenderer {
+class OnlineSurfaceRenderer(
+    private val client: OnlineSurfaceClient,
+    private val surface: OnlineSurface,
+    assets: AssetManager?,
+) : SurfaceRenderer {
+    private val gpu = assets?.let(::SurfaceGpuRenderer)
     private val mutex = Mutex()
+
+    override suspend fun close() {
+        mutex.withLock { gpu?.close() }
+    }
 
     override suspend fun render(frame: SurfaceFrame): SurfaceImage? = mutex.withLock {
         val size = SurfaceRaster.SIZE
@@ -89,9 +112,15 @@ class OnlineSurfaceRenderer(private val client: OnlineSurfaceClient, private val
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
-            val pixels = SurfaceRaster.renderImage(
+            val pixels = gpu?.render {
+                SurfaceRaster.gpuInput(
+                    frame, level, online = surface, checkCancellation = { coroutineContext.ensureActive() },
+                    image = { fetched.tiles[it]?.let(::decodeOnlineTile) },
+                )
+            } ?: SurfaceRaster.renderImage(
                 frame, level, size, checkCancellation = { coroutineContext.ensureActive() },
             ) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
+            coroutineContext.ensureActive()
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
         }
     }
