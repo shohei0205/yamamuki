@@ -181,16 +181,18 @@ public enum SurfaceRaster {
         }
     }
 
-    // 変化の小さい対角線で四角形を分けた三角形補間と、通常補間の差。
-    // 方向が曖昧なときは補正を弱める。重みの単位は通常補間と共通。
-    static func shadeCorrection(_ s: [Int], _ w00: Int, _ w10: Int, _ w01: Int, _ w11: Int, _ blend: Double) -> Int {
-        let down = abs(s[0] - s[3])
-        let up = abs(s[1] - s[2])
-        if down == up { return 0 }
-        let weight = down < up ? min(w10, w01) : min(w00, w11)
-        let direction = Double(up - down) / Double(up + down + 8)
-        let difference = (s[0] + s[3] - s[1] - s[2]) * weight
-        return Int((Double(difference) * direction * blend).rounded())
+    // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
+    // 構造テンソルの -2Jxy / (Jxx + Jyy) に相当。明暗差の小さい場所では通常補間に近づける。
+    static func shadeDirection(_ s: [Int], _ x: Double, _ y: Double) -> Double {
+        func square(_ v: Int) -> Double { Double(v * v) }
+        func energy(_ a: Int, _ b: Int, _ c: Int, _ d: Int) -> Double {
+            let top = square(a) * (1 - x) + square(b) * x
+            let bottom = square(c) * (1 - x) + square(d) * x
+            return top * (1 - y) + bottom * y
+        }
+        let down = energy(s[0] - s[4], s[1] - s[5], s[3] - s[7], s[4] - s[8])
+        let up = energy(s[1] - s[3], s[2] - s[4], s[4] - s[6], s[5] - s[7])
+        return (up - down) / (up + down + 64)
     }
 
     /// 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。
@@ -278,7 +280,7 @@ public enum SurfaceRaster {
     ///
     /// 色にする前の濃さを補間し、森林と水域は境目の濃さで切って輪郭を鋭くする。色を補間すると、元の画素より細かく作ったときに
     /// 輪郭がぼけるため。切る急さは拡大の倍率(`magnification`)で決め、拡大しないときは補間のままにする。
-    /// 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は明暗差が小さい対角線を優先して補間する。
+    /// 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は3×3 画素の勾配から方向を推定して補間する。
     ///
     /// - Parameter tile: `level` のタイルの濃さ。データの無いタイルは nil を返す。その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
     /// - Parameter sharpen: false なら森林・水域・陰影に通常のバイリニア補間を使う。
@@ -327,8 +329,7 @@ public enum SurfaceRaster {
             if let layer = layers.hillshade { hillshade[k] = Int(layer[index]) }
             if let layer = layers.water { water[k] = Int(layer[index]) }
         }
-        func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
-            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { store(k, nil, 0); return }
+        func selectTile(_ gx: Int, _ gy: Int) throws {
             let tx = gx / tilePixels
             let ty = gy / tilePixels
             let key = ty * (last + 1) + tx
@@ -351,8 +352,33 @@ public enum SurfaceRaster {
                     current = layers
                 }
             }
+        }
+        func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
+            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { store(k, nil, 0); return }
+            try selectTile(gx, gy)
             let index = (gy - top) * tilePixels + (gx - left)
             store(k, current, index)
+        }
+
+        // 拡大時は同じ 9 画素を何度も使うので、中心が変わったときだけ読み直す。
+        var samples = [Int](repeating: 0, count: 9)
+        var sampleX = -2
+        var sampleY = -2
+        func neighborhood(_ cx: Int, _ cy: Int) throws -> Bool {
+            if cx == sampleX && cy == sampleY { return true }
+            sampleX = -2
+            guard cx >= 1, cy >= 1, cx + 1 < worldPixels, cy + 1 < worldPixels else { return false }
+            for k in 0..<9 {
+                let sx = cx + k % 3 - 1
+                let sy = cy + k / 3 - 1
+                if sx < left || sx >= left + tilePixels || sy < top || sy >= top + tilePixels { try selectTile(sx, sy) }
+                guard let layers = current, layers.forest != nil else { return false }
+                let index = (sy - top) * tilePixels + sx - left
+                samples[k] = layers.hillshade.map { Int($0[index]) } ?? painter.neutral
+            }
+            sampleX = cx
+            sampleY = cy
+            return true
         }
 
         for j in 0..<size {
@@ -406,7 +432,17 @@ public enum SurfaceRaster {
                         forestValue = forestValue * full / groundValue
                         shadeValue = min(max((h - painter.neutral * (full - groundValue) / 255) * 255 / groundValue, 0), 255)
                     } else {
-                        let correction = shadeBlend > 0 ? shadeCorrection(hillshade, w00, w10, w01, w11, shadeBlend) : 0
+                        var correction = 0
+                        let cross = hillshade[0] + hillshade[3] - hillshade[1] - hillshade[2]
+                        if shadeBlend > 0 && cross != 0 {
+                            let ox = wx >= weightOne / 2 ? 1 : 0
+                            let oy = wy >= weightOne / 2 ? 1 : 0
+                            if try neighborhood(x0 + ox, y0 + oy) {
+                                let dir = shadeDirection(samples, gx - Double(x0 + ox) + 0.5, gy - Double(y0 + oy) + 0.5)
+                                let weight = dir > 0 ? min(w10, w01) : min(w00, w11)
+                                correction = Int((Double(cross * weight) * dir * shadeBlend).rounded())
+                            }
+                        }
                         shadeValue = (h + correction + unit / 2) / unit
                     }
                 }

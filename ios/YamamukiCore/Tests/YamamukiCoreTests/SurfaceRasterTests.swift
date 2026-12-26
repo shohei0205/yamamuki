@@ -5,6 +5,21 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testShadeDirectionUsesOuterSamplesForThinRidges() {
+        // 左上の 2×2 だけでは、どちらの対角線も明暗差がゼロになる。
+        let ridge = [180, 60, 60, 60, 180, 60, 60, 60, 180]
+        let other = [60, 60, 180, 60, 180, 60, 180, 60, 60]
+        let peak = [60, 60, 60, 60, 180, 60, 60, 60, 60]
+        let direction = SurfaceRaster.shadeDirection(ridge, 0.25, 0.25)
+        XCTAssertGreaterThan(direction, 0.95)
+        XCTAssertEqual(-direction, SurfaceRaster.shadeDirection(other, 0.75, 0.25))
+        XCTAssertEqual(0, SurfaceRaster.shadeDirection(peak, 0.5, 0.5))
+        XCTAssertEqual(0, SurfaceRaster.shadeDirection([Int](repeating: 128, count: 9), 0.5, 0.5))
+        // 接する区画の中心をまたいでも、共有する列が同じなら方向も同じ。
+        let next = [60, 60, 30, 180, 60, 0, 60, 180, 200]
+        XCTAssertEqual(SurfaceRaster.shadeDirection(ridge, 1, 0.25), SurfaceRaster.shadeDirection(next, 0, 0.25))
+    }
+
     func testShadeFollowsEitherDiagonalAcrossFourTiles() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 0.1)
         let level = SurfaceLevel(z: 12, tilePixels: 16)

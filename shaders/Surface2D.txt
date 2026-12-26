@@ -338,10 +338,9 @@ float boundary3(vec3 a,vec3 b,vec3 c,vec2 offset,float mag,float fallback,bool w
     return mix(mix(fallback,coverage,confidence),line,trust);
 }
 
-vec2 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float mag,vec2 value) {
+vec3 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float mag,vec2 value,bool shadeOn) {
     vec2 sharp=sharpenMasks(value,mag);
-#if MASK_BOUNDARY
-    if (center.x<1 || center.y<1 || center.x+1>=cols*side || center.y+1>=rows*side) return sharp;
+    if (center.x<1 || center.y<1 || center.x+1>=cols*side || center.y+1>=rows*side) return vec3(sharp,0.);
     vec4 s[9];
     // タイル内ならアドレスを 1 回だけ計算する。境界をまたぐときは隣のタイルからも読む。
     ivec2 localPos=center%side;
@@ -352,16 +351,26 @@ vec2 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float
     } else {
         for (int k=0;k<9;k++) s[k]=readPixel(INPUT center+ivec2(k%3-1,k/3-1),side,cols,rows,true);
     }
-    for (int k=0;k<9;k++) if (s[k].a<1.) return sharp;
+    for (int k=0;k<9;k++) if (s[k].a<1.) return vec3(sharp,0.);
+    // 森林・水域と同じ 9 画素の陰影から、構造テンソルの方向成分を求める。
+    float dir=0.;
+    if (shadeOn) {
+        vec4 down=vec4(s[0].g-s[4].g,s[1].g-s[5].g,s[3].g-s[7].g,s[4].g-s[8].g);
+        vec4 up=vec4(s[1].g-s[3].g,s[2].g-s[4].g,s[4].g-s[6].g,s[5].g-s[7].g);
+        vec2 t=offset+.5;
+        vec4 weights=vec4(1.-t.x,t.x,1.-t.x,t.x)*vec4(1.-t.y,1.-t.y,t.y,t.y);
+        float ed=dot(down*down,weights), eu=dot(up*up,weights);
+        dir=(eu-ed)/(eu+ed+64./65025.);
+    }
+#if MASK_BOUNDARY
     vec2 result;
     result.x=boundary3(vec3(s[0].r,s[1].r,s[2].r),vec3(s[3].r,s[4].r,s[5].r),
                        vec3(s[6].r,s[7].r,s[8].r),offset,mag,sharp.x,false);
     result.y=boundary3(vec3(s[0].b,s[1].b,s[2].b),vec3(s[3].b,s[4].b,s[5].b),
                        vec3(s[6].b,s[7].b,s[8].b),offset,mag,sharp.y,true);
-    return mix(sharp,result,smoothstep(1.,2.,mag));
-#else
-    return sharp;
+    sharp=mix(sharp,result,smoothstep(1.,2.,mag));
 #endif
+    return vec3(sharp,dir);
 }
 
 #ifdef __METAL_VERSION__
@@ -410,17 +419,13 @@ void main() {
     if (masks) {
         float mag=float(meta[12+2*nodes*nodes])/256.;
         if (mag>1.) {
-            // 陰影だけ、変化の小さい対角線に沿う三角形補間へ徐々に切り替える。
-            if (BITS(meta[8])>0. && min(min(p00.a,p10.a),min(p01.a,p11.a))==1.) {
-                float down=abs(p00.g-p11.g), up=abs(p10.g-p01.g);
-                float weight=down<up ? min(delta.x*(1.-delta.y),(1.-delta.x)*delta.y)
-                                     : min((1.-delta.x)*(1.-delta.y),delta.x*delta.y);
-                float directionWeight=(up-down)/(up+down+8./255.);
-                base.g+=(p00.g+p11.g-p10.g-p01.g)*weight*directionWeight*min(mag-1.,1.);
-            }
             ivec2 center=ivec2(floor(q+.5));
             vec2 value=vec2(base.r/max(base.a,1e-8),base.b);
-            vec2 coverage=maskCoverage(INPUT center,q-vec2(center),side,cols,rows,mag,value);
+            vec3 coverage=maskCoverage(INPUT center,q-vec2(center),side,cols,rows,mag,value,BITS(meta[8])>0.);
+            // 方向の確かさと拡大率に応じて、通常補間から三角形補間に近づける。
+            float weight=coverage.z>0. ? min(delta.x*(1.-delta.y),(1.-delta.x)*delta.y)
+                                       : min((1.-delta.x)*(1.-delta.y),delta.x*delta.y);
+            base.g+=(p00.g+p11.g-p10.g-p01.g)*weight*coverage.z*min(mag-1.,1.);
             base.r=coverage.x*base.a;
             base.b=coverage.y;
         }

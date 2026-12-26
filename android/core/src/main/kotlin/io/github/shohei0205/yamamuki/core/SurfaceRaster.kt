@@ -155,15 +155,15 @@ object SurfaceRaster {
     /** 1 枚のタイルの、森林・陰影・水域の濃さ(1 画素 1 バイト、0〜255)。無いレイヤーは null。 */
     class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?)
 
-    // 変化の小さい対角線で四角形を分けた三角形補間と、通常補間の差。
-    // 方向が曖昧なときは補正を弱める。重みの単位は通常補間と共通。
-    internal fun shadeCorrection(s: IntArray, w00: Int, w10: Int, w01: Int, w11: Int, blend: Double): Int {
-        val down = kotlin.math.abs(s[0] - s[3])
-        val up = kotlin.math.abs(s[1] - s[2])
-        if (down == up) return 0
-        val weight = if (down < up) minOf(w10, w01) else minOf(w00, w11)
-        val direction = (up - down).toDouble() / (up + down + 8)
-        return ((s[0] + s[3] - s[1] - s[2]) * weight * direction * blend).roundToInt()
+    // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
+    // 構造テンソルの -2Jxy / (Jxx + Jyy) に相当。明暗差の小さい場所では通常補間に近づける。
+    internal fun shadeDirection(s: IntArray, x: Double, y: Double): Double {
+        fun square(v: Int) = v * v
+        fun energy(a: Int, b: Int, c: Int, d: Int) =
+            (square(a) * (1 - x) + square(b) * x) * (1 - y) + (square(c) * (1 - x) + square(d) * x) * y
+        val down = energy(s[0] - s[4], s[1] - s[5], s[3] - s[7], s[4] - s[8])
+        val up = energy(s[1] - s[3], s[2] - s[4], s[4] - s[6], s[5] - s[7])
+        return (up - down) / (up + down + 64.0)
     }
 
     /** 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。 */
@@ -246,7 +246,7 @@ object SurfaceRaster {
      *
      * 色にする前の濃さを補間し、森林と水域は境目の濃さで切って輪郭を鋭くする。色を補間すると、元の画素より細かく作ったときに
      * 輪郭がぼけるため。切る急さは拡大の倍率([magnification])で決め、拡大しないときは補間のままにする。
-     * 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は明暗差が小さい対角線を優先して補間する。
+     * 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は3×3 画素の勾配から方向を推定して補間する。
      *
      * @param tile [level] のタイルの濃さ。データの無いタイルは null を返す。その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
      * @param sharpen false なら森林・水域・陰影に通常のバイリニア補間を使う。
@@ -300,8 +300,7 @@ object SurfaceRaster {
             layers.hillshade?.let { hillshade[k] = it[index].toInt() and 0xFF }
             layers.water?.let { water[k] = it[index].toInt() and 0xFF }
         }
-        fun read(k: Int, gx: Long, gy: Long) {
-            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) { store(k, null, 0); return }
+        fun selectTile(gx: Long, gy: Long) {
             val tx = (gx / tilePixels).toInt()
             val ty = (gy / tilePixels).toInt()
             val key = ty.toLong() * (last + 1L) + tx
@@ -324,8 +323,34 @@ object SurfaceRaster {
                     layers
                 }
             }
+        }
+        fun read(k: Int, gx: Long, gy: Long) {
+            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) { store(k, null, 0); return }
+            selectTile(gx, gy)
             val index = (gy - top).toInt() * tilePixels + (gx - left).toInt()
             store(k, current, index)
+        }
+
+        // 拡大時は同じ 9 画素を何度も使うので、中心が変わったときだけ読み直す。
+        val samples = IntArray(9)
+        var sampleX = -2L
+        var sampleY = -2L
+        fun neighborhood(cx: Long, cy: Long): Boolean {
+            if (cx == sampleX && cy == sampleY) return true
+            sampleX = -2L
+            if (cx < 1 || cy < 1 || cx + 1 >= worldPixels || cy + 1 >= worldPixels) return false
+            for (k in 0..8) {
+                val sx = cx + k % 3 - 1
+                val sy = cy + k / 3 - 1
+                if (sx < left || sx >= left + tilePixels || sy < top || sy >= top + tilePixels) selectTile(sx, sy)
+                val layers = current ?: return false
+                if (layers.forest == null) return false
+                val index = (sy - top).toInt() * tilePixels + (sx - left).toInt()
+                samples[k] = layers.hillshade?.get(index)?.toInt()?.and(255) ?: painter.neutral
+            }
+            sampleX = cx
+            sampleY = cy
+            return true
         }
 
         for (j in 0 until size) {
@@ -381,7 +406,17 @@ object SurfaceRaster {
                         shadeValue = ((h.toLong() - painter.neutral.toLong() * (FULL - groundValue) / 255) * 255 / groundValue).toInt()
                             .coerceIn(0, 255)
                     } else {
-                        val correction = if (shadeBlend > 0) shadeCorrection(hillshade, w00, w10, w01, w11, shadeBlend) else 0
+                        var correction = 0
+                        val cross = hillshade[0] + hillshade[3] - hillshade[1] - hillshade[2]
+                        if (shadeBlend > 0 && cross != 0) {
+                            val ox = if (wx >= WEIGHT_ONE / 2) 1 else 0
+                            val oy = if (wy >= WEIGHT_ONE / 2) 1 else 0
+                            if (neighborhood(x0 + ox, y0 + oy)) {
+                                val dir = shadeDirection(samples, gx - x0 - ox + 0.5, gy - y0 - oy + 0.5)
+                                val weight = if (dir > 0) minOf(w10, w01) else minOf(w00, w11)
+                                correction = (cross * weight * dir * shadeBlend).roundToInt()
+                            }
+                        }
                         shadeValue = (h + correction + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE)
                     }
                 }

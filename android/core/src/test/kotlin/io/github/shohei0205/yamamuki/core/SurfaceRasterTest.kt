@@ -12,6 +12,22 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun shadeDirectionUsesOuterSamplesForThinRidges() {
+        // 左上の 2×2 だけでは、どちらの対角線も明暗差がゼロになる。
+        val ridge = intArrayOf(180, 60, 60, 60, 180, 60, 60, 60, 180)
+        val other = intArrayOf(60, 60, 180, 60, 180, 60, 180, 60, 60)
+        val peak = intArrayOf(60, 60, 60, 60, 180, 60, 60, 60, 60)
+        val direction = SurfaceRaster.shadeDirection(ridge, 0.25, 0.25)
+        assertTrue(direction > 0.95)
+        assertEquals(-direction, SurfaceRaster.shadeDirection(other, 0.75, 0.25))
+        assertEquals(0.0, SurfaceRaster.shadeDirection(peak, 0.5, 0.5))
+        assertEquals(0.0, SurfaceRaster.shadeDirection(IntArray(9) { 128 }, 0.5, 0.5))
+        // 接する区画の中心をまたいでも、共有する列が同じなら方向も同じ。
+        val next = intArrayOf(60, 60, 30, 180, 60, 0, 60, 180, 200)
+        assertEquals(SurfaceRaster.shadeDirection(ridge, 1.0, 0.25), SurfaceRaster.shadeDirection(next, 0.0, 0.25))
+    }
+
+    @Test
     fun shadeFollowsEitherDiagonalAcrossFourTiles() {
         val frame = SurfaceFrame(0.0, 0.0, 0.1)
         val level = SurfaceLevel(12, 16)
