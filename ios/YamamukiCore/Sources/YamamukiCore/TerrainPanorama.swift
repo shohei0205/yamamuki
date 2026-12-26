@@ -345,6 +345,7 @@ public enum TerrainPanorama {
         precondition(out.count == width * height, "画像の大きさが合わない")
         let maxKm = min(maxDistanceKm, grid.reachKm)
         let light = lightVector()
+        let ridgeShade = texture?.ridgeShade ?? palette.ridgeShade
         let sky = (0..<height).map { palette.sky(view.topDeg - (Double($0) + 0.5) * view.degPerPx) }
         // 範囲が空(fromX が untilX 以上)なら何も描かない(Android の until と同じ)。
         for x in fromX..<max(fromX, untilX ?? width) {
@@ -372,7 +373,7 @@ public enum TerrainPanorama {
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         if top < height && d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio) {
-                            for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
+                            for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) }
                         }
                         for r in start..<top {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
@@ -413,7 +414,7 @@ public enum TerrainPanorama {
             }
             // 空との境(稜線)にも線を引く。
             if top >= 1 && top < height {
-                for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], palette.ridgeShade) }
+                for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) }
             }
         }
     }
@@ -667,7 +668,7 @@ public struct PanoramaPalette: Sendable {
     let skyZenith: UInt32
     /// 陰影の強さ(0 で陰影なし)。
     let shadeStrength: Double
-    /// 稜線の線の濃さ(色に掛ける倍率)。
+    /// 稜線の線の濃さ(色に掛ける倍率)。地図を貼ったときは `PanoramaTexture.ridgeShade` を使う。
     public let ridgeShade: Double
 
     public init(

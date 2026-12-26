@@ -25,11 +25,14 @@ public struct PanoramaTexture: Sendable {
     public let layers: [Layer]
     /// 地図に掛ける地形の陰影の強さ(0 で陰影なし)。もとから陰影のある地図では弱くする。
     public let shadeStrength: Double
+    /// 稜線の線の濃さ(色に掛ける倍率。1 で線なし)。地図を貼ると地図の色で山の形が分かるので、線を薄くする。
+    public let ridgeShade: Double
 
-    public init(layers: [Layer], shadeStrength: Double) {
+    public init(layers: [Layer], shadeStrength: Double, ridgeShade: Double = PanoramaPalette.view.ridgeShade) {
         precondition(!layers.isEmpty && zip(layers, layers.dropFirst()).allSatisfy { $0.halfKm < $1.halfKm }, "画像は狭い範囲から順に並べる")
         self.layers = layers
         self.shadeStrength = shadeStrength
+        self.ridgeShade = ridgeShade
     }
 
     /// 視点から東へ `eastKm`・北へ `northKm` の地点の色(0xAARRGGBB)。その地点を含む最も狭い画像の、周りの 4 画素から求める。
@@ -97,4 +100,7 @@ public struct PanoramaTexture: Sendable {
         case .gsiHillshade, .gsiRelief: 0
         }
     }
+
+    /// 地図 `surface` を貼ったときの稜線の線の濃さ。写真では、実際の風景に近づくよう特に薄くする。
+    public static func ridgeShade(_ surface: OnlineSurface) -> Double { surface == .gsiPhoto ? 0.8 : 0.7 }
 }

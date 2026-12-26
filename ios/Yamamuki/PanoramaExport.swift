@@ -120,7 +120,8 @@ import YamamukiCore
             writer.startSession(atSourceTime: .zero)
         }
 
-        func append(_ view: some View) async throws {
+        /// `record` が false のコマは、描くだけで動画に入れない。
+        func append(_ view: some View, record: Bool = true) async throws {
             var created: CVPixelBuffer?
             guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &created) == kCVReturnSuccess,
                   let buffer = created else { throw Failure(description: "画像の領域を作れません") } // 文言チェック対象外
@@ -138,6 +139,7 @@ import YamamukiCore
                 draw(context)
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard record else { return }
             while !input.isReadyForMoreMediaData, writer.status == .writing {
                 try await Task.sleep(nanoseconds: 2_000_000)
             }

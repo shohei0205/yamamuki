@@ -20,6 +20,8 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
+    /// 眺望の山名の札の、出し入れの途中の状態。
+    @State private var panoramaLabels = PanoramaLabelState()
     /// 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
     @State private var landscapeFov: Double?
@@ -107,7 +109,8 @@ struct DialView: View {
                         },
                         onTouch: touchPreview,
                         fling: model.fling,
-                        canFling: { panoramaManualHeading != nil }
+                        canFling: { panoramaManualHeading != nil },
+                        labelState: panoramaLabels
                     )
                     // 横画面プレビューは画面いっぱいに描く。
                     .ignoresSafeArea(edges: landscape ? .all : .bottom)
@@ -821,8 +824,11 @@ struct DialView: View {
         let step = 30.0
         var detail: PanoramaDetailImage?
         var drawnCenter: Double?
+        // 札は出し入れに時間をかけるので、始めのコマから出ているよう、手前の 1 秒分を動画に入れずに描いておく。
+        let labels = PanoramaLabelState()
+        let lead = fps
         let began = Date()
-        for i in 0..<count {
+        for i in -lead..<count {
             let heading = job.heading(at: Double(i) / Double(count))
             let center = (heading / step).rounded() * step
             if center != drawnCenter {
@@ -835,7 +841,8 @@ struct DialView: View {
                     verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
                     textScale: model.settings.textScale, chrome: promoChrome,
                     onSwipe: { _ in }, onZoom: { _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
-                    fling: model.fling, canFling: { false }, interactive: false)
+                    fling: model.fling, canFling: { false }, interactive: false,
+                    labelState: labels, labelTimeMs: Double(i) * 1000 / Double(fps))
                 HStack(alignment: .bottom) {
                     previewOrigin(image)
                     Spacer()
@@ -843,9 +850,9 @@ struct DialView: View {
                 }
                 .padding(Self.previewMargin)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-            })
-            if (i + 1) % (fps * 5) == 0 {
-                PanoramaExport.log("  \(i + 1)/\(count) コマ(1 コマ \(Int(Date().timeIntervalSince(began) * 1000) / (i + 1)) ミリ秒)") // 文言チェック対象外
+            }, record: i >= 0)
+            if i >= 0, (i + 1) % (fps * 5) == 0 {
+                PanoramaExport.log("  \(i + 1)/\(count) コマ(1 コマ \(Int(Date().timeIntervalSince(began) * 1000) / (i + 1 + lead)) ミリ秒)") // 文言チェック対象外
             }
         }
         try await movie.finish()

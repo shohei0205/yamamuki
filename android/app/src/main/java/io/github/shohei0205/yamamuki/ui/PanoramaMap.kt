@@ -37,7 +37,7 @@ class PanoramaMap(private val client: OnlineSurfaceClient, private val surface: 
             Log.d(TAG, "眺望の地図を ${loaded.count { it != null }}/${loaded.size} 枚用意しました: ${SystemClock.elapsedRealtime() - started} ms 待ち")
             loaded.filterNotNull().takeIf { it.isNotEmpty() }?.let { ready ->
                 Loaded(
-                    PanoramaTexture(ready.map { it.layer }, PanoramaTexture.shadeStrength(surface)),
+                    PanoramaTexture(ready.map { it.layer }, PanoramaTexture.shadeStrength(surface), PanoramaTexture.ridgeShade(surface)),
                     complete = loaded.all { it?.complete == true },
                 )
             }

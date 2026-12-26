@@ -68,7 +68,8 @@ final class PanoramaMap: Sendable {
         Self.logger.debug("眺望の地図を \(ready.count)/\(results.count) 枚用意しました: \(waitedMs) ms 待ち")
         if ready.isEmpty { return nil }
         return Loaded(
-            texture: PanoramaTexture(layers: ready.map(\.layer), shadeStrength: PanoramaTexture.shadeStrength(surface)),
+            texture: PanoramaTexture(layers: ready.map(\.layer), shadeStrength: PanoramaTexture.shadeStrength(surface),
+                                     ridgeShade: PanoramaTexture.ridgeShade(surface)),
             complete: results.allSatisfy { $0?.complete == true }
         )
     }
