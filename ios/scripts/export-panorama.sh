@@ -12,7 +12,8 @@ usage() {
 使い方: ios/scripts/export-panorama.sh [オプション] <一覧のファイル> <書き出すフォルダ>
   --sim <UDID か名前>   シミュレータ(既定: 起動中の 1 台)
   --fps <数>            毎秒のコマ数(既定: 60)
-  --surface <地図>      地面に貼る地理院タイル。gsi-photo(写真)・gsi-pale・gsi-std など(既定: 地表データの色で塗る)。
+  --surface <地図>      地面に貼る地理院タイル(既定: 地表データの色で塗る)。gsi-photo(写真)・gsi-pale(淡色地図)・
+                        gsi-std(標準地図)・gsi-hillshade(陰影起伏図)・gsi-relief(色別標高図)。
                         山ごとに数百枚のタイルを取るので、必要なときだけ使う
 
 一覧は 1 行に 1 つ、次の項目を空白で区切る。順に 001-山名.mp4 のように書き出し、もうあるファイルは飛ばす。# で始まる行は読まない。
@@ -38,14 +39,34 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -eq 2 ] || { usage >&2; exit 2; }
+
+# 書き出しには時間がかかるので、入力の間違いはビルドの前に知らせて止める。
+# 地図の名前は、アプリの OnlineSurface と同じ。
+case "$surface" in
+  ''|gsi-photo|gsi-pale|gsi-std|gsi-hillshade|gsi-relief) ;;
+  *) echo "--surface の地図の名前が違います: $surface" >&2; exit 2 ;;
+esac
+[[ $fps =~ ^[1-9][0-9]*$ ]] || { echo "--fps には 1 以上の整数を書いてください: $fps" >&2; exit 2; }
+[ -r "$1" ] || { echo "一覧のファイルを読めません: $1" >&2; exit 2; }
 mkdir -p "$2"
 dir=$(cd "$2" && pwd)
 
 jobs=$(mktemp)
 trap 'rm -f "${jobs:?}"' EXIT
-number=0
-while read -r name heading seconds degrees at _ || [ -n "$name" ]; do
+number=0 row=0 wrong=0
+decimal='-?[0-9]+(\.[0-9]+)?'
+bad() { echo "一覧の $row 行目($name): $1" >&2; wrong=1; }
+while read -r name heading seconds degrees at rest || [ -n "$name" ]; do
+  row=$((row + 1))
   case "$name" in ''|'#'*) continue ;; esac
+  [[ ${heading:-0} =~ ^$decimal$ ]] || bad "始めの方位が数値ではありません: $heading"
+  [[ ${seconds:-40} =~ ^[0-9]+(\.[0-9]+)?$ && ${seconds:-40} =~ [1-9] ]] || bad "秒数が 0 より大きい数値ではありません: $seconds"
+  [[ ${degrees:-360} =~ ^$decimal$ ]] || bad "回す角度が数値ではありません: $degrees"
+  if [[ -n $at && ! $at =~ ^$decimal,$decimal$ ]]; then
+    bad "緯度と経度は、間に空白を入れず「35.7580,138.2366」のように書いてください: $at${rest:+ $rest}"
+  elif [ -n "$rest" ]; then
+    bad "項目が多すぎます: $rest"
+  fi
   number=$((number + 1))
   file=$(printf '%03d-%s.mp4' "$number" "${name//\//_}")
   [ ! -e "$dir/$file" ] || { echo "もうあるので飛ばします: $file"; continue; }
@@ -53,6 +74,7 @@ while read -r name heading seconds degrees at _ || [ -n "$name" ]; do
   [ -z "$at" ] || { lat=${at%,*}; lon=${at#*,}; }
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$file" "$name" "${heading:-0}" "${seconds:-40}" "${degrees:-360}" "$lat" "$lon" >> "$jobs"
 done < "$1"
+[ "$wrong" -eq 0 ] || exit 2
 [ -s "$jobs" ] || { echo '書き出すものがありません。'; exit; }
 
 root=$(cd "$(dirname "$0")/.." && pwd)

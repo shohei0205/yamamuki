@@ -798,7 +798,15 @@ struct DialView: View {
     @available(iOS 16, *)
     private func exportPanorama(_ job: PanoramaExport.Job, to url: URL, fps: Int) async throws {
         model.updateSettings { $0.onlineSurface = PanoramaExport.surface }
+        guard model.settings.showSurface else {
+            throw PanoramaExport.Failure(description: "オフラインデータを使わない設定です。開発版の地表のボタンで、オフラインデータを選んでください") // 文言チェック対象外
+        }
         model.surface.setPanorama(true)
+        // 3D の地形データを使えるときは、すぐに 3D になる(`PanoramaDriver`)。使えないときは、眺望を待ち続けずに知らせる。
+        for _ in 0..<20 where !model.panorama { try await Task.sleep(nanoseconds: 500_000_000) }
+        guard model.panorama else {
+            throw PanoramaExport.Failure(description: "3D にできません。地形データをダウンロードして、開発版で 3D を表示できるか確かめてください") // 文言チェック対象外
+        }
         let mountain = try await model.exportMountain(named: job.name, near: job.coordinate)
         PanoramaExport.log("  \(mountain.name) \(mountain.latitude),\(mountain.longitude) \(mountain.elevationM.map { "\($0) m" } ?? "標高不明")")
         model.showFromMountain(mountain, canvasHeight: 400)
@@ -808,7 +816,7 @@ struct DialView: View {
             try await Task.sleep(nanoseconds: 500_000_000)
             if let image = panorama.image, !image.preview, panorama.progress == nil, !model.loading,
                image.latitude == mountain.latitude, image.longitude == mountain.longitude { break }
-            if Date() > deadline { throw PanoramaExport.Failure(description: "眺望を作れません。3D の地形データをダウンロードしてあるか確かめてください") } // 文言チェック対象外
+            if Date() > deadline { throw PanoramaExport.Failure(description: "6 分待っても眺望ができませんでした") } // 文言チェック対象外
         }
         await panorama.updateVisible(model.mountains.map(\.mountain))
         guard let image = panorama.image else { return }
