@@ -1,0 +1,210 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+
+package io.github.shohei0205.yamamuki.core
+
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class PanoramaLabelTrackerTest {
+    private val width = 600.0
+
+    /** 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。0 段目の下端は、[bottoms] に無ければ 200。 */
+    private fun PanoramaLabelTracker.at(
+        ms: Long, vararg peaks: Pair<String, Double>, max: Int = 15, key: Any = 0, avoid: List<PanoramaLabels.Area> = emptyList(),
+        bottoms: Map<String, Double> = emptyMap(),
+    ): Map<String, PanoramaLabelTracker.Shown> = update(
+        ms, peaks.map { it.first }, peaks.map { PanoramaLabels.Candidate(it.second, bottoms[it.first] ?: 200.0, 80.0, 20.0) }, width, max, key, edgeMargin = 8.0, avoid = avoid,
+    ).associateBy { peaks[it.index].first }
+
+    @Test
+    fun fadesInAndThenStops() {
+        val tracker = PanoramaLabelTracker()
+        assertEquals(0.0, tracker.at(0, "a" to 300.0).getValue("a").alpha)
+        val half = tracker.at(150, "a" to 300.0).getValue("a")
+        assertEquals(0.5, half.alpha, 1e-9)
+        assertTrue(half.tappable)
+        assertTrue(tracker.animating)
+        assertEquals(1.0, tracker.at(300, "a" to 300.0).getValue("a").alpha)
+        assertFalse(tracker.animating)
+        // 長く止まっていたあとに出る札も、薄いところから出す。
+        assertEquals(0.0, tracker.at(60_000, "a" to 300.0, "b" to 100.0).getValue("b").alpha)
+    }
+
+    @Test
+    fun fadesOutAtTheEdgeAndReturnsOnlyFromInside() {
+        val tracker = PanoramaLabelTracker()
+        tracker.at(0, "a" to 45.0) // 端から 5。まだ出さない。
+        assertTrue(tracker.at(10, "a" to 45.0).isEmpty())
+        tracker.at(1000, "a" to 50.0)
+        assertEquals(1.0, tracker.at(1300, "a" to 41.0).getValue("a").alpha) // 出したあとは、端に触れるまで残す。
+        tracker.at(1310, "a" to 39.0)
+        val fading = tracker.at(1510, "a" to 39.0).getValue("a")
+        assertEquals(1.0 / 3, fading.alpha, 1e-9)
+        assertFalse(fading.tappable)
+        // 端のすぐ内側へ戻っただけでは出し直さない。
+        assertTrue(tracker.at(1650, "a" to 42.0).isEmpty())
+        // 消しきる前に十分内側へ戻ったら、途中の濃さから出し直す。
+        tracker.at(5000, "a" to 60.0)
+        tracker.at(5300, "a" to 39.0)
+        tracker.at(5400, "a" to 60.0)
+        assertEquals(1.0, tracker.at(5500, "a" to 60.0).getValue("a").alpha, 1e-9)
+    }
+
+    @Test
+    fun keepsLabelsOverTheLimitForAWhile() {
+        val tracker = PanoramaLabelTracker()
+        tracker.at(0, "b" to 100.0, "c" to 300.0, max = 2)
+        tracker.at(300, "b" to 100.0, "c" to 300.0, max = 2)
+        // 先の順の山が入ると上限を超えるが、c はしばらく残す。
+        val all = arrayOf("a" to 500.0, "b" to 100.0, "c" to 300.0)
+        assertEquals(setOf("a", "b", "c"), tracker.at(1000, *all, max = 2).keys)
+        assertEquals(1.0, tracker.at(2990, *all, max = 2).getValue("c").alpha)
+        tracker.at(3000, *all, max = 2)
+        assertEquals(0.5, tracker.at(3150, *all, max = 2).getValue("c").alpha, 1e-9)
+        assertEquals(setOf("a", "b"), tracker.at(3300, *all, max = 2).keys)
+        // 消えた直後に枠が空いても、すぐには出し直さない。
+        assertEquals(setOf("b"), tracker.at(3400, "b" to 100.0, "c" to 300.0, max = 2).keys)
+        assertEquals(setOf("b", "c"), tracker.at(5300, "b" to 100.0, "c" to 300.0, max = 2).keys)
+    }
+
+    @Test
+    fun returningUnderTheLimitCancelsTheRemoval() {
+        val tracker = PanoramaLabelTracker()
+        tracker.at(0, "b" to 100.0, max = 1)
+        tracker.at(1000, "a" to 500.0, "b" to 100.0, max = 1)
+        tracker.at(2500, "b" to 100.0, max = 1)
+        tracker.at(2600, "a" to 500.0, "b" to 100.0, max = 1)
+        assertEquals(1.0, tracker.at(4500, "a" to 500.0, "b" to 100.0, max = 1).getValue("b").alpha)
+    }
+
+    @Test
+    fun turningDoesNotMoveLabelsToAnotherLevel() {
+        val tracker = PanoramaLabelTracker()
+        tracker.at(0, "a" to 500.0, "b" to 550.0)
+        assertEquals(176.0, tracker.at(300, "a" to 500.0, "b" to 550.0).getValue("b").bottom)
+        // a が左へ出ても b は上の段のまま。先の順の c が入っても、今ある札は動かさず c が避ける。
+        for (step in 1..100) {
+            val shown = tracker.at(300L + step * 16, "c" to 1040.0 - step * 5, "a" to 500.0 - step * 5, "b" to 550.0 - step * 5)
+            shown["b"]?.let { assertEquals(176.0, it.bottom) }
+            shown["c"]?.let { assertEquals(200.0, it.bottom) }
+        }
+    }
+
+    @Test
+    fun blockedPeakWaitsAndThenTakesThePlace() {
+        val tracker = PanoramaLabelTracker()
+        val low = arrayOf("b" to 300.0, "c" to 310.0, "d" to 320.0)
+        tracker.at(0, *low)
+        tracker.at(300, *low)
+        val all = arrayOf("a" to 305.0, *low)
+        assertEquals(setOf("b", "c", "d"), tracker.at(1000, *all).keys)
+        assertTrue(tracker.animating)
+        assertEquals(1.0, tracker.at(2900, *all).getValue("d").alpha)
+        tracker.at(3000, *all) // いちばん後の d を消し始める。
+        assertFalse("a" in tracker.at(3200, *all))
+        val shown = tracker.at(3300, *all)
+        assertEquals(setOf("a", "b", "c"), shown.keys)
+        assertEquals(152.0, shown.getValue("a").bottom)
+        tracker.at(3600, *all)
+        assertFalse(tracker.at(6000, *all).isEmpty())
+        assertFalse(tracker.animating)
+    }
+
+    @Test
+    fun twoBlockedPeaksDoNotFightForTheSamePlace() {
+        val tracker = PanoramaLabelTracker()
+        val low = arrayOf("x" to 300.0, "y" to 310.0, "z" to 320.0)
+        tracker.at(0, *low)
+        tracker.at(300, *low)
+        val all = arrayOf("a" to 305.0, "b" to 315.0, *low)
+        for (ms in 1000L..8000L step 16) tracker.at(ms, *all)
+        val shown = tracker.at(8016, *all)
+        assertEquals(setOf("a", "b", "x"), shown.keys)
+        assertEquals(setOf(200.0, 176.0, 152.0), shown.values.map { it.bottom }.toSet())
+        assertFalse(tracker.animating)
+    }
+
+    @Test
+    fun makingRoomKeepsLabelsThatAreNotInTheWay() {
+        val tracker = PanoramaLabelTracker()
+        // e は横の位置が同じでも、縦に離れていてじゃまをしていない。
+        val bottoms = mapOf("e" to 400.0)
+        val low = arrayOf("b" to 300.0, "c" to 310.0, "d" to 320.0, "e" to 305.0)
+        tracker.at(0, *low, bottoms = bottoms)
+        tracker.at(300, *low, bottoms = bottoms)
+        val all = arrayOf("a" to 305.0, *low)
+        for (ms in 1000L..5000L step 16) {
+            val e = tracker.at(ms, *all, bottoms = bottoms).getValue("e")
+            assertEquals(1.0, e.alpha)
+            assertEquals(400.0, e.bottom)
+        }
+        assertEquals(setOf("a", "b", "c", "e"), tracker.at(5016, *all, bottoms = bottoms).keys)
+    }
+
+    @Test
+    fun zoomSlidesLabelsInsteadOfJumping() {
+        val tracker = PanoramaLabelTracker()
+        tracker.at(0, "a" to 300.0, "b" to 350.0, key = 1)
+        assertEquals(176.0, tracker.at(300, "a" to 300.0, "b" to 350.0, key = 1).getValue("b").bottom)
+        // 広がって重ならなくなると、下の段へ滑る。
+        assertEquals(176.0, tracker.at(316, "a" to 300.0, "b" to 400.0, key = 2).getValue("b").bottom)
+        assertTrue(tracker.at(400, "a" to 300.0, "b" to 400.0, key = 2).getValue("b").bottom in 180.0..199.0)
+        assertEquals(200.0, tracker.at(900, "a" to 300.0, "b" to 400.0, key = 2).getValue("b").bottom)
+    }
+
+    @Test
+    fun avoidsButtonsWhileTurning() {
+        val tracker = PanoramaLabelTracker()
+        val button = listOf(PanoramaLabels.Area(0.0, 170.0, 100.0, 210.0))
+        tracker.at(0, "a" to 160.0, avoid = button)
+        tracker.at(300, "a" to 160.0, avoid = button)
+        tracker.at(316, "a" to 140.0, avoid = button)
+        assertEquals(152.0, tracker.at(900, "a" to 140.0, avoid = button).getValue("a").bottom)
+    }
+
+    /** 上限を超える山を並べて 1 周し、濃さが急に変わらず、止まっている札どうしが重ならず、消えてすぐ戻る札が無いことを確かめる。 */
+    @Test
+    fun fullTurnHasNoBlinking() {
+        val fov = 60.0
+        val pxPerDeg = 844 / fov
+        val peaks = (0 until 600).map { i -> Triple("$i", (i * 137.508) % 360, (i * 53 % 300) / 100.0 - 1.5) }
+        for (speed in listOf(3.0, 10.0)) {
+            val tracker = PanoramaLabelTracker()
+            var before = emptyMap<String, Double>()
+            val goneAt = HashMap<String, Long>()
+            var offsetsBefore = emptyMap<String, Double>()
+            var ms = 0L
+            while (ms * speed / 1000 < 380) {
+                val screen = PanoramaScreen(844.0, ms * speed / 1000 % 360, pxPerDeg, 195.0, 1.0)
+                val near = peaks.filter { abs(Heading.delta(screen.headingDeg, it.second)) < fov / 2 + 6 }
+                val candidates = near.map { (id, bearing, angle) ->
+                    PanoramaLabels.Candidate(screen.x(bearing), screen.y(angle) - 10, 40.0 + id.toInt() * 17 % 60, 23.0, screen.y(angle))
+                }
+                val shown = tracker.update(ms, near.map { it.first }, candidates, 844.0, 15, 0, 8.0, minTop = 100.0, maxBottom = 330.0)
+                val now = shown.associate { near[it.index].first to it.alpha }
+                for (id in now.keys + before.keys) {
+                    assertTrue(abs((now[id] ?: 0.0) - (before[id] ?: 0.0)) <= 16.0 / PanoramaLabelTracker.FADE_MS + 1e-9, "$id at $ms")
+                    if (id !in now) goneAt[id] = ms
+                    if (id !in before) goneAt[id]?.let { assertTrue(ms - it > PanoramaLabelTracker.HOLD_MS - 100, "$id returned at $ms") }
+                }
+                // 札どうしが重なるのは、滑っている札がほかの札の前を通るあいだだけ。
+                val offsets = shown.associate { near[it.index].first to it.bottom - candidates[it.index].bottom }
+                val sliding = offsets.filter { (id, offset) -> abs(offset - (offsetsBefore[id] ?: offset)) > 0.01 }.keys
+                offsetsBefore = offsets
+                for (a in shown) for (b in shown) {
+                    if (a.index >= b.index) continue
+                    val across = abs(candidates[a.index].x - candidates[b.index].x) < (candidates[a.index].width + candidates[b.index].width) / 2
+                    if (across && abs(a.bottom - b.bottom) < 22.9) {
+                        assertTrue(near[a.index].first in sliding || near[b.index].first in sliding, "overlap at $ms")
+                    }
+                }
+                before = now
+                ms += 16
+            }
+        }
+    }
+}
