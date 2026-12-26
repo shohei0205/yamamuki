@@ -61,6 +61,58 @@ public enum SurfaceRaster {
 
     public static let previewSize = size / 2
 
+    // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
+    public static func previewSizeForMove(_ previous: SurfaceFrame?, next: SurfaceFrame) -> Int {
+        guard let previous else { return previewSize }
+        let drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
+        return drift >= previous.radiusKm ? previewSize / 2 : previewSize
+    }
+
+    /// 広域画像に適した段から詳細の段まで、手元にあるタイルを区画ごとに選ぶ。
+    public struct PreviewLod {
+        public let level: SurfaceLevel
+        public let candidates: [SurfaceTile]
+        private let depth: Int
+
+        private static func parent(_ tile: SurfaceTile, _ d: Int) -> SurfaceTile {
+            SurfaceTile(z: tile.z - d, x: tile.x >> d, y: tile.y >> d)
+        }
+
+        public init?(_ frame: SurfaceFrame, surface: OnlineSurface, size: Int) {
+            let inner = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon, radiusKm: frame.radiusKm / 2)
+            guard let detail = SurfaceRaster.chooseLevel(surface.levels, frame: inner),
+                  let wide = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size) else { return nil }
+            let depth = min(3, max(0, detail.z - wide.z))
+            self.depth = depth
+            // 詳細の区画のまま画素数を減らし、違う段のタイルも同じ格子で補間する。
+            level = SurfaceLevel(z: detail.z, tilePixels: detail.tilePixels >> depth)
+            var tiles = Set<SurfaceTile>()
+            for tile in SurfaceRaster.imageTiles(frame, level: level, size: size) {
+                for d in 0...depth { tiles.insert(Self.parent(tile, d)) }
+            }
+            candidates = Array(tiles)
+        }
+
+        public func pixels(_ tile: SurfaceTile, read: (SurfaceTile) -> [UInt32]?) -> [UInt32]? {
+            let side = level.tilePixels
+            for d in (0...depth).reversed() {
+                guard let source = read(Self.parent(tile, d)) else { continue }
+                if depth == 0 { return source }
+                let step = 1 << (depth - d)
+                let mask = (1 << d) - 1
+                let left = (tile.x & mask) * side * step + step / 2
+                let top = (tile.y & mask) * side * step + step / 2
+                var result = [UInt32](repeating: 0, count: side * side)
+                for i in result.indices {
+                    let row = (top + i / side * step) * OnlineSurface.tilePixels
+                    result[i] = source[row + left + i % side * step]
+                }
+                return result
+            }
+            return nil
+        }
+    }
+
     // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
     public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double) -> SurfaceFrame? {
         let radius = radiusKm(rangeKm)

@@ -63,6 +63,41 @@ object SurfaceRaster {
 
     const val PREVIEW_SIZE = SIZE / 2
 
+    // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
+    fun previewSizeForMove(previous: SurfaceFrame?, next: SurfaceFrame): Int {
+        if (previous == null) return PREVIEW_SIZE
+        val drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
+        return if (drift >= previous.radiusKm) PREVIEW_SIZE / 2 else PREVIEW_SIZE
+    }
+
+    /** 広域画像に適した段から詳細の段まで、手元にあるタイルを区画ごとに選ぶ。 */
+    class PreviewLod(frame: SurfaceFrame, surface: OnlineSurface, size: Int) {
+        private val detail = requireNotNull(chooseLevel(surface.levels, frame.copy(radiusKm = frame.radiusKm / 2)))
+        private val depth = (detail.z - requireNotNull(chooseLevel(surface.levels, frame, size)).z).coerceIn(0, 3)
+        // 詳細の区画のまま画素数を減らし、違う段のタイルも同じ格子で補間する。
+        val level = SurfaceLevel(detail.z, detail.tilePixels shr depth)
+        private fun parent(tile: SurfaceTile, d: Int) = SurfaceTile(tile.z - d, tile.x shr d, tile.y shr d)
+        val candidates = imageTiles(frame, level, size).flatMap { tile ->
+            (depth downTo 0).map { parent(tile, it) }
+        }.distinct()
+
+        fun pixels(tile: SurfaceTile, read: (SurfaceTile) -> IntArray?): IntArray? {
+            val side = level.tilePixels
+            for (d in depth downTo 0) {
+                val source = read(parent(tile, d)) ?: continue
+                if (depth == 0) return source
+                val stride = 1 shl (depth - d)
+                val mask = (1 shl d) - 1
+                val left = (tile.x and mask) * side * stride + stride / 2
+                val top = (tile.y and mask) * side * stride + stride / 2
+                return IntArray(side * side) { i ->
+                    source[(top + i / side * stride) * detail.tilePixels + left + i % side * stride]
+                }
+            }
+            return null
+        }
+    }
+
     // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
     fun previewFrame(previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double): SurfaceFrame? {
         val radius = radiusKm(rangeKm)

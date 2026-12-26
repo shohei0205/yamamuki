@@ -5,6 +5,28 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testPreviewLodUsesTheRightPartOfEachCachedLevel() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 40)
+        XCTAssertEqual(SurfaceRaster.previewSizeForMove(nil, next: frame), 640)
+        XCTAssertEqual(SurfaceRaster.previewSizeForMove(frame, next: SurfaceFrame(centerLat: 0.2, centerLon: 0, radiusKm: 40)), 640)
+        XCTAssertEqual(SurfaceRaster.previewSizeForMove(frame, next: SurfaceFrame(centerLat: 1, centerLon: 0, radiusKm: 40)), 320)
+        let source = (0..<65536).map { UInt32($0) }
+        for size in [320, 640] {
+            let lod = try XCTUnwrap(SurfaceRaster.PreviewLod(frame, surface: .gsiStd, size: size))
+            let side = size == 320 ? 32 : 64
+            XCTAssertEqual(side, lod.level.tilePixels)
+            let tile = SurfaceTiles.tileAt(0.001, -0.001, z: lod.level.z)
+            let parent = SurfaceTiles.tileAt(0.001, -0.001, z: try XCTUnwrap(lod.candidates.map(\.z).min()))
+            let coarse = try XCTUnwrap(lod.pixels(tile) { $0 == parent ? source : nil })
+            XCTAssertTrue(lod.candidates.contains(parent) && lod.candidates.contains(tile))
+            XCTAssertEqual(coarse.first, UInt32((256 - side) * 257))
+            XCTAssertEqual(coarse.last, 65535)
+            let fine = try XCTUnwrap(lod.pixels(tile) { $0 == tile ? source : nil })
+            XCTAssertEqual(fine.first, UInt32((128 / side) * 257))
+            XCTAssertNil(lod.pixels(tile) { _ in nil })
+        }
+    }
+
     func testPreviewSurvivesSmallPansAndRefreshesOnLargeChanges() throws {
         let frame = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 35, lon: 139, rangeKm: 10))
         XCTAssertEqual(frame.radiusKm, 2 * SurfaceRaster.radiusKm(10))

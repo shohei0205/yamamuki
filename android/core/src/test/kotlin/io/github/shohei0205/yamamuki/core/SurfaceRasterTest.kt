@@ -12,6 +12,29 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun previewLodUsesTheRightPartOfEachCachedLevel() {
+        val frame = SurfaceFrame(0.0, 0.0, 40.0)
+        assertEquals(640, SurfaceRaster.previewSizeForMove(null, frame))
+        assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 0.2)))
+        assertEquals(320, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0)))
+        val source = IntArray(256 * 256) { it }
+        for (size in listOf(320, 640)) {
+            val lod = SurfaceRaster.PreviewLod(frame, OnlineSurface.GSI_STD, size)
+            val side = if (size == 320) 32 else 64
+            assertEquals(side, lod.level.tilePixels)
+            val tile = SurfaceTiles.tileAt(0.001, -0.001, lod.level.z)
+            val parent = SurfaceTiles.tileAt(0.001, -0.001, lod.candidates.minOf { it.z })
+            val coarse = requireNotNull(lod.pixels(tile) { if (it == parent) source else null })
+            assertTrue(parent in lod.candidates && tile in lod.candidates)
+            assertEquals((256 - side) * 257, coarse.first())
+            assertEquals(65535, coarse.last())
+            val fine = requireNotNull(lod.pixels(tile) { if (it == tile) source else null })
+            assertEquals((128 / side) * 257, fine.first())
+            assertNull(lod.pixels(tile) { null })
+        }
+    }
+
+    @Test
     fun previewSurvivesSmallPansAndRefreshesOnLargeChanges() {
         val frame = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 10.0))
         assertEquals(2 * SurfaceRaster.radiusKm(10.0), frame.radiusKm)

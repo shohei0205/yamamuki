@@ -27,7 +27,7 @@ private struct RenderedSurface {
 /// 方位盤に貼る地表の画像を作るもの。地表データ(`FileSurfaceRenderer`)と、通信して取る地図(`OnlineSurfaceRenderer`)がある。
 /// 地形データは方位盤の代わりに眺望に使う(`PanoramaModel`)。
 private protocol SurfaceRenderer: Actor {
-    func preview(_ frame: SurfaceFrame) async -> RenderedSurface?
+    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface?
 
     /// `frame` の画像を作る。作れなければ nil。
     func render(_ frame: SurfaceFrame) async -> RenderedSurface?
@@ -77,16 +77,16 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     }
 
     func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
-        make(frame, preview: false)
+        make(frame, size: SurfaceRaster.size)
     }
 
-    func preview(_ frame: SurfaceFrame) async -> RenderedSurface? {
-        make(frame, preview: true)
+    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
+        make(frame, size: size)
     }
 
-    private func make(_ frame: SurfaceFrame, preview: Bool) -> RenderedSurface? {
+    private func make(_ frame: SurfaceFrame, size: Int) -> RenderedSurface? {
         if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
-        let size = preview ? SurfaceRaster.previewSize : SurfaceRaster.size
+        let preview = size != SurfaceRaster.size
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size) else { return nil }
         let shade = hillshade ? source.shade : nil
         func load(_ tile: SurfaceTile) -> SurfaceRaster.TileLayers? {
@@ -135,14 +135,18 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         return pixels
     }
 
-    func preview(_ frame: SurfaceFrame) async -> RenderedSurface? {
-        let size = SurfaceRaster.previewSize
-        let detail = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon, radiusKm: frame.radiusKm / 2)
-        guard let level = SurfaceRaster.chooseLevel(surface.levels, frame: detail) else { return nil }
-        let tiles = await client.cachedTiles(surface, tiles: SurfaceRaster.imageTiles(frame, level: level, size: size))
+    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
+        guard let lod = SurfaceRaster.PreviewLod(frame, surface: surface, size: size) else { return nil }
+        let tiles = await client.cachedTiles(surface, tiles: lod.candidates)
+        // 詳細の段しかなければ、間引かず元の画素から直接補間する。
+        let mixed = tiles.keys.contains { $0.z < lod.level.z }
+        let level = mixed ? lod.level : SurfaceLevel(z: lod.level.z, tilePixels: OnlineSurface.tilePixels)
         guard !tiles.isEmpty, !Task.isCancelled, let pixels = try? SurfaceRaster.renderImage(
             frame, level: level, size: size, checkCancellation: { try Task.checkCancellation() },
-            tile: { tiles[$0].flatMap(decode) }
+            tile: { tile in
+                if mixed { return lod.pixels(tile) { tiles[$0].flatMap(decode) } }
+                return tiles[tile].flatMap(decode)
+            }
         ), let image = makeImage(pixels, size: size) else { return nil }
         return RenderedSurface(image: image, complete: false)
     }
@@ -250,7 +254,8 @@ final class SurfaceLayerModel: ObservableObject {
                 self.refresh = false
                 guard let frame = SurfaceRaster.previewFrame(force ? nil : self.preview?.frame,
                                                             lat: lat, lon: lon, rangeKm: view.rangeKm) else { return }
-                if let made = await source.preview(frame), !Task.isCancelled {
+                let size = SurfaceRaster.previewSizeForMove(force ? nil : self.preview?.frame, next: frame)
+                if let made = await source.preview(frame, size: size), !Task.isCancelled {
                     self.preview = SurfaceLayerImage(image: Image(decorative: made.image, scale: 1), frame: frame, complete: made.complete)
                 }
                 try? await Task.sleep(nanoseconds: 150_000_000)
