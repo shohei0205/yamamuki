@@ -86,6 +86,23 @@ public enum PanGeometry {
         return PlanOffset(x: -p.x, y: -p.y)
     }
 
+    /// 一本指のドラッグ。山と同じく現在地(observer)を中心にした平面の上で動かし、遠くへ動かしても地図が指の動く向きに付いていくようにする。
+    /// 移動量は pt で、y は下向き。
+    public static func pan(_ observer: MapCenter, viewport: MapCenter, dx: Double, dy: Double, scale: Double, heading: Double) -> MapCenter {
+        if dx == 0 && dy == 0 { return viewport }
+        return transformViewport(observer, viewport: viewport, previous: PlanOffset(x: 0, y: 0), midpoint: PlanOffset(x: dx, y: dy),
+            oldScale: scale, newScale: scale, oldHeading: heading, newHeading: heading)
+    }
+
+    /// imageCenter を中心にした北が上の画像を、画面の基準の位置(viewport)に合わせて貼るときの、地図の上の方位。
+    /// 経度が違うと真北の向きもずれるので、heading のまま貼ると、画像を作り直して中心が変わった瞬間に地図が回って見える。
+    /// 山は現在地(observer)を中心に置くので、画面の基準の位置での画像の向きを、いつもその平面に合わせる。
+    public static func imageHeading(_ observer: MapCenter, viewport: MapCenter, imageCenter: MapCenter, heading: Double) -> Double {
+        Heading.normalize(heading
+            + GeoMath.convergenceDeg(observer.latitude, observer.longitude, viewport.latitude, viewport.longitude)
+            - GeoMath.convergenceDeg(imageCenter.latitude, imageCenter.longitude, viewport.latitude, viewport.longitude))
+    }
+
     /// 中間点は描画原点からのpt。yは下向き。指の下の地点を回転・拡縮後も維持する。
     public static func transformViewport(_ observer: MapCenter, viewport: MapCenter,
         previous: PlanOffset, midpoint: PlanOffset, oldScale: Double, newScale: Double,

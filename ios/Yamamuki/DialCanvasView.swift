@@ -246,11 +246,15 @@ struct DialCanvasView: View, Animatable {
         let frame = surface.frame
         let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
         let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-        let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: headingDeg)
+        // 画像の中心と現在地での真北の向きの違いを直して、作り直しても地図が回らないようにする。
+        let viewport = MapCenter(location.latitude, location.longitude)
+        let imageHeading = PanGeometry.imageHeading(observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport,
+            viewport: viewport, imageCenter: MapCenter(frame.centerLat, frame.centerLon), heading: headingDeg)
+        let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: imageHeading)
         let half = CGFloat(frame.radiusKm) * pxPerKm
         var ctx = ctx
         ctx.translateBy(x: origin.x - CGFloat(o.x) * pxPerKm, y: origin.y + CGFloat(o.y) * pxPerKm)
-        ctx.rotate(by: .degrees(-headingDeg))
+        ctx.rotate(by: .degrees(-imageHeading))
         ctx.draw(surface.image, in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
     }
 
