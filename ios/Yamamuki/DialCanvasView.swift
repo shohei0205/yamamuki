@@ -273,13 +273,23 @@ struct DialCanvasView: View, Animatable {
         let angle = surface.detail.map { imageHeading($0, location) } ?? headingDeg
         ctx.rotate(by: .degrees(-angle))
         let rect = surface.detail.map(bounds)
+        var background = ctx
+        // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
+        if let rect, surface.detail?.complete == true, surface.detail?.gpu == nil || gpuReady {
+            background.clip(to: Path(rect), options: .inverse)
+        }
+        // 縮小で GPU の描画範囲からはみ出した部分には、広域画像より先に前の完成画像を使う。
+        var rotation = angle
+        if surface.detail?.gpu != nil, let layer = surface.fallback, layer.complete, let image = layer.image,
+           layer.frame.radiusKm < (surface.preview?.frame.radiusKm ?? .infinity) * 2 {
+            rotation = imageHeading(layer, location)
+            background.rotate(by: .degrees(angle - rotation))
+            let area = bounds(layer)
+            background.draw(image, in: area)
+            background.clip(to: Path(area), options: .inverse)
+        }
         if let preview = surface.preview, let image = preview.image {
-            var background = ctx
-            // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
-            if let rect, surface.detail?.complete == true, surface.detail?.gpu == nil || gpuReady {
-                background.clip(to: Path(rect), options: .inverse)
-            }
-            background.rotate(by: .degrees(angle - imageHeading(preview, location)))
+            background.rotate(by: .degrees(rotation - imageHeading(preview, location)))
             background.draw(image, in: bounds(preview))
         }
         if let image = surface.detail?.image, let rect { ctx.draw(image, in: rect) }

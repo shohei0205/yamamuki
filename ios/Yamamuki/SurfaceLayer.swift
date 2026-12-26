@@ -18,6 +18,7 @@ struct SurfaceLayers {
     let detail: SurfaceLayerImage?
     let preview: SurfaceLayerImage?
     let motion: SurfaceLayerImage?
+    let fallback: SurfaceLayerImage?
 }
 
 /// 方位盤に貼る地表の画像を作ったもの。`complete` が false なら、通信に失敗して取れなかったタイルがあり、その場所は透明。
@@ -264,18 +265,20 @@ final class SurfaceLayerModel: ObservableObject {
     @Published private var preview: SurfaceLayerImage?
     @Published private var moving: SurfaceLayerImage?
     @Published private var target: SurfaceFrame?
+    @Published private var settledRange: Double?
     var image: SurfaceLayers? {
         // GPU の準備が遅れて完了しても、同じ位置の完成画像を上書きしない。
         // 準備中やタイル不足で古い GPU 画像が残っていても、範囲外では広域画像を使う。
         var visible = detail
-        if detail?.frame != target, let moving, let view = latest, let lat = view.centerLat, let lon = view.centerLon,
+        if let moving, let view = latest, detail?.frame != target || settledRange != view.rangeKm,
+           let lat = view.centerLat, let lon = view.centerLon,
            SurfaceRaster.canReuseMotion(moving.frame, lat, lon, view.rangeKm),
            !SurfaceRaster.needsRender(moving.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) ||
             SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
             visible = moving
         }
         guard visible != nil || preview != nil else { return nil }
-        return SurfaceLayers(detail: visible, preview: preview, motion: moving)
+        return SurfaceLayers(detail: visible, preview: preview, motion: moving, fallback: detail)
     }
 
     private var latest: Request?
@@ -449,12 +452,15 @@ final class SurfaceLayerModel: ObservableObject {
         while !Task.isCancelled {
             // 通信できないあいだは作り直しても同じなので、待たない。つながったら `connected` が変わり、また呼ばれる。
             let retry = retryNeeded && connected
-            guard retry || (substituted && connected) || detail?.frame != frame
-            else { return }
+            // 同じ段の拡縮中も、倍率が落ち着くまで GPU の画像を表示する。
+            let refresh = retry || (substituted && connected) || detail?.frame != frame
+            guard refresh || settledRange != request.rangeKm else { return }
             var wait = request.online == nil ? Self.localRenderDelay : Self.onlineRenderDelay
             if retry, let lastAttempt { wait = max(wait, Self.retryDelay + lastAttempt.timeIntervalSinceNow) }
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             if Task.isCancelled { return }
+            settledRange = request.rangeKm
+            guard refresh else { return }
             lastAttempt = connected ? Date() : nil
             var rendered = await renderer.render(frame)
             // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。

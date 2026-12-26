@@ -13,6 +13,14 @@ class MapPatchTest {
     private val initial = MapPatch(SurfaceRaster.GpuView(640f, 640f, 1f, 0f), 0.0, 1080, 2200, 200f)
 
     @Test
+    fun avoidsStretchingAnOldZoomOverFinerDetail() {
+        assertFalse(initial.coarserThanDetail(8.0, 8.0))
+        assertTrue(initial.coarserThanDetail(32.0, 8.0))
+        val small = initial.copy(view = initial.view.copy(cosine = 4f))
+        assertTrue(small.coarserThanDetail(8.0, 8.0))
+    }
+
+    @Test
     fun reusesOnlyWhileThereIsRoomAroundTheViewport() {
         assertTrue(initial.covers(initial.copy(view = initial.view.copy(u = 800f))))
         assertFalse(initial.covers(initial.copy(view = initial.view.copy(u = 840f))))

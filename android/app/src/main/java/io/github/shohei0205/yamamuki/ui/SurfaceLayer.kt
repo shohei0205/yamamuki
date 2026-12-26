@@ -373,11 +373,15 @@ fun rememberSurfaceImage(
             }
         }
     }
-    LaunchedEffect(renderer, target, retryRequested) {
+    // 同じタイルの段でもピンチ中は倍率が変わる。実際の倍率が落ち着くまで GPU 表示を続ける。
+    var settledRange by remember(renderer) { mutableStateOf<Double?>(null) }
+    LaunchedEffect(renderer, target, rangeKm, retryRequested) {
         if (renderer == null || target == null) return@LaunchedEffect
-        if (!retryRequested && image?.frame == target) return@LaunchedEffect
+        if (!retryRequested && image?.frame == target && settledRange == rangeKm) return@LaunchedEffect
         // 詳細画像は拡縮や移動が落ち着いてから作る。
         delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else ONLINE_RENDER_DELAY_MS)
+        settledRange = rangeKm
+        if (!retryRequested && image?.frame == target) return@LaunchedEffect
         try {
             val rendered = renderer.render(target)
             retryRequested = false
@@ -389,15 +393,17 @@ fun rememberSurfaceImage(
         }
     }
     val background = preview?.takeIf { it.substitute == (image?.substitute == true) }
-    val visible = displaySurface(image, moving, target, view)
+    val visible = displaySurface(image, moving, target, view, settledRange == rangeKm)
     return if (visible == null && background == null) null else SurfaceLayers(
         visible, background, moving?.takeIf { it.substitute == substitute }, image, renderer,
     )
 }
 
 // 画面の中心と縮尺から決めた同じ範囲を仕上げる。移動方向や GPU の準備順に依存させない。
-internal fun displaySurface(final: SurfaceImage?, moving: SurfaceImage?, target: SurfaceFrame?, view: Viewport?): SurfaceImage? {
-    if (final?.frame == target || view == null) return final
+internal fun displaySurface(
+    final: SurfaceImage?, moving: SurfaceImage?, target: SurfaceFrame?, view: Viewport?, settled: Boolean = true,
+): SurfaceImage? {
+    if (view == null || (settled && final?.frame == target)) return final
     if (moving == null || moving.substitute != (final?.substitute == true)) return final
     if (!SurfaceRaster.canReuseMotion(moving.frame, view.lat, view.lon, view.rangeKm)) return final
     // 新しい完成画像だけが全体を覆う場合は、欠けた GPU 画像に戻さない。

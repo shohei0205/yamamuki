@@ -377,9 +377,13 @@ private fun DrawScope.drawSurface(
 
     // 新しい範囲を準備中でも、手元の地図と山名は必ず同じ表示位置を使う。
     // タイルの切り替えと GPU の描画完了には時間差がある。前の描画の重なる部分を残す。
+    val fallback = surface.fallback
     val cached = snapshot?.takeIf {
-        surface.detail?.gpu != null && (it.layer === surface.detail ||
-            SurfaceRaster.canReuseMotion(it.layer.frame, viewport.latitude, viewport.longitude, rangeKm))
+        val frame = it.layer.frame
+        surface.detail?.gpu != null &&
+            (it.layer === surface.detail || SurfaceRaster.canReuseMotion(frame, viewport.latitude, viewport.longitude, rangeKm)) &&
+            !(fallback?.complete == true && it.patch.coarserThanDetail(frame.radiusKm, fallback.frame.radiusKm) &&
+                !SurfaceRaster.needsRender(fallback.frame, viewport.latitude, viewport.longitude, rangeKm))
     }
     val detail = cached?.layer ?: surface.detail?.takeIf { it.gpu == null } ?: surface.fallback
     val angle = detail?.imageHeading(observer, viewport, headingDeg) ?: headingDeg
@@ -400,10 +404,28 @@ private fun DrawScope.drawSurface(
     if (cached != null) placeMap { drawImage(cached.bitmap, dstOffset = IntOffset.Zero, filterQuality = FilterQuality.Low) }
     rotate(-angle.toFloat(), pivot = origin) {
         val rect = detail?.let(::bounds)
-        surface.preview?.let { preview ->
-            fun DrawScope.paintPreview() {
-                rotate((angle - preview.imageHeading(observer, viewport, headingDeg)).toFloat(), pivot = origin) {
+        val preview = surface.preview
+        // 縮小して GPU の描画範囲が小さくなったときは、広域画像の手前に前回の完成画像を挟む。
+        val underlay = fallback?.takeIf { layer ->
+            cached != null && layer.complete && layer.bitmap != null &&
+                (preview?.bitmap == null || layer.frame.radiusKm * preview.bitmap.width < preview.frame.radiusKm * layer.bitmap.width)
+        }
+        if (preview != null || underlay != null) {
+            fun DrawScope.paintPreview(rotation: Double) {
+                if (preview == null) return
+                rotate((rotation - preview.imageHeading(observer, viewport, headingDeg)).toFloat(), pivot = origin) {
                     paint(preview, bounds(preview))
+                }
+            }
+            fun DrawScope.paintBackground() {
+                if (underlay == null) return paintPreview(angle)
+                val heading = underlay.imageHeading(observer, viewport, headingDeg)
+                rotate((angle - heading).toFloat(), pivot = origin) {
+                    val area = bounds(underlay)
+                    clipRect(area.left.toFloat(), area.top.toFloat(), area.right.toFloat(), area.bottom.toFloat(), ClipOp.Difference) {
+                        paintPreview(heading)
+                    }
+                    paint(underlay, area)
                 }
             }
             // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
@@ -432,14 +454,14 @@ private fun DrawScope.drawSurface(
                 }
                 val area = Path().apply { addRect(Rect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat())) }
                 clipPath(Path.combine(PathOperation.Intersect, area, patch), ClipOp.Difference) {
-                    paintPreview()
+                    paintBackground()
                 }
             } else if (rect != null && detail.complete && detail.gpu == null) {
                 clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(), ClipOp.Difference) {
-                    paintPreview()
+                    paintBackground()
                 }
             } else {
-                paintPreview()
+                paintBackground()
             }
         }
         if (detail != null && rect != null) paint(detail, rect)

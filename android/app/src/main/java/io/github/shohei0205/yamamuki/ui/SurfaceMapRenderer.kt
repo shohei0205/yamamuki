@@ -44,6 +44,10 @@ internal data class MapPatch(
         return (shift + change * hypot(width / 2f, height.toFloat())) / scale < margin * 0.65f
     }
 
+    // タイルの細かさと実際に描いたバッファの両方を見る。拡大した古い画像でより細かい完成画像を隠さない。
+    fun coarserThanDetail(radiusKm: Double, detailRadiusKm: Double): Boolean =
+        radiusKm * maxOf(1f, scale) > detailRadiusKm * 1.5
+
     fun placement(next: MapPatch): Placement {
         val u = (view.u - next.view.u) / next.scale
         val v = (view.v - next.view.v) / next.scale

@@ -35,6 +35,7 @@ class SubstitutingSurfaceRendererTest {
         val view = Viewport(frame.centerLat, frame.centerLon, 4.0)
         assertSame(final, displaySurface(final, null, frame, view))
         assertSame(final, displaySurface(final, moving, frame, view))
+        assertSame(moving, displaySurface(final, moving, frame, view, settled = false))
         assertSame(moving, displaySurface(final, moving, frame.copy(centerLon = 137.61), view.copy(lon = 137.61)))
         assertSame(final, displaySurface(final, null, frame.copy(centerLon = 137.61), view.copy(lon = 137.61)))
     }
