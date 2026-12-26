@@ -1718,6 +1718,17 @@
         }
       }
     },
+    "settings_hardware_acceleration_map_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2D の地図と 3D の眺望を GPU で描きます。GPU を使えない場合は、オンでも CPU で描きます。"
+          }
+        }
+      }
+    },
     "settings_initial_range": {
       "extractionState": "manual",
       "localizations": {

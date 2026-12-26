@@ -19,7 +19,9 @@ enum Features {
     /// 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。種類を直接選べる開発用のビルドだけ。
     #if DEBUG
     static let surfaceExperimentalBadge = true
+    static let surfaceGpu = true
     #else
     static let surfaceExperimentalBadge = false
+    static let surfaceGpu = false
     #endif
 }

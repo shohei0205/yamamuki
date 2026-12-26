@@ -230,7 +230,10 @@ struct SurfaceDataForm: View {
                     Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(Strings.text("settings_hardware_acceleration"))
-                            Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
+                            Text(Features.surfaceGpu
+                                ? Strings.text("settings_hardware_acceleration_map_description")
+                                : Strings.text("settings_hardware_acceleration_description"))
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                     Choice(

@@ -137,7 +137,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.shohei0205.yamamuki.BuildConfig
+import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
@@ -867,7 +867,7 @@ fun DialScreen(
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
         var gpuFailed by remember(state.settings.hardwareAcceleration) { mutableStateOf(false) }
-        val useSurfaceGpu = BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT >= 29 && state.settings.hardwareAcceleration && !gpuFailed
+        val useSurfaceGpu = Features.SURFACE_GPU && state.settings.hardwareAcceleration && !gpuFailed
         val surfaceRenderer: SurfaceRenderer? = remember(
             dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade, useSurfaceGpu,
         ) {

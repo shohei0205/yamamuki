@@ -270,7 +270,10 @@ fun SurfaceDataSection(
             HorizontalDivider()
             SwitchRow(
                 title = stringResource(R.string.settings_hardware_acceleration),
-                description = stringResource(R.string.settings_hardware_acceleration_description),
+                description = stringResource(
+                    if (Features.SURFACE_GPU) R.string.settings_hardware_acceleration_map_description
+                    else R.string.settings_hardware_acceleration_description
+                ),
                 checked = settings.hardwareAcceleration,
                 onChange = onHardwareAccelerationChange,
             )
