@@ -20,7 +20,7 @@ public struct SurfaceFrame: Hashable, Sendable {
 /// 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
 ///
 /// タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
-/// そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを 1 枚だけ回して貼る。
+/// そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。
 /// 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す(`needsRender`)。
 public enum SurfaceRaster {
     /// 画像の一辺の画素数。
@@ -57,6 +57,18 @@ public enum SurfaceRaster {
         let drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
         if drift + rangeKm * reach > frame.radiusKm { return true }
         return frame.radiusKm > radiusKm(rangeKm) * tooWide
+    }
+
+    public static let previewSize = size / 2
+
+    // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
+    public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double) -> SurfaceFrame? {
+        let radius = radiusKm(rangeKm)
+        if let previous, previous.radiusKm <= 4 * radius,
+           GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm {
+            return nil
+        }
+        return SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: 2 * radius)
     }
 
     /// `frame` の画像の 1 画素の長さ(m)。
@@ -321,6 +333,13 @@ public enum SurfaceRaster {
     public static func imageTiles(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size) -> [SurfaceTile] {
         let (xs, ys) = tileBounds(WorldGrid(frame, size: size), level: level)
         return ys.flatMap { y in xs.map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+    }
+
+    /// 2D 地図は、広域画像にすぐ使えるよう中央に近いタイルから取る。
+    public static func detailTiles(_ frame: SurfaceFrame, level: SurfaceLevel) -> [SurfaceTile] {
+        let center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z)
+        func distance(_ tile: SurfaceTile) -> Int { abs(tile.x - center.x) + abs(tile.y - center.y) }
+        return imageTiles(frame, level: level).sorted { distance($0) < distance($1) }
     }
 
     /// Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。

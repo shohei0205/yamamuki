@@ -5,6 +5,15 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testPreviewSurvivesSmallPansAndRefreshesOnLargeChanges() throws {
+        let frame = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 35, lon: 139, rangeKm: 10))
+        XCTAssertEqual(frame.radiusKm, 2 * SurfaceRaster.radiusKm(10))
+        XCTAssertNil(SurfaceRaster.previewFrame(frame, lat: 35.01, lon: 139, rangeKm: 10))
+        XCTAssertNotNil(SurfaceRaster.previewFrame(frame, lat: 36, lon: 139, rangeKm: 10))
+        XCTAssertNotNil(SurfaceRaster.previewFrame(frame, lat: 35, lon: 139, rangeKm: 1))
+        XCTAssertNotNil(SurfaceRaster.previewFrame(frame, lat: 35, lon: 139, rangeKm: 100))
+    }
+
     private let fujiLat = 35.3606
     private let fujiLon = 138.7274
     private let z9Levels = (5...9).map { SurfaceLevel(z: $0, tilePixels: 512) }
@@ -18,6 +27,10 @@ final class SurfaceRasterTests: XCTestCase {
             return seen.count == 1 ? [UInt32](repeating: 0x80402010, count: 256) : nil
         }))
         XCTAssertEqual(SurfaceRaster.imageTiles(frame, level: level), seen)
+        let order = SurfaceRaster.detailTiles(frame, level: level)
+        XCTAssertEqual(Set(order), Set(seen))
+        XCTAssertEqual(order.count, seen.count)
+        XCTAssertEqual(order.first, SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z))
         XCTAssertEqual(seen.count, 4)
         XCTAssertEqual(input.meta[6], 1)
         XCTAssertEqual(input.pixels[255], 0x80402010)

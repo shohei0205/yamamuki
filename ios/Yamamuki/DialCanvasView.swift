@@ -100,7 +100,7 @@ struct DialCanvasView: View, Animatable {
     /// 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。
     var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
-    var surface: SurfaceLayerImage?
+    var surface: SurfaceLayers?
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
     var surfaceShown = false
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字(「ほか 3 山」、方位と標高の札)に、
@@ -242,16 +242,29 @@ struct DialCanvasView: View, Animatable {
     /// 画像の中心からの距離と方位で求めて原点に合わせ、端末の向きの分だけ回す。
     /// 山は現在地からの距離と方位で置くので、画像の中心を現在地からの距離と方位で置くと、中心から離れるほど画面の中央で山と
     /// ずれ、作り直した瞬間にずれが戻って画像が跳ぶ。画面の中央に合わせれば、ずれが出るのは画面の端だけになる。
-    private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayerImage, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
-        let frame = surface.frame
-        let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-        let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-        let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: headingDeg)
-        let half = CGFloat(frame.radiusKm) * pxPerKm
+    private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayers, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
+        func bounds(_ layer: SurfaceLayerImage) -> CGRect {
+            let frame = layer.frame
+            let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
+            let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
+            let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: 0)
+            let half = CGFloat(frame.radiusKm) * pxPerKm
+            return CGRect(x: -CGFloat(o.x) * pxPerKm - half, y: CGFloat(o.y) * pxPerKm - half, width: half * 2, height: half * 2)
+        }
+
         var ctx = ctx
-        ctx.translateBy(x: origin.x - CGFloat(o.x) * pxPerKm, y: origin.y + CGFloat(o.y) * pxPerKm)
+        ctx.translateBy(x: origin.x, y: origin.y)
         ctx.rotate(by: .degrees(-headingDeg))
-        ctx.draw(surface.image, in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
+        let rect = surface.detail.map(bounds)
+        if let preview = surface.preview {
+            var background = ctx
+            // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
+            if let rect, surface.detail?.complete == true {
+                background.clip(to: Path(rect), options: .inverse)
+            }
+            background.draw(preview.image, in: bounds(preview))
+        }
+        if let detail = surface.detail, let rect { ctx.draw(detail.image, in: rect) }
     }
 
     /// 距離の円の間を、現在地に近いほど濃い淡い色で塗り分ける(groundBands)。遠い帯から順に重ねる。

@@ -108,9 +108,18 @@ public actor OnlineSurfaceClient {
         return URLSession(configuration: config)
     }
 
+    /// 広域画像用に手元のタイルだけを返す。通信もキャッシュの使用順の変更もしない。
+    public func cachedTiles(_ surface: OnlineSurface, tiles: [SurfaceTile]) -> [SurfaceTile: Data] {
+        var found: [SurfaceTile: Data] = [:]
+        for tile in tiles {
+            if let data = cache[surface.url(tile)], !data.isEmpty { found[tile] = data }
+        }
+        return found
+    }
+
     /// `surface` の `tiles` を、まとめて取る。取れたタイルはすぐメモリに覚えるので、途中で取り消されても次に取り直さない。
     /// 通信に失敗したタイルは `Result.failed` に数え、ほかのタイルは返す。
-    public func fetch(_ surface: OnlineSurface, tiles: [SurfaceTile]) async throws -> Result {
+    public func fetch(_ surface: OnlineSurface, tiles: [SurfaceTile], onTile: (@Sendable () -> Void)? = nil) async throws -> Result {
         var found: [SurfaceTile: Data] = [:]
         var failed = 0
         var pending: [(SurfaceTile, URL)] = []
@@ -138,7 +147,10 @@ public actor OnlineSurfaceClient {
                 try Task.checkCancellation()
                 if let data {
                     store(url, data)
-                    if !data.isEmpty { found[tile] = data }
+                    if !data.isEmpty {
+                        found[tile] = data
+                        onTile?()
+                    }
                 } else {
                     failed += 1
                 }

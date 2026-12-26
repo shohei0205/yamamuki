@@ -11,6 +11,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
+    @Test
+    fun previewSurvivesSmallPansAndRefreshesOnLargeChanges() {
+        val frame = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 10.0))
+        assertEquals(2 * SurfaceRaster.radiusKm(10.0), frame.radiusKm)
+        assertNull(SurfaceRaster.previewFrame(frame, 35.01, 139.0, 10.0))
+        assertTrue(SurfaceRaster.previewFrame(frame, 36.0, 139.0, 10.0) != null)
+        assertTrue(SurfaceRaster.previewFrame(frame, 35.0, 139.0, 1.0) != null)
+        assertTrue(SurfaceRaster.previewFrame(frame, 35.0, 139.0, 100.0) != null)
+    }
+
     private val fujiLat = 35.3606
     private val fujiLon = 138.7274
     private val z9Levels = (5..9).map { SurfaceLevel(it, 512) }
@@ -25,6 +35,10 @@ class SurfaceRasterTest {
             if (seen.size == 1) IntArray(256) { 0x80402010.toInt() } else null
         }))
         assertEquals(SurfaceRaster.imageTiles(frame, level), seen)
+        val order = SurfaceRaster.detailTiles(frame, level)
+        assertEquals(seen.toSet(), order.toSet())
+        assertEquals(seen.size, order.size)
+        assertEquals(SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, level.z), order.first())
         assertEquals(4, seen.size)
         assertEquals(1, input.meta[6])
         assertEquals(0x80402010.toInt(), input.pixels[255])
