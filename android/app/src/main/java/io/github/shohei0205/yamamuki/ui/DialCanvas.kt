@@ -251,7 +251,10 @@ fun DialCanvas(
         if (pixels > 0 && mapSize.width > 0) {
             val renderer = remember(context, detail.substitute) { SurfaceMapRenderer(context) }
             DisposableEffect(renderer) { onDispose { renderer.close() } }
-            val patch = MapPatch(SurfaceRaster.gpuView(detail.frame, lat, lon, headingDeg, pixels), headingDeg,
+            val viewport = MapCenter(lat, lon)
+            val observer = MapCenter(latitude ?: lat, longitude ?: lon)
+            val angle = detail.imageHeading(observer, viewport, headingDeg)
+            val patch = MapPatch(SurfaceRaster.gpuView(detail.frame, lat, lon, angle, pixels), angle,
                 mapSize.width, mapSize.height + bleed, bottom + bleed)
             val failure by rememberUpdatedState(onSurfaceGpuFailure)
             SideEffect {
@@ -275,7 +278,8 @@ fun DialCanvas(
         // 距離の帯と視野の扇は、画面下端の余白まで描く。
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
-                drawSurface(surface, origin, pxPerKm, headingDeg, viewportLatitude ?: latitude, viewportLongitude ?: longitude, snapshot)
+                drawSurface(surface, origin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
+                    MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude), snapshot)
             }
             if (pxPerKm > 0f && !surfaceShown) drawGroundBands(observer, pxPerKm, rangeKm)
             if (viewFanAlpha > 0f) {
@@ -334,25 +338,29 @@ fun DialCanvas(
     Canvas(modifier.onSizeChanged { mapSize = it }.then(tapModifier), onDraw = foreground)
 }
 
+private fun SurfaceImage.imageHeading(observer: MapCenter, viewport: MapCenter, heading: Double) =
+    PanGeometry.imageHeading(observer, viewport, MapCenter(frame.centerLat, frame.centerLon), heading)
+
 /**
- * 地表の画像を地面に貼る。画像は北が上なので、表示の中心([origin]。画面の基準の位置 [latitude]・[longitude])が画像の
- * どこにあたるかを、画像の中心からの距離と方位で求めて原点に合わせ、端末の向きの分だけ回す。
+ * 地表の画像を地面に貼る。画像は北が上なので、表示の中心([origin]。画面の基準の位置 [viewport])が画像の
+ * どこにあたるかを、画像の中心からの距離と方位で求めて原点に合わせ、地図の向きの分だけ回す。
  * 山は現在地からの距離と方位で置くので、画像の中心を現在地からの距離と方位で置くと、中心から離れるほど画面の中央で山と
  * ずれ、作り直した瞬間にずれが戻って画像が跳ぶ。画面の中央に合わせれば、ずれが出るのは画面の端だけになる。
+ * 回す量は、画像の中心と現在地([observer])での真北の向きの違いを直したもの([PanGeometry.imageHeading])。
  */
 private fun DrawScope.drawSurface(
     surface: SurfaceLayers,
     origin: Offset,
     pxPerKm: Float,
     headingDeg: Double,
-    latitude: Double,
-    longitude: Double,
+    observer: MapCenter,
+    viewport: MapCenter,
     snapshot: MapSnapshot?,
 ) {
     fun bounds(layer: SurfaceImage): IntRect {
         val frame = layer.frame
-        val distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, latitude, longitude)
-        val bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, latitude, longitude)
+        val distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude)
+        val bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude)
         val o = DialGeometry.project(distanceKm, bearingDeg, 0.0)
         val half = (frame.radiusKm * pxPerKm).toFloat()
         val left = (origin.x - o.x * pxPerKm - half).roundToInt()
@@ -368,9 +376,10 @@ private fun DrawScope.drawSurface(
     // 新しい範囲を準備中でも、手元の地図と山名は必ず同じ表示位置を使う。
     val cached = snapshot?.takeIf { surface.detail?.gpu != null }
     val detail = cached?.layer ?: surface.detail
+    val angle = detail?.imageHeading(observer, viewport, headingDeg) ?: headingDeg
     val placement = cached?.let {
-        val next = SurfaceRaster.gpuView(it.layer.frame, latitude, longitude, headingDeg, pxPerKm.toDouble())
-        it.patch.placement(it.patch.copy(view = next, heading = headingDeg))
+        val next = SurfaceRaster.gpuView(it.layer.frame, viewport.latitude, viewport.longitude, angle, pxPerKm.toDouble())
+        it.patch.placement(it.patch.copy(view = next, heading = angle))
     }
     fun DrawScope.placeMap(block: DrawScope.() -> Unit) {
         if (cached == null || placement == null) return
@@ -383,9 +392,14 @@ private fun DrawScope.drawSurface(
         }
     }
     if (cached != null) placeMap { drawImage(cached.bitmap, dstOffset = IntOffset.Zero, filterQuality = FilterQuality.Low) }
-    rotate(-headingDeg.toFloat(), pivot = origin) {
+    rotate(-angle.toFloat(), pivot = origin) {
         val rect = detail?.let(::bounds)
         surface.preview?.let { preview ->
+            fun DrawScope.paintPreview() {
+                rotate((angle - preview.imageHeading(observer, viewport, headingDeg)).toFloat(), pivot = origin) {
+                    paint(preview, bounds(preview))
+                }
+            }
             // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
             if (rect != null && cached != null && placement != null) {
                 // 詳細画像が覆う範囲だけ広域画像から除く。地図の端と GPU の描画範囲の両方で切る。
@@ -412,14 +426,14 @@ private fun DrawScope.drawSurface(
                 }
                 val area = Path().apply { addRect(Rect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat())) }
                 clipPath(Path.combine(PathOperation.Intersect, area, patch), ClipOp.Difference) {
-                    paint(preview, bounds(preview))
+                    paintPreview()
                 }
             } else if (rect != null && detail.complete && detail.gpu == null) {
                 clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(), ClipOp.Difference) {
-                    paint(preview, bounds(preview))
+                    paintPreview()
                 }
             } else {
-                paint(preview, bounds(preview))
+                paintPreview()
             }
         }
         if (detail != null && rect != null) paint(detail, rect)

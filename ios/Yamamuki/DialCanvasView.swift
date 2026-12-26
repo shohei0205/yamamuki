@@ -147,7 +147,7 @@ struct DialCanvasView: View, Animatable {
         }
         .background {
             if let detail = surface?.detail, let input = detail.gpu, let center = viewportLocation ?? observerLocation {
-                SurfaceMapView(input: input, frame: detail.frame, center: center, rangeKm: rangeKm, heading: headingDeg,
+                SurfaceMapView(input: input, frame: detail.frame, center: center, rangeKm: rangeKm, heading: imageHeading(detail, center),
                                bottom: originBottom + bottomBleed, onFailure: onSurfaceGpuFailure, onReady: { gpuReady = true })
                     .allowsHitTesting(false)
                     .onDisappear { gpuReady = false }
@@ -248,8 +248,14 @@ struct DialCanvasView: View, Animatable {
         return rotated
     }
 
+    private func imageHeading(_ layer: SurfaceLayerImage, _ location: GeoPoint) -> Double {
+        let viewport = MapCenter(location.latitude, location.longitude)
+        return PanGeometry.imageHeading(observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport,
+            viewport: viewport, imageCenter: MapCenter(layer.frame.centerLat, layer.frame.centerLon), heading: headingDeg)
+    }
+
     /// 地表の画像を地面に貼る。画像は北が上なので、表示の中心(`origin`。画面の基準の位置 `location`)が画像のどこにあたるかを、
-    /// 画像の中心からの距離と方位で求めて原点に合わせ、端末の向きの分だけ回す。
+    /// 画像の中心からの距離と方位で求めて原点に合わせ、地図の向きの分だけ回す。
     /// 山は現在地からの距離と方位で置くので、画像の中心を現在地からの距離と方位で置くと、中心から離れるほど画面の中央で山と
     /// ずれ、作り直した瞬間にずれが戻って画像が跳ぶ。画面の中央に合わせれば、ずれが出るのは画面の端だけになる。
     private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayers, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
@@ -264,7 +270,8 @@ struct DialCanvasView: View, Animatable {
 
         var ctx = ctx
         ctx.translateBy(x: origin.x, y: origin.y)
-        ctx.rotate(by: .degrees(-headingDeg))
+        let angle = surface.detail.map { imageHeading($0, location) } ?? headingDeg
+        ctx.rotate(by: .degrees(-angle))
         let rect = surface.detail.map(bounds)
         if let preview = surface.preview, let image = preview.image {
             var background = ctx
@@ -272,6 +279,7 @@ struct DialCanvasView: View, Animatable {
             if let rect, surface.detail?.complete == true, surface.detail?.gpu == nil || gpuReady {
                 background.clip(to: Path(rect), options: .inverse)
             }
+            background.rotate(by: .degrees(angle - imageHeading(preview, location)))
             background.draw(image, in: bounds(preview))
         }
         if let image = surface.detail?.image, let rect { ctx.draw(image, in: rect) }

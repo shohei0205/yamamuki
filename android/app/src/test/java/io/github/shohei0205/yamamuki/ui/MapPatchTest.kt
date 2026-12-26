@@ -43,6 +43,15 @@ class MapPatchTest {
     }
 
     @Test
+    fun smallHeadingCorrectionKeepsThePixelGrid() {
+        val next = initial.copy(view = initial.view.copy(u = 820f, cosine = 0.99999994f, sine = 0.00035f), heading = 0.02)
+        val shifted = requireNotNull(initial.reuse(next))
+        assertEquals(-180, shifted.dx)
+        assertEquals(0, shifted.dy)
+        assertEquals(-0.02f, shifted.patch.placement(next).degrees, 0.00001f)
+    }
+
+    @Test
     fun panRotationAndZoomKeepTheSameMapPointAtTheOrigin() {
         val east = initial.copy(view = SurfaceRaster.GpuView(660f, 630f, 0f, 0.5f), heading = 90.0)
         val position = initial.placement(east)

@@ -280,4 +280,59 @@ class PanGeometryTest {
         val infinite = HeadingTurn(10.0, Double.POSITIVE_INFINITY)
         assertEquals(10.0, infinite.headingAt(Double.NaN, 1.0), 1e-8)
     }
+
+    /** [center] からの距離と方位で置いたときの、[viewport] から見た地点 [place] の画面上の位置(1km = 10px、y は下向き)。 */
+    private fun planePoint(center: MapCenter, viewport: MapCenter, place: MapCenter, heading: Double): PlanOffset {
+        val a = PanGeometry.observerOffset(center, viewport, heading)
+        val b = PanGeometry.observerOffset(center, place, heading)
+        return PlanOffset((a.x - b.x) * 10, -(a.y - b.y) * 10)
+    }
+
+    @Test fun redrawingTheMapImageFarAwayDoesNotRotateIt() {
+        for (bearing in listOf(0.0, 60.0, 90.0, 200.0, 270.0)) {
+            for (heading in listOf(0.0, 37.0, 250.0)) {
+                fun away(km: Double, bearing: Double, from: MapCenter = tokyo) =
+                    GeoMath.destination(from.latitude, from.longitude, km, bearing).let { MapCenter(it.first, it.second) }
+                val viewport = away(200.0, bearing)
+                for (placeBearing in listOf(0.0, 90.0, 215.0)) {
+                    val place = away(60.0, placeBearing, viewport)
+                    // 山は現在地からの距離と方位で置く。
+                    val mountain = planePoint(tokyo, viewport, place, heading)
+                    // 作り直す前(現在地が中心)、途中で一度作った画像、作り直した後(移動先が中心)。
+                    for (center in listOf(tokyo, away(90.0, 120.0), viewport)) {
+                        val point = planePoint(center, viewport, place, PanGeometry.imageHeading(tokyo, viewport, center, heading))
+                        // 1km = 10px なので、0.02km まで。補正しないと東西では 1km 以上ずれる。
+                        assertEquals(mountain.x, point.x, 0.2)
+                        assertEquals(mountain.y, point.y, 0.2)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun imageHeadingIsUnchangedWithoutPanning() {
+        assertEquals(123.0, PanGeometry.imageHeading(tokyo, tokyo, tokyo, 123.0), 1e-9)
+    }
+
+    @Test fun convergenceMatchesTheChangeOfBearing() {
+        for ((a, b) in listOf(tokyo to MapCenter(35.0, 137.0), tokyo to MapCenter(43.0, 145.0), MapCenter(-30.0, 179.0) to MapCenter(-32.0, -179.0))) {
+            val outward = GeoMath.bearingDeg(b.latitude, b.longitude, a.latitude, a.longitude) + 180
+            val expected = Heading.delta(GeoMath.bearingDeg(a.latitude, a.longitude, b.latitude, b.longitude), Heading.normalize(outward))
+            assertEquals(expected, GeoMath.convergenceDeg(a.latitude, a.longitude, b.latitude, b.longitude), 1e-8)
+        }
+        assertEquals(0.0, GeoMath.convergenceDeg(35.0, 139.0, 35.0, 139.0), 1e-12)
+    }
+
+    @Test fun oneFingerPanFollowsTheFingerFarFromTheObserver() {
+        val start = GeoMath.destination(tokyo.latitude, tokyo.longitude, 500.0, 270.0).let { MapCenter(it.first, it.second) }
+        for (heading in listOf(0.0, 75.0, 310.0)) {
+            val before = PanGeometry.observerOffset(tokyo, start, heading)
+            val after = PanGeometry.observerOffset(tokyo, PanGeometry.pan(tokyo, start, 80.0, -30.0, 10.0, heading), heading)
+            assertEquals(8.0, after.x - before.x, 1e-6)
+            assertEquals(3.0, after.y - before.y, 1e-6)
+        }
+        assertEquals(start, PanGeometry.pan(tokyo, start, 0.0, 0.0, 10.0, 0.0))
+        assertEquals(start, PanGeometry.pan(tokyo, start, Double.NaN, 0.0, 10.0, 0.0))
+        assertEquals(start, PanGeometry.pan(tokyo, start, 10.0, 0.0, 0.0, 0.0))
+    }
 }

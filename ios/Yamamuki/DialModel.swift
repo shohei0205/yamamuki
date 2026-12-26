@@ -352,7 +352,9 @@ final class DialModel: ObservableObject {
         guard exploring, !panorama else { return }
         northUpTask?.cancel()
         guard let here = location else { return }
-        let next = PanGeometry.drag(MapCenter(here.latitude, here.longitude), dx: dx, dy: dy,
+        let base = observer ?? here
+        let next = PanGeometry.pan(MapCenter(base.latitude, base.longitude),
+            viewport: MapCenter(here.latitude, here.longitude), dx: dx, dy: dy,
             scale: chartHeight / rangeKm, heading: displayHeading)
         guard next != MapCenter(here.latitude, here.longitude) else { return }
         beginExploring()

@@ -57,8 +57,9 @@ internal data class MapPatch(
     // 等倍の平行移動なら前回と画素の中心をそろえる。端数は Canvas の移動で反映する。
     fun reuse(next: MapPatch): Shift? {
         if (width != next.width || height != next.height || bottom != next.bottom ||
-            view.cosine != next.view.cosine || view.sine != next.view.sine) return null
-        val delta = placement(next)
+            abs(scale - next.scale) > scale * 1e-6f || abs(Heading.delta(heading, next.heading)) > 0.1) return null
+        // 真北の補正で角度がわずかに変わっても、元の画像の軸でコピーし、角度差は Canvas で反映する。
+        val delta = placement(copy(view = view.copy(u = next.view.u, v = next.view.v)))
         val dx = delta.x.roundToInt()
         val dy = delta.y.roundToInt()
         if (abs(dx) >= width || abs(dy) >= height) return null
@@ -66,7 +67,7 @@ internal data class MapPatch(
             u = view.u - view.cosine * dx + view.sine * dy,
             v = view.v - view.sine * dx - view.cosine * dy,
         )
-        return Shift(next.copy(view = aligned), dx, dy)
+        return Shift(copy(view = aligned), dx, dy)
     }
 
     data class Shift(val patch: MapPatch, val dx: Int, val dy: Int) {
