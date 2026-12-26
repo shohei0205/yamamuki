@@ -20,6 +20,8 @@ struct DialTouchSurface: UIViewRepresentable {
     let onPan: (Double, Double, Double) -> Void
     /// 拡縮で表示が変わったかを返す(限界に当たっていれば false)。
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
+    /// 最初の指が触れたとき(true)と、すべての指が離れたとき(false)に呼ぶ。
+    var onTouch: (Bool) -> Void = { _ in }
     let onTap: (CGPoint) -> Void
 
     func makeUIView(context: Context) -> TouchView {
@@ -54,6 +56,7 @@ struct DialTouchSurface: UIViewRepresentable {
                 multiTouch = false
                 stoppedFling = callbacks?.fling.isRunning == true
                 callbacks?.fling.stop()
+                callbacks?.onTouch(true)
                 velocity = SwipeVelocity()
             }
             let count = active.count
@@ -121,6 +124,7 @@ struct DialTouchSurface: UIViewRepresentable {
             }
             let count = active.count
             active.removeAll { touches.contains($0) }
+            if active.isEmpty { callbacks?.onTouch(false) }
             previous = active.map { $0.location(in: self) }
             if let time = touches.first?.timestamp {
                 pinch.fingersChanged(from: count, to: active.count, timeS: time)
@@ -138,6 +142,7 @@ struct DialTouchSurface: UIViewRepresentable {
             multiTouch = true
             pinch = PinchVelocity()
             active.removeAll { touches.contains($0) }
+            if active.isEmpty { callbacks?.onTouch(false) }
             previous = active.map { $0.location(in: self) }
         }
     }

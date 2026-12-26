@@ -568,6 +568,24 @@ final class DialModel: ObservableObject {
         }
     }
 
+    #if PROMO_EXPORT
+    /// 動画に書き出す山(`PanoramaExport`)。同じ名前の山が複数あれば、`near` に最も近い山か、無ければタグの多い山・高い山を選ぶ。
+    /// `near` から 1km 以内に無ければ、その地点を山として扱う。
+    @available(iOS 16, *)
+    func exportMountain(named name: String, near: (latitude: Double, longitude: Double)?) async throws -> Mountain {
+        let found = await cache.allMountains().filter { $0.name == name }
+        if let near {
+            func km(_ m: Mountain) -> Double { GeoMath.distanceKm(near.latitude, near.longitude, m.latitude, m.longitude) }
+            if let nearest = found.min(by: { km($0) < km($1) }), km(nearest) <= 1 { return nearest }
+            return Mountain(id: "export:\(name)", name: name, latitude: near.latitude, longitude: near.longitude, elevationM: nil)
+        }
+        guard let best = found.max(by: { ($0.tags.count, $0.elevationM ?? 0) < ($1.tags.count, $1.elevationM ?? 0) }) else {
+            throw PanoramaExport.Failure(description: "この名前の山がありません") // 文言チェック対象外
+        }
+        return best
+    }
+    #endif
+
     /// 検索画面の入力が変わった。
     func onSearchQuery(_ query: String) {
         searchQuery = query
@@ -618,7 +636,10 @@ final class DialModel: ObservableObject {
         var after = settings
         transform(&after)
         settings = after
+        // 動画の素材を作るときの設定は、ふだんの開発版に残さない。
+        #if !PROMO_EXPORT
         settingsStore.save(after)
+        #endif
 
         if after.sensorPrecision != before.sensorPrecision {
             locationService.apply(after.sensorPrecision)

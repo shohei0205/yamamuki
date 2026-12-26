@@ -25,6 +25,11 @@ struct DialView: View {
     /// 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
     @State private var landscapeFov: Double?
+    /// 横画面プレビューの下部中央のバーを出している。触れたら出し、指を離してしばらくしたら隠す(`touchPreview`)。
+    @State private var previewBarShown = false
+    @State private var previewBarTask: Task<Void, Never>?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     /// 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
     private let panoramaExaggeration = PanoramaScreen.verticalExaggeration
     /// 眺望の手動モードで見ている向き。nil なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
@@ -82,7 +87,7 @@ struct DialView: View {
                         altitudeM: model.viewpoint == nil && !landscape ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale,
-                        chrome: landscape ? previewChrome(geometry)
+                        chrome: landscape ? previewChrome(geometry.safeAreaInsets)
                             : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.mapButtonsHeight),
                         onSwipe: { dx in
                             // 向きを変えるのは手動モードだけ。
@@ -102,6 +107,7 @@ struct DialView: View {
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id
                         },
+                        onTouch: touchPreview,
                         fling: model.fling,
                         canFling: { panoramaManualHeading != nil },
                         labelState: panoramaLabels
@@ -400,8 +406,17 @@ struct DialView: View {
         .onChange(of: landscape) {
             // 画面を切り替えたら、慣性の動きは続けない(Android と同じ)。
             model.fling.stop()
+            // 横画面プレビューは、バーを隠した状態から始める。
+            previewBarTask?.cancel()
+            previewBarShown = false
             ScreenOrientation.setLandscape($0)
         }
+        .homeIndicatorHidden(landscape && !previewBarVisible)
+        #if PROMO_EXPORT
+        .task {
+            if #available(iOS 16, *), PanoramaExport.isRequested { await PanoramaExport.run(exportPanorama) }
+        }
+        #endif
         .onAppear {
             model.start()
             autoCheckSurface()
@@ -629,20 +644,21 @@ struct DialView: View {
     private func panoramaInitialFov(_ geometry: GeometryProxy) -> Double {
         guard let image = panorama.image else { return PanoramaScreen.defaultFovDeg }
         let bleed = Double(geometry.safeAreaInsets.bottom)
-        if landscape {
-            // 横画面プレビューは広く見せるため、縦画面の既定の幅より狭めない。
-            let size = fullSize(geometry)
-            return PanoramaScreen.initialFov(
-                widthPx: Double(size.width), heightPx: Double(size.height),
-                bottomInsetPx: bleed + Double(Self.previewMargin + Self.previewOriginCenter),
-                skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg, verticalScale: panoramaExaggeration,
-                minDeg: PanoramaScreen.defaultFovDeg, maxDeg: PanoramaScreen.maxFovDeg,
-                skylineRatio: PanoramaScreen.landscapeSkylineRatio)
-        }
+        if landscape { return previewInitialFov(image, size: fullSize(geometry), bottomInset: bleed) }
         return PanoramaScreen.initialFov(
             widthPx: Double(geometry.size.width), heightPx: Double(geometry.size.height) + bleed,
             bottomInsetPx: Double(originBottom) + bleed, skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg,
             verticalScale: panoramaExaggeration)
+    }
+
+    /// 横画面プレビューの、ピンチするまでの方位の幅(°)。広く見せるため、縦画面の既定の幅より狭めない。
+    private func previewInitialFov(_ image: PanoramaImage, size: CGSize, bottomInset: Double) -> Double {
+        PanoramaScreen.initialFov(
+            widthPx: Double(size.width), heightPx: Double(size.height),
+            bottomInsetPx: bottomInset + Double(Self.previewMargin + Self.previewOriginCenter),
+            skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg, verticalScale: panoramaExaggeration,
+            minDeg: PanoramaScreen.defaultFovDeg, maxDeg: PanoramaScreen.maxFovDeg,
+            skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
     /// 今の画面の向きでの、眺望の方位の幅(°)。
@@ -652,6 +668,24 @@ struct DialView: View {
 
     /// 横画面プレビューを出している。
     private var landscape: Bool { model.panorama && landscapeRequested }
+
+    /// 横画面プレビューの下部中央のバーを、最後に指を離してから隠すまでの秒数。Android と同じ。
+    private static let previewBarSeconds = 4.0
+
+    /// 横画面プレビューの下部中央のバーを見せるか。画面に触れて出す操作に気づきにくいので、VoiceOver とスイッチコントロールでは隠さない。
+    private var previewBarVisible: Bool { previewBarShown || voiceOver || switchControl }
+
+    /// 横画面プレビューに触れた(`down`)か、指をすべて離した。触れているあいだはバーを出したままにし、離してしばらくしたら隠す。
+    private func touchPreview(down: Bool) {
+        guard landscape else { return }
+        previewBarTask?.cancel()
+        previewBarShown = true
+        guard !down else { return }
+        previewBarTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(Self.previewBarSeconds * 1_000_000_000))
+            if !Task.isCancelled { previewBarShown = false }
+        }
+    }
 
     /// 余白(カメラの切り欠きやホームバーの裏)も入れた画面の大きさ。
     private func fullSize(_ geometry: GeometryProxy) -> CGSize {
@@ -676,9 +710,8 @@ struct DialView: View {
 
     private var previewLabelTop: CGFloat { Self.previewReadoutTop + 28 * CGFloat(model.settings.textScale) }
 
-    private func previewChrome(_ geometry: GeometryProxy) -> PanoramaChrome {
-        let insets = geometry.safeAreaInsets
-        return PanoramaChrome(
+    private func previewChrome(_ insets: EdgeInsets) -> PanoramaChrome {
+        PanoramaChrome(
             skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop, labelTop: insets.top + previewLabelTop,
             buttonsHeight: nil,
             insetBottom: insets.bottom + Self.previewOriginOverhang + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
@@ -686,7 +719,7 @@ struct DialView: View {
     }
 
     /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻るアイコンと方位モードと
-    /// 手動モードの切り替えのバー、右下に出典を置く。Android と同じ。
+    /// 手動モードの切り替えのバー、右下に出典を置く。バーは触れたときだけ出す(`touchPreview`)。Android と同じ。
     @ViewBuilder private func previewOverlay(_ geometry: GeometryProxy) -> some View {
         VStack {
             StatusLine(message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil, labeled: true, mapShown: false)
@@ -707,15 +740,133 @@ struct DialView: View {
                     if let image = panorama.image { previewOrigin(image) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                ViewModeBar(shown: true, landscape: true, manual: panoramaManualHeading != nil,
-                            onToggleOrientation: { landscapeRequested = false }, onToggleMode: togglePanoramaMode) { EmptyView() }
+                // 隠しているあいだは部品ごと取り除き、押したり読み上げたりできないようにする。場所はあけておく。
+                ZStack {
+                    if previewBarVisible {
+                        ViewModeBar(shown: true, landscape: true, manual: panoramaManualHeading != nil,
+                                    onToggleOrientation: { landscapeRequested = false },
+                                    onToggleMode: {
+                                        togglePanoramaMode()
+                                        touchPreview(down: false)
+                                    }) { EmptyView() }
+                            // ホームバーの分の余白も越えて、画面の下の外から出し入れする。
+                            .transition(.offset(y: viewModeTouchHeight + Self.previewMargin + geometry.safeAreaInsets.bottom))
+                    }
+                }
+                .frame(width: viewModeIconWidth * 2 + 6, height: viewModeBarHeight)
+                .animation(.easeInOut(duration: 0.35), value: previewBarVisible)
                 attributionText
+                    // 出典の上から触れても、バーを出せるようにする。
+                    .allowsHitTesting(false)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, Self.previewMargin)
         }
         .padding(.bottom, Self.previewMargin)
     }
+
+    #if PROMO_EXPORT
+    /// 動画の素材に入れる出典。画面より小さく、下地を敷かずに出す。小さくても読めるよう、影を付ける。
+    @available(iOS 16, *)
+    private var promoAttribution: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            if PanoramaExport.surface == .gsiPhoto {
+                Text(PanoramaExport.photoAttribution + "　" + model.dataset.attribution)
+                Text(PanoramaExport.photoSources)
+            } else {
+                Text(Strings.text(panorama.withSurface ? "surface_attribution" : "terrain_attribution") + "　" + model.dataset.attribution)
+            }
+        }
+            .font(.system(size: 5.5, weight: .medium))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.7), radius: 1)
+            .fixedSize()
+    }
+
+    /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面より小さく描く。
+    /// 文字や線は動画の解像度で描くので、小さくてもぼやけない。空いた分だけ、山名の札を上まで置ける。
+    private var promoChrome: PanoramaChrome {
+        let zoom: CGFloat = 0.55
+        let base = previewChrome(EdgeInsets())
+        return PanoramaChrome(
+            skyBand: false, tapeShare: 0.5, readoutTop: Self.previewMargin + (base.readoutTop - Self.previewMargin) * zoom,
+            labelTop: Self.previewMargin + (base.labelTop - Self.previewMargin) * zoom, buttonsHeight: nil,
+            insetBottom: base.insetBottom, tapeZoom: zoom, skylineRatio: base.skylineRatio)
+    }
+
+    /// 山頂から見た横画面プレビューを、1 コマずつ描いて動画に書き出す(`PanoramaExport`)。バーは描かない。
+    @available(iOS 16, *)
+    private func exportPanorama(_ job: PanoramaExport.Job, to url: URL, fps: Int) async throws {
+        model.updateSettings { $0.onlineSurface = PanoramaExport.surface }
+        guard model.settings.showSurface else {
+            throw PanoramaExport.Failure(description: "オフラインデータを使わない設定です。開発版の地表のボタンで、オフラインデータを選んでください") // 文言チェック対象外
+        }
+        model.surface.setPanorama(true)
+        // 3D の地形データを使えるときは、すぐに 3D になる(`PanoramaDriver`)。使えないときは、眺望を待ち続けずに知らせる。
+        for _ in 0..<20 where !model.panorama { try await Task.sleep(nanoseconds: 500_000_000) }
+        guard model.panorama else {
+            throw PanoramaExport.Failure(description: "3D にできません。地形データをダウンロードして、開発版で 3D を表示できるか確かめてください") // 文言チェック対象外
+        }
+        let mountain = try await model.exportMountain(named: job.name, near: job.coordinate)
+        PanoramaExport.log("  \(mountain.name) \(mountain.latitude),\(mountain.longitude) \(mountain.elevationM.map { "\($0) m" } ?? "標高不明")")
+        model.showFromMountain(mountain, canvasHeight: 400)
+        // 本番の眺望ができ、その山の周りの山データを読み終わるまで待つ。
+        let deadline = Date().addingTimeInterval(360)
+        while true {
+            try await Task.sleep(nanoseconds: 500_000_000)
+            if let image = panorama.image, !image.preview, panorama.progress == nil, !model.loading,
+               image.latitude == mountain.latitude, image.longitude == mountain.longitude { break }
+            if Date() > deadline { throw PanoramaExport.Failure(description: "6 分待っても眺望ができませんでした") } // 文言チェック対象外
+        }
+        await panorama.updateVisible(model.mountains.map(\.mountain))
+        guard let image = panorama.image else { return }
+        if PanoramaExport.surface != nil, !image.mapOnly {
+            throw PanoramaExport.Failure(description: "地面に貼る地図をすべては取れませんでした") // 文言チェック対象外
+        }
+
+        let size = PanoramaExport.size
+        let fov = previewInitialFov(image, size: size, bottomInset: 0)
+        let movie = try PanoramaExport.Movie(url: url, fps: fps)
+        let count = Int((job.seconds * Double(fps)).rounded())
+        // 360° の画像は 4K には粗いので、見えている範囲を、30° ごとの区切りで描き直して重ねる。
+        let step = 30.0
+        var detail: PanoramaDetailImage?
+        var drawnCenter: Double?
+        // 札は出し入れに時間をかけるので、始めのコマから出ているよう、手前の 1 秒分を動画に入れずに描いておく。
+        let labels = PanoramaLabelState()
+        let lead = fps
+        let began = Date()
+        for i in -lead..<count {
+            let heading = job.heading(at: Double(i) / Double(count))
+            let center = (heading / step).rounded() * step
+            if center != drawnCenter {
+                detail = await panorama.exportDetail(center: center, spanDeg: fov + step + 2, factor: 4, gpu: model.settings.hardwareAcceleration)
+                drawnCenter = center
+            }
+            try await movie.append(ZStack {
+                PanoramaSceneView(
+                    image: image, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
+                    verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
+                    textScale: model.settings.textScale, chrome: promoChrome,
+                    onSwipe: { _ in }, onZoom: { _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
+                    fling: model.fling, canFling: { false }, interactive: false,
+                    labelState: labels, labelTimeMs: Double(i) * 1000 / Double(fps))
+                HStack(alignment: .bottom) {
+                    previewOrigin(image)
+                    Spacer()
+                    promoAttribution
+                }
+                .padding(Self.previewMargin)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+            }, record: i >= 0)
+            if i >= 0, (i + 1) % (fps * 5) == 0 {
+                PanoramaExport.log("  \(i + 1)/\(count) コマ(1 コマ \(Int(Date().timeIntervalSince(began) * 1000) / (i + 1 + lead)) ミリ秒)") // 文言チェック対象外
+            }
+        }
+        try await movie.finish()
+        PanoramaExport.log("  書き出しました: \(url.lastPathComponent)") // 文言チェック対象外
+    }
+    #endif
 
     /// 眺望を作った地点。検索した山から見ているときはその山の札(タップで山の詳細)、現在地から見ているときは
     /// 方位盤の現在地の印を立体的に描いたもの(タップで眺望の地点の詳細)。Android と同じ。
@@ -880,6 +1031,11 @@ private extension PeakDataOfferAlert {
 }
 
 private extension View {
+    /// 触っていないあいだ、端末のホームバーも隠す(iOS 16 以降)。触れると OS が出す。
+    @ViewBuilder func homeIndicatorHidden(_ hidden: Bool) -> some View {
+        if #available(iOS 16, *) { persistentSystemOverlays(hidden ? .hidden : .automatic) } else { self }
+    }
+
     /// 山データの通信に関わる知らせ(ダウンロードの確認と、通信の失敗)。
     func peakDataAlerts(_ model: DialModel, presents: Bool = true) -> some View {
         modifier(PeakDataOfferAlert(model: model, enabled: presents)).modifier(FetchErrorAlert(model: model, enabled: presents))

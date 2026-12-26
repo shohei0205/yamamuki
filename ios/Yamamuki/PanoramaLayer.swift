@@ -617,6 +617,18 @@ final class PanoramaModel: ObservableObject {
         if id == imageId, detailView != nil { detail = built }
     }
 
+    #if PROMO_EXPORT
+    /// 方位 `center` のまわり `spanDeg` を、360° の画像の `factor` 倍の細かさで描く。動画に書き出すとき(`PanoramaExport`)に使う。
+    func exportDetail(center: Double, spanDeg: Double, factor: Int, gpu: Bool) async -> PanoramaDetailImage? {
+        guard let image, let builder else { return nil }
+        // 360° の画像と画素の境をそろえる(`PanoramaDetail.view` と同じ)。
+        func snap(_ deg: Double) -> Double { (deg / image.view.degPerPx).rounded() * image.view.degPerPx }
+        let view = PanoramaView(degPerPx: image.view.degPerPx / Double(factor), topDeg: image.view.topDeg, bottomDeg: image.view.bottomDeg,
+                                leftDeg: Heading.normalize(snap(center - spanDeg / 2)), spanDeg: min(snap(spanDeg), 360))
+        return await builder.renderDetail(image, view: view, gpu: gpu)
+    }
+    #endif
+
     /// 画像を作った場所から見て、地形に隠れていない山を選び直す。
     func updateVisible(_ mountains: [Mountain]) async {
         guard let image else {
@@ -653,6 +665,8 @@ struct PanoramaChrome {
     let buttonsHeight: CGFloat?
     /// 画面下端の余白(ホームバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
     var insetBottom: CGFloat = 0
+    /// 方位目盛りと、方位と標高の札を描く倍率。画面では 1 のまま使い、動画に書き出すとき(`PanoramaExport`)だけ小さくする。
+    var tapeZoom: CGFloat = 1
     /// 稜線の目安を置く高さ(`PanoramaScreen.horizonY`)。
     var skylineRatio = PanoramaScreen.skylineRatio
 
@@ -708,11 +722,15 @@ struct PanoramaSceneView: View {
     /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
     let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void
+    /// 最初の指が触れたとき(true)と、すべての指が離れたとき(false)に呼ぶ。
+    var onTouch: (Bool) -> Void = { _ in }
     let fling: FlingRunner
     /// 手動モードか。方位モードではスワイプで向きを変えないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
     /// 山名の札の外をタップしたとき。
     var onBackgroundTap: () -> Void = {}
+    /// 指の操作を受け取るか。動画に書き出すとき(`PanoramaExport`)は受け取らない。
+    var interactive = true
 
     /// 札の状態。動画の書き出しのように 1 コマずつ描くときは、同じものを渡し続け、`labelTimeMs` にそのコマの時刻を渡す。
     var labelState: PanoramaLabelState
@@ -756,18 +774,21 @@ struct PanoramaSceneView: View {
                 .onAppear { labelsAnimating = image != nil && labelState.tracker.animating }
             }
             .overlay {
-                DialTouchSurface(
-                    originBottom: DialGeometry.originBottom,
-                    fling: fling,
-                    canFling: canFling,
-                    horizontalOnly: true,
-                    onPan: { dx, _, _ in onSwipe(dx) },
-                    onTransform: { zoom, _, _, _, _ in onZoom(zoom) }
-                ) { point in
-                    if let mountain = labelState.mountain(at: point) {
-                        onMountainTap(mountain)
-                    } else {
-                        onBackgroundTap()
+                if interactive {
+                    DialTouchSurface(
+                        originBottom: DialGeometry.originBottom,
+                        fling: fling,
+                        canFling: canFling,
+                        horizontalOnly: true,
+                        onPan: { dx, _, _ in onSwipe(dx) },
+                        onTransform: { zoom, _, _, _, _ in onZoom(zoom) },
+                        onTouch: onTouch
+                    ) { point in
+                        if let mountain = labelState.mountain(at: point) {
+                            onMountainTap(mountain)
+                        } else {
+                            onBackgroundTap()
+                        }
                     }
                 }
             }
@@ -962,8 +983,10 @@ struct PanoramaSceneView: View {
     private func drawTape(_ context: GraphicsContext, size: CGSize) {
         var tape = context
         let tapeHeight = CGFloat(DialGeometry.tapeHeight)
-        let tapeSize = CGSize(width: size.width * chrome.tapeShare, height: size.height)
-        tape.translateBy(x: (size.width - tapeSize.width) / 2, y: chrome.readoutTop - PanoramaChrome.readoutGap - tapeHeight)
+        let zoom = chrome.tapeZoom
+        let tapeSize = CGSize(width: size.width * chrome.tapeShare / zoom, height: size.height / zoom)
+        tape.translateBy(x: size.width * (1 - chrome.tapeShare) / 2, y: chrome.readoutTop - (PanoramaChrome.readoutGap + tapeHeight) * zoom)
+        tape.scaleBy(x: zoom, y: zoom)
         drawHeadingTape(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg,
                         spanDeg: screen(size).fovDeg * Double(chrome.tapeShare))
         drawHeadingReadout(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,

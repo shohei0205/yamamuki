@@ -63,14 +63,22 @@ final class MainScreenUITests: XCTestCase {
         }
         open.tap()
         let back = app.buttons["縦画面に戻る"]
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
         XCTAssertTrue(waitUntil { self.app.frame.width > self.app.frame.height }, "横向きにならない")
         XCTAssertFalse(app.buttons["設定"].exists)
         XCTAssertFalse(app.buttons["山を検索"].exists)
         // 眺望を作り終えると、左下に地点の札が出る。
         let origin = app.staticTexts["panoramaPreviewOrigin"]
         XCTAssertTrue(origin.waitForExistence(timeout: 30))
+        // 切り替えた直後はバーを出さず、画面に触れると出し、しばらく触れないと隠す。
+        XCTAssertFalse(back.exists)
         attachScreenshot("横画面プレビュー")
+        let sky = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        sky.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 2))
+        attachScreenshot("横画面プレビューのバー")
+        XCTAssertTrue(back.waitForNonExistence(timeout: 8))
+        sky.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 2))
         app.buttons["左右のスワイプで向きを変えます"].tap()
         app.swipeLeft()
         attachScreenshot("横画面プレビューの手動モード")
@@ -78,6 +86,9 @@ final class MainScreenUITests: XCTestCase {
         // 地点の札をタップしても、詳細は開かない。
         origin.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(app.buttons["閉じる"].waitForExistence(timeout: 2))
+        // バーが隠れていたら、触れて出す。
+        if !back.exists { sky.tap() }
+        XCTAssertTrue(back.waitForExistence(timeout: 2))
         back.tap()
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         XCTAssertTrue(waitUntil { self.app.frame.width < self.app.frame.height }, "縦向きに戻らない")
