@@ -64,12 +64,15 @@ public enum SurfaceRaster {
         let drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
         // GPU 用は余白を使い切る前に次の範囲の準備を始める。
         if drift + rangeKm * reach * (prefetch ? 1.25 : 1) > frame.radiusKm { return true }
-        return frame.radiusKm > radiusKm(rangeKm) * tooWide
+        // 拡大中は次の解像度の準備を、通常の作り直しより 1 段早める。
+        let limit = prefetch ? 1.5 : tooWide
+        return frame.radiusKm > radiusKm(rangeKm) * limit
     }
 
     // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
     public static func canReuseMotion(_ frame: SurfaceFrame, _ lat: Double, _ lon: Double, _ rangeKm: Double) -> Bool {
-        frame.radiusKm >= rangeKm * reach && frame.radiusKm <= radiusKm(rangeKm) * tooWide &&
+        // 拡縮時は作り直しの境目で広域画像だけに戻さず、倍率に 2 倍の余裕を持たせる。
+        frame.radiusKm >= rangeKm * reach / 2 && frame.radiusKm <= radiusKm(rangeKm) * tooWide * 2 &&
             GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
     }
 

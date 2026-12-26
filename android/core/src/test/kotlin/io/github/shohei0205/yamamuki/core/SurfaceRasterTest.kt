@@ -31,6 +31,18 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun zoomKeepsThePreviousImageWhilePreparingTheNextLevel() {
+        val frame = SurfaceFrame(35.0, 139.0, 8.0)
+        assertTrue(SurfaceRaster.needsRender(frame, 35.0, 139.0, 2.0, prefetch = true))
+        assertFalse(SurfaceRaster.needsRender(frame, 35.0, 139.0, 2.0))
+        for (range in listOf(1.5, 8.0)) {
+            assertTrue(SurfaceRaster.needsRender(frame, 35.0, 139.0, range))
+            assertTrue(SurfaceRaster.canReuseMotion(frame, 35.0, 139.0, range))
+        }
+        assertFalse(SurfaceRaster.canReuseMotion(frame, 35.0, 139.0, 16.0))
+    }
+
+    @Test
     fun waterCorrectionChangesGraduallyAtTheBank() {
         fun mask(peak: Int, bank: Int): Int {
             val raw = ByteArray(9)

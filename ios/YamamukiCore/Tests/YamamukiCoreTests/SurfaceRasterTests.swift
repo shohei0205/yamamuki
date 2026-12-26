@@ -22,6 +22,17 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertFalse(SurfaceRaster.canReuseMotion(frame, 35.02, 139, 1))
     }
 
+    func testZoomKeepsThePreviousImageWhilePreparingTheNextLevel() {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 8)
+        XCTAssertTrue(SurfaceRaster.needsRender(frame, centerLat: 35, centerLon: 139, rangeKm: 2, prefetch: true))
+        XCTAssertFalse(SurfaceRaster.needsRender(frame, centerLat: 35, centerLon: 139, rangeKm: 2))
+        for range in [1.5, 8.0] {
+            XCTAssertTrue(SurfaceRaster.needsRender(frame, centerLat: 35, centerLon: 139, rangeKm: range))
+            XCTAssertTrue(SurfaceRaster.canReuseMotion(frame, 35, 139, range))
+        }
+        XCTAssertFalse(SurfaceRaster.canReuseMotion(frame, 35, 139, 16))
+    }
+
     func testWaterCorrectionChangesGraduallyAtTheBank() {
         func mask(_ peak: Int, _ bank: Int) -> Int {
             let raw: [UInt8] = [0, 0, 0, UInt8(peak), 110, UInt8(bank), 0, 0, 0]
