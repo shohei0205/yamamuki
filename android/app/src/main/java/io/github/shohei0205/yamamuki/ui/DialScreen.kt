@@ -852,7 +852,7 @@ fun DialScreen(
                     } while (event.changes.any { it.pressed })
                     // 手動位置モードのときだけ流す(方位モードでは地図を動かせないので、あとで切り替えても動き出さないように)。
                     if (dragging && !multiTouch && !cancelled && viewModel.state.value.exploring) {
-                        fling.start(velocity.at(releasedAt)) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
+                        fling.start(velocity.at(releasedAt), releasedAt) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
                     }
                     if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, rotation ->
                         val rangeKm = viewModel.state.value.rangeKm

@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.shohei0205.yamamuki.core.Heading
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.hypot
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import java.nio.ByteBuffer
@@ -53,6 +54,36 @@ internal data class MapPatch(
         )
     }
 
+    // 等倍の平行移動なら前回と画素の中心をそろえる。端数は Canvas の移動で反映する。
+    fun reuse(next: MapPatch): Shift? {
+        if (width != next.width || height != next.height || bottom != next.bottom ||
+            view.cosine != next.view.cosine || view.sine != next.view.sine) return null
+        val delta = placement(next)
+        val dx = delta.x.roundToInt()
+        val dy = delta.y.roundToInt()
+        if (abs(dx) >= width || abs(dy) >= height) return null
+        val aligned = view.copy(
+            u = view.u - view.cosine * dx + view.sine * dy,
+            v = view.v - view.sine * dx - view.cosine * dy,
+        )
+        return Shift(next.copy(view = aligned), dx, dy)
+    }
+
+    data class Shift(val patch: MapPatch, val dx: Int, val dy: Int) {
+        // OpenGL の原点は左下なので、画面の下向きの移動は符号が反転する。
+        val w = patch.width + 2 * patch.margin
+        val h = patch.height + 2 * patch.margin
+        val left = maxOf(dx, 0)
+        val bottom = maxOf(-dy, 0)
+        val right = w + minOf(dx, 0)
+        val top = h + minOf(-dy, 0)
+
+        fun exposed(draw: (Int, Int, Int, Int) -> Unit) {
+            if (dx != 0) draw(if (dx > 0) 0 else right, 0, abs(dx), h)
+            if (dy != 0) draw(left, if (dy < 0) 0 else top, right - left, abs(dy))
+        }
+    }
+
     data class Placement(val x: Float, val y: Float, val zoom: Float, val degrees: Float)
 }
 
@@ -68,14 +99,20 @@ internal class SurfaceMapRenderer(private val context: Context) {
     private var closed = false
     @Volatile private var failed = false
     private var last: MapSnapshot? = null
+    private var requestedLayer: SurfaceImage? = null
+    private var requestedPatch: MapPatch? = null
 
     fun request(layer: SurfaceImage, patch: MapPatch, publish: (MapSnapshot?) -> Unit) {
-        if (closed || failed) return
+        if (closed || failed || (requestedLayer === layer && requestedPatch == patch)) return
+        requestedLayer = layer
+        requestedPatch = patch
         handler.removeCallbacksAndMessages(null)
         handler.post {
             if (failed || last?.let { it.layer === layer && it.patch.covers(patch) } == true) return@post
             val made = try {
-                MapSnapshot(patch, layer, renderer.draw(requireNotNull(layer.gpu), patch))
+                val shift = last?.takeIf { it.layer === layer }?.patch?.reuse(patch)
+                val target = shift?.patch ?: patch
+                MapSnapshot(target, layer, renderer.draw(requireNotNull(layer.gpu), target, shift))
             } catch (e: Exception) {
                 failed = true
                 Log.w("SurfaceGpu", "地図の描画に失敗したので CPU で描きます", e)
@@ -171,7 +208,53 @@ internal class SurfaceMapRenderer(private val context: Context) {
             uploaded = data
         }
 
-        fun draw(input: SurfaceRaster.GpuInput, patch: MapPatch): ImageBitmap {
+        private var previous = 0
+        private var framebuffer = 0
+        private var cacheWidth = 0
+        private var cacheHeight = 0
+
+        // 前の地図と重なる部分は再補間せず、そのまま新しい表示用バッファへ転送する。
+        private fun copyOverlap(shift: MapPatch.Shift) = with(shift) {
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, framebuffer)
+            GL.glBlitFramebuffer(left - dx, bottom + dy, right - dx, top + dy,
+                left, bottom, right, top, GL.GL_COLOR_BUFFER_BIT, GL.GL_NEAREST)
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, 0)
+        }
+
+        private fun saveMap(w: Int, h: Int) {
+            val id = IntArray(1)
+            if (previous == 0) {
+                GL.glGenTextures(1, id, 0)
+                previous = id[0]
+                GL.glGenFramebuffers(1, id, 0)
+                framebuffer = id[0]
+            }
+            GL.glBindTexture(GL.GL_TEXTURE_2D, previous)
+            if (cacheWidth != w || cacheHeight != h) {
+                GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, w, h, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, null)
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_NEAREST)
+                GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, framebuffer)
+                GL.glFramebufferTexture2D(GL.GL_READ_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, previous, 0)
+                check(GL.glCheckFramebufferStatus(GL.GL_READ_FRAMEBUFFER) == GL.GL_FRAMEBUFFER_COMPLETE)
+                GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, 0)
+                cacheWidth = w
+                cacheHeight = h
+            }
+            GL.glCopyTexSubImage2D(GL.GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, atlas)
+        }
+
+        // 重い補間を一度に投入すると、画面合成の GPU 処理が長く待たされる。
+        private fun shade(x: Int, y: Int, width: Int, height: Int) {
+            val rows = (196608 / width).coerceAtLeast(1)
+            for (offset in 0 until height step rows) {
+                GL.glScissor(x, y + offset, width, minOf(rows, height - offset))
+                GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
+                GL.glFinish()
+            }
+        }
+
+        fun draw(input: SurfaceRaster.GpuInput, patch: MapPatch, shift: MapPatch.Shift?): ImageBitmap {
             if (display == EGL14.EGL_NO_DISPLAY) prepare()
             val w = patch.width + 2 * patch.margin
             val h = patch.height + 2 * patch.margin
@@ -189,7 +272,11 @@ internal class SurfaceMapRenderer(private val context: Context) {
                     GL.glUniform4f(GL.glGetUniformLocation(program, "placement"), patch.originX, patch.originY, view.u, view.v)
                     GL.glUniform4f(GL.glGetUniformLocation(program, "transform"), view.cosine, view.sine, 0f, 0f)
                     GL.glUniform1f(GL.glGetUniformLocation(program, "screenHeight"), h.toFloat())
-                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
+                    if (shift != null) copyOverlap(shift)
+                    GL.glEnable(GL.GL_SCISSOR_TEST)
+                    if (shift == null) shade(0, 0, w, h) else shift.exposed(::shade)
+                    GL.glDisable(GL.GL_SCISSOR_TEST)
+                    saveMap(w, h)
                     val error = GL.glGetError()
                     check(error == GL.GL_NO_ERROR) { "OpenGL ES: $error" }
                     // Canvas に渡す前にこの専用スレッドで書き込みの完了を待つ。

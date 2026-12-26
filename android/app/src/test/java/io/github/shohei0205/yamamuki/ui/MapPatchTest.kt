@@ -21,6 +21,28 @@ class MapPatchTest {
     }
 
     @Test
+    fun reuseCoversOnlyNewPixelsInEveryDirection() {
+        for (dx in listOf(-180, 0, 180)) for (dy in listOf(-220, 0, 220)) {
+            val next = initial.copy(view = initial.view.copy(u = 640.25f - dx, v = 639.7f - dy))
+            val shift = requireNotNull(initial.reuse(next))
+            assertEquals(dx, shift.dx)
+            assertEquals(dy, shift.dy)
+            val residual = shift.patch.placement(next)
+            assertEquals(-0.25f, residual.x, 0.001f)
+            assertEquals(0.3f, residual.y, 0.001f)
+            var pixels = (shift.right - shift.left) * (shift.top - shift.bottom)
+            shift.exposed { x, y, w, h ->
+                assertTrue(x >= 0 && y >= 0 && x + w <= shift.w && y + h <= shift.h)
+                assertTrue(x + w <= shift.left || x >= shift.right || y + h <= shift.bottom || y >= shift.top)
+                pixels += w * h
+            }
+            assertEquals(shift.w * shift.h, pixels)
+        }
+        assertEquals(null, initial.reuse(initial.copy(view = initial.view.copy(cosine = 0.9f))))
+        assertEquals(null, initial.reuse(initial.copy(view = initial.view.copy(sine = 0.1f))))
+    }
+
+    @Test
     fun panRotationAndZoomKeepTheSameMapPointAtTheOrigin() {
         val east = initial.copy(view = SurfaceRaster.GpuView(660f, 630f, 0f, 0.5f), heading = 90.0)
         val position = initial.placement(east)

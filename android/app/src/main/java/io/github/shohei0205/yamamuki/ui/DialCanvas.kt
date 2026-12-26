@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -253,7 +254,7 @@ fun DialCanvas(
             val patch = MapPatch(SurfaceRaster.gpuView(detail.frame, lat, lon, headingDeg, pixels), headingDeg,
                 mapSize.width, mapSize.height + bleed, bottom + bleed)
             val failure by rememberUpdatedState(onSurfaceGpuFailure)
-            LaunchedEffect(renderer, detail, patch) {
+            SideEffect {
                 renderer.request(detail, patch) { if (it == null) failure() else snapshot = it }
             }
         }
