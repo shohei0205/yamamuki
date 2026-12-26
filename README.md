@@ -21,7 +21,7 @@
 - `ios/Yamamuki/` iOS アプリ。方位盤の描画（`DialCanvasView`）、画面（`DialView`）、設定（`SettingsView`）、現在地と方位の取得（`LocationService`）。画面の文言は `Localizable.xcstrings` にまとめ、Android の `android/app/src/main/res/values/strings.xml` と同じキー名にしている。
 - `ios/YamamukiUITests/` iOS アプリの UI テスト（XCUITest）。アプリを起動して方位盤と設定の画面を開き、画面を撮る。
 - `ios/project.yml` Xcode プロジェクトの設定（[XcodeGen](https://github.com/yonaskolb/XcodeGen) 用）。`ios/Yamamuki.xcodeproj` はここから生成し、git には入れない。
-- `shaders/Surface2D.txt` [2D 地図の GPU 描画](docs/surface-data.md#2d-地図の-gpu-描画) に使う、Android と iOS 共通のシェーダー。Android 10 以降と iOS では、配布版でも「ハードウェアアクセラレーション」がオンなら、2D の地図を動かしている間は GPU を使う。移動や拡大・縮小が止まると、オンでもオフでも CPU で仕上げた同じ画像を表示する。元の解像度のタイルを GPU に保持し、画面の解像度に合わせて補間する。Android では画面より広く描いた地図を保持し、移動中は山名と一緒に動かす。平行移動では前の地図を再利用し、新たに見える部分だけを補間する。
+- `shaders/Surface2D.txt` [2D 地図の GPU 描画](docs/surface-data.md#2d-地図の-gpu-描画) に使う、Android と iOS 共通のシェーダー。Android 10 以降と iOS では、配布版でも「ハードウェアアクセラレーション」がオンなら、2D の地図を動かしている間は GPU を使う。移動や拡大・縮小が止まると、オンでもオフでも CPU で仕上げた同じ画像を表示する。GPS のわずかな揺れで画像を作り直さずに済むよう、画像の中心を緯度・経度ともに 0.00025 度刻みにそろえる。地図の表示位置には実際の座標を使う。元の解像度のタイルを GPU に保持し、画面の解像度に合わせて補間する。Android では画面より広く描いた地図を保持し、移動中は山名と一緒に動かす。平行移動では前の地図を再利用し、新たに見える部分だけを補間する。
 - `docs/` アプリの詳しい仕様（下の「詳しい仕様」）と、開発中に分かったことの記録。README の画像も置く。
 - `site/` GitHub Pages で公開するページ（プライバシーポリシー `site/privacy/index.html` → https://shohei0205.github.io/yamamuki/privacy/ ）と、アプリが読む山データ・地表データのカタログと参照先ファイル（`site/data/`）。main に入ると `.github/workflows/pages.yml` で公開する（Settings → Pages の Source は「GitHub Actions」）。
 

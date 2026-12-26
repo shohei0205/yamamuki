@@ -5,6 +5,36 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testDetailGridIgnoresGpsNoiseAndKeepsTheViewportCovered() {
+        let center = SurfaceRaster.detailFrame(35, 139, 1.1)
+        XCTAssertEqual(center, SurfaceRaster.detailFrame(35.0001, 138.9999, 1.1))
+        XCTAssertFalse(SurfaceRaster.needsRender(center, centerLat: 35.0001, centerLon: 138.9999, rangeKm: 1.1))
+        XCTAssertTrue(SurfaceRaster.needsRender(center, centerLat: 35.02, centerLon: 139, rangeKm: 1.1))
+        XCTAssertEqual(SurfaceRaster.detailFrame(35.0002, 139, 1.1).centerLat, 35.00025)
+        XCTAssertLessThan(center.radiusKm, SurfaceRaster.detailFrame(35, 139, 2).radiusKm)
+    }
+
+    func testNextTilesStartBeforeTheOldMapLeavesTheScreen() {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 2)
+        XCTAssertFalse(SurfaceRaster.needsRender(frame, centerLat: 35.006, centerLon: 139, rangeKm: 1))
+        XCTAssertTrue(SurfaceRaster.needsRender(frame, centerLat: 35.006, centerLon: 139, rangeKm: 1, prefetch: true))
+        XCTAssertTrue(SurfaceRaster.canReuseMotion(frame, 35.01, 139, 1))
+        XCTAssertFalse(SurfaceRaster.canReuseMotion(frame, 35.02, 139, 1))
+    }
+
+    func testWaterCorrectionChangesGraduallyAtTheBank() {
+        func mask(_ peak: Int, _ bank: Int) -> Int {
+            let raw: [UInt8] = [0, 0, 0, UInt8(peak), 110, UInt8(bank), 0, 0, 0]
+            let tile = SurfaceTile(z: 10, x: 909, y: 403)
+            let result = SurfaceRaster.waterMask(tile, side: 3, raw: raw, gain: 2048) { _ in nil }
+            return Int(result[4])
+        }
+        for peak in 161...255 {
+            XCTAssertLessThanOrEqual(abs(mask(peak, 160) - mask(peak - 1, 160)), 3)
+        }
+        XCTAssertLessThanOrEqual(abs(mask(210, 110) - mask(210, 111)), 2)
+    }
+
     func testWaterBoundaryKeepsTheBankBetweenParallelChannelsAcrossTiles() {
         // 本流と細い水路の間に、水域の濃さが 1/3 残る中州を置く。
         let row: [UInt8] = [255, 255, 85, 187, 0, 50]

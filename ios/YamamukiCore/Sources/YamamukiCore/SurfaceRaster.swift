@@ -50,13 +50,27 @@ public enum SurfaceRaster {
         return radius
     }
 
+    // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
+    // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
+    public static func detailFrame(_ lat: Double, _ lon: Double, _ rangeKm: Double) -> SurfaceFrame {
+        func snap(_ value: Double) -> Double { floor(value * 4000 + 0.5) / 4000 }
+        return SurfaceFrame(centerLat: snap(lat), centerLon: snap(lon), radiusKm: radiusKm(rangeKm))
+    }
+
     /// 画像を作り直すか。まだ無いとき、画面が画像からはみ出すとき、画像が粗すぎるときに作り直す。
     /// `centerLat`・`centerLon` は画面の基準の位置(ヘディングアップでは現在地、手動位置モードでは動かした先)。
-    public static func needsRender(_ frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double) -> Bool {
+    public static func needsRender(_ frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double, prefetch: Bool = false) -> Bool {
         guard let frame else { return true }
         let drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
-        if drift + rangeKm * reach > frame.radiusKm { return true }
+        // GPU 用は余白を使い切る前に次の範囲の準備を始める。
+        if drift + rangeKm * reach * (prefetch ? 1.25 : 1) > frame.radiusKm { return true }
         return frame.radiusKm > radiusKm(rangeKm) * tooWide
+    }
+
+    // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
+    public static func canReuseMotion(_ frame: SurfaceFrame, _ lat: Double, _ lon: Double, _ rangeKm: Double) -> Bool {
+        frame.radiusKm >= rangeKm * reach && frame.radiusKm <= radiusKm(rangeKm) * tooWide &&
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
     }
 
     public static let previewSize = size / 2
@@ -205,7 +219,9 @@ public enum SurfaceRaster {
             let peak = max(v, max(max(left, right), max(up, down)), max(max(nw, ne), max(sw, se)))
             // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
             let banks = max(max(min(left, right), min(up, down)), max(min(nw, se), min(ne, sw)))
-            let valley = peak >= 180 && banks > v ? min(70, banks - v + 24) : 0
+            // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
+            let strength = min(70, max(0, peak - 145))
+            let valley = (strength * min(46, max(0, banks - v)) + 23) / 46
             let edge = max(34, (peak * 55 + 50) / 100)
             let normalized = max(0, min(255, (128 * v + edge / 2) / edge - valley))
             result[i] = UInt8(v + (((normalized - v) * blend + 128) >> 8))

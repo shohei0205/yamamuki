@@ -50,16 +50,30 @@ object SurfaceRaster {
         return radius
     }
 
+    // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
+    // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
+    fun detailFrame(lat: Double, lon: Double, rangeKm: Double): SurfaceFrame {
+        fun snap(value: Double) = floor(value * 4000.0 + 0.5) / 4000.0
+        return SurfaceFrame(snap(lat), snap(lon), radiusKm(rangeKm))
+    }
+
     /**
      * 画像を作り直すか。まだ無いとき、画面が画像からはみ出すとき、画像が粗すぎるときに作り直す。
      * [centerLat]・[centerLon] は画面の基準の位置(ヘディングアップでは現在地、手動位置モードでは動かした先)。
      */
-    fun needsRender(frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double): Boolean {
+    fun needsRender(frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double, prefetch: Boolean = false): Boolean {
         if (frame == null) return true
         val drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
-        if (drift + rangeKm * REACH > frame.radiusKm) return true
+        // GPU 用は余白を使い切る前に次の範囲の準備を始める。
+        val reach = rangeKm * REACH * (if (prefetch) 1.25 else 1.0)
+        if (drift + reach > frame.radiusKm) return true
         return frame.radiusKm > radiusKm(rangeKm) * TOO_WIDE
     }
+
+    // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
+    fun canReuseMotion(frame: SurfaceFrame, lat: Double, lon: Double, rangeKm: Double): Boolean =
+        frame.radiusKm >= rangeKm * REACH && frame.radiusKm <= radiusKm(rangeKm) * TOO_WIDE &&
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
 
     const val PREVIEW_SIZE = SIZE / 2
 
@@ -178,7 +192,9 @@ object SurfaceRaster {
             val peak = maxOf(v, maxOf(maxOf(left, right), maxOf(up, down)), maxOf(maxOf(nw, ne), maxOf(sw, se)))
             // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
             val banks = maxOf(maxOf(minOf(left, right), minOf(up, down)), maxOf(minOf(nw, se), minOf(ne, sw)))
-            val valley = if (peak >= 180 && banks > v) minOf(70, banks - v + 24) else 0
+            // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
+            val strength = (peak - 145).coerceIn(0, 70)
+            val valley = (strength * (banks - v).coerceIn(0, 46) + 23) / 46
             val edge = maxOf(34, (peak * 55 + 50) / 100)
             val normalized = ((128 * v + edge / 2) / edge - valley).coerceIn(0, 255)
             result[i] = (v + (((normalized - v) * blend + 128) shr 8)).toByte()
@@ -530,7 +546,9 @@ object SurfaceRaster {
     }
 
     /** Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。 */
-    class GpuInput(val meta: IntArray, val pixels: IntArray)
+    class GpuInput(val meta: IntArray, val pixels: IntArray) {
+        val usesContour: Boolean get() = meta[6] == 1
+    }
 
     fun gpuInput(
         frame: SurfaceFrame,

@@ -241,7 +241,7 @@ fun DialCanvas(
     val detail = surface?.motion
     val lat = viewportLatitude ?: latitude
     val lon = viewportLongitude ?: longitude
-    var snapshot by remember(detail?.gpu != null, detail?.substitute) { mutableStateOf<MapSnapshot?>(null) }
+    var snapshot by remember(surface?.source, detail?.gpu != null, detail?.substitute) { mutableStateOf<MapSnapshot?>(null) }
     if (android.os.Build.VERSION.SDK_INT >= 29 && detail?.gpu != null && lat != null && lon != null) {
         val context = LocalContext.current
         val density = LocalDensity.current
@@ -250,7 +250,7 @@ fun DialCanvas(
         val chart = with(density) { DialGeometry.CHART_TOP_DP.dp.toPx() }
         val pixels = (mapSize.height - bottom - chart) / rangeKm
         if (pixels > 0 && mapSize.width > 0) {
-            val renderer = remember(context, detail.substitute) { SurfaceMapRenderer(context) }
+            val renderer = remember(context, detail.substitute, detail.gpu.usesContour) { SurfaceMapRenderer(context) }
             DisposableEffect(renderer) { onDispose { renderer.close() } }
             val viewport = MapCenter(lat, lon)
             val observer = MapCenter(latitude ?: lat, longitude ?: lon)
@@ -280,7 +280,7 @@ fun DialCanvas(
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
                 drawSurface(surface, origin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
-                    MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude), snapshot)
+                    MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude), rangeKm, snapshot)
             }
             if (pxPerKm > 0f && !surfaceShown) drawGroundBands(observer, pxPerKm, rangeKm)
             if (viewFanAlpha > 0f) {
@@ -356,6 +356,7 @@ private fun DrawScope.drawSurface(
     headingDeg: Double,
     observer: MapCenter,
     viewport: MapCenter,
+    rangeKm: Double,
     snapshot: MapSnapshot?,
 ) {
     fun bounds(layer: SurfaceImage): IntRect {
@@ -375,8 +376,12 @@ private fun DrawScope.drawSurface(
     }
 
     // 新しい範囲を準備中でも、手元の地図と山名は必ず同じ表示位置を使う。
-    val cached = snapshot?.takeIf { surface.detail?.gpu != null }
-    val detail = cached?.layer ?: surface.detail
+    // タイルの切り替えと GPU の描画完了には時間差がある。前の描画の重なる部分を残す。
+    val cached = snapshot?.takeIf {
+        surface.detail?.gpu != null && (it.layer === surface.detail ||
+            SurfaceRaster.canReuseMotion(it.layer.frame, viewport.latitude, viewport.longitude, rangeKm))
+    }
+    val detail = cached?.layer ?: surface.detail?.takeIf { it.gpu == null } ?: surface.fallback
     val angle = detail?.imageHeading(observer, viewport, headingDeg) ?: headingDeg
     val placement = cached?.let {
         val next = SurfaceRaster.gpuView(it.layer.frame, viewport.latitude, viewport.longitude, angle, pxPerKm.toDouble())

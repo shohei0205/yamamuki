@@ -50,11 +50,17 @@ class SurfaceImage(
     val gpu: SurfaceRaster.GpuInput? = null,
 )
 
-data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?, val motion: SurfaceImage? = null) {
+data class SurfaceLayers(
+    val detail: SurfaceImage?,
+    val preview: SurfaceImage?,
+    val motion: SurfaceImage?,
+    val fallback: SurfaceImage?,
+    val source: SurfaceRenderer?,
+) {
     val substitute get() = detail?.substitute == true
 }
 
-private data class Viewport(val lat: Double, val lon: Double, val rangeKm: Double)
+internal data class Viewport(val lat: Double, val lon: Double, val rangeKm: Double)
 
 /**
  * 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。
@@ -347,7 +353,7 @@ fun rememberSurfaceImage(
         if (connected && image?.substitute == true) retryRequested = true
     }
     var moving by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
-    val target = view?.let { SurfaceFrame(it.lat, it.lon, SurfaceRaster.radiusKm(it.rangeKm)) }
+    val target = view?.let { SurfaceRaster.detailFrame(it.lat, it.lon, it.rangeKm) }
     val substitute = image?.substitute == true
     if (useGpu && renderer != null) {
         // 準備中の移動要求は最新の位置だけを残す。GPU の結果で完成画像を上書きしない。
@@ -355,7 +361,7 @@ fun rememberSurfaceImage(
             snapshotFlow { view }.conflate().collect { v ->
                 if (v == null) return@collect
                 val current = moving?.takeIf { it.substitute == substitute }
-                if (!SurfaceRaster.needsRender(current?.frame, v.lat, v.lon, v.rangeKm)) return@collect
+                if (!SurfaceRaster.needsRender(current?.frame, v.lat, v.lon, v.rangeKm, prefetch = true)) return@collect
                 try {
                     val frame = SurfaceFrame(v.lat, v.lon, SurfaceRaster.radiusKm(v.rangeKm))
                     renderer.motion(frame, substitute)?.let { moving = it }
@@ -383,14 +389,21 @@ fun rememberSurfaceImage(
         }
     }
     val background = preview?.takeIf { it.substitute == (image?.substitute == true) }
-    val visible = displaySurface(image, moving, target)
-    return if (visible == null && background == null) null else SurfaceLayers(visible, background, moving?.takeIf { it.substitute == substitute })
+    val visible = displaySurface(image, moving, target, view)
+    return if (visible == null && background == null) null else SurfaceLayers(
+        visible, background, moving?.takeIf { it.substitute == substitute }, image, renderer,
+    )
 }
 
 // 画面の中心と縮尺から決めた同じ範囲を仕上げる。移動方向や GPU の準備順に依存させない。
-internal fun displaySurface(final: SurfaceImage?, moving: SurfaceImage?, target: SurfaceFrame?): SurfaceImage? {
-    if (final?.frame == target) return final
-    return moving?.takeIf { it.substitute == (final?.substitute == true) } ?: final
+internal fun displaySurface(final: SurfaceImage?, moving: SurfaceImage?, target: SurfaceFrame?, view: Viewport?): SurfaceImage? {
+    if (final?.frame == target || view == null) return final
+    if (moving == null || moving.substitute != (final?.substitute == true)) return final
+    if (!SurfaceRaster.canReuseMotion(moving.frame, view.lat, view.lon, view.rangeKm)) return final
+    // 新しい完成画像だけが全体を覆う場合は、欠けた GPU 画像に戻さない。
+    if (SurfaceRaster.needsRender(moving.frame, view.lat, view.lon, view.rangeKm) &&
+        !SurfaceRaster.needsRender(final?.frame, view.lat, view.lon, view.rangeKm)) return final
+    return moving
 }
 
 private const val LOCAL_RENDER_DELAY_MS = 100L

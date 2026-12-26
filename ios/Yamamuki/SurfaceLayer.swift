@@ -266,7 +266,14 @@ final class SurfaceLayerModel: ObservableObject {
     @Published private var target: SurfaceFrame?
     var image: SurfaceLayers? {
         // GPU の準備が遅れて完了しても、同じ位置の完成画像を上書きしない。
-        let visible = detail?.frame == target ? detail : (moving ?? detail)
+        // 準備中やタイル不足で古い GPU 画像が残っていても、範囲外では広域画像を使う。
+        var visible = detail
+        if detail?.frame != target, let moving, let view = latest, let lat = view.centerLat, let lon = view.centerLon,
+           SurfaceRaster.canReuseMotion(moving.frame, lat, lon, view.rangeKm),
+           !SurfaceRaster.needsRender(moving.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) ||
+            SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
+            visible = moving
+        }
         guard visible != nil || preview != nil else { return nil }
         return SurfaceLayers(detail: visible, preview: preview, motion: moving)
     }
@@ -287,7 +294,7 @@ final class SurfaceLayerModel: ObservableObject {
             guard let self else { return }
             defer { if !Task.isCancelled { self.tileTask = nil } }
             while !Task.isCancelled, let view = self.latest, let lat = view.centerLat, let lon = view.centerLon,
-                  SurfaceRaster.needsRender(self.moving?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
+                  SurfaceRaster.needsRender(self.moving?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm, prefetch: true) {
                 let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(view.rangeKm))
                 guard let input = await source.motion(frame), !Task.isCancelled else { return }
                 self.moving = SurfaceLayerImage(image: nil, gpu: input, frame: frame, complete: true)
@@ -436,7 +443,7 @@ final class SurfaceLayerModel: ObservableObject {
         shown = renderer != nil || terrain
         online = request.online != nil && renderer != nil && !substituted
         guard let renderer, let lat = request.centerLat, let lon = request.centerLon else { return }
-        let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(request.rangeKm))
+        let frame = SurfaceRaster.detailFrame(lat, lon, request.rangeKm)
         target = frame
         if request.useGpu { prepareTiles(substituted ? (substituteRenderer ?? renderer) : renderer) }
         while !Task.isCancelled {

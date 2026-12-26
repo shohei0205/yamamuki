@@ -32,10 +32,31 @@ class SubstitutingSurfaceRendererTest {
     fun finishedImageWinsEvenWhenMotionCompletesLater() {
         val final = image()
         val moving = image()
-        assertSame(final, displaySurface(final, null, frame))
-        assertSame(final, displaySurface(final, moving, frame))
-        assertSame(moving, displaySurface(final, moving, frame.copy(centerLon = 137.7)))
-        assertSame(final, displaySurface(final, null, frame.copy(centerLon = 137.7)))
+        val view = Viewport(frame.centerLat, frame.centerLon, 4.0)
+        assertSame(final, displaySurface(final, null, frame, view))
+        assertSame(final, displaySurface(final, moving, frame, view))
+        assertSame(moving, displaySurface(final, moving, frame.copy(centerLon = 137.61), view.copy(lon = 137.61)))
+        assertSame(final, displaySurface(final, null, frame.copy(centerLon = 137.61), view.copy(lon = 137.61)))
+    }
+
+    @Test
+    fun staleGpuImageDoesNotHideTheLastMapOrPreview() {
+        val final = image()
+        val moving = image()
+        val distant = frame.copy(centerLon = 140.0)
+        val view = Viewport(distant.centerLat, distant.centerLon, 4.0)
+        assertSame(final, displaySurface(final, moving, distant, view))
+        assertNull(displaySurface(null, moving, distant, view))
+    }
+
+    @Test
+    fun keepsOverlappingDetailUntilBetterTilesArrive() {
+        val moving = image()
+        val target = frame.copy(centerLat = 36.56)
+        val view = Viewport(target.centerLat, target.centerLon, 4.0)
+        assertSame(moving, displaySurface(null, moving, target, view))
+        val closer = SurfaceImage(null, frame.copy(centerLat = 36.55))
+        assertSame(closer, displaySurface(closer, moving, target, view))
     }
 
     @Test

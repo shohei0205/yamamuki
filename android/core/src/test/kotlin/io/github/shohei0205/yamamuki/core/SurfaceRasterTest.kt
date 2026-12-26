@@ -12,6 +12,40 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun detailGridIgnoresGpsNoiseAndKeepsTheViewportCovered() {
+        val center = SurfaceRaster.detailFrame(35.0, 139.0, 1.1)
+        assertEquals(center, SurfaceRaster.detailFrame(35.0001, 138.9999, 1.1))
+        assertFalse(SurfaceRaster.needsRender(center, 35.0001, 138.9999, 1.1))
+        assertTrue(SurfaceRaster.needsRender(center, 35.02, 139.0, 1.1))
+        assertEquals(35.00025, SurfaceRaster.detailFrame(35.0002, 139.0, 1.1).centerLat)
+        assertTrue(center.radiusKm < SurfaceRaster.detailFrame(35.0, 139.0, 2.0).radiusKm)
+    }
+
+    @Test
+    fun nextTilesStartBeforeTheOldMapLeavesTheScreen() {
+        val frame = SurfaceFrame(35.0, 139.0, 2.0)
+        assertFalse(SurfaceRaster.needsRender(frame, 35.006, 139.0, 1.0))
+        assertTrue(SurfaceRaster.needsRender(frame, 35.006, 139.0, 1.0, prefetch = true))
+        assertTrue(SurfaceRaster.canReuseMotion(frame, 35.01, 139.0, 1.0))
+        assertFalse(SurfaceRaster.canReuseMotion(frame, 35.02, 139.0, 1.0))
+    }
+
+    @Test
+    fun waterCorrectionChangesGraduallyAtTheBank() {
+        fun mask(peak: Int, bank: Int): Int {
+            val raw = ByteArray(9)
+            raw[3] = peak.toByte()
+            raw[4] = 110
+            raw[5] = bank.toByte()
+            return SurfaceRaster.waterMask(SurfaceTile(10, 909, 403), 3, raw, 2048) { null }[4].toInt() and 255
+        }
+        for (peak in 161..255) {
+            assertTrue(kotlin.math.abs(mask(peak, 160) - mask(peak - 1, 160)) <= 3)
+        }
+        assertTrue(kotlin.math.abs(mask(210, 110) - mask(210, 111)) <= 2)
+    }
+
+    @Test
     fun waterBoundaryKeepsTheBankBetweenParallelChannelsAcrossTiles() {
         // 本流と細い水路の間に、水域の濃さが 1/3 残る中州を置く。
         val row = intArrayOf(255, 255, 85, 187, 0, 50)
