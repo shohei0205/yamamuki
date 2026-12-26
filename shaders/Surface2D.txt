@@ -263,7 +263,7 @@ vec4 contour(LOCAL vec4 s[36],vec2 delta) {
     return mix(base,total/max(weight,1e-8),clamp(weight,0.,1.));
 }
 
-// meta は画像の一辺、タイルの一辺・列数・行数、格子の点数・間隔、種類、陰影の基準・強さ、配色、格子点の順。
+// meta は画像の一辺、タイルの一辺・列数・行数、格子の点数・間隔、種類、陰影の基準・強さ、配色、格子点、拡大倍率（256 が等倍）の順。
 vec2 node(META int i) { return vec2(BITS(meta[12+2*i]),BITS(meta[13+2*i])); }
 vec4 unpackColor(uint c) {
     return vec4(float((c>>16)&255u),float((c>>8)&255u),float(c&255u),float(c>>24))/255.;
@@ -275,6 +275,95 @@ vec4 readPixel(DATA ivec2 pos,int side,int cols,int rows,bool masks) {
     // 地図は透明度を掛けて補間する。地表は森林・陰影・水域を独立に扱う。
     return masks ? c : vec4(c.rgb*c.a,c.a);
 }
+// 森林・水域の比較用。0 にすると従来の濃度補正だけで描く。
+#ifndef MASK_BOUNDARY
+#define MASK_BOUNDARY 1
+#endif
+
+// CPU の sharpen と同じ境目・下限・倍率上限。水域では薄い川を残す。
+vec2 sharpenMasks(vec2 value,float mag) {
+    vec2 halfRange=.5/min(vec2(mag),vec2(8.,4.));
+    vec2 edge=vec2(.5,.175);
+    vec2 low=max(vec2(0.,.05),edge-halfRange);
+    vec2 sharp=clamp((value-low)/(edge+halfRange-low),vec2(0.),vec2(1.));
+    return floor(sharp*255.+.5)/255.;
+}
+
+// 3×3 の濃度から森林や湖岸を横切る直線を推定する。
+// 濃度が増える向きを法線にし、変化の大きい軸を基準に行と列を入れ替える。
+float boundary3(vec3 a,vec3 b,vec3 c,vec2 offset,float mag,float fallback,bool water) {
+    vec3 cols=a+b+c;
+    vec3 rows=vec3(dot(a,vec3(1.)),dot(b,vec3(1.)),dot(c,vec3(1.)));
+    // 両岸が近い川は、流れに直交する 3 本の断面の重心から中心線を求める。
+    // 水域が片側に続くときや、上下どちらかの断面に水がないときは通常の境界推定に任せる。
+    float line=0., trust=0.;
+    if (water) {
+        // 中央が陸なら、隣の水面の色が対岸にもう一本の線として出るのを防ぐ。
+        if (b.y==0.) return 0.;
+        bool alongY=min(rows.x,rows.z)>=min(cols.x,cols.z);
+        vec3 mass=alongY?rows:cols;
+        vec3 moment=alongY?vec3(a.z-a.x,b.z-b.x,c.z-c.x):c-a;
+        vec3 slice3=alongY?b:vec3(a.y,b.y,c.y);
+        float peak=max(slice3.y,max(slice3.x,slice3.z));
+        float low=min(slice3.y,min(slice3.x,slice3.z));
+        if (min(mass.x,mass.z)>.03 && mass.y>.03 && mass.y<1.4 && peak-low>.03 && abs(slice3.x-slice3.z)<.95) {
+            vec3 centers=moment/mass;
+            // 近傍の端で切れた断面の重心が中央に寄る分を補う。
+            centers*=1.+.32*smoothstep(vec3(.22),vec3(.75),abs(centers));
+            vec2 axis=alongY?offset:offset.yx;
+            float slope3=.5*(centers.z-centers.x);
+            float mid=dot(centers,vec3(.25,.5,.25));
+            float dist=abs(axis.x-mid-slope3*axis.y);
+            float scale=mag*ROOT(1.+slope3*slope3);
+            // 細い川が消えにくいように、拡大率に応じて最小幅を最大 1.5 画素まで確保する。
+            float width=max(min(1.5,.45*mag),mass.y*scale);
+            line=clamp(.5+.5*width-dist*scale,0.,1.);
+            trust=1.-smoothstep(1.,1.4,max(mass.x,max(mass.y,mass.z)));
+            if (trust==1.) return line;
+        }
+    }
+    vec2 grad=vec2(cols.z-cols.x,rows.z-rows.x);
+    bool vertical=abs(grad.y)>abs(grad.x);
+    vec3 crossLine=vertical?vec3(a.y,b.y,c.y):b;
+    vec3 heights=vertical?cols:rows;
+    vec2 q=vertical?offset.yx:offset;
+    float contrast=crossLine.z-crossLine.x;
+    float confidence=smoothstep(.15,.65,abs(contrast));
+    if (confidence==0.) return mix(fallback,line,trust);
+    float tilt=clamp((heights.z-heights.x)*.5,-1.,1.);
+    // 断面の濃度の和が 1.5 なら境界は中央を通る。
+    float shift=heights.y-1.5;
+    float d=sign(contrast)*q.x+tilt*q.y+shift;
+    float coverage=clamp(.5+mag*d*ROOT(1.+tilt*tilt),0.,1.);
+    return mix(mix(fallback,coverage,confidence),line,trust);
+}
+
+vec2 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float mag,vec2 value) {
+    vec2 sharp=sharpenMasks(value,mag);
+#if MASK_BOUNDARY
+    if (center.x<1 || center.y<1 || center.x+1>=cols*side || center.y+1>=rows*side) return sharp;
+    vec4 s[9];
+    // タイル内ならアドレスを 1 回だけ計算する。境界をまたぐときは隣のタイルからも読む。
+    ivec2 localPos=center%side;
+    if (localPos.x>0 && localPos.y>0 && localPos.x<side-1 && localPos.y<side-1) {
+        int tile=(center.y/side)*cols+center.x/side;
+        int first=tile*side*side+(localPos.y-1)*side+localPos.x-1;
+        for (int k=0;k<9;k++) s[k]=unpackColor(tiles[first+k%3+k/3*side]);
+    } else {
+        for (int k=0;k<9;k++) s[k]=readPixel(INPUT center+ivec2(k%3-1,k/3-1),side,cols,rows,true);
+    }
+    for (int k=0;k<9;k++) if (s[k].a<1.) return sharp;
+    vec2 result;
+    result.x=boundary3(vec3(s[0].r,s[1].r,s[2].r),vec3(s[3].r,s[4].r,s[5].r),
+                       vec3(s[6].r,s[7].r,s[8].r),offset,mag,sharp.x,false);
+    result.y=boundary3(vec3(s[0].b,s[1].b,s[2].b),vec3(s[3].b,s[4].b,s[5].b),
+                       vec3(s[6].b,s[7].b,s[8].b),offset,mag,sharp.y,true);
+    return mix(sharp,result,smoothstep(1.,2.,mag));
+#else
+    return sharp;
+#endif
+}
+
 #ifdef __METAL_VERSION__
 kernel void drawSurface(device const uint *meta [[buffer(0)]], device const uint *tiles [[buffer(1)]],
                         device uint *pixels [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
@@ -298,7 +387,7 @@ void main() {
                   mix(readPixel(INPUT anchor+ivec2(0,1),side,cols,rows,masks),
                       readPixel(INPUT anchor+ivec2(1,1),side,cols,rows,masks),delta.x),delta.y);
     // 元解像度に近づくと通常補間へ戻す。欠損の縁には架空の輪郭を作らない。
-    if (footprint<1. && meta[6]!=2u && anchor.x>=2 && anchor.y>=2
+    if (!masks && footprint<1. && meta[6]!=2u && anchor.x>=2 && anchor.y>=2
         && anchor.x+3<cols*side && anchor.y+3<rows*side) {
         vec4 samples[36];
         bool complete=true;
@@ -314,25 +403,18 @@ void main() {
 #undef SAMPLE_POINT
         if (complete) {
             float blend=1.-smoothstep(.7,1.,footprint);
-            // 森林と水域を別々に復元し、陰影は線の判定に含めない。平坦な層の復元を省く。
-            for (int passIndex=0;passIndex<(masks?2:1);passIndex++) {
-                bool forest=passIndex==0;
-                if (masks ? (forest?spread.r:spread.b)==0. : dot(spread,spread)==0.) continue;
-                vec4 layer[36];
-#define LAYER_POINT(k) { \
-                    vec4 value=samples[k]; \
-                    layer[k]=masks?vec4(vec3(forest?value.r:value.b),1.):value; \
-                }
-                FOR36(LAYER_POINT)
-#undef LAYER_POINT
-                vec4 color=contour(layer,delta);
-                if (!masks) base=mix(base,color,blend);
-                else if (forest) base.r=mix(base.r,color.r,blend);
-                else base.b=mix(base.b,color.r,blend);
-            }
+            if (dot(spread,spread)>0.) base=mix(base,contour(samples,delta),blend);
         }
     }
     if (masks) {
+        float mag=float(meta[12+2*nodes*nodes])/256.;
+        if (mag>1.) {
+            ivec2 center=ivec2(floor(q+.5));
+            vec2 value=vec2(base.r/max(base.a,1e-8),base.b);
+            vec2 coverage=maskCoverage(INPUT center,q-vec2(center),side,cols,rows,mag,value);
+            base.r=coverage.x*base.a;
+            base.b=coverage.y;
+        }
         float neutral=float(meta[7])/255.;
         float gain=1.+BITS(meta[8])*(base.g/max(base.a,1e-8)-neutral)/neutral;
         vec3 ground=mix(unpackColor(meta[9]).rgb,unpackColor(meta[10]).rgb,base.r/max(base.a,1e-8));

@@ -357,6 +357,8 @@ public enum SurfaceRaster {
             meta.append(Float(points.us[i] * world - Double(xs.lowerBound * side)).bitPattern)
             meta.append(Float(points.vs[i] * world - Double(ys.lowerBound * side)).bitPattern)
         }
+        // 末尾は従来の輪郭強調と同じ倍率（256 が等倍）。
+        meta.append(UInt32((magnification(frame, level: level) * Double(gainOne)).rounded()))
         var pixels = [UInt32](repeating: 0, count: xs.count * ys.count * side * side)
         var offset = 0
         for y in ys {

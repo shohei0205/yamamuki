@@ -30,6 +30,19 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(photo.meta[6], 2)
     }
 
+    func testGpuUsesTheSameMaskMagnificationAsCpu() throws {
+        let level = SurfaceLevel(z: 12, tilePixels: 256)
+        let radius = SurfaceTiles.metersPerPixel(level, lat: 36) * Double(SurfaceRaster.size) / 2000
+        let cases: [(Double, UInt32)] = [(0.8, 256), (1, 256), (2.8125, 720), (12, 2048)]
+        for (scale, expected) in cases {
+            let frame = SurfaceFrame(centerLat: 36, centerLon: 138, radiusKm: radius / scale)
+            let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level))
+            let nodes = Int(input.meta[4])
+            XCTAssertEqual(input.meta.count, 12 + 2 * nodes * nodes + 1)
+            XCTAssertEqual(input.meta.last, expected)
+        }
+    }
+
     func testGpuPacksMasksAndLimitsMemoryBeforeLoading() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1)
         let shade = SurfaceShade(neutral: 100, strength: 0.5)

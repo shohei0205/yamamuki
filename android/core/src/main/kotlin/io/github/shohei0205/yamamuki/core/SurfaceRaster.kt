@@ -358,7 +358,9 @@ object SurfaceRaster {
         val meta = intArrayOf(
             SIZE, side, cols, rows, grid.nodes, GRID, mode, neutral,
             (shade?.strength ?: 0.0).toFloat().toBits(), palette.ground, palette.forest, palette.water,
-        ).copyOf(12 + grid.us.size * 2)
+        ).copyOf(12 + grid.us.size * 2 + 1)
+        // 末尾は従来の輪郭強調と同じ倍率（256 が等倍）。
+        meta[meta.lastIndex] = (magnification(frame, level) * GAIN_ONE).roundToInt()
         // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
         val world = SurfaceTiles.tileCount(level.z) * side
         for (i in grid.us.indices) {

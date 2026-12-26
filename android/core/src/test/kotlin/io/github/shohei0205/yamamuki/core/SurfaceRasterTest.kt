@@ -37,6 +37,18 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun gpuUsesTheSameMaskMagnificationAsCpu() {
+        val level = SurfaceLevel(12, 256)
+        val radius = SurfaceTiles.metersPerPixel(level, 36.0) * SurfaceRaster.SIZE / 2000.0
+        for ((scale, expected) in listOf(0.8 to 256, 1.0 to 256, 2.8125 to 720, 12.0 to 2048)) {
+            val input = requireNotNull(SurfaceRaster.gpuInput(SurfaceFrame(36.0, 138.0, radius / scale), level))
+            val nodes = input.meta[4]
+            assertEquals(12 + 2 * nodes * nodes + 1, input.meta.size)
+            assertEquals(expected, input.meta.last())
+        }
+    }
+
+    @Test
     fun gpuPacksMasksAndLimitsMemoryBeforeLoading() {
         val frame = SurfaceFrame(0.0, 0.0, 1.0)
         val input = requireNotNull(SurfaceRaster.gpuInput(frame, SurfaceLevel(12, 16), shade = SurfaceShade(100, 0.5)) {
