@@ -155,6 +155,48 @@ object SurfaceRaster {
     /** 1 枚のタイルの、森林・陰影・水域の濃さ(1 画素 1 バイト、0〜255)。無いレイヤーは null。 */
     class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?)
 
+    /** 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。 */
+    fun tileWithParents(
+        tile: SurfaceTile, level: SurfaceLevel, levels: List<SurfaceLevel>,
+        read: (SurfaceTile, SurfaceLevel) -> TileLayers?,
+    ): TileLayers? {
+        read(tile, level)?.let { return it }
+        for (parent in levels.filter { it.z < tile.z }.sortedByDescending { it.z }) {
+            val shift = tile.z - parent.z
+            val key = SurfaceTile(parent.z, tile.x shr shift, tile.y shr shift)
+            val layers = read(key, parent) ?: continue
+            val parts = 1 shl shift
+            val side = level.tilePixels
+            val width = parent.tilePixels
+            // 親子でタイルの一辺が異なる場合も、画素の中心を親の座標に合わせる。
+            fun axis(index: Int) = DoubleArray(side) { i ->
+                ((index % parts + (i + 0.5) / side) * width / parts - 0.5).coerceIn(0.0, width - 1.0)
+            }
+            val xs = axis(tile.x)
+            val ys = axis(tile.y)
+            fun expand(mask: ByteArray?): ByteArray? {
+                if (mask == null) return null
+                val out = ByteArray(side * side)
+                for (y in ys.indices) {
+                    val top = ys[y].toInt()
+                    val bottom = minOf(top + 1, width - 1)
+                    val fy = ys[y] - top
+                    fun column(x: Int) = (mask[top * width + x].toInt() and 255) * (1 - fy) +
+                        (mask[bottom * width + x].toInt() and 255) * fy
+                    for (x in xs.indices) {
+                        val left = xs[x].toInt()
+                        val fx = xs[x] - left
+                        val value = column(left) * (1 - fx) + column(minOf(left + 1, width - 1)) * fx
+                        out[y * side + x] = value.roundToInt().toByte()
+                    }
+                }
+                return out
+            }
+            return TileLayers(expand(layers.forest), expand(layers.hillshade), expand(layers.water))
+        }
+        return null
+    }
+
     /**
      * 元の画素が画像の何画素に拡大されるか(1 以上)。1 画素より細かい段が無くて拡大するときだけ、1 より大きくなる。
      * 輪郭を鋭くする傾きに使う。

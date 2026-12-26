@@ -5,6 +5,42 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testMissingTileUsesNearestParentAndPreservesExistingLayers() {
+        let tile = SurfaceTile(z: 4, x: 5, y: 6)
+        let level = SurfaceLevel(z: 4, tilePixels: 3)
+        let levels = [1, 3, 2, 4].map { SurfaceLevel(z: $0, tilePixels: 8) }
+        var seen: [SurfaceTile] = []
+        let parent = SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: (0..<64).map { UInt8($0) })
+        let result = SurfaceRaster.tileWithParents(tile, level: level, levels: levels) { key, _ in
+            seen.append(key)
+            return key.z <= 2 ? parent : nil
+        }
+        XCTAssertEqual(seen, [tile, SurfaceTile(z: 3, x: 2, y: 3), SurfaceTile(z: 2, x: 1, y: 1)])
+        XCTAssertEqual(result?.water?.count, 9)
+        XCTAssertEqual(result?.water?[4], 39)
+        XCTAssertNil(result?.forest)
+        let land = SurfaceRaster.TileLayers(forest: [UInt8](repeating: 0, count: 9), hillshade: nil, water: nil)
+        let exact = SurfaceRaster.tileWithParents(tile, level: level, levels: levels) { key, _ in key == tile ? land : parent }
+        XCTAssertEqual(exact?.forest, land.forest)
+        XCTAssertNil(exact?.water)
+        XCTAssertNil(SurfaceRaster.tileWithParents(tile, level: level, levels: levels) { _, _ in nil })
+    }
+
+    func testBosoOffshoreUsesLowerLeftPartOfZoomSeven() throws {
+        let level = SurfaceLevel(z: 10, tilePixels: 384)
+        let levels = (5...9).map { SurfaceLevel(z: $0, tilePixels: 512) }
+        var parent = [UInt8](repeating: 0, count: 512 * 512)
+        for y in 255...320 {
+            for x in 0...64 { parent[y * 512 + x] = 255 }
+        }
+        let result = SurfaceRaster.tileWithParents(SurfaceTile(z: 10, x: 912, y: 404), level: level, levels: levels) { key, _ in
+            key == SurfaceTile(z: 7, x: 114, y: 50) ? SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: parent) : nil
+        }
+        let water = try XCTUnwrap(result?.water)
+        XCTAssertEqual(water.count, 384 * 384)
+        XCTAssertTrue(water.allSatisfy { $0 == 255 })
+    }
+
     func testDetailCannotEvictCoarseTilesAndZoomReusesPixels() {
         let cache = SurfaceTileCache<String>(wideBytes: 4, detailBytes: 3)
         let a = SurfaceTile(z: 5, x: 0, y: 0)

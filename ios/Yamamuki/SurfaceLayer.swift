@@ -88,12 +88,20 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         let preview = size != SurfaceRaster.size
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size) else { return nil }
         let shade = hillshade ? source.shade : nil
+        var missing = Set<SurfaceTile>()
         func load(_ tile: SurfaceTile) -> SurfaceRaster.TileLayers? {
-            if let hit = decoded.get(tile, coarse: preview) { return hit }
-            guard let layers = source.tile(tile, level: level, hillshade: hillshade) else { return nil }
-            let bytes = (layers.forest?.count ?? 0) + (layers.hillshade?.count ?? 0) + (layers.water?.count ?? 0)
-            decoded.put(tile, value: layers, bytes: bytes, coarse: preview)
-            return layers
+            SurfaceRaster.tileWithParents(tile, level: level, levels: source.levels) { key, zoom in
+                guard !Task.isCancelled, !missing.contains(key) else { return nil }
+                let coarse = preview || zoom.z < level.z
+                if let hit = decoded.get(key, coarse: coarse) { return hit }
+                guard let layers = source.tile(key, level: zoom, hillshade: hillshade) else {
+                    missing.insert(key)
+                    return nil
+                }
+                let bytes = (layers.forest?.count ?? 0) + (layers.hillshade?.count ?? 0) + (layers.water?.count ?? 0)
+                decoded.put(key, value: layers, bytes: bytes, coarse: coarse)
+                return layers
+            }
         }
         let rendered = (preview ? nil : gpu)?.render {
             SurfaceRaster.gpuInput(frame, level: level, shade: shade) {

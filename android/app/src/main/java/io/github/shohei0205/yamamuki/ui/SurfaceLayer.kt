@@ -94,9 +94,18 @@ class FileSurfaceRenderer(
             val preview = size != SurfaceRaster.SIZE
             val level = SurfaceRaster.chooseLevel(source.levels, frame, size) ?: return@withContext null
             val shade = source.shade.takeIf { hillshade }
-            fun load(tile: SurfaceTile) = decoded.get(tile, preview) ?: source.tile(tile, level, hillshade)?.also {
-                val bytes = (it.forest?.size ?: 0) + (it.hillshade?.size ?: 0) + (it.water?.size ?: 0)
-                decoded.put(tile, it, bytes, preview)
+            val missing = mutableSetOf<SurfaceTile>()
+            fun load(tile: SurfaceTile) = SurfaceRaster.tileWithParents(tile, level, source.levels) { key, zoom ->
+                coroutineContext.ensureActive()
+                val coarse = preview || zoom.z < level.z
+                if (key in missing) return@tileWithParents null
+                decoded.get(key, coarse) ?: source.tile(key, zoom, hillshade)?.also {
+                    val bytes = (it.forest?.size ?: 0) + (it.hillshade?.size ?: 0) + (it.water?.size ?: 0)
+                    decoded.put(key, it, bytes, coarse)
+                } ?: run {
+                    missing.add(key)
+                    null
+                }
             }
             val pixels = gpu?.takeUnless { preview }?.render {
                 SurfaceRaster.gpuInput(frame, level, shade = shade, checkCancellation = { coroutineContext.ensureActive() }) {

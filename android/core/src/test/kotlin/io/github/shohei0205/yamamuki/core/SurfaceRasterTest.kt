@@ -12,6 +12,41 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun missingTileUsesNearestParentAndPreservesExistingLayers() {
+        val tile = SurfaceTile(4, 5, 6)
+        val level = SurfaceLevel(4, 3)
+        val levels = listOf(1, 3, 2, 4).map { SurfaceLevel(it, 8) }
+        val seen = mutableListOf<SurfaceTile>()
+        val parent = SurfaceRaster.TileLayers(null, null, ByteArray(64) { it.toByte() })
+        val result = SurfaceRaster.tileWithParents(tile, level, levels) { key, _ ->
+            seen.add(key)
+            parent.takeIf { key.z <= 2 }
+        }
+        assertEquals(listOf(tile, SurfaceTile(3, 2, 3), SurfaceTile(2, 1, 1)), seen)
+        assertEquals(9, result?.water?.size)
+        assertEquals(39, result?.water?.get(4)?.toInt())
+        assertNull(result?.forest)
+        val land = SurfaceRaster.TileLayers(ByteArray(9), null, null)
+        assertTrue(land === SurfaceRaster.tileWithParents(tile, level, levels) { key, _ ->
+            if (key == tile) land else parent
+        })
+        assertNull(SurfaceRaster.tileWithParents(tile, level, levels) { _, _ -> null })
+    }
+
+    @Test
+    fun bosoOffshoreUsesLowerLeftPartOfZoomSeven() {
+        val level = SurfaceLevel(10, 384)
+        val parent = ByteArray(512 * 512)
+        for (y in 255..320) parent.fill(255.toByte(), y * 512, y * 512 + 65)
+        val result = SurfaceRaster.tileWithParents(SurfaceTile(10, 912, 404), level, (5..9).map { SurfaceLevel(it, 512) }) { key, _ ->
+            if (key == SurfaceTile(7, 114, 50)) SurfaceRaster.TileLayers(null, null, parent) else null
+        }
+        val water = requireNotNull(result?.water)
+        assertEquals(384 * 384, water.size)
+        assertTrue(water.all { it == 255.toByte() })
+    }
+
+    @Test
     fun detailCannotEvictCoarseTilesAndZoomReusesPixels() {
         val cache = SurfaceTileCache<String>(wideBytes = 4, detailBytes = 3)
         val a = SurfaceTile(5, 0, 0)

@@ -181,6 +181,52 @@ public enum SurfaceRaster {
         }
     }
 
+    /// 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。
+    public static func tileWithParents(
+        _ tile: SurfaceTile, level: SurfaceLevel, levels: [SurfaceLevel],
+        read: (SurfaceTile, SurfaceLevel) -> TileLayers?
+    ) -> TileLayers? {
+        if let exact = read(tile, level) { return exact }
+        for parent in levels.filter({ $0.z < tile.z }).sorted(by: { $0.z > $1.z }) {
+            let shift = tile.z - parent.z
+            let key = SurfaceTile(z: parent.z, x: tile.x >> shift, y: tile.y >> shift)
+            guard let layers = read(key, parent) else { continue }
+            let parts = 1 << shift
+            let side = level.tilePixels
+            let width = parent.tilePixels
+            // 親子でタイルの一辺が異なる場合も、画素の中心を親の座標に合わせる。
+            func axis(_ index: Int) -> [Double] {
+                (0..<side).map { i in
+                    let offset = Double(index % parts) + (Double(i) + 0.5) / Double(side)
+                    return min(max(offset * Double(width) / Double(parts) - 0.5, 0), Double(width - 1))
+                }
+            }
+            let xs = axis(tile.x)
+            let ys = axis(tile.y)
+            func expand(_ mask: [UInt8]?) -> [UInt8]? {
+                guard let mask else { return nil }
+                var out = [UInt8](repeating: 0, count: side * side)
+                for y in ys.indices {
+                    let top = Int(ys[y])
+                    let bottom = min(top + 1, width - 1)
+                    let fy = ys[y] - Double(top)
+                    func column(_ x: Int) -> Double {
+                        Double(mask[top * width + x]) * (1 - fy) + Double(mask[bottom * width + x]) * fy
+                    }
+                    for x in xs.indices {
+                        let left = Int(xs[x])
+                        let fx = xs[x] - Double(left)
+                        let value = column(left) * (1 - fx) + column(min(left + 1, width - 1)) * fx
+                        out[y * side + x] = UInt8(value.rounded())
+                    }
+                }
+                return out
+            }
+            return TileLayers(forest: expand(layers.forest), hillshade: expand(layers.hillshade), water: expand(layers.water))
+        }
+        return nil
+    }
+
     /// 元の画素が画像の何画素に拡大されるか(1 以上)。1 画素より細かい段が無くて拡大するときだけ、1 より大きくなる。
     /// 輪郭を鋭くする傾きに使う。
     public static func magnification(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size) -> Double {
