@@ -150,20 +150,9 @@ public enum SurfaceRaster {
     /// 濃さ 255 を、補間の重みを掛けた値で持つときの値(重みの合計は `weightOne` の 2 乗)。
     private static let full = 255 * weightOne * weightOne
 
-    /// 輪郭を鋭くするときの、境目にする濃さ(0〜255 の割合)。森林は中間の濃さを境にする。水域は川のように 1 画素より細い
-    /// ものがデータの中で薄く(0.1〜0.3 ほど)入っているので、低い境目から立ち上げて、途切れずに残す。
     private static let forestEdge = 0.5
-    private static let waterEdge = 0.175
-
-    /// 立ち上げの始まりの下限(濃さの割合)。これより薄い場所は、データの中の薄いばらつきとして色を付けない。
     private static let forestFloor = 0.0
-    private static let waterFloor = 0.05
-
-    /// 輪郭を鋭くする強さ(境目の濃さの傾き)の上限。元の画素が画像の何画素に拡大されても、境目はこの傾きより急にはしない。
     private static let maxSharpness = 8.0
-
-    /// 水域の傾きの上限。川の薄い濃さが 0.05〜0.3 の間で、なだらかに濃くなるようにする(大きな湖の岸は別に鋭くなる)。
-    private static let waterMaxSharpness = 4.0
 
     /// 傾きを整数で持つときの 1.0。
     private static let gainOne = 256
@@ -179,6 +168,49 @@ public enum SurfaceRaster {
             self.hillshade = hillshade
             self.water = water
         }
+    }
+
+    // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。
+    // 細い川では 34/255 まで下げる。境界を 128 にそろえてから画素間を補間する。
+    static func waterMask(_ tile: SurfaceTile, side: Int, raw: [UInt8], gain: Int,
+                          load: (SurfaceTile) throws -> TileLayers?) rethrows -> [UInt8] {
+        guard gain > gainOne else { return raw }
+        var result = raw
+        let blend = min(gain - gainOne, gainOne)
+        let count = Int(SurfaceTiles.tileCount(tile.z))
+        var neighbors = [SurfaceTile: [UInt8]?]()
+        func sample(_ x: Int, _ y: Int) throws -> Int {
+            if x >= 0, x < side, y >= 0, y < side { return Int(raw[y * side + x]) }
+            let dx = x < 0 ? -1 : (x >= side ? 1 : 0)
+            let dy = y < 0 ? -1 : (y >= side ? 1 : 0)
+            let key = SurfaceTile(z: tile.z, x: tile.x + dx, y: tile.y + dy)
+            guard (0..<count).contains(key.x), (0..<count).contains(key.y) else { return 0 }
+            if neighbors[key] == nil { neighbors[key] = .some(try load(key)?.water) }
+            guard let data = neighbors[key] ?? nil, data.count == raw.count else { return 0 }
+            return Int(data[(y - dy * side) * side + x - dx * side])
+        }
+        for i in raw.indices {
+            let v = Int(raw[i])
+            if v <= 12 || v == 255 { continue }
+            let x = i % side
+            let y = i / side
+            let left = try sample(x - 1, y)
+            let right = try sample(x + 1, y)
+            let up = try sample(x, y - 1)
+            let down = try sample(x, y + 1)
+            let nw = try sample(x - 1, y - 1)
+            let ne = try sample(x + 1, y - 1)
+            let sw = try sample(x - 1, y + 1)
+            let se = try sample(x + 1, y + 1)
+            let peak = max(v, max(max(left, right), max(up, down)), max(max(nw, ne), max(sw, se)))
+            // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
+            let banks = max(max(min(left, right), min(up, down)), max(min(nw, se), min(ne, sw)))
+            let valley = peak >= 180 && banks > v ? min(70, banks - v + 24) : 0
+            let edge = max(34, (peak * 55 + 50) / 100)
+            let normalized = max(0, min(255, (128 * v + edge / 2) / edge - valley))
+            result[i] = UInt8(v + (((normalized - v) * blend + 128) >> 8))
+        }
+        return result
     }
 
     // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
@@ -340,13 +372,18 @@ public enum SurfaceRaster {
                 if let known = loaded[key] {
                     current = known
                 } else {
-                    let layers = try tile(SurfaceTile(z: level.z, x: tx, y: ty))
+                    let keyTile = SurfaceTile(z: level.z, x: tx, y: ty)
+                    var layers = try tile(keyTile)
                     if let layers {
                         for (name, layer) in [("forest", layers.forest), ("hillshade", layers.hillshade), ("water", layers.water)] {
                             if let layer, layer.count != tilePixels * tilePixels {
                                 throw SurfaceDataError("タイルの \(name) の画素数 \(layer.count) が \(tilePixels * tilePixels) ではありません")
                             }
                         }
+                    }
+                    if let source = layers, let raw = source.water, gain > gainOne {
+                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain, load: tile)
+                        layers = TileLayers(forest: source.forest, hillshade: source.hillshade, water: mask)
                     }
                     loaded[key] = .some(layers)
                     current = layers
@@ -450,7 +487,7 @@ public enum SurfaceRaster {
                     ground: (groundValue + unit / 2) / unit,
                     forest: steepen(min(forestValue, full), edge: forestEdge, gain: gain, floor: forestFloor),
                     hillshade: shadeValue,
-                    water: steepen(waterValue, edge: waterEdge, gain: min(gain, Int(waterMaxSharpness * Double(gainOne))), floor: waterFloor)
+                    water: steepen(waterValue, edge: 0.5, gain: gain, floor: 0)
                 )
             }
         }
@@ -547,7 +584,8 @@ public enum SurfaceRaster {
             meta.append(Float(points.vs[i] * world - Double(ys.lowerBound * side)).bitPattern)
         }
         // 末尾は従来の輪郭強調と同じ倍率（256 が等倍）。
-        meta.append(UInt32((magnification(frame, level: level) * Double(gainOne)).rounded()))
+        let gain = Int((magnification(frame, level: level) * Double(gainOne)).rounded())
+        meta.append(UInt32(gain))
         var pixels = [UInt32](repeating: 0, count: xs.count * ys.count * side * side)
         var offset = 0
         for y in ys {
@@ -563,13 +601,14 @@ public enum SurfaceRaster {
                     for mask in [data.forest, data.hillshade, data.water] {
                         if let mask, mask.count != side * side { return nil }
                     }
+                    let water = data.water.map { waterMask(tile, side: side, raw: $0, gain: gain, load: layers) }
                     for i in 0..<(side * side) {
                         var land: UInt32 = 0
                         if let forest = data.forest {
                             let hill = data.hillshade?[i] ?? UInt8(neutral)
                             land = 0xff000000 | (UInt32(forest[i]) << 16) | (UInt32(hill) << 8)
                         }
-                        pixels[offset + i] = land | UInt32(data.water?[i] ?? 0)
+                        pixels[offset + i] = land | UInt32(water?[i] ?? 0)
                     }
                 }
                 offset += side * side

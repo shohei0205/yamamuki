@@ -7,6 +7,7 @@ import YamamukiCore
 
 /// 元のタイルを保持し、表示位置が変わったときだけ画面の解像度で描く。
 struct SurfaceMapView: UIViewRepresentable {
+    let active: Bool
     let input: SurfaceRaster.GpuInput
     let frame: SurfaceFrame
     let center: GeoPoint
@@ -32,7 +33,9 @@ struct SurfaceMapView: UIViewRepresentable {
     func updateUIView(_ view: MTKView, context: Context) {
         let old = context.coordinator.state
         context.coordinator.state = self
-        if old?.input !== input || old?.center.latitude != center.latitude || old?.center.longitude != center.longitude ||
+        view.isHidden = !active
+        guard active else { return }
+        if old?.active != true || old?.input !== input || old?.center.latitude != center.latitude || old?.center.longitude != center.longitude ||
             old?.rangeKm != rangeKm || old?.heading != heading || old?.bottom != bottom {
             view.setNeedsDisplay()
         }
@@ -96,7 +99,7 @@ struct SurfaceMapView: UIViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { view.setNeedsDisplay() }
 
         func draw(in view: MTKView) {
-            guard !failed, let state, view.bounds.height > 0, state.rangeKm > 0 else { return }
+            guard !failed, let state, state.active, view.bounds.height > 0, state.rangeKm > 0 else { return }
             let size = view.drawableSize
             let scale = size.height / view.bounds.height
             let origin = size.height - state.bottom * scale

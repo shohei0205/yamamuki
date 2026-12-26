@@ -132,28 +132,59 @@ object SurfaceRaster {
     /** 濃さ 255 を、補間の重みを掛けた値で持つときの値(重みの合計は [WEIGHT_ONE] の 2 乗)。 */
     private const val FULL = 255 * WEIGHT_ONE * WEIGHT_ONE
 
-    /**
-     * 輪郭を鋭くするときの、境目にする濃さ(0〜255 の割合)。森林は中間の濃さを境にする。水域は川のように 1 画素より細い
-     * ものがデータの中で薄く(0.1〜0.3 ほど)入っているので、低い境目から立ち上げて、途切れずに残す。
-     */
     private const val FOREST_EDGE = 0.5
-    private const val WATER_EDGE = 0.175
-
-    /** 立ち上げの始まりの下限(濃さの割合)。これより薄い場所は、データの中の薄いばらつきとして色を付けない。 */
     private const val FOREST_FLOOR = 0.0
-    private const val WATER_FLOOR = 0.05
-
-    /** 輪郭を鋭くする強さ(境目の濃さの傾き)の上限。元の画素が画像の何画素に拡大されても、境目はこの傾きより急にはしない。 */
     private const val MAX_SHARPNESS = 8.0
-
-    /** 水域の傾きの上限。川の薄い濃さが 0.05〜0.3 の間で、なだらかに濃くなるようにする(大きな湖の岸は別に鋭くなる)。 */
-    private const val WATER_MAX_SHARPNESS = 4.0
 
     /** 傾きを整数で持つときの 1.0。 */
     private const val GAIN_ONE = 256
 
     /** 1 枚のタイルの、森林・陰影・水域の濃さ(1 画素 1 バイト、0〜255)。無いレイヤーは null。 */
     class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?)
+
+    // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。
+    // 細い川では 34/255 まで下げる。境界を 128 にそろえてから画素間を補間する。
+    internal fun waterMask(
+        tile: SurfaceTile, side: Int, raw: ByteArray, gain: Int, load: (SurfaceTile) -> TileLayers?,
+    ): ByteArray {
+        if (gain <= GAIN_ONE) return raw
+        val result = raw.copyOf()
+        val blend = minOf(gain - GAIN_ONE, GAIN_ONE)
+        val count = SurfaceTiles.tileCount(tile.z).toInt()
+        val neighbors = mutableMapOf<SurfaceTile, ByteArray?>()
+        fun sample(x: Int, y: Int): Int {
+            if (x in 0 until side && y in 0 until side) return raw[y * side + x].toInt() and 255
+            val dx = if (x < 0) -1 else if (x >= side) 1 else 0
+            val dy = if (y < 0) -1 else if (y >= side) 1 else 0
+            val key = SurfaceTile(tile.z, tile.x + dx, tile.y + dy)
+            if (key.x !in 0 until count || key.y !in 0 until count) return 0
+            if (!neighbors.containsKey(key)) neighbors[key] = load(key)?.water?.takeIf { it.size == raw.size }
+            val data = neighbors[key] ?: return 0
+            return data[(y - dy * side) * side + x - dx * side].toInt() and 255
+        }
+        for (i in raw.indices) {
+            val v = raw[i].toInt() and 255
+            if (v <= 12 || v == 255) continue
+            val x = i % side
+            val y = i / side
+            val left = sample(x - 1, y)
+            val right = sample(x + 1, y)
+            val up = sample(x, y - 1)
+            val down = sample(x, y + 1)
+            val nw = sample(x - 1, y - 1)
+            val ne = sample(x + 1, y - 1)
+            val sw = sample(x - 1, y + 1)
+            val se = sample(x + 1, y + 1)
+            val peak = maxOf(v, maxOf(maxOf(left, right), maxOf(up, down)), maxOf(maxOf(nw, ne), maxOf(sw, se)))
+            // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
+            val banks = maxOf(maxOf(minOf(left, right), minOf(up, down)), maxOf(minOf(nw, se), minOf(ne, sw)))
+            val valley = if (peak >= 180 && banks > v) minOf(70, banks - v + 24) else 0
+            val edge = maxOf(34, (peak * 55 + 50) / 100)
+            val normalized = ((128 * v + edge / 2) / edge - valley).coerceIn(0, 255)
+            result[i] = (v + (((normalized - v) * blend + 128) shr 8)).toByte()
+        }
+        return result
+    }
 
     // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
     // 構造テンソルの -2Jxy / (Jxx + Jyy) に相当。明暗差の小さい場所では通常補間に近づける。
@@ -311,13 +342,18 @@ object SurfaceRaster {
                 current = if (loaded.containsKey(key)) {
                     loaded[key]
                 } else {
-                    val layers = tile(SurfaceTile(level.z, tx, ty))
+                    val keyTile = SurfaceTile(level.z, tx, ty)
+                    var layers = tile(keyTile)
                     if (layers != null) {
                         for ((name, layer) in listOf("forest" to layers.forest, "hillshade" to layers.hillshade, "water" to layers.water)) {
                             require(layer == null || layer.size == tilePixels * tilePixels) {
                                 "タイルの $name の画素数 ${layer?.size} が ${tilePixels * tilePixels} ではありません"
                             }
                         }
+                    }
+                    val waterLayer = layers?.water
+                    if (layers != null && waterLayer != null && gain > GAIN_ONE) {
+                        layers = TileLayers(layers.forest, layers.hillshade, waterMask(keyTile, tilePixels, waterLayer, gain, tile))
                     }
                     loaded[key] = layers
                     layers
@@ -424,7 +460,7 @@ object SurfaceRaster {
                     ground = (groundValue + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE),
                     forest = sharpen(forestValue.coerceAtMost(FULL), FOREST_EDGE, gain, FOREST_FLOOR),
                     hillshade = shadeValue,
-                    water = sharpen(waterValue, WATER_EDGE, minOf(gain, (WATER_MAX_SHARPNESS * GAIN_ONE).toInt()), WATER_FLOOR),
+                    water = sharpen(waterValue, 0.5, gain, 0.0),
                 )
             }
         }
@@ -545,9 +581,9 @@ object SurfaceRaster {
             } else {
                 layers(tile)?.let {
                     val forest = it.forest
-                    val water = it.water
                     val hill = it.hillshade
-                    if (listOfNotNull(forest, water, hill).any { mask -> mask.size != side * side }) return null
+                    if (listOfNotNull(forest, it.water, hill).any { mask -> mask.size != side * side }) return null
+                    val water = it.water?.let { raw -> waterMask(tile, side, raw, meta.last(), layers) }
                     for (i in 0 until side * side) {
                         val land = if (forest == null) 0 else
                             (0xFF shl 24) or ((forest[i].toInt() and 255) shl 16) or

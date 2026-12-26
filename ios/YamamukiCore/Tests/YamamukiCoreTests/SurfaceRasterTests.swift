@@ -5,6 +5,30 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testWaterBoundaryKeepsTheBankBetweenParallelChannelsAcrossTiles() {
+        // 本流と細い水路の間に、水域の濃さが 1/3 残る中州を置く。
+        let row: [UInt8] = [255, 255, 85, 187, 0, 50]
+        let tile = SurfaceTile(z: 10, x: 909, y: 403)
+        func mask(_ start: Int, _ side: Int) -> [UInt8] {
+            func data(_ x: Int) -> [UInt8] {
+                (0..<(side * side)).map { i in
+                    let k = x + i % side
+                    return row.indices.contains(k) ? row[k] : 0
+                }
+            }
+            return SurfaceRaster.waterMask(tile, side: side, raw: data(start), gain: 2048) {
+                SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: data(start + ($0.x - tile.x) * side))
+            }
+        }
+        let whole = mask(0, 6)
+        let split = Array(mask(0, 3).prefix(3)) + Array(mask(3, 3).prefix(3))
+        XCTAssertEqual(Array(whole.prefix(6)), split)
+        XCTAssertLessThan(whole[2], 40)
+        XCTAssertGreaterThan(whole[3], 200)
+        XCTAssertGreaterThan(whole[5], 128)
+    }
+
+
     func testGpuViewFollowsPanRotationAndZoom() {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 10)
         let north = SurfaceRaster.gpuView(frame, lat: 0, lon: 0, heading: 0, pixelsPerKm: 64)

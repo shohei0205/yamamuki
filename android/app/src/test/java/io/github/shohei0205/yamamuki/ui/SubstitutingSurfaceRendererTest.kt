@@ -29,6 +29,16 @@ class SubstitutingSurfaceRendererTest {
         runBlocking { SubstitutingSurfaceRenderer(Fixed(map), Fixed(offline)) { connected }.render(frame) }
 
     @Test
+    fun finishedImageWinsEvenWhenMotionCompletesLater() {
+        val final = image()
+        val moving = image()
+        assertSame(final, displaySurface(final, null, frame))
+        assertSame(final, displaySurface(final, moving, frame))
+        assertSame(moving, displaySurface(final, moving, frame.copy(centerLon = 137.7)))
+        assertSame(final, displaySurface(final, null, frame.copy(centerLon = 137.7)))
+    }
+
+    @Test
     fun keepsMapWhenAllTilesAreRemembered() {
         val map = image()
         assertSame(map, render(map, image(), connected = false))

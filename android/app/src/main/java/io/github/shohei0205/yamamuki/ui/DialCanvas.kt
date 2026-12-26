@@ -237,7 +237,8 @@ fun DialCanvas(
     }
     // 距離の帯と視野の扇だけを画面下端の余白まで描くので、全体では切り抜かず、それ以外を描く範囲で切り抜く。
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
-    val detail = surface?.detail
+    // 停止中も描画用のバッファを保持し、次の移動で再利用する。
+    val detail = surface?.motion
     val lat = viewportLatitude ?: latitude
     val lon = viewportLongitude ?: longitude
     var snapshot by remember(detail?.gpu != null, detail?.substitute) { mutableStateOf<MapSnapshot?>(null) }
@@ -257,7 +258,7 @@ fun DialCanvas(
             val patch = MapPatch(SurfaceRaster.gpuView(detail.frame, lat, lon, angle, pixels), angle,
                 mapSize.width, mapSize.height + bleed, bottom + bleed)
             val failure by rememberUpdatedState(onSurfaceGpuFailure)
-            SideEffect {
+            if (surface.detail?.gpu != null) SideEffect {
                 renderer.request(detail, patch) { if (it == null) failure() else snapshot = it }
             }
         }

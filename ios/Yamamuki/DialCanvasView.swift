@@ -146,8 +146,8 @@ struct DialCanvasView: View, Animatable {
             }
         }
         .background {
-            if let detail = surface?.detail, let input = detail.gpu, let center = viewportLocation ?? observerLocation {
-                SurfaceMapView(input: input, frame: detail.frame, center: center, rangeKm: rangeKm, heading: imageHeading(detail, center),
+            if let detail = surface?.motion, let input = detail.gpu, let center = viewportLocation ?? observerLocation {
+                SurfaceMapView(active: surface?.detail?.gpu != nil, input: input, frame: detail.frame, center: center, rangeKm: rangeKm, heading: imageHeading(detail, center),
                                bottom: originBottom + bottomBleed, onFailure: onSurfaceGpuFailure, onReady: { gpuReady = true })
                     .allowsHitTesting(false)
                     .onDisappear { gpuReady = false }

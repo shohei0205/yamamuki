@@ -17,6 +17,7 @@ struct SurfaceLayerImage {
 struct SurfaceLayers {
     let detail: SurfaceLayerImage?
     let preview: SurfaceLayerImage?
+    let motion: SurfaceLayerImage?
 }
 
 /// 方位盤に貼る地表の画像を作ったもの。`complete` が false なら、通信に失敗して取れなかったタイルがあり、その場所は透明。
@@ -34,6 +35,7 @@ private protocol SurfaceRenderer: Actor {
 
     /// `frame` の画像を作る。作れなければ nil。
     func render(_ frame: SurfaceFrame) async -> RenderedSurface?
+    func motion(_ frame: SurfaceFrame) async -> SurfaceRaster.GpuInput?
 }
 
 /// 0xAARRGGBB(透明度を掛けていない色)の画素を、一辺 `size` の CGImage にする。
@@ -85,7 +87,12 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         make(frame, size: size)
     }
 
-    private func make(_ frame: SurfaceFrame, size: Int) -> RenderedSurface? {
+    func motion(_ frame: SurfaceFrame) async -> SurfaceRaster.GpuInput? {
+        guard useGpu else { return nil }
+        return make(frame, size: SurfaceRaster.size, moving: true)?.gpu
+    }
+
+    private func make(_ frame: SurfaceFrame, size: Int, moving: Bool = false) -> RenderedSurface? {
         if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
         let preview = size != SurfaceRaster.size
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size) else { return nil }
@@ -105,7 +112,8 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
                 return layers
             }
         }
-        if useGpu, !preview, let input = SurfaceRaster.gpuInput(frame, level: level, shade: shade, layers: load) {
+        if moving {
+            guard let input = SurfaceRaster.gpuInput(frame, level: level, shade: shade, layers: load) else { return nil }
             return RenderedSurface(image: nil, gpu: input, complete: true)
         }
         guard !Task.isCancelled, let pixels = try? SurfaceRaster.render(
@@ -178,6 +186,21 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         self.surface = surface
     }
 
+    // 操作中は手元のタイルだけを使う。
+    func motion(_ frame: SurfaceFrame) async -> SurfaceRaster.GpuInput? {
+        guard useGpu, let level = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: SurfaceRaster.size) else { return nil }
+        let keys = SurfaceRaster.detailTiles(frame, level: level)
+        let tiles = await client.cachedTiles(surface, tiles: keys)
+        guard keys.allSatisfy({ tiles[$0] != nil || decoded.contains($0) }) else { return nil }
+        var missing = false
+        let input = SurfaceRaster.gpuInput(frame, level: level, online: surface, image: { tile in
+            let pixels = decode(tile, tiles[tile], coarse: false)
+            if pixels == nil { missing = true }
+            return pixels
+        })
+        return missing ? nil : input
+    }
+
     func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
         let size = SurfaceRaster.size
         guard let level = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size),
@@ -187,9 +210,6 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
         func load(_ tile: SurfaceTile) -> [UInt32]? {
             fetched.tiles[tile].flatMap { decode(tile, $0, coarse: false) }
-        }
-        if useGpu, fetched.failed == 0, let input = SurfaceRaster.gpuInput(frame, level: level, online: surface, image: load) {
-            return RenderedSurface(image: nil, gpu: input, complete: true)
         }
         guard !Task.isCancelled, let pixels = try? SurfaceRaster.renderImage(
             frame, level: level, size: size, checkCancellation: { try Task.checkCancellation() },
@@ -242,9 +262,13 @@ final class SurfaceLayerModel: ObservableObject {
     @Published var gpuFailed = false
     @Published private var detail: SurfaceLayerImage?
     @Published private var preview: SurfaceLayerImage?
+    @Published private var moving: SurfaceLayerImage?
+    @Published private var target: SurfaceFrame?
     var image: SurfaceLayers? {
-        guard detail != nil || preview != nil else { return nil }
-        return SurfaceLayers(detail: detail, preview: preview)
+        // GPU の準備が遅れて完了しても、同じ位置の完成画像を上書きしない。
+        let visible = detail?.frame == target ? detail : (moving ?? detail)
+        guard visible != nil || preview != nil else { return nil }
+        return SurfaceLayers(detail: visible, preview: preview, motion: moving)
     }
 
     private var latest: Request?
@@ -253,6 +277,7 @@ final class SurfaceLayerModel: ObservableObject {
     func stopTiles() {
         tileTask?.cancel()
         tileTask = nil
+        moving = nil
     }
 
     // 移動のたびに処理を中断せず、準備が終わったら最新の位置に追いつく。
@@ -262,11 +287,10 @@ final class SurfaceLayerModel: ObservableObject {
             guard let self else { return }
             defer { if !Task.isCancelled { self.tileTask = nil } }
             while !Task.isCancelled, let view = self.latest, let lat = view.centerLat, let lon = view.centerLon,
-                  SurfaceRaster.needsRender(self.detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
+                  SurfaceRaster.needsRender(self.moving?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
                 let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(view.rangeKm))
-                guard let made = await source.render(frame), !Task.isCancelled else { return }
-                self.detail = SurfaceLayerImage(image: made.image.map { Image(decorative: $0, scale: 1) },
-                                                gpu: made.gpu, frame: frame, complete: made.complete)
+                guard let input = await source.motion(frame), !Task.isCancelled else { return }
+                self.moving = SurfaceLayerImage(image: nil, gpu: input, frame: frame, complete: true)
             }
         }
     }
@@ -412,21 +436,19 @@ final class SurfaceLayerModel: ObservableObject {
         shown = renderer != nil || terrain
         online = request.online != nil && renderer != nil && !substituted
         guard let renderer, let lat = request.centerLat, let lon = request.centerLon else { return }
-        if request.useGpu && request.online == nil {
-            prepareTiles(renderer)
-            return
-        }
+        let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(request.rangeKm))
+        target = frame
+        if request.useGpu { prepareTiles(substituted ? (substituteRenderer ?? renderer) : renderer) }
         while !Task.isCancelled {
             // 通信できないあいだは作り直しても同じなので、待たない。つながったら `connected` が変わり、また呼ばれる。
             let retry = retryNeeded && connected
-            guard retry || (substituted && connected) || SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
+            guard retry || (substituted && connected) || detail?.frame != frame
             else { return }
             var wait = request.online == nil ? Self.localRenderDelay : Self.onlineRenderDelay
             if retry, let lastAttempt { wait = max(wait, Self.retryDelay + lastAttempt.timeIntervalSinceNow) }
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             if Task.isCancelled { return }
             lastAttempt = connected ? Date() : nil
-            let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(request.rangeKm))
             var rendered = await renderer.render(frame)
             // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
             var substitute = false
@@ -440,6 +462,7 @@ final class SurfaceLayerModel: ObservableObject {
             if let rendered {
                 detail = SurfaceLayerImage(image: rendered.image.map { Image(decorative: $0, scale: 1) }, gpu: rendered.gpu, frame: frame, complete: rendered.complete)
                 if substituted != substitute {
+                    stopTiles()
                     stopPreview()
                     preview = nil
                     latest = request
