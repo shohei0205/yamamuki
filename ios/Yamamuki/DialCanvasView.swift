@@ -239,7 +239,7 @@ struct DialCanvasView: View, Animatable {
     }
 
     /// 地表の画像を地面に貼る。画像は北が上なので、表示の中心(`origin`。画面の基準の位置 `location`)が画像のどこにあたるかを、
-    /// 画像の中心からの距離と方位で求めて原点に合わせ、端末の向きの分だけ回す。
+    /// 画像の中心からの距離と方位で求めて原点に合わせ、地図の向きの分だけ回す。
     /// 山は現在地からの距離と方位で置くので、画像の中心を現在地からの距離と方位で置くと、中心から離れるほど画面の中央で山と
     /// ずれ、作り直した瞬間にずれが戻って画像が跳ぶ。画面の中央に合わせれば、ずれが出るのは画面の端だけになる。
     private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayerImage, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
