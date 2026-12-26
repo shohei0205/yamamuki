@@ -100,7 +100,9 @@ struct DialCanvasView: View, Animatable {
     /// 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。
     var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
-    var surface: SurfaceLayerImage?
+    var surface: SurfaceLayers?
+    var onSurfaceGpuFailure: () -> Void = {}
+    @State private var gpuReady = false
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
     var surfaceShown = false
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字(「ほか 3 山」、方位と標高の札)に、
@@ -141,6 +143,14 @@ struct DialCanvasView: View, Animatable {
                 draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed))
             } symbols: {
                 ForEach(PeakIconSymbol.all, id: \.id) { $0 }
+            }
+        }
+        .background {
+            if let detail = surface?.motion, let input = detail.gpu, let center = viewportLocation ?? observerLocation {
+                SurfaceMapView(active: surface?.detail?.gpu != nil, input: input, frame: detail.frame, center: center, rangeKm: rangeKm, heading: imageHeading(detail, center),
+                               bottom: originBottom + bottomBleed, onFailure: onSurfaceGpuFailure, onReady: { gpuReady = true })
+                    .allowsHitTesting(false)
+                    .onDisappear { gpuReady = false }
             }
         }
         .padding(.bottom, -bottomBleed)
@@ -238,24 +248,51 @@ struct DialCanvasView: View, Animatable {
         return rotated
     }
 
+    private func imageHeading(_ layer: SurfaceLayerImage, _ location: GeoPoint) -> Double {
+        let viewport = MapCenter(location.latitude, location.longitude)
+        return PanGeometry.imageHeading(observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport,
+            viewport: viewport, imageCenter: MapCenter(layer.frame.centerLat, layer.frame.centerLon), heading: headingDeg)
+    }
+
     /// 地表の画像を地面に貼る。画像は北が上なので、表示の中心(`origin`。画面の基準の位置 `location`)が画像のどこにあたるかを、
     /// 画像の中心からの距離と方位で求めて原点に合わせ、地図の向きの分だけ回す。
     /// 山は現在地からの距離と方位で置くので、画像の中心を現在地からの距離と方位で置くと、中心から離れるほど画面の中央で山と
     /// ずれ、作り直した瞬間にずれが戻って画像が跳ぶ。画面の中央に合わせれば、ずれが出るのは画面の端だけになる。
-    private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayerImage, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
-        let frame = surface.frame
-        let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-        let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-        // 画像の中心と現在地での真北の向きの違いを直して、作り直しても地図が回らないようにする。
-        let viewport = MapCenter(location.latitude, location.longitude)
-        let imageHeading = PanGeometry.imageHeading(observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport,
-            viewport: viewport, imageCenter: MapCenter(frame.centerLat, frame.centerLon), heading: headingDeg)
-        let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: imageHeading)
-        let half = CGFloat(frame.radiusKm) * pxPerKm
+    private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayers, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
+        func bounds(_ layer: SurfaceLayerImage) -> CGRect {
+            let frame = layer.frame
+            let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
+            let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
+            let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: 0)
+            let half = CGFloat(frame.radiusKm) * pxPerKm
+            return CGRect(x: -CGFloat(o.x) * pxPerKm - half, y: CGFloat(o.y) * pxPerKm - half, width: half * 2, height: half * 2)
+        }
+
         var ctx = ctx
-        ctx.translateBy(x: origin.x - CGFloat(o.x) * pxPerKm, y: origin.y + CGFloat(o.y) * pxPerKm)
-        ctx.rotate(by: .degrees(-imageHeading))
-        ctx.draw(surface.image, in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
+        ctx.translateBy(x: origin.x, y: origin.y)
+        let angle = surface.detail.map { imageHeading($0, location) } ?? headingDeg
+        ctx.rotate(by: .degrees(-angle))
+        let rect = surface.detail.map(bounds)
+        var background = ctx
+        // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
+        if let rect, surface.detail?.complete == true, surface.detail?.gpu == nil || gpuReady {
+            background.clip(to: Path(rect), options: .inverse)
+        }
+        // 縮小で GPU の描画範囲からはみ出した部分には、広域画像より先に前の完成画像を使う。
+        var rotation = angle
+        if surface.detail?.gpu != nil, let layer = surface.fallback, layer.complete, let image = layer.image,
+           layer.frame.radiusKm < (surface.preview?.frame.radiusKm ?? .infinity) * 2 {
+            rotation = imageHeading(layer, location)
+            background.rotate(by: .degrees(angle - rotation))
+            let area = bounds(layer)
+            background.draw(image, in: area)
+            background.clip(to: Path(area), options: .inverse)
+        }
+        if let preview = surface.preview, let image = preview.image {
+            background.rotate(by: .degrees(rotation - imageHeading(preview, location)))
+            background.draw(image, in: bounds(preview))
+        }
+        if let image = surface.detail?.image, let rect { ctx.draw(image, in: rect) }
     }
 
     /// 距離の円の間を、現在地に近いほど濃い淡い色で塗り分ける(groundBands)。遠い帯から順に重ねる。

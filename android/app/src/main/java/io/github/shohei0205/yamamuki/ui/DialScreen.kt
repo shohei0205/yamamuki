@@ -137,6 +137,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
@@ -851,7 +852,7 @@ fun DialScreen(
                     } while (event.changes.any { it.pressed })
                     // 手動位置モードのときだけ流す(方位モードでは地図を動かせないので、あとで切り替えても動き出さないように)。
                     if (dragging && !multiTouch && !cancelled && viewModel.state.value.exploring) {
-                        fling.start(velocity.at(releasedAt)) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
+                        fling.start(velocity.at(releasedAt), releasedAt) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
                     }
                     if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, rotation ->
                         val rangeKm = viewModel.state.value.rangeKm
@@ -865,13 +866,19 @@ fun DialScreen(
         // 地図のタイルを取りに行けるか。圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない。
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
-        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
-            val offline = surfaceInstalled?.let { FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade) }
+        var gpuFailed by remember(state.settings.hardwareAcceleration) { mutableStateOf(false) }
+        val useSurfaceGpu = Features.SURFACE_GPU && state.settings.hardwareAcceleration && !gpuFailed
+        val surfaceRenderer: SurfaceRenderer? = remember(
+            dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade, useSurfaceGpu,
+        ) {
+            val offline = surfaceInstalled?.takeUnless { panorama }?.let {
+                FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade, useSurfaceGpu)
+            }
             when {
                 // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
                 panorama -> null
                 dialOnlineSurface != null -> {
-                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
+                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface, useSurfaceGpu)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
                     if (offline != null) SubstitutingSurfaceRenderer(map, offline) { currentReachable } else map
                 }
@@ -880,6 +887,7 @@ fun DialScreen(
         }
         val surfaceImage = rememberSurfaceImage(
             renderer = surfaceRenderer,
+            useGpu = useSurfaceGpu,
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
             rangeKm = state.rangeKm,
@@ -930,6 +938,7 @@ fun DialScreen(
             viewportLatitude = state.location?.latitude,
             viewportLongitude = state.location?.longitude,
             surface = surfaceImage,
+            onSurfaceGpuFailure = { gpuFailed = true },
             // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
             surfaceShown = surfaceRenderer != null && (dialOnlineSurface == null || surfaceImage != null),
             mapShown = mapShown,

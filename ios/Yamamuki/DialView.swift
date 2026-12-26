@@ -138,6 +138,7 @@ struct DialView: View {
                         bottomBleed: geometry.safeAreaInsets.bottom,
                         originBottom: originBottom,
                         surface: surfaceLayer.image,
+                        onSurfaceGpuFailure: { surfaceLayer.gpuFailed = true },
                         // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
                         surfaceShown: surfaceLayer.shown && (!surfaceLayer.online || surfaceLayer.image != nil),
                         mapShown: mapShown,

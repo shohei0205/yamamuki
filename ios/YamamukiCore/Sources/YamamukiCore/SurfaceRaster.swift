@@ -20,7 +20,7 @@ public struct SurfaceFrame: Hashable, Sendable {
 /// 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
 ///
 /// タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
-/// そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを 1 枚だけ回して貼る。
+/// そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。
 /// 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す(`needsRender`)。
 public enum SurfaceRaster {
     /// 画像の一辺の画素数。
@@ -50,13 +50,114 @@ public enum SurfaceRaster {
         return radius
     }
 
+    // 縮小でタイルの範囲が足りなくなるときはもう 1 段外まで用意する。
+    public static func motionRadiusKm(_ previous: SurfaceFrame?, _ rangeKm: Double) -> Double {
+        let radius = radiusKm(rangeKm)
+        guard let previous, previous.radiusKm < radius else { return radius }
+        return radius * radiusStep
+    }
+
+    // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
+    // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
+    public static func detailFrame(_ lat: Double, _ lon: Double, _ rangeKm: Double) -> SurfaceFrame {
+        func snap(_ value: Double) -> Double { floor(value * 4000 + 0.5) / 4000 }
+        return SurfaceFrame(centerLat: snap(lat), centerLon: snap(lon), radiusKm: radiusKm(rangeKm))
+    }
+
     /// 画像を作り直すか。まだ無いとき、画面が画像からはみ出すとき、画像が粗すぎるときに作り直す。
     /// `centerLat`・`centerLon` は画面の基準の位置(ヘディングアップでは現在地、手動位置モードでは動かした先)。
-    public static func needsRender(_ frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double) -> Bool {
+    public static func needsRender(_ frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double, prefetch: Bool = false) -> Bool {
         guard let frame else { return true }
         let drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
-        if drift + rangeKm * reach > frame.radiusKm { return true }
-        return frame.radiusKm > radiusKm(rangeKm) * tooWide
+        // GPU 用は余白を使い切る前に次の範囲の準備を始める。
+        if drift + rangeKm * reach * (prefetch ? 1.25 : 1) > frame.radiusKm { return true }
+        // 拡大中は次の解像度の準備を、通常の作り直しより 1 段早める。
+        let limit = prefetch ? 1.5 : tooWide
+        return frame.radiusKm > radiusKm(rangeKm) * limit
+    }
+
+    // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
+    public static func canReuseMotion(_ frame: SurfaceFrame, _ lat: Double, _ lon: Double, _ rangeKm: Double, zooming: Bool = false) -> Bool {
+        // 拡縮に追いつくまでは、元タイルの縮尺だけで描画済みの画像を捨てない。
+        (zooming || (frame.radiusKm >= rangeKm * reach / 2 && frame.radiusKm <= radiusKm(rangeKm) * tooWide * 2)) &&
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
+    }
+
+    // 画素が覆う距離を比べる。画面全体を覆えない広域画像では詳細画像を外さない。
+    public static func finerPreview(_ old: SurfaceFrame, _ preview: SurfaceFrame, _ pixels: Int,
+                                    _ lat: Double, _ lon: Double, _ rangeKm: Double) -> Bool {
+        preview.radiusKm * Double(size) < old.radiusKm * Double(pixels) &&
+            GeoMath.distanceKm(preview.centerLat, preview.centerLon, lat, lon) + rangeKm * reach <= preview.radiusKm
+    }
+
+    public static let previewSize = size / 2
+
+    // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
+    public static func previewSizeForMove(_ previous: SurfaceFrame?, next: SurfaceFrame) -> Int {
+        guard let previous else { return previewSize }
+        let drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
+        return drift >= previous.radiusKm ? previewSize / 2 : previewSize
+    }
+
+    /// 広域画像に適した段から詳細の段まで、手元にあるタイルを区画ごとに選ぶ。
+    public struct PreviewLod {
+        public let level: SurfaceLevel
+        public let candidates: [SurfaceTile]
+        private let depth: Int
+
+        private static func parent(_ tile: SurfaceTile, _ d: Int) -> SurfaceTile {
+            SurfaceTile(z: tile.z - d, x: tile.x >> d, y: tile.y >> d)
+        }
+
+        public init?(_ frame: SurfaceFrame, surface: OnlineSurface, size: Int) {
+            let inner = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon, radiusKm: frame.radiusKm / 2)
+            guard let detail = SurfaceRaster.chooseLevel(surface.levels, frame: inner),
+                  let wide = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size) else { return nil }
+            let depth = min(3, max(0, detail.z - wide.z))
+            self.depth = depth
+            // 詳細の区画のまま画素数を減らし、違う段のタイルも同じ格子で補間する。
+            level = SurfaceLevel(z: detail.z, tilePixels: detail.tilePixels >> depth)
+            var tiles = Set<SurfaceTile>()
+            for tile in SurfaceRaster.imageTiles(frame, level: level, size: size) {
+                for d in 0...depth { tiles.insert(Self.parent(tile, d)) }
+            }
+            candidates = Array(tiles)
+        }
+
+        public func pixels(_ tile: SurfaceTile, read: (SurfaceTile) -> [UInt32]?) -> [UInt32]? {
+            let side = level.tilePixels
+            for d in (0...depth).reversed() {
+                guard let source = read(Self.parent(tile, d)) else { continue }
+                if depth == 0 { return source }
+                let step = 1 << (depth - d)
+                let mask = (1 << d) - 1
+                let left = (tile.x & mask) * side * step + step / 2
+                let top = (tile.y & mask) * side * step + step / 2
+                var result = [UInt32](repeating: 0, count: side * side)
+                for i in result.indices {
+                    let row = (top + i / side * step) * OnlineSurface.tilePixels
+                    result[i] = source[row + left + i % side * step]
+                }
+                return result
+            }
+            return nil
+        }
+    }
+
+    // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
+    public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double) -> SurfaceFrame? {
+        let radius = radiusKm(rangeKm)
+        if let previous, previous.radiusKm <= 4 * radius,
+           GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm {
+            return nil
+        }
+        // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
+        if let previous, previous.radiusKm == 2 * radius {
+            let bearing = GeoMath.bearingDeg(lat, lon, previous.centerLat, previous.centerLon) + 180
+            let ahead = GeoMath.destination(lat, lon, distanceKm: radius / 2, bearingDeg: bearing)
+            return SurfaceFrame(centerLat: ahead.lat, centerLon: ahead.lon, radiusKm: 2 * radius)
+        }
+        return SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: 2 * radius)
     }
 
     /// `frame` の画像の 1 画素の長さ(m)。
@@ -80,20 +181,9 @@ public enum SurfaceRaster {
     /// 濃さ 255 を、補間の重みを掛けた値で持つときの値(重みの合計は `weightOne` の 2 乗)。
     private static let full = 255 * weightOne * weightOne
 
-    /// 輪郭を鋭くするときの、境目にする濃さ(0〜255 の割合)。森林は中間の濃さを境にする。水域は川のように 1 画素より細い
-    /// ものがデータの中で薄く(0.1〜0.3 ほど)入っているので、低い境目から立ち上げて、途切れずに残す。
     private static let forestEdge = 0.5
-    private static let waterEdge = 0.175
-
-    /// 立ち上げの始まりの下限(濃さの割合)。これより薄い場所は、データの中の薄いばらつきとして色を付けない。
     private static let forestFloor = 0.0
-    private static let waterFloor = 0.05
-
-    /// 輪郭を鋭くする強さ(境目の濃さの傾き)の上限。元の画素が画像の何画素に拡大されても、境目はこの傾きより急にはしない。
     private static let maxSharpness = 8.0
-
-    /// 水域の傾きの上限。川の薄い濃さが 0.05〜0.3 の間で、なだらかに濃くなるようにする(大きな湖の岸は別に鋭くなる)。
-    private static let waterMaxSharpness = 4.0
 
     /// 傾きを整数で持つときの 1.0。
     private static let gainOne = 256
@@ -109,6 +199,120 @@ public enum SurfaceRaster {
             self.hillshade = hillshade
             self.water = water
         }
+    }
+
+    // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。
+    // 細い川では 34/255 まで下げる。境界を 128 にそろえてから画素間を補間する。
+    static func waterMask(_ tile: SurfaceTile, side: Int, raw: [UInt8], gain: Int,
+                          load: (SurfaceTile) throws -> TileLayers?) rethrows -> [UInt8] {
+        guard gain > gainOne else { return raw }
+        var result = raw
+        let blend = min(gain - gainOne, gainOne)
+        let count = Int(SurfaceTiles.tileCount(tile.z))
+        var neighbors = [SurfaceTile: [UInt8]?]()
+        func sample(_ x: Int, _ y: Int) throws -> Int {
+            if x >= 0, x < side, y >= 0, y < side { return Int(raw[y * side + x]) }
+            let dx = x < 0 ? -1 : (x >= side ? 1 : 0)
+            let dy = y < 0 ? -1 : (y >= side ? 1 : 0)
+            let key = SurfaceTile(z: tile.z, x: tile.x + dx, y: tile.y + dy)
+            guard (0..<count).contains(key.x), (0..<count).contains(key.y) else { return 0 }
+            if neighbors[key] == nil { neighbors[key] = .some(try load(key)?.water) }
+            guard let data = neighbors[key] ?? nil, data.count == raw.count else { return 0 }
+            return Int(data[(y - dy * side) * side + x - dx * side])
+        }
+        for i in raw.indices {
+            let v = Int(raw[i])
+            if v <= 12 || v == 255 { continue }
+            let x = i % side
+            let y = i / side
+            let left = try sample(x - 1, y)
+            let right = try sample(x + 1, y)
+            let up = try sample(x, y - 1)
+            let down = try sample(x, y + 1)
+            let nw = try sample(x - 1, y - 1)
+            let ne = try sample(x + 1, y - 1)
+            let sw = try sample(x - 1, y + 1)
+            let se = try sample(x + 1, y + 1)
+            let peak = max(v, max(max(left, right), max(up, down)), max(max(nw, ne), max(sw, se)))
+            // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
+            let banks = max(max(min(left, right), min(up, down)), max(min(nw, se), min(ne, sw)))
+            // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
+            let strength = min(70, max(0, peak - 145))
+            let valley = (strength * min(46, max(0, banks - v)) + 23) / 46
+            let edge = max(34, (peak * 55 + 50) / 100)
+            let normalized = max(0, min(255, (128 * v + edge / 2) / edge - valley))
+            result[i] = UInt8(v + (((normalized - v) * blend + 128) >> 8))
+        }
+        return result
+    }
+
+    // 2 次 B スプライン。中心の切り替わりで両側の重みと傾きが一致する。
+    static func forestSpline(_ s: [Int], _ x: Double, _ y: Double) -> Double {
+        let a = 0.5 * (1 - x) * (1 - x), c = 0.5 * x * x
+        let b = 1 - a - c
+        func row(_ i: Int) -> Double { a * Double(s[i]) + b * Double(s[i + 1]) + c * Double(s[i + 2]) }
+        let u = 0.5 * (1 - y) * (1 - y), w = 0.5 * y * y
+        return u * row(0) + (1 - u - w) * row(3) + w * row(6)
+    }
+
+    // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
+    // 構造テンソルの -2Jxy / (Jxx + Jyy) に相当。明暗差の小さい場所では通常補間に近づける。
+    static func shadeDirection(_ s: [Int], _ x: Double, _ y: Double) -> Double {
+        func square(_ v: Int) -> Double { Double(v * v) }
+        func energy(_ a: Int, _ b: Int, _ c: Int, _ d: Int) -> Double {
+            let top = square(a) * (1 - x) + square(b) * x
+            let bottom = square(c) * (1 - x) + square(d) * x
+            return top * (1 - y) + bottom * y
+        }
+        let down = energy(s[0] - s[4], s[1] - s[5], s[3] - s[7], s[4] - s[8])
+        let up = energy(s[1] - s[3], s[2] - s[4], s[4] - s[6], s[5] - s[7])
+        return (up - down) / (up + down + 64)
+    }
+
+    /// 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。
+    public static func tileWithParents(
+        _ tile: SurfaceTile, level: SurfaceLevel, levels: [SurfaceLevel],
+        read: (SurfaceTile, SurfaceLevel) -> TileLayers?
+    ) -> TileLayers? {
+        if let exact = read(tile, level) { return exact }
+        for parent in levels.filter({ $0.z < tile.z }).sorted(by: { $0.z > $1.z }) {
+            let shift = tile.z - parent.z
+            let key = SurfaceTile(z: parent.z, x: tile.x >> shift, y: tile.y >> shift)
+            guard let layers = read(key, parent) else { continue }
+            let parts = 1 << shift
+            let side = level.tilePixels
+            let width = parent.tilePixels
+            // 親子でタイルの一辺が異なる場合も、画素の中心を親の座標に合わせる。
+            func axis(_ index: Int) -> [Double] {
+                (0..<side).map { i in
+                    let offset = Double(index % parts) + (Double(i) + 0.5) / Double(side)
+                    return min(max(offset * Double(width) / Double(parts) - 0.5, 0), Double(width - 1))
+                }
+            }
+            let xs = axis(tile.x)
+            let ys = axis(tile.y)
+            func expand(_ mask: [UInt8]?) -> [UInt8]? {
+                guard let mask else { return nil }
+                var out = [UInt8](repeating: 0, count: side * side)
+                for y in ys.indices {
+                    let top = Int(ys[y])
+                    let bottom = min(top + 1, width - 1)
+                    let fy = ys[y] - Double(top)
+                    func column(_ x: Int) -> Double {
+                        Double(mask[top * width + x]) * (1 - fy) + Double(mask[bottom * width + x]) * fy
+                    }
+                    for x in xs.indices {
+                        let left = Int(xs[x])
+                        let fx = xs[x] - Double(left)
+                        let value = column(left) * (1 - fx) + column(min(left + 1, width - 1)) * fx
+                        out[y * side + x] = UInt8(value.rounded())
+                    }
+                }
+                return out
+            }
+            return TileLayers(forest: expand(layers.forest), hillshade: expand(layers.hillshade), water: expand(layers.water))
+        }
+        return nil
     }
 
     /// 元の画素が画像の何画素に拡大されるか(1 以上)。1 画素より細かい段が無くて拡大するときだけ、1 より大きくなる。
@@ -150,13 +354,14 @@ public enum SurfaceRaster {
     ///
     /// 色にする前の濃さを補間し、森林と水域は境目の濃さで切って輪郭を鋭くする。色を補間すると、元の画素より細かく作ったときに
     /// 輪郭がぼけるため。切る急さは拡大の倍率(`magnification`)で決め、拡大しないときは補間のままにする。
-    /// 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。陰影は鋭くしない。
+    /// 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は3×3 画素の勾配から方向を推定して補間する。
     ///
     /// - Parameter tile: `level` のタイルの濃さ。データの無いタイルは nil を返す。その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
-    /// - Parameter sharpen: false なら輪郭を鋭くしない(補間だけ)。
+    /// - Parameter sharpen: false なら森林・水域・陰影に通常のバイリニア補間を使う。
     /// - Throws: タイルの画素数が `tilePixels` の 2 乗と合わないとき。
     public static func render(_ frame: SurfaceFrame, level: SurfaceLevel, palette: SurfacePalette, shade: SurfaceShade?,
                               size: Int = SurfaceRaster.size, sharpen: Bool = true,
+                              checkCancellation: () throws -> Void = {},
                               tile: (SurfaceTile) throws -> TileLayers?) throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
         var out = [UInt32](repeating: 0, count: size * size)
@@ -165,6 +370,8 @@ public enum SurfaceRaster {
         let tilePixels = level.tilePixels
         let painter = SurfaceCompositor.Painter(palette: palette, shade: shade)
         let gain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
+        let blend = min(1.0, Double(gain) / Double(gainOne) - 1.0)
+        let shadeBlend = shade == nil ? 0.0 : blend
         let unit = weightOne * weightOne
 
         let worldGrid = WorldGrid(frame, size: size)
@@ -182,34 +389,14 @@ public enum SurfaceRaster {
         var forest = [Int](repeating: 0, count: 4)
         var hillshade = [Int](repeating: 0, count: 4)
         var water = [Int](repeating: 0, count: 4)
-        func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
+        var left = 0
+        var top = 0
+        func store(_ k: Int, _ layers: TileLayers?, _ index: Int) {
             ground[k] = 0
             forest[k] = 0
             hillshade[k] = painter.neutral
             water[k] = 0
-            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { return }
-            let tx = gx / tilePixels
-            let ty = gy / tilePixels
-            let key = ty * (last + 1) + tx
-            if key != currentKey {
-                currentKey = key
-                if let known = loaded[key] {
-                    current = known
-                } else {
-                    let layers = try tile(SurfaceTile(z: level.z, x: tx, y: ty))
-                    if let layers {
-                        for (name, layer) in [("forest", layers.forest), ("hillshade", layers.hillshade), ("water", layers.water)] {
-                            if let layer, layer.count != tilePixels * tilePixels {
-                                throw SurfaceDataError("タイルの \(name) の画素数 \(layer.count) が \(tilePixels * tilePixels) ではありません")
-                            }
-                        }
-                    }
-                    loaded[key] = .some(layers)
-                    current = layers
-                }
-            }
-            guard let layers = current else { return }
-            let index = (gy - ty * tilePixels) * tilePixels + (gx - tx * tilePixels)
+            guard let layers else { return }
             if let layer = layers.forest {
                 ground[k] = 255
                 forest[k] = Int(layer[index])
@@ -217,8 +404,67 @@ public enum SurfaceRaster {
             if let layer = layers.hillshade { hillshade[k] = Int(layer[index]) }
             if let layer = layers.water { water[k] = Int(layer[index]) }
         }
+        func selectTile(_ gx: Int, _ gy: Int) throws {
+            let tx = gx / tilePixels
+            let ty = gy / tilePixels
+            let key = ty * (last + 1) + tx
+            if key != currentKey {
+                currentKey = key
+                left = tx * tilePixels
+                top = ty * tilePixels
+                if let known = loaded[key] {
+                    current = known
+                } else {
+                    let keyTile = SurfaceTile(z: level.z, x: tx, y: ty)
+                    var layers = try tile(keyTile)
+                    if let layers {
+                        for (name, layer) in [("forest", layers.forest), ("hillshade", layers.hillshade), ("water", layers.water)] {
+                            if let layer, layer.count != tilePixels * tilePixels {
+                                throw SurfaceDataError("タイルの \(name) の画素数 \(layer.count) が \(tilePixels * tilePixels) ではありません")
+                            }
+                        }
+                    }
+                    if let source = layers, let raw = source.water, gain > gainOne {
+                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain, load: tile)
+                        layers = TileLayers(forest: source.forest, hillshade: source.hillshade, water: mask)
+                    }
+                    loaded[key] = .some(layers)
+                    current = layers
+                }
+            }
+        }
+        func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
+            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { store(k, nil, 0); return }
+            try selectTile(gx, gy)
+            let index = (gy - top) * tilePixels + (gx - left)
+            store(k, current, index)
+        }
+
+        // 拡大時は同じ 9 画素を何度も使うので、中心が変わったときだけ読み直す。
+        var forestSamples = [Int](repeating: 0, count: 9)
+        var samples = [Int](repeating: 0, count: 9)
+        var sampleX = -2
+        var sampleY = -2
+        func neighborhood(_ cx: Int, _ cy: Int) throws -> Bool {
+            if cx == sampleX && cy == sampleY { return true }
+            sampleX = -2
+            guard cx >= 1, cy >= 1, cx + 1 < worldPixels, cy + 1 < worldPixels else { return false }
+            for k in 0..<9 {
+                let sx = cx + k % 3 - 1
+                let sy = cy + k / 3 - 1
+                if sx < left || sx >= left + tilePixels || sy < top || sy >= top + tilePixels { try selectTile(sx, sy) }
+                guard let layers = current, let mask = layers.forest else { return false }
+                let index = (sy - top) * tilePixels + sx - left
+                forestSamples[k] = Int(mask[index])
+                samples[k] = layers.hillshade.map { Int($0[index]) } ?? painter.neutral
+            }
+            sampleX = cx
+            sampleY = cy
+            return true
+        }
 
         for j in 0..<size {
+            try checkCancellation()
             let b = j / grid
             let fy = (Double(j) + 0.5 - Double(b * grid)) / Double(grid)
             for i in 0..<size {
@@ -234,10 +480,21 @@ public enum SurfaceRaster {
                 let y0 = Int(floor(gy))
                 let wx = Int((gx - Double(x0)) * Double(weightOne))
                 let wy = Int((gy - Double(y0)) * Double(weightOne))
-                try read(0, x0, y0)
-                try read(1, x0 + 1, y0)
-                try read(2, x0, y0 + 1)
-                try read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                let dx = x0 - left
+                let dy = y0 - top
+                if let layers = current, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
+                    let index = dy * tilePixels + dx
+                    store(0, layers, index)
+                    store(1, layers, index + 1)
+                    store(2, layers, index + tilePixels)
+                    store(3, layers, index + tilePixels + 1)
+                } else {
+                    try read(0, x0, y0)
+                    try read(1, x0 + 1, y0)
+                    try read(2, x0, y0 + 1)
+                    try read(3, x0 + 1, y0 + 1)
+                }
                 let w00 = (weightOne - wx) * (weightOne - wy)
                 let w10 = wx * (weightOne - wy)
                 let w01 = (weightOne - wx) * wy
@@ -257,14 +514,28 @@ public enum SurfaceRaster {
                         forestValue = forestValue * full / groundValue
                         shadeValue = min(max((h - painter.neutral * (full - groundValue) / 255) * 255 / groundValue, 0), 255)
                     } else {
-                        shadeValue = (h + unit / 2) / unit
+                        var correction = 0
+                        let cross = hillshade[0] + hillshade[3] - hillshade[1] - hillshade[2]
+                        if blend > 0 {
+                            let ox = wx >= weightOne / 2 ? 1 : 0
+                            let oy = wy >= weightOne / 2 ? 1 : 0
+                            if try neighborhood(x0 + ox, y0 + oy) {
+                                let x = gx - Double(x0 + ox) + 0.5, y = gy - Double(y0 + oy) + 0.5
+                                let smooth = forestSpline(forestSamples, x, y) * Double(unit)
+                                forestValue += Int(((smooth - Double(forestValue)) * blend).rounded())
+                                let dir = shadeBlend > 0 && cross != 0 ? shadeDirection(samples, x, y) : 0
+                                let weight = dir > 0 ? min(w10, w01) : min(w00, w11)
+                                correction = Int((Double(cross * weight) * dir * shadeBlend).rounded())
+                            }
+                        }
+                        shadeValue = (h + correction + unit / 2) / unit
                     }
                 }
                 out[j * size + i] = painter.paint(
                     ground: (groundValue + unit / 2) / unit,
                     forest: steepen(min(forestValue, full), edge: forestEdge, gain: gain, floor: forestFloor),
                     hillshade: shadeValue,
-                    water: steepen(waterValue, edge: waterEdge, gain: min(gain, Int(waterMaxSharpness * Double(gainOne))), floor: waterFloor)
+                    water: steepen(waterValue, edge: 0.5, gain: gain, floor: 0)
                 )
             }
         }
@@ -299,7 +570,102 @@ public enum SurfaceRaster {
     /// `frame` の画像を地図の画像のタイル(`OnlineSurface`)から作るのに読む、`level` のタイル。画像の範囲にかかるものだけ
     /// (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
     public static func imageTiles(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size) -> [SurfaceTile] {
-        let worldGrid = WorldGrid(frame, size: size)
+        let (xs, ys) = tileBounds(WorldGrid(frame, size: size), level: level)
+        return ys.flatMap { y in xs.map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+    }
+
+    /// 2D 地図は、広域画像にすぐ使えるよう中央に近いタイルから取る。
+    public static func detailTiles(_ frame: SurfaceFrame, level: SurfaceLevel) -> [SurfaceTile] {
+        let center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z)
+        func distance(_ tile: SurfaceTile) -> Int { abs(tile.x - center.x) + abs(tile.y - center.y) }
+        return imageTiles(frame, level: level).sorted { distance($0) < distance($1) }
+    }
+
+    /// 画面の原点からの画素差を、北を上とした格子の座標に変換する。
+    public struct GpuView: Equatable, Sendable {
+        public let u, v, cosine, sine: Float
+    }
+
+    public static func gpuView(_ frame: SurfaceFrame, lat: Double, lon: Double, heading: Double, pixelsPerKm: Double) -> GpuView {
+        let distance = GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon)
+        let bearing = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon)
+        let offset = DialGeometry.project(distanceKm: distance, bearingDeg: bearing, headingDeg: 0)
+        let units = Double(size) / (2 * frame.radiusKm)
+        let angle = heading * .pi / 180
+        return GpuView(u: Float(Double(size / 2) + offset.x * units), v: Float(Double(size / 2) - offset.y * units),
+                       cosine: Float(cos(angle) * units / pixelsPerKm), sine: Float(sin(angle) * units / pixelsPerKm))
+    }
+
+    /// Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。
+    public final class GpuInput: Sendable {
+        init(meta: [UInt32], pixels: [UInt32]) { self.meta = meta; self.pixels = pixels }
+        public let meta: [UInt32]
+        public let pixels: [UInt32]
+    }
+
+    public static func gpuInput(
+        _ frame: SurfaceFrame, level: SurfaceLevel, online: OnlineSurface? = nil, shade: SurfaceShade? = nil,
+        image: (SurfaceTile) -> [UInt32]? = { _ in nil },
+        layers: (SurfaceTile) -> TileLayers? = { _ in nil }
+    ) -> GpuInput? {
+        let side = level.tilePixels
+        guard (1...2048).contains(side) else { return nil }
+        let points = WorldGrid(frame, size: size)
+        let (xs, ys) = tileBounds(points, level: level)
+        // 転送する画素は 32 MiB まで。範囲が広いときは従来の描画に戻す。
+        guard xs.count * ys.count <= 8_388_608 / (side * side) else { return nil }
+        let mode: Int
+        switch online {
+        case nil: mode = 0
+        case .gsiPhoto, .gsiHillshade: mode = 2
+        default: mode = 1
+        }
+        let neutral = shade?.neutral ?? 128
+        let palette = SurfacePalette.dial
+        var meta = [size, side, xs.count, ys.count, points.nodes, grid, mode, neutral].map { UInt32($0) }
+        meta.append(Float(shade?.strength ?? 0).bitPattern)
+        meta += [UInt32(palette.ground), UInt32(palette.forest), UInt32(palette.water)]
+        // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
+        let world = SurfaceTiles.tileCount(level.z) * Double(side)
+        for i in points.us.indices {
+            meta.append(Float(points.us[i] * world - Double(xs.lowerBound * side)).bitPattern)
+            meta.append(Float(points.vs[i] * world - Double(ys.lowerBound * side)).bitPattern)
+        }
+        // 末尾は従来の輪郭強調と同じ倍率（256 が等倍）。
+        let gain = Int((magnification(frame, level: level) * Double(gainOne)).rounded())
+        meta.append(UInt32(gain))
+        var pixels = [UInt32](repeating: 0, count: xs.count * ys.count * side * side)
+        var offset = 0
+        for y in ys {
+            for x in xs {
+                if Task.isCancelled { return nil }
+                let tile = SurfaceTile(z: level.z, x: x, y: y)
+                if online != nil {
+                    if let data = image(tile) {
+                        guard data.count == side * side else { return nil }
+                        pixels.replaceSubrange(offset..<(offset + data.count), with: data)
+                    }
+                } else if let data = layers(tile) {
+                    for mask in [data.forest, data.hillshade, data.water] {
+                        if let mask, mask.count != side * side { return nil }
+                    }
+                    let water = data.water.map { waterMask(tile, side: side, raw: $0, gain: gain, load: layers) }
+                    for i in 0..<(side * side) {
+                        var land: UInt32 = 0
+                        if let forest = data.forest {
+                            let hill = data.hillshade?[i] ?? UInt8(neutral)
+                            land = 0xff000000 | (UInt32(forest[i]) << 16) | (UInt32(hill) << 8)
+                        }
+                        pixels[offset + i] = land | UInt32(water?[i] ?? 0)
+                    }
+                }
+                offset += side * side
+            }
+        }
+        return GpuInput(meta: meta, pixels: pixels)
+    }
+
+    private static func tileBounds(_ worldGrid: WorldGrid, level: SurfaceLevel) -> (ClosedRange<Int>, ClosedRange<Int>) {
         let tilesPerSide = Int(SurfaceTiles.tileCount(level.z))
         let worldPixels = Double(tilesPerSide * level.tilePixels)
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -312,7 +678,7 @@ public enum SurfaceRaster {
         }
         let x0 = tileIndex(minU, -1), x1 = tileIndex(maxU, 1)
         let y0 = tileIndex(minV, -1), y1 = tileIndex(maxV, 1)
-        return (y0...y1).flatMap { y in (x0...x1).map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+        return (x0...x1, y0...y1)
     }
 
     /// `frame` の画像を、地図の画像のタイル(`OnlineSurface`)から作る。左上から行ごとに並べた一辺 `size` の画像で、
@@ -323,6 +689,7 @@ public enum SurfaceRaster {
     ///   その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
     /// - Throws: タイルの画素数が `tilePixels` の 2 乗と合わないとき。
     public static func renderImage(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size,
+                                   checkCancellation: () throws -> Void = {},
                                    tile: (SurfaceTile) throws -> [UInt32]?) throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
         var out = [UInt32](repeating: 0, count: size * size)
@@ -343,17 +710,24 @@ public enum SurfaceRaster {
         var red = [Int](repeating: 0, count: 4)
         var green = [Int](repeating: 0, count: 4)
         var blue = [Int](repeating: 0, count: 4)
+        var left = 0
+        var top = 0
+        func store(_ k: Int, _ p: UInt32) {
+            let a = Int(p >> 24)
+            alpha[k] = a
+            red[k] = Int(p >> 16 & 0xFF) * a
+            green[k] = Int(p >> 8 & 0xFF) * a
+            blue[k] = Int(p & 0xFF) * a
+        }
         func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
-            alpha[k] = 0
-            red[k] = 0
-            green[k] = 0
-            blue[k] = 0
-            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { return }
+            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { store(k, 0); return }
             let tx = gx / tilePixels
             let ty = gy / tilePixels
             let key = ty * tilesPerSide + tx
             if key != currentKey {
                 currentKey = key
+                left = tx * tilePixels
+                top = ty * tilePixels
                 if let known = loaded[key] {
                     current = known
                 } else {
@@ -365,16 +739,13 @@ public enum SurfaceRaster {
                     current = pixels
                 }
             }
-            guard let pixels = current else { return }
-            let p = pixels[(gy - ty * tilePixels) * tilePixels + (gx - tx * tilePixels)]
-            let a = Int(p >> 24)
-            alpha[k] = a
-            red[k] = Int(p >> 16 & 0xFF) * a
-            green[k] = Int(p >> 8 & 0xFF) * a
-            blue[k] = Int(p & 0xFF) * a
+            guard let pixels = current else { return store(k, 0) }
+            let index = (gy - top) * tilePixels + (gx - left)
+            store(k, pixels[index])
         }
 
         for j in 0..<size {
+            try checkCancellation()
             let b = j / grid
             let fy = (Double(j) + 0.5 - Double(b * grid)) / Double(grid)
             for i in 0..<size {
@@ -389,10 +760,21 @@ public enum SurfaceRaster {
                 let y0 = Int(floor(gy))
                 let wx = Int((gx - Double(x0)) * Double(weightOne))
                 let wy = Int((gy - Double(y0)) * Double(weightOne))
-                try read(0, x0, y0)
-                try read(1, x0 + 1, y0)
-                try read(2, x0, y0 + 1)
-                try read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                let dx = x0 - left
+                let dy = y0 - top
+                if let pixels = current, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
+                    let index = dy * tilePixels + dx
+                    store(0, pixels[index])
+                    store(1, pixels[index + 1])
+                    store(2, pixels[index + tilePixels])
+                    store(3, pixels[index + tilePixels + 1])
+                } else {
+                    try read(0, x0, y0)
+                    try read(1, x0 + 1, y0)
+                    try read(2, x0, y0 + 1)
+                    try read(3, x0 + 1, y0 + 1)
+                }
                 let w00 = (weightOne - wx) * (weightOne - wy)
                 let w10 = wx * (weightOne - wy)
                 let w01 = (weightOne - wx) * wy

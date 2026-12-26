@@ -226,13 +226,16 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_show_hillshade_description")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                if surface.panoramaOffered {
-                    Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(Strings.text("settings_hardware_acceleration"))
-                            Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
-                        }
+                Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Strings.text("settings_hardware_acceleration"))
+                        Text(surface.panoramaOffered
+                            ? Strings.text("settings_hardware_acceleration_map_description")
+                            : Strings.text("settings_hardware_acceleration_map_only_description"))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
+                }
+                if surface.panoramaOffered {
                     Choice(
                         title: Strings.text("settings_panorama_distance"),
                         options: TerrainPanorama.distanceChoicesKm,
