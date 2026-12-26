@@ -350,6 +350,7 @@ object TerrainPanorama {
         require(out.size == width * height) { "画像の大きさが合わない" }
         val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
         val light = lightVector()
+        val ridgeShade = texture?.ridgeShade ?: palette.ridgeShade
         val sky = IntArray(height) { palette.sky(view.topDeg - (it + 0.5) * view.degPerPx) }
         for (x in fromX until untilX) {
             for (y in 0 until height) out[y * width + x] = sky[y]
@@ -376,7 +377,7 @@ object TerrainPanorama {
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
-                            for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
+                            for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
                         }
                         for (r in start until top) {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
@@ -416,7 +417,7 @@ object TerrainPanorama {
             }
             // 空との境(稜線)にも線を引く。
             if (top in 1 until height) {
-                for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], palette.ridgeShade)
+                for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
             }
         }
     }
@@ -690,7 +691,7 @@ class PanoramaPalette(
     internal val skyZenith: Int,
     /** 陰影の強さ(0 で陰影なし)。 */
     internal val shadeStrength: Double = 0.55,
-    /** 稜線の線の濃さ(色に掛ける倍率)。 */
+    /** 稜線の線の濃さ(色に掛ける倍率)。地図を貼ったときは [PanoramaTexture.ridgeShade] を使う。 */
     val ridgeShade: Double = 0.55,
     internal val openStops: List<Pair<Double, Int>> = stops,
     internal val forestStops: List<Pair<Double, Int>> = stops,

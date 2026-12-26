@@ -49,7 +49,7 @@ public struct PanoramaGpuInput: Sendable {
         ]
         var floats: [Double] = [
             view.topDeg, view.degPerPx, eyeM, min(TerrainPanorama.maxDistanceKm, grid.reachKm),
-            palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?? 0, view.leftDeg,
+            palette.shadeStrength, texture?.ridgeShade ?? palette.ridgeShade, texture?.shadeStrength ?? 0, view.leftDeg,
         ]
         for (k, ring) in rings.enumerated() {
             ints += [Int32(ring.samples), Int32(offsets[k])]

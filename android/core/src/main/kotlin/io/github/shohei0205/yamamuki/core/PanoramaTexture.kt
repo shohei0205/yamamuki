@@ -13,8 +13,9 @@ import kotlin.math.max
  * 画像の中の位置は視点からの距離と方位で決まり、[PanoramaGrid] の格子と同じなので、地形とずれない。
  *
  * @param shadeStrength 地図に掛ける地形の陰影の強さ(0 で陰影なし)。もとから陰影のある地図では弱くする([shadeStrength])。
+ * @param ridgeShade 稜線の線の濃さ(色に掛ける倍率。1 で線なし)。地図を貼ると地図の色で山の形が分かるので、線を薄くする([ridgeShade])。
  */
-class PanoramaTexture(val layers: List<Layer>, val shadeStrength: Double) {
+class PanoramaTexture(val layers: List<Layer>, val shadeStrength: Double, val ridgeShade: Double = PanoramaPalette.VIEW.ridgeShade) {
     /** 中心から東西南北へ [halfKm] の正方形の画像。一辺 [size] 画素で、左上から行ごとに 0xAARRGGBB(透明度を掛けていない色)。 */
     class Layer(val halfKm: Double, val size: Int, val pixels: IntArray) {
         init {
@@ -89,5 +90,8 @@ class PanoramaTexture(val layers: List<Layer>, val shadeStrength: Double) {
             OnlineSurface.GSI_PHOTO -> 0.25
             OnlineSurface.GSI_HILLSHADE, OnlineSurface.GSI_RELIEF -> 0.0
         }
+
+        /** 地図 [surface] を貼ったときの稜線の線の濃さ。写真では、実際の風景に近づくよう特に薄くする。 */
+        fun ridgeShade(surface: OnlineSurface): Double = if (surface == OnlineSurface.GSI_PHOTO) 0.8 else 0.7
     }
 }

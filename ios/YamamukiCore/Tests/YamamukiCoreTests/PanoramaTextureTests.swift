@@ -75,6 +75,27 @@ final class PanoramaTextureTests: XCTestCase {
         XCTAssertNotEqual(draped[bottom + 90], plain[bottom + 90])
     }
 
+    func testRidgeLineIsLighterOnTheMap() throws {
+        // 平らな地面の上端(空との境)の 2 行に線を引く。
+        let grid = PanoramaGrid(rings: [PanoramaRing(halfKm: 4, samples: 41)], heights: [[Float](repeating: 100, count: 41 * 41)])
+        let view = PanoramaView(degPerPx: 1, topDeg: 5, bottomDeg: -30)
+        func line(_ ridgeShade: Double) throws -> Double {
+            let white = PanoramaTexture(layers: [layer(4, 4) { _, _ in 0xFFFFFFFF }], shadeStrength: 0, ridgeShade: ridgeShade)
+            let out = TerrainPanorama.render(grid, eyeM: 103.6, view: view, palette: .view, texture: white)
+            let top = try XCTUnwrap((0..<view.height).first {
+                out[$0 * view.width] != PanoramaPalette.view.sky(view.topDeg - (Double($0) + 0.5) * view.degPerPx)
+            })
+            return Double(out[top * view.width] & 0xFF)
+        }
+        let none = try line(1)
+        XCTAssertEqual(try line(0.8), none * 0.8, accuracy: 1)
+        XCTAssertEqual(try line(0.55), none * 0.55, accuracy: 1)
+        // 地図を貼ると薄く、写真ではさらに薄くする。
+        let plain = PanoramaPalette.view.ridgeShade
+        XCTAssertTrue(OnlineSurface.allCases.allSatisfy { PanoramaTexture.ridgeShade($0) > plain })
+        XCTAssertGreaterThan(PanoramaTexture.ridgeShade(.gsiPhoto), PanoramaTexture.ridgeShade(.gsiPale))
+    }
+
     func testFootIsFadedToOneColor() {
         let view = PanoramaView(degPerPx: 1, topDeg: 5, bottomDeg: -27)
         var pixels = (0..<(view.width * view.height)).map { $0 % 2 == 0 ? red : blue }
@@ -89,7 +110,7 @@ final class PanoramaTextureTests: XCTestCase {
     func testGpuInputPutsTheMapAfterTheCover() {
         let rings = [PanoramaRing(halfKm: 1, samples: 3), PanoramaRing(halfKm: 4, samples: 5)]
         let grid = PanoramaGrid(rings: rings, heights: [[Float](repeating: 0, count: 9), [Float](repeating: 0, count: 25)])
-        let texture = PanoramaTexture(layers: [layer(1, 2) { _, _ in red }, layer(4, 3) { _, _ in blue }], shadeStrength: 0.25)
+        let texture = PanoramaTexture(layers: [layer(1, 2) { _, _ in red }, layer(4, 3) { _, _ in blue }], shadeStrength: 0.25, ridgeShade: 0.75)
         let empty = [[UInt8](repeating: 0, count: 9), [UInt8](repeating: 0, count: 25)]
         let cover = PanoramaCover(rings: rings, forest: empty, water: empty)
         for (c, start) in [(nil, 1), (cover, 34)] as [(PanoramaCover?, Int32)] {
@@ -97,6 +118,7 @@ final class PanoramaTextureTests: XCTestCase {
             XCTAssertEqual(input.ints[11], 2)
             XCTAssertEqual(Array(input.ints[Int(input.ints[12])...]), [2, start, 3, start + 4])
             XCTAssertEqual(Array(input.floats[Int(input.ints[13])...]), [1, 4])
+            XCTAssertEqual(input.floats[5], 0.75)
             XCTAssertEqual(input.floats[6], 0.25)
         }
     }
