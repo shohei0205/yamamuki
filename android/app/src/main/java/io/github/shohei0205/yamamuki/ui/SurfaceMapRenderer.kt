@@ -253,8 +253,13 @@ internal class SurfaceMapRenderer(private val context: Context) {
             GL.glBindTexture(GL.GL_TEXTURE_2D, atlas)
         }
 
-        // 重い補間を一度に投入すると、画面合成の GPU 処理が長く待たされる。
+        // 全面を描き直す拡縮時も、重い輪郭優先補間以外は GPU の完了を最後にまとめて待つ。
         private fun shade(x: Int, y: Int, width: Int, height: Int) {
+            if (uploaded?.usesContour != true) {
+                GL.glScissor(x, y, width, height)
+                GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
+                return
+            }
             val rows = (196608 / width).coerceAtLeast(1)
             for (offset in 0 until height step rows) {
                 GL.glScissor(x, y + offset, width, minOf(rows, height - offset))

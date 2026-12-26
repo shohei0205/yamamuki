@@ -12,6 +12,7 @@ struct SurfaceLayerImage {
     var gpu: SurfaceRaster.GpuInput? = nil
     let frame: SurfaceFrame
     let complete: Bool
+    var pixels = SurfaceRaster.size
 }
 
 struct SurfaceLayers {
@@ -269,16 +270,22 @@ final class SurfaceLayerModel: ObservableObject {
     var image: SurfaceLayers? {
         // GPU の準備が遅れて完了しても、同じ位置の完成画像を上書きしない。
         // 準備中やタイル不足で古い GPU 画像が残っていても、範囲外では広域画像を使う。
-        var visible = detail
+        var fallback = detail
+        if let old = detail, old.frame != target, let preview, preview.complete,
+           let view = latest, let lat = view.centerLat, let lon = view.centerLon,
+           SurfaceRaster.finerPreview(old.frame, preview.frame, preview.pixels, lat, lon, view.rangeKm) {
+            fallback = nil
+        }
+        var visible = fallback
         if let moving, let view = latest, detail?.frame != target || settledRange != view.rangeKm,
            let lat = view.centerLat, let lon = view.centerLon,
            SurfaceRaster.canReuseMotion(moving.frame, lat, lon, view.rangeKm),
            !SurfaceRaster.needsRender(moving.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) ||
-            SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
+            SurfaceRaster.needsRender(fallback?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
             visible = moving
         }
         guard visible != nil || preview != nil else { return nil }
-        return SurfaceLayers(detail: visible, preview: preview, motion: moving, fallback: detail)
+        return SurfaceLayers(detail: visible, preview: preview, motion: moving, fallback: fallback)
     }
 
     private var latest: Request?
@@ -337,13 +344,13 @@ final class SurfaceLayerModel: ObservableObject {
                                                             lat: lat, lon: lon, rangeKm: view.rangeKm) else { return }
                 let size = SurfaceRaster.previewSizeForMove(force ? nil : self.preview?.frame, next: frame)
                 if let made = await source.preview(frame, size: size, deferFine: !force), !Task.isCancelled {
-                    self.preview = SurfaceLayerImage(image: made.image.map { Image(decorative: $0, scale: 1) }, gpu: made.gpu, frame: frame, complete: made.complete)
+                    self.preview = SurfaceLayerImage(image: made.image.map { Image(decorative: $0, scale: 1) }, gpu: made.gpu, frame: frame, complete: made.complete, pixels: size)
                     if made.deferred {
                         try? await Task.sleep(nanoseconds: 150_000_000)
                         guard !Task.isCancelled, let latest = self.latest, let lat = latest.centerLat, let lon = latest.centerLon else { return }
                         if self.refresh || SurfaceRaster.previewFrame(frame, lat: lat, lon: lon, rangeKm: latest.rangeKm) != nil { continue }
                         if let filled = await source.preview(frame, size: size, deferFine: false), !Task.isCancelled {
-                            self.preview = SurfaceLayerImage(image: filled.image.map { Image(decorative: $0, scale: 1) }, gpu: filled.gpu, frame: frame, complete: filled.complete)
+                            self.preview = SurfaceLayerImage(image: filled.image.map { Image(decorative: $0, scale: 1) }, gpu: filled.gpu, frame: frame, complete: filled.complete, pixels: size)
                         }
                     }
                 }

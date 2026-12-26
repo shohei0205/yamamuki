@@ -78,6 +78,11 @@ object SurfaceRaster {
         frame.radiusKm >= rangeKm * REACH / 2 && frame.radiusKm <= radiusKm(rangeKm) * TOO_WIDE * 2 &&
             GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
 
+    // 画素が覆う距離を比べる。画面全体を覆えない広域画像では詳細画像を外さない。
+    fun finerPreview(old: SurfaceFrame, preview: SurfaceFrame, size: Int, lat: Double, lon: Double, rangeKm: Double): Boolean =
+        preview.radiusKm * SIZE < old.radiusKm * size &&
+            GeoMath.distanceKm(preview.centerLat, preview.centerLon, lat, lon) + rangeKm * REACH <= preview.radiusKm
+
     const val PREVIEW_SIZE = SIZE / 2
 
     // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
@@ -205,6 +210,17 @@ object SurfaceRaster {
         return result
     }
 
+    // 2 次 B スプライン。中心の切り替わりで両側の重みと傾きが一致する。
+    internal fun forestSpline(s: IntArray, x: Double, y: Double): Double {
+        val a = 0.5 * (1 - x) * (1 - x)
+        val c = 0.5 * x * x
+        val b = 1 - a - c
+        fun row(i: Int) = a * s[i] + b * s[i + 1] + c * s[i + 2]
+        val u = 0.5 * (1 - y) * (1 - y)
+        val w = 0.5 * y * y
+        return u * row(0) + (1 - u - w) * row(3) + w * row(6)
+    }
+
     // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
     // 構造テンソルの -2Jxy / (Jxx + Jyy) に相当。明暗差の小さい場所では通常補間に近づける。
     internal fun shadeDirection(s: IntArray, x: Double, y: Double): Double {
@@ -318,7 +334,8 @@ object SurfaceRaster {
         val tilePixels = level.tilePixels
         val painter = SurfaceCompositor.Painter(palette, shade)
         val gain = if (sharpen) (magnification(frame, level, size) * GAIN_ONE).roundToInt() else GAIN_ONE
-        val shadeBlend = if (shade == null) 0.0 else minOf(1.0, gain.toDouble() / GAIN_ONE - 1.0)
+        val blend = minOf(1.0, gain.toDouble() / GAIN_ONE - 1.0)
+        val shadeBlend = if (shade == null) 0.0 else blend
 
         val grid = WorldGrid(frame, size)
         val nodes = grid.nodes
@@ -387,6 +404,7 @@ object SurfaceRaster {
         }
 
         // 拡大時は同じ 9 画素を何度も使うので、中心が変わったときだけ読み直す。
+        val forestSamples = IntArray(9)
         val samples = IntArray(9)
         var sampleX = -2L
         var sampleY = -2L
@@ -401,6 +419,7 @@ object SurfaceRaster {
                 val layers = current ?: return false
                 if (layers.forest == null) return false
                 val index = (sy - top).toInt() * tilePixels + (sx - left).toInt()
+                forestSamples[k] = layers.forest[index].toInt() and 255
                 samples[k] = layers.hillshade?.get(index)?.toInt()?.and(255) ?: painter.neutral
             }
             sampleX = cx
@@ -463,11 +482,15 @@ object SurfaceRaster {
                     } else {
                         var correction = 0
                         val cross = hillshade[0] + hillshade[3] - hillshade[1] - hillshade[2]
-                        if (shadeBlend > 0 && cross != 0) {
+                        if (blend > 0) {
                             val ox = if (wx >= WEIGHT_ONE / 2) 1 else 0
                             val oy = if (wy >= WEIGHT_ONE / 2) 1 else 0
                             if (neighborhood(x0 + ox, y0 + oy)) {
-                                val dir = shadeDirection(samples, gx - x0 - ox + 0.5, gy - y0 - oy + 0.5)
+                                val x = gx - x0 - ox + 0.5
+                                val y = gy - y0 - oy + 0.5
+                                val smooth = forestSpline(forestSamples, x, y) * WEIGHT_ONE * WEIGHT_ONE
+                                forestValue += ((smooth - forestValue) * blend).roundToInt()
+                                val dir = if (shadeBlend > 0 && cross != 0) shadeDirection(samples, x, y) else 0.0
                                 val weight = if (dir > 0) minOf(w10, w01) else minOf(w00, w11)
                                 correction = (cross * weight * dir * shadeBlend).roundToInt()
                             }

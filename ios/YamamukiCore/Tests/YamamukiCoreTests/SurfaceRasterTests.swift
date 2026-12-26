@@ -5,6 +5,31 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testForestSplineMeetsWithTheSameSlopeAcrossPixels() {
+        let left = [10, 32, 160, 2, 40, 245, 90, 100, 220]
+        let right = [32, 160, 180, 40, 245, 30, 100, 220, 90]
+        let step = 1e-6
+        for y in [0.0, 0.25, 0.5, 1.0] {
+            let at = SurfaceRaster.forestSpline(left, 1, y)
+            XCTAssertEqual(at, SurfaceRaster.forestSpline(right, 0, y), accuracy: 1e-9)
+            let before = (at - SurfaceRaster.forestSpline(left, 1 - step, y)) / step
+            let after = (SurfaceRaster.forestSpline(right, step, y) - at) / step
+            XCTAssertEqual(before, after, accuracy: 0.001)
+        }
+        var clearing = [Int](repeating: 255, count: 9)
+        XCTAssertEqual(SurfaceRaster.forestSpline(clearing, 0.31, 0.58), 255, accuracy: 1e-9)
+        clearing[4] = 0
+        XCTAssertLessThan(SurfaceRaster.forestSpline(clearing, 0.5, 0.5), 127.5)
+    }
+
+    func testRapidZoomDoesNotCoverFinerPreviewWithOldFinalImage() {
+        let old = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 128)
+        let preview = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 40)
+        XCTAssertTrue(SurfaceRaster.finerPreview(old, preview, 640, 35, 139, 10))
+        XCTAssertFalse(SurfaceRaster.finerPreview(old, preview, 320, 35, 139, 10))
+        XCTAssertFalse(SurfaceRaster.finerPreview(old, preview, 640, 36, 139, 10))
+    }
+
     func testDetailGridIgnoresGpsNoiseAndKeepsTheViewportCovered() {
         let center = SurfaceRaster.detailFrame(35, 139, 1.1)
         XCTAssertEqual(center, SurfaceRaster.detailFrame(35.0001, 138.9999, 1.1))

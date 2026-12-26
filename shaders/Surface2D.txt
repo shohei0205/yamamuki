@@ -298,30 +298,10 @@ vec4 readPixel(DATA ivec2 pos,int side,int cols,int rows,bool masks) {
     // 地図は透明度を掛けて補間する。地表は森林・陰影・水域を独立に扱う。
     return masks ? c : vec4(c.rgb*c.a,c.a);
 }
-// 森林の比較用。0 にすると従来の濃度補正だけで描く。
-#ifndef MASK_BOUNDARY
-#define MASK_BOUNDARY 1
-#endif
-
-// 3×3 の濃度から森林の境界を横切る直線を推定する。
-// 濃度が増える向きを法線にし、変化の大きい軸を基準に行と列を入れ替える。
-float boundary3(vec3 a,vec3 b,vec3 c,vec2 offset,float mag,float fallback) {
-    vec3 cols=a+b+c;
-    vec3 rows=vec3(dot(a,vec3(1.)),dot(b,vec3(1.)),dot(c,vec3(1.)));
-    vec2 grad=vec2(cols.z-cols.x,rows.z-rows.x);
-    bool vertical=abs(grad.y)>abs(grad.x);
-    vec3 crossLine=vertical?vec3(a.y,b.y,c.y):b;
-    vec3 heights=vertical?cols:rows;
-    vec2 q=vertical?offset.yx:offset;
-    float contrast=crossLine.z-crossLine.x;
-    float confidence=smoothstep(.15,.65,abs(contrast));
-    if (confidence==0.) return fallback;
-    float tilt=clamp((heights.z-heights.x)*.5,-1.,1.);
-    // 断面の濃度の和が 1.5 なら境界は中央を通る。
-    float shift=heights.y-1.5;
-    float d=sign(contrast)*q.x+tilt*q.y+shift;
-    float coverage=clamp(.5+mag*d*ROOT(1.+tilt*tilt),0.,1.);
-    return mix(fallback,coverage,confidence);
+// 中心からの距離に応じた 2 次 B スプラインの重み。隣の区画と傾きまでそろえる。
+vec3 forestWeights(float t) {
+    float a=.5*(1.-t)*(1.-t), c=.5*t*t;
+    return vec3(a,1.-a-c,c);
 }
 
 vec2 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float mag,float value,bool shadeOn) {
@@ -341,11 +321,12 @@ vec2 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float
         float ed=dot(down*down,weights), eu=dot(up*up,weights);
         dir=(eu-ed)/(eu+ed+64./65025.);
     }
-#if MASK_BOUNDARY
-    float result=boundary3(vec3(s[0].r,s[1].r,s[2].r),vec3(s[3].r,s[4].r,s[5].r),
-                       vec3(s[6].r,s[7].r,s[8].r),offset,mag,sharp);
-    sharp=mix(sharp,result,smoothstep(1.,2.,mag));
-#endif
+    vec3 wx=forestWeights(offset.x+.5), wy=forestWeights(offset.y+.5);
+    vec3 forestRows=vec3(dot(wx,vec3(s[0].r,s[1].r,s[2].r)),
+                   dot(wx,vec3(s[3].r,s[4].r,s[5].r)),
+                   dot(wx,vec3(s[6].r,s[7].r,s[8].r)));
+    float forest=mix(value,dot(forestRows,wy),min(mag-1.,1.));
+    sharp=clamp((forest-.5)*mag+.5,0.,1.);
     return vec2(sharp,dir);
 }
 

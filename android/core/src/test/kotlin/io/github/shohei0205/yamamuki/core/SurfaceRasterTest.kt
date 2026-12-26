@@ -12,6 +12,32 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun forestSplineMeetsWithTheSameSlopeAcrossPixels() {
+        val left = intArrayOf(10, 32, 160, 2, 40, 245, 90, 100, 220)
+        val right = intArrayOf(32, 160, 180, 40, 245, 30, 100, 220, 90)
+        val step = 1e-6
+        for (y in listOf(0.0, 0.25, 0.5, 1.0)) {
+            val at = SurfaceRaster.forestSpline(left, 1.0, y)
+            assertEquals(at, SurfaceRaster.forestSpline(right, 0.0, y), 1e-9)
+            val before = (at - SurfaceRaster.forestSpline(left, 1 - step, y)) / step
+            val after = (SurfaceRaster.forestSpline(right, step, y) - at) / step
+            assertEquals(before, after, 0.001)
+        }
+        val clearing = IntArray(9) { if (it == 4) 0 else 255 }
+        assertTrue(SurfaceRaster.forestSpline(clearing, 0.5, 0.5) < 127.5)
+        assertEquals(255.0, SurfaceRaster.forestSpline(IntArray(9) { 255 }, 0.31, 0.58), 1e-9)
+    }
+
+    @Test
+    fun rapidZoomDoesNotCoverFinerPreviewWithOldFinalImage() {
+        val old = SurfaceFrame(35.0, 139.0, 128.0)
+        val preview = SurfaceFrame(35.0, 139.0, 40.0)
+        assertTrue(SurfaceRaster.finerPreview(old, preview, 640, 35.0, 139.0, 10.0))
+        assertFalse(SurfaceRaster.finerPreview(old, preview, 320, 35.0, 139.0, 10.0))
+        assertFalse(SurfaceRaster.finerPreview(old, preview, 640, 36.0, 139.0, 10.0))
+    }
+
+    @Test
     fun detailGridIgnoresGpsNoiseAndKeepsTheViewportCovered() {
         val center = SurfaceRaster.detailFrame(35.0, 139.0, 1.1)
         assertEquals(center, SurfaceRaster.detailFrame(35.0001, 138.9999, 1.1))

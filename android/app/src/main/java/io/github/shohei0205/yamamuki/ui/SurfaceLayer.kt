@@ -57,7 +57,7 @@ data class SurfaceLayers(
     val fallback: SurfaceImage?,
     val source: SurfaceRenderer?,
 ) {
-    val substitute get() = detail?.substitute == true
+    val substitute get() = (detail ?: preview)?.substitute == true
 }
 
 internal data class Viewport(val lat: Double, val lon: Double, val rangeKm: Double)
@@ -393,9 +393,16 @@ fun rememberSurfaceImage(
         }
     }
     val background = preview?.takeIf { it.substitute == (image?.substitute == true) }
-    val visible = displaySurface(image, moving, target, view, settledRange == rangeKm)
+    // 急な拡大では、以前の完成画像より今の広域画像のほうが細かい場合がある。
+    val fallback = image?.takeUnless { old ->
+        val size = background?.bitmap?.width
+        val v = view
+        old.frame != target && background?.complete == true && size != null && v != null &&
+            SurfaceRaster.finerPreview(old.frame, background.frame, size, v.lat, v.lon, v.rangeKm)
+    }
+    val visible = displaySurface(fallback, moving, target, view, settledRange == rangeKm)
     return if (visible == null && background == null) null else SurfaceLayers(
-        visible, background, moving?.takeIf { it.substitute == substitute }, image, renderer,
+        visible, background, moving?.takeIf { it.substitute == substitute }, fallback, renderer,
     )
 }
 

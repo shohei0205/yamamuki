@@ -76,6 +76,13 @@ public enum SurfaceRaster {
             GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
     }
 
+    // 画素が覆う距離を比べる。画面全体を覆えない広域画像では詳細画像を外さない。
+    public static func finerPreview(_ old: SurfaceFrame, _ preview: SurfaceFrame, _ pixels: Int,
+                                    _ lat: Double, _ lon: Double, _ rangeKm: Double) -> Bool {
+        preview.radiusKm * Double(size) < old.radiusKm * Double(pixels) &&
+            GeoMath.distanceKm(preview.centerLat, preview.centerLon, lat, lon) + rangeKm * reach <= preview.radiusKm
+    }
+
     public static let previewSize = size / 2
 
     // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
@@ -232,6 +239,15 @@ public enum SurfaceRaster {
         return result
     }
 
+    // 2 次 B スプライン。中心の切り替わりで両側の重みと傾きが一致する。
+    static func forestSpline(_ s: [Int], _ x: Double, _ y: Double) -> Double {
+        let a = 0.5 * (1 - x) * (1 - x), c = 0.5 * x * x
+        let b = 1 - a - c
+        func row(_ i: Int) -> Double { a * Double(s[i]) + b * Double(s[i + 1]) + c * Double(s[i + 2]) }
+        let u = 0.5 * (1 - y) * (1 - y), w = 0.5 * y * y
+        return u * row(0) + (1 - u - w) * row(3) + w * row(6)
+    }
+
     // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
     // 構造テンソルの -2Jxy / (Jxx + Jyy) に相当。明暗差の小さい場所では通常補間に近づける。
     static func shadeDirection(_ s: [Int], _ x: Double, _ y: Double) -> Double {
@@ -347,7 +363,8 @@ public enum SurfaceRaster {
         let tilePixels = level.tilePixels
         let painter = SurfaceCompositor.Painter(palette: palette, shade: shade)
         let gain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
-        let shadeBlend = shade == nil ? 0.0 : min(1.0, Double(gain) / Double(gainOne) - 1.0)
+        let blend = min(1.0, Double(gain) / Double(gainOne) - 1.0)
+        let shadeBlend = shade == nil ? 0.0 : blend
         let unit = weightOne * weightOne
 
         let worldGrid = WorldGrid(frame, size: size)
@@ -417,6 +434,7 @@ public enum SurfaceRaster {
         }
 
         // 拡大時は同じ 9 画素を何度も使うので、中心が変わったときだけ読み直す。
+        var forestSamples = [Int](repeating: 0, count: 9)
         var samples = [Int](repeating: 0, count: 9)
         var sampleX = -2
         var sampleY = -2
@@ -428,8 +446,9 @@ public enum SurfaceRaster {
                 let sx = cx + k % 3 - 1
                 let sy = cy + k / 3 - 1
                 if sx < left || sx >= left + tilePixels || sy < top || sy >= top + tilePixels { try selectTile(sx, sy) }
-                guard let layers = current, layers.forest != nil else { return false }
+                guard let layers = current, let mask = layers.forest else { return false }
                 let index = (sy - top) * tilePixels + sx - left
+                forestSamples[k] = Int(mask[index])
                 samples[k] = layers.hillshade.map { Int($0[index]) } ?? painter.neutral
             }
             sampleX = cx
@@ -490,11 +509,14 @@ public enum SurfaceRaster {
                     } else {
                         var correction = 0
                         let cross = hillshade[0] + hillshade[3] - hillshade[1] - hillshade[2]
-                        if shadeBlend > 0 && cross != 0 {
+                        if blend > 0 {
                             let ox = wx >= weightOne / 2 ? 1 : 0
                             let oy = wy >= weightOne / 2 ? 1 : 0
                             if try neighborhood(x0 + ox, y0 + oy) {
-                                let dir = shadeDirection(samples, gx - Double(x0 + ox) + 0.5, gy - Double(y0 + oy) + 0.5)
+                                let x = gx - Double(x0 + ox) + 0.5, y = gy - Double(y0 + oy) + 0.5
+                                let smooth = forestSpline(forestSamples, x, y) * Double(unit)
+                                forestValue += Int(((smooth - Double(forestValue)) * blend).rounded())
+                                let dir = shadeBlend > 0 && cross != 0 ? shadeDirection(samples, x, y) : 0
                                 let weight = dir > 0 ? min(w10, w01) : min(w00, w11)
                                 correction = Int((Double(cross * weight) * dir * shadeBlend).rounded())
                             }
