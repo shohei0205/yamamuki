@@ -16,6 +16,39 @@ class SurfaceRasterTest {
     private val z9Levels = (5..9).map { SurfaceLevel(it, 512) }
 
     @Test
+    fun tileBoundariesDoNotChangePixels() {
+        val frame = SurfaceFrame(0.0, 0.0, 1500.0)
+        fun draw(level: SurfaceLevel): IntArray {
+            val side = level.tilePixels
+            return SurfaceRaster.renderImage(frame, level, 64) { tile ->
+                IntArray(side * side) { i ->
+                    val x = tile.x * side + i % side
+                    val y = tile.y * side + i / side
+                    0x80330000.toInt() or (x shl 8) or y
+                }
+            }
+        }
+        kotlin.test.assertContentEquals(draw(SurfaceLevel(0, 256)), draw(SurfaceLevel(4, 16)))
+    }
+
+    @Test
+    fun bothRenderersStopBetweenRows() {
+        val frame = SurfaceFrame(fujiLat, fujiLon, 20.0)
+        val level = SurfaceLevel(9, 16)
+        var rows = 0
+        val check = { if (++rows == 2) error("中断") }
+        assertFailsWith<IllegalStateException> {
+            SurfaceRaster.render(frame, level, gray, null, 32, checkCancellation = check) { null }
+        }
+        assertEquals(2, rows)
+        rows = 0
+        assertFailsWith<IllegalStateException> {
+            SurfaceRaster.renderImage(frame, level, 32, checkCancellation = check) { null }
+        }
+        assertEquals(2, rows)
+    }
+
+    @Test
     fun destinationIsTheInverseOfDistanceAndBearing() {
         for ((distance, bearing) in listOf(0.5 to 0.0, 20.0 to 90.0, 80.0 to 217.0, 250.0 to 315.0)) {
             val (lat, lon) = GeoMath.destination(fujiLat, fujiLon, distance, bearing)

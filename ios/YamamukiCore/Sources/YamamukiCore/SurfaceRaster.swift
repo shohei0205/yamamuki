@@ -157,6 +157,7 @@ public enum SurfaceRaster {
     /// - Throws: タイルの画素数が `tilePixels` の 2 乗と合わないとき。
     public static func render(_ frame: SurfaceFrame, level: SurfaceLevel, palette: SurfacePalette, shade: SurfaceShade?,
                               size: Int = SurfaceRaster.size, sharpen: Bool = true,
+                              checkCancellation: () throws -> Void = {},
                               tile: (SurfaceTile) throws -> TileLayers?) throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
         var out = [UInt32](repeating: 0, count: size * size)
@@ -182,17 +183,30 @@ public enum SurfaceRaster {
         var forest = [Int](repeating: 0, count: 4)
         var hillshade = [Int](repeating: 0, count: 4)
         var water = [Int](repeating: 0, count: 4)
-        func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
+        var left = 0
+        var top = 0
+        func store(_ k: Int, _ layers: TileLayers?, _ index: Int) {
             ground[k] = 0
             forest[k] = 0
             hillshade[k] = painter.neutral
             water[k] = 0
-            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { return }
+            guard let layers else { return }
+            if let layer = layers.forest {
+                ground[k] = 255
+                forest[k] = Int(layer[index])
+            }
+            if let layer = layers.hillshade { hillshade[k] = Int(layer[index]) }
+            if let layer = layers.water { water[k] = Int(layer[index]) }
+        }
+        func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
+            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { store(k, nil, 0); return }
             let tx = gx / tilePixels
             let ty = gy / tilePixels
             let key = ty * (last + 1) + tx
             if key != currentKey {
                 currentKey = key
+                left = tx * tilePixels
+                top = ty * tilePixels
                 if let known = loaded[key] {
                     current = known
                 } else {
@@ -208,17 +222,12 @@ public enum SurfaceRaster {
                     current = layers
                 }
             }
-            guard let layers = current else { return }
-            let index = (gy - ty * tilePixels) * tilePixels + (gx - tx * tilePixels)
-            if let layer = layers.forest {
-                ground[k] = 255
-                forest[k] = Int(layer[index])
-            }
-            if let layer = layers.hillshade { hillshade[k] = Int(layer[index]) }
-            if let layer = layers.water { water[k] = Int(layer[index]) }
+            let index = (gy - top) * tilePixels + (gx - left)
+            store(k, current, index)
         }
 
         for j in 0..<size {
+            try checkCancellation()
             let b = j / grid
             let fy = (Double(j) + 0.5 - Double(b * grid)) / Double(grid)
             for i in 0..<size {
@@ -234,10 +243,21 @@ public enum SurfaceRaster {
                 let y0 = Int(floor(gy))
                 let wx = Int((gx - Double(x0)) * Double(weightOne))
                 let wy = Int((gy - Double(y0)) * Double(weightOne))
-                try read(0, x0, y0)
-                try read(1, x0 + 1, y0)
-                try read(2, x0, y0 + 1)
-                try read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                let dx = x0 - left
+                let dy = y0 - top
+                if let layers = current, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
+                    let index = dy * tilePixels + dx
+                    store(0, layers, index)
+                    store(1, layers, index + 1)
+                    store(2, layers, index + tilePixels)
+                    store(3, layers, index + tilePixels + 1)
+                } else {
+                    try read(0, x0, y0)
+                    try read(1, x0 + 1, y0)
+                    try read(2, x0, y0 + 1)
+                    try read(3, x0 + 1, y0 + 1)
+                }
                 let w00 = (weightOne - wx) * (weightOne - wy)
                 let w10 = wx * (weightOne - wy)
                 let w01 = (weightOne - wx) * wy
@@ -323,6 +343,7 @@ public enum SurfaceRaster {
     ///   その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
     /// - Throws: タイルの画素数が `tilePixels` の 2 乗と合わないとき。
     public static func renderImage(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size,
+                                   checkCancellation: () throws -> Void = {},
                                    tile: (SurfaceTile) throws -> [UInt32]?) throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
         var out = [UInt32](repeating: 0, count: size * size)
@@ -343,17 +364,24 @@ public enum SurfaceRaster {
         var red = [Int](repeating: 0, count: 4)
         var green = [Int](repeating: 0, count: 4)
         var blue = [Int](repeating: 0, count: 4)
+        var left = 0
+        var top = 0
+        func store(_ k: Int, _ p: UInt32) {
+            let a = Int(p >> 24)
+            alpha[k] = a
+            red[k] = Int(p >> 16 & 0xFF) * a
+            green[k] = Int(p >> 8 & 0xFF) * a
+            blue[k] = Int(p & 0xFF) * a
+        }
         func read(_ k: Int, _ gx: Int, _ gy: Int) throws {
-            alpha[k] = 0
-            red[k] = 0
-            green[k] = 0
-            blue[k] = 0
-            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { return }
+            if gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels { store(k, 0); return }
             let tx = gx / tilePixels
             let ty = gy / tilePixels
             let key = ty * tilesPerSide + tx
             if key != currentKey {
                 currentKey = key
+                left = tx * tilePixels
+                top = ty * tilePixels
                 if let known = loaded[key] {
                     current = known
                 } else {
@@ -365,16 +393,13 @@ public enum SurfaceRaster {
                     current = pixels
                 }
             }
-            guard let pixels = current else { return }
-            let p = pixels[(gy - ty * tilePixels) * tilePixels + (gx - tx * tilePixels)]
-            let a = Int(p >> 24)
-            alpha[k] = a
-            red[k] = Int(p >> 16 & 0xFF) * a
-            green[k] = Int(p >> 8 & 0xFF) * a
-            blue[k] = Int(p & 0xFF) * a
+            guard let pixels = current else { return store(k, 0) }
+            let index = (gy - top) * tilePixels + (gx - left)
+            store(k, pixels[index])
         }
 
         for j in 0..<size {
+            try checkCancellation()
             let b = j / grid
             let fy = (Double(j) + 0.5 - Double(b * grid)) / Double(grid)
             for i in 0..<size {
@@ -389,10 +414,21 @@ public enum SurfaceRaster {
                 let y0 = Int(floor(gy))
                 let wx = Int((gx - Double(x0)) * Double(weightOne))
                 let wy = Int((gy - Double(y0)) * Double(weightOne))
-                try read(0, x0, y0)
-                try read(1, x0 + 1, y0)
-                try read(2, x0, y0 + 1)
-                try read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                let dx = x0 - left
+                let dy = y0 - top
+                if let pixels = current, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
+                    let index = dy * tilePixels + dx
+                    store(0, pixels[index])
+                    store(1, pixels[index + 1])
+                    store(2, pixels[index + tilePixels])
+                    store(3, pixels[index + tilePixels + 1])
+                } else {
+                    try read(0, x0, y0)
+                    try read(1, x0 + 1, y0)
+                    try read(2, x0, y0 + 1)
+                    try read(3, x0 + 1, y0 + 1)
+                }
                 let w00 = (weightOne - wx) * (weightOne - wy)
                 let w10 = wx * (weightOne - wy)
                 let w01 = (weightOne - wx) * wy

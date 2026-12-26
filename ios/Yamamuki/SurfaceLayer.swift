@@ -67,9 +67,11 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame) else { return nil }
         let size = SurfaceRaster.size
-        guard let pixels = try? SurfaceRaster.render(frame, level: level, palette: .dial, shade: hillshade ? source.shade : nil, size: size, tile: { tile in
-            source.tile(tile, level: level, hillshade: hillshade)
-        }), let image = makeImage(pixels, size: size) else { return nil }
+        guard let pixels = try? SurfaceRaster.render(
+            frame, level: level, palette: .dial, shade: hillshade ? source.shade : nil, size: size,
+            checkCancellation: { try Task.checkCancellation() },
+            tile: { source.tile($0, level: level, hillshade: hillshade) }
+        ), let image = makeImage(pixels, size: size) else { return nil }
         return RenderedSurface(image: image, complete: true)
     }
 }
@@ -92,9 +94,10 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         else { return nil }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
-        guard let pixels = try? SurfaceRaster.renderImage(frame, level: level, size: size, tile: { tile in
-            fetched.tiles[tile].flatMap(decodeOnlineTile)
-        }), let image = makeImage(pixels, size: size) else { return nil }
+        guard let pixels = try? SurfaceRaster.renderImage(
+            frame, level: level, size: size, checkCancellation: { try Task.checkCancellation() },
+            tile: { fetched.tiles[$0].flatMap(decodeOnlineTile) }
+        ), let image = makeImage(pixels, size: size) else { return nil }
         return RenderedSurface(image: image, complete: fetched.failed == 0)
     }
 }
@@ -181,7 +184,8 @@ final class SurfaceLayerModel: ObservableObject {
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "SurfaceLayer")
 
     /// 拡縮や移動の途中では作らず、落ち着いてから作る。
-    private static let renderDelay = 0.2
+    private static let localRenderDelay = 0.1
+    private static let onlineRenderDelay = 0.2
     /// 通信に失敗したときに、作り直すまで待つ時間(秒)。
     private static let retryDelay = 10.0
 
@@ -227,7 +231,7 @@ final class SurfaceLayerModel: ObservableObject {
             let retry = retryNeeded && connected
             guard retry || (substituted && connected) || SurfaceRaster.needsRender(image?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
             else { return }
-            var wait = Self.renderDelay
+            var wait = request.online == nil ? Self.localRenderDelay : Self.onlineRenderDelay
             if retry, let lastAttempt { wait = max(wait, Self.retryDelay + lastAttempt.timeIntervalSinceNow) }
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             if Task.isCancelled { return }
@@ -242,7 +246,7 @@ final class SurfaceLayerModel: ObservableObject {
                 substitute = true
             }
             // 作っている間に地表の種類が変わっていたら、古い画像は使わない。
-            guard key == rendererKey else { return }
+            guard !Task.isCancelled, key == rendererKey else { return }
             if let rendered {
                 image = SurfaceLayerImage(image: Image(decorative: rendered.image, scale: 1), frame: frame)
                 retryNeeded = !rendered.complete

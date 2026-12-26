@@ -153,6 +153,7 @@ object SurfaceRaster {
         shade: SurfaceShade?,
         size: Int = SIZE,
         sharpen: Boolean = true,
+        checkCancellation: () -> Unit = {},
         tile: (SurfaceTile) -> TileLayers?,
     ): IntArray {
         require(size > 0) { "画像の一辺 $size が正の数ではありません" }
@@ -178,17 +179,30 @@ object SurfaceRaster {
         val forest = IntArray(4)
         val hillshade = IntArray(4)
         val water = IntArray(4)
-        fun read(k: Int, gx: Long, gy: Long) {
+        var left = 0L
+        var top = 0L
+        fun store(k: Int, layers: TileLayers?, index: Int) {
             ground[k] = 0
             forest[k] = 0
             hillshade[k] = painter.neutral
             water[k] = 0
-            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) return
+            if (layers == null) return
+            if (layers.forest != null) {
+                ground[k] = 255
+                forest[k] = layers.forest[index].toInt() and 0xFF
+            }
+            layers.hillshade?.let { hillshade[k] = it[index].toInt() and 0xFF }
+            layers.water?.let { water[k] = it[index].toInt() and 0xFF }
+        }
+        fun read(k: Int, gx: Long, gy: Long) {
+            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) { store(k, null, 0); return }
             val tx = (gx / tilePixels).toInt()
             val ty = (gy / tilePixels).toInt()
             val key = ty.toLong() * (last + 1L) + tx
             if (key != currentKey) {
                 currentKey = key
+                left = tx.toLong() * tilePixels
+                top = ty.toLong() * tilePixels
                 current = if (loaded.containsKey(key)) {
                     loaded[key]
                 } else {
@@ -204,17 +218,12 @@ object SurfaceRaster {
                     layers
                 }
             }
-            val layers = current ?: return
-            val index = (gy - ty.toLong() * tilePixels).toInt() * tilePixels + (gx - tx.toLong() * tilePixels).toInt()
-            if (layers.forest != null) {
-                ground[k] = 255
-                forest[k] = layers.forest[index].toInt() and 0xFF
-            }
-            layers.hillshade?.let { hillshade[k] = it[index].toInt() and 0xFF }
-            layers.water?.let { water[k] = it[index].toInt() and 0xFF }
+            val index = (gy - top).toInt() * tilePixels + (gx - left).toInt()
+            store(k, current, index)
         }
 
         for (j in 0 until size) {
+            checkCancellation()
             val b = j / GRID
             val fy = (j + 0.5 - b * GRID) / GRID
             for (i in 0 until size) {
@@ -230,10 +239,22 @@ object SurfaceRaster {
                 val y0 = floor(gy).toLong()
                 val wx = ((gx - x0) * WEIGHT_ONE).toInt()
                 val wy = ((gy - y0) * WEIGHT_ONE).toInt()
-                read(0, x0, y0)
-                read(1, x0 + 1, y0)
-                read(2, x0, y0 + 1)
-                read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                val dx = x0 - left
+                val dy = y0 - top
+                val layers = current
+                if (layers != null && dx >= 0 && dy >= 0 && dx < tilePixels - 1 && dy < tilePixels - 1) {
+                    val index = dy.toInt() * tilePixels + dx.toInt()
+                    store(0, layers, index)
+                    store(1, layers, index + 1)
+                    store(2, layers, index + tilePixels)
+                    store(3, layers, index + tilePixels + 1)
+                } else {
+                    read(0, x0, y0)
+                    read(1, x0 + 1, y0)
+                    read(2, x0, y0 + 1)
+                    read(3, x0 + 1, y0 + 1)
+                }
                 val w00 = (WEIGHT_ONE - wx) * (WEIGHT_ONE - wy)
                 val w10 = wx * (WEIGHT_ONE - wy)
                 val w01 = (WEIGHT_ONE - wx) * wy
@@ -334,7 +355,13 @@ object SurfaceRaster {
      * @param tile [level] のタイルの画素(0xAARRGGBB、透明度を掛けていない色、一辺は tilePixels)。無いタイルは null を返し、
      *   その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
      */
-    fun renderImage(frame: SurfaceFrame, level: SurfaceLevel, size: Int = SIZE, tile: (SurfaceTile) -> IntArray?): IntArray {
+    fun renderImage(
+        frame: SurfaceFrame,
+        level: SurfaceLevel,
+        size: Int = SIZE,
+        checkCancellation: () -> Unit = {},
+        tile: (SurfaceTile) -> IntArray?,
+    ): IntArray {
         require(size > 0) { "画像の一辺 $size が正の数ではありません" }
         val out = IntArray(size * size)
         val tilePixels = level.tilePixels
@@ -353,17 +380,24 @@ object SurfaceRaster {
         val red = IntArray(4)
         val green = IntArray(4)
         val blue = IntArray(4)
+        var left = 0L
+        var top = 0L
+        fun store(k: Int, p: Int) {
+            val a = p ushr 24
+            alpha[k] = a
+            red[k] = (p shr 16 and 0xFF) * a
+            green[k] = (p shr 8 and 0xFF) * a
+            blue[k] = (p and 0xFF) * a
+        }
         fun read(k: Int, gx: Long, gy: Long) {
-            alpha[k] = 0
-            red[k] = 0
-            green[k] = 0
-            blue[k] = 0
-            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) return
+            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) { store(k, 0); return }
             val tx = (gx / tilePixels).toInt()
             val ty = (gy / tilePixels).toInt()
             val key = ty.toLong() * tilesPerSide + tx
             if (key != currentKey) {
                 currentKey = key
+                left = tx.toLong() * tilePixels
+                top = ty.toLong() * tilePixels
                 current = if (loaded.containsKey(key)) {
                     loaded[key]
                 } else {
@@ -375,16 +409,13 @@ object SurfaceRaster {
                     pixels
                 }
             }
-            val pixels = current ?: return
-            val p = pixels[(gy - ty.toLong() * tilePixels).toInt() * tilePixels + (gx - tx.toLong() * tilePixels).toInt()]
-            val a = p ushr 24
-            alpha[k] = a
-            red[k] = (p shr 16 and 0xFF) * a
-            green[k] = (p shr 8 and 0xFF) * a
-            blue[k] = (p and 0xFF) * a
+            val pixels = current ?: return store(k, 0)
+            val index = (gy - top).toInt() * tilePixels + (gx - left).toInt()
+            store(k, pixels[index])
         }
 
         for (j in 0 until size) {
+            checkCancellation()
             val b = j / GRID
             val fy = (j + 0.5 - b * GRID) / GRID
             for (i in 0 until size) {
@@ -399,10 +430,22 @@ object SurfaceRaster {
                 val y0 = floor(gy).toLong()
                 val wx = ((gx - x0) * WEIGHT_ONE).toInt()
                 val wy = ((gy - y0) * WEIGHT_ONE).toInt()
-                read(0, x0, y0)
-                read(1, x0 + 1, y0)
-                read(2, x0, y0 + 1)
-                read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                val dx = x0 - left
+                val dy = y0 - top
+                val pixels = current
+                if (pixels != null && dx >= 0 && dy >= 0 && dx < tilePixels - 1 && dy < tilePixels - 1) {
+                    val index = dy.toInt() * tilePixels + dx.toInt()
+                    store(0, pixels[index])
+                    store(1, pixels[index + 1])
+                    store(2, pixels[index + tilePixels])
+                    store(3, pixels[index + tilePixels + 1])
+                } else {
+                    read(0, x0, y0)
+                    read(1, x0 + 1, y0)
+                    read(2, x0, y0 + 1)
+                    read(3, x0 + 1, y0 + 1)
+                }
                 val w00 = (WEIGHT_ONE - wx) * (WEIGHT_ONE - wy)
                 val w10 = wx * (WEIGHT_ONE - wy)
                 val w01 = (WEIGHT_ONE - wx) * wy

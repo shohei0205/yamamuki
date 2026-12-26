@@ -9,6 +9,41 @@ final class SurfaceRasterTests: XCTestCase {
     private let fujiLon = 138.7274
     private let z9Levels = (5...9).map { SurfaceLevel(z: $0, tilePixels: 512) }
 
+    func testTileBoundariesDoNotChangePixels() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
+        func draw(_ level: SurfaceLevel) throws -> [UInt32] {
+            let side = level.tilePixels
+            return try SurfaceRaster.renderImage(frame, level: level, size: 64) { tile in
+                (0..<(side * side)).map { i -> UInt32 in
+                    let x = tile.x * side + i % side
+                    let y = tile.y * side + i / side
+                    return 0x80330000 | (UInt32(x) << 8) | UInt32(y)
+                }
+            }
+        }
+        XCTAssertEqual(try draw(SurfaceLevel(z: 0, tilePixels: 256)), try draw(SurfaceLevel(z: 4, tilePixels: 16)))
+    }
+
+    func testBothRenderersStopBetweenRows() {
+        let frame = SurfaceFrame(centerLat: fujiLat, centerLon: fujiLon, radiusKm: 20)
+        let level = SurfaceLevel(z: 9, tilePixels: 16)
+        var rows = 0
+        func check() throws {
+            rows += 1
+            if rows == 2 { throw CancellationError() }
+        }
+        XCTAssertThrowsError(try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil,
+                                                      size: 32, checkCancellation: check) { _ in nil }) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertEqual(rows, 2)
+        rows = 0
+        XCTAssertThrowsError(try SurfaceRaster.renderImage(frame, level: level, size: 32, checkCancellation: check) { _ in nil }) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertEqual(rows, 2)
+    }
+
     func testDestinationIsTheInverseOfDistanceAndBearing() {
         for (distance, bearing) in [(0.5, 0.0), (20.0, 90.0), (80.0, 217.0), (250.0, 315.0)] {
             let p = GeoMath.destination(fujiLat, fujiLon, distanceKm: distance, bearingDeg: bearing)
