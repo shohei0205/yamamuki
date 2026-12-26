@@ -55,7 +55,7 @@ class PanoramaGpuInput(
         floats = (
             listOf(
                 view.topDeg, view.degPerPx, eyeM, minOf(TerrainPanorama.MAX_DISTANCE_KM, grid.reachKm),
-                palette.shadeStrength, palette.ridgeShade, texture?.shadeStrength ?: 0.0, view.leftDeg,
+                palette.shadeStrength, texture?.ridgeShade ?: palette.ridgeShade, texture?.shadeStrength ?: 0.0, view.leftDeg,
             ) + rings.flatMap { listOf(it.halfKm, it.stepKm) } + stopLists.flatMap { s -> s.map { it.first } } + layers.map { it.halfKm }
             ).map { it.toFloat() }.toFloatArray()
         heights = FloatArray(offsets.last())

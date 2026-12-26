@@ -81,6 +81,27 @@ class PanoramaTextureTest {
     }
 
     @Test
+    fun ridgeLineIsLighterOnTheMap() {
+        // 平らな地面の上端(空との境)の 2 行に線を引く。
+        val grid = PanoramaGrid(listOf(PanoramaRing(4.0, 41)), listOf(FloatArray(41 * 41) { 100f }))
+        val view = PanoramaView(degPerPx = 1.0, topDeg = 5.0, bottomDeg = -30.0)
+        fun line(ridgeShade: Double): Int {
+            val white = PanoramaTexture(listOf(layer(4.0, 4) { _, _ -> 0xFFFFFFFF.toInt() }), 0.0, ridgeShade)
+            val out = IntArray(view.width * view.height)
+            TerrainPanorama.render(grid, 103.6, view, PanoramaPalette.VIEW, out, texture = white)
+            val top = (0 until view.height).first { out[it * view.width] != PanoramaPalette.VIEW.sky(view.topDeg - (it + 0.5) * view.degPerPx) }
+            return out[top * view.width] and 0xFF
+        }
+        val none = line(1.0)
+        assertEquals(none * 0.8, line(0.8).toDouble(), 1.0)
+        assertEquals(none * 0.55, line(0.55).toDouble(), 1.0)
+        // 地図を貼ると薄く、写真ではさらに薄くする。
+        val plain = PanoramaPalette.VIEW.ridgeShade
+        assertTrue(OnlineSurface.entries.all { PanoramaTexture.ridgeShade(it) > plain })
+        assertTrue(PanoramaTexture.ridgeShade(OnlineSurface.GSI_PHOTO) > PanoramaTexture.ridgeShade(OnlineSurface.GSI_PALE))
+    }
+
+    @Test
     fun footIsFadedToOneColor() {
         val view = PanoramaView(degPerPx = 1.0, topDeg = 5.0, bottomDeg = -27.0)
         val pixels = IntArray(view.width * view.height) { if (it % 2 == 0) red else blue }
@@ -96,13 +117,14 @@ class PanoramaTextureTest {
     fun gpuInputPutsTheMapAfterTheCover() {
         val rings = listOf(PanoramaRing(1.0, 3), PanoramaRing(4.0, 5))
         val grid = PanoramaGrid(rings, listOf(FloatArray(9), FloatArray(25)))
-        val texture = PanoramaTexture(listOf(layer(1.0, 2) { _, _ -> red }, layer(4.0, 3) { _, _ -> blue }), 0.25)
+        val texture = PanoramaTexture(listOf(layer(1.0, 2) { _, _ -> red }, layer(4.0, 3) { _, _ -> blue }), 0.25, 0.75)
         val cover = PanoramaCover(rings, listOf(ByteArray(9), ByteArray(25)), listOf(ByteArray(9), ByteArray(25)))
         for ((c, start) in listOf(null to 1, cover to 34)) {
             val input = PanoramaGpuInput(grid, 0.0, PanoramaView(), PanoramaPalette.VIEW, c, texture)
             assertEquals(2, input.ints[11])
             assertContentEquals(intArrayOf(2, start, 3, start + 4), input.ints.copyOfRange(input.ints[12], input.ints.size))
             assertContentEquals(floatArrayOf(1f, 4f), input.floats.copyOfRange(input.ints[13], input.floats.size))
+            assertEquals(0.75f, input.floats[5])
             assertEquals(0.25f, input.floats[6])
             assertEquals(start + 4 + 9, input.coverAndTextureSize)
         }

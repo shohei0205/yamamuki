@@ -92,7 +92,7 @@ final class PanoramaGpuTests: XCTestCase {
                 if halfKm < 10 && x < size / 4 { return 0 }
                 return (x / 16 + y / 16) % 2 == 0 ? 0xFFE0D0A0 : 0xFF406080
             })
-        }, shadeStrength: 0.5)
+        }, shadeStrength: 0.5, ridgeShade: 0.8)
         for (withCover, withTexture) in [(false, false), (true, false), (false, true), (true, true)] {
             let t = withTexture ? texture : nil
             let view = PanoramaView(degPerPx: 0.2, topDeg: 25, bottomDeg: -30)
