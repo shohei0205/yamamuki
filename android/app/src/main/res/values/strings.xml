@@ -145,6 +145,7 @@
     <string name="settings_hardware_acceleration">ハードウェアアクセラレーション</string>
     <string name="settings_hardware_acceleration_description">3D の眺望を GPU で描き、表示までの時間を短くします。GPU を使えない端末では、オンでも CPU で描きます。</string>
     <string name="settings_hardware_acceleration_map_description">2D の地図と 3D の眺望を GPU で描きます。GPU を使えない場合は、オンでも CPU で描きます。</string>
+    <string name="settings_hardware_acceleration_map_only_description">2D の地図を GPU で描きます。GPU を使えない場合は、オンでも CPU で描きます。</string>
     <string name="settings_panorama_distance">眺望の距離</string>
     <string name="settings_panorama_distance_description">3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。</string>
     <string name="settings_panorama_distance_km">%1$dkm</string>

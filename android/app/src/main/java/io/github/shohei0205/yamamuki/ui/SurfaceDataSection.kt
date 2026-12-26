@@ -266,17 +266,16 @@ fun SurfaceDataSection(
             checked = settings.showHillshade,
             onChange = onHillshadeChange,
         )
-        if (state.panoramaOffered) {
+        accelerationDescription(Features.SURFACE_GPU, state.panoramaOffered)?.let { description ->
             HorizontalDivider()
             SwitchRow(
                 title = stringResource(R.string.settings_hardware_acceleration),
-                description = stringResource(
-                    if (Features.SURFACE_GPU) R.string.settings_hardware_acceleration_map_description
-                    else R.string.settings_hardware_acceleration_description
-                ),
+                description = stringResource(description),
                 checked = settings.hardwareAcceleration,
                 onChange = onHardwareAccelerationChange,
             )
+        }
+        if (state.panoramaOffered) {
             HorizontalDivider()
             Choice(
                 title = stringResource(R.string.settings_panorama_distance),
@@ -298,6 +297,13 @@ fun SurfaceDataSection(
     deletingType?.let { t ->
         DeleteDialog(stringResource(t.label), onDismiss = { deletingType = null }) { onDeleteType(t) }
     }
+}
+
+internal fun accelerationDescription(map: Boolean, panorama: Boolean): Int? = when {
+    map && panorama -> R.string.settings_hardware_acceleration_map_description
+    map -> R.string.settings_hardware_acceleration_map_only_description
+    panorama -> R.string.settings_hardware_acceleration_description
+    else -> null
 }
 
 /** 地表データの大きさ(タイプなら地表と地形の合計)を見せて、ダウンロードするかを聞く。方位盤の 2D/3D の切り替えからも使う。 */

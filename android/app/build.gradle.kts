@@ -61,7 +61,7 @@ android {
     }
     // 広告を入れるビルドは src/ads、入れないビルドは src/noads の AdBanner を使う(noads は何も出さない)。
     sourceSets {
-        named("debug") { assets.directories.add("../../shaders") }
+        named("main") { assets.directories.add("../../shaders") }
         for (type in listOf("debug", "release")) {
             named(type) {
                 if (type in adsBuildTypes) {

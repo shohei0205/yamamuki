@@ -22,5 +22,5 @@ object Features {
     val SURFACE_EXPERIMENTAL_BADGE = BuildConfig.DEBUG
 
     /** ハードウェアアクセラレーションの対象に 2D の地図も含める。 */
-    val SURFACE_GPU = BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT >= 29
+    val SURFACE_GPU = android.os.Build.VERSION.SDK_INT >= 29
 }

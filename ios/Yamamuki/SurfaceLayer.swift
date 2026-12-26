@@ -481,7 +481,7 @@ struct SurfaceLayerDriver: View {
         // 替える。地表データが無ければ地図のままにし、メモリに覚えているタイルだけで描く。
         let offline = model.settings.showSurface ? surface.installedData[dataset] : nil
         let online = model.panorama || (model.mapBlocked && offline != nil) ? nil : model.settings.onlineSurface
-        let useGpu = Features.surfaceGpu && model.settings.hardwareAcceleration && !layer.gpuFailed
+        let useGpu = model.settings.hardwareAcceleration && !layer.gpuFailed
         return SurfaceLayerModel.Request(
             file: offline.map { _ in surface.databaseFile(dataset) },
             datasetId: offline?.datasetId,
