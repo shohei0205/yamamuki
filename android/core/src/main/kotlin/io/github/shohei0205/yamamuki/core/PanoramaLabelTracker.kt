@@ -188,12 +188,17 @@ class PanoramaLabelTracker {
                 val removed = lower.takeLast(count)
                 val removedBoxes = removed.map { boxOf(it) }
                 val areas = taken - removedBoxes.toSet()
-                val placed = place(listOf(i), 1, areas)[i] ?: continue
+                // ほかの待っている山のために空けた場所も避ける。同じ場所を取り合うと、どちらも出せなくなる。
+                val placed = place(listOf(i), 1, areas + (reserved - i).values)[i] ?: continue
                 // 消えきるまでのあいだ、空けた場所をほかの新しい札に取られないようにする。
-                reserved[i] = box(i, placed.bottom)
+                val spot = box(i, placed.bottom)
+                reserved[i] = spot
                 taken.clear()
                 taken += areas
-                for (j in removed) {
+                // 外して試した札のうち、決まった場所に重ならないものは、そのまま残す。
+                val (blocking, clear) = removed.partition { !free(spot, listOf(boxOf(it))) }
+                taken += clear.map { boxOf(it) }
+                for (j in blocking) {
                     val other = place(listOf(j), 1, taken + reserved.values + removedBoxes + unsettled())[j]
                     if (other != null) {
                         move(j, other)

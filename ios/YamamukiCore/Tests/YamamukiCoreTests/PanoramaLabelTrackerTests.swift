@@ -5,14 +5,15 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaLabelTrackerTests: XCTestCase {
-    /// 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。
+    /// 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。0 段目の下端は、`bottoms` に無ければ 200。
     @discardableResult
     private func at(
         _ tracker: PanoramaLabelTracker, _ ms: Double, _ peaks: [(String, Double)], max: Int = 15, key: Double = 0,
-        avoid: [PanoramaLabels.Area] = []
+        avoid: [PanoramaLabels.Area] = [], bottoms: [String: Double] = [:]
     ) -> [String: PanoramaLabelTracker.Shown] {
         let shown = tracker.update(
-            nowMs: ms, ids: peaks.map(\.0), candidates: peaks.map { PanoramaLabels.Candidate(x: $0.1, bottom: 200, width: 80, height: 20) },
+            nowMs: ms, ids: peaks.map(\.0),
+            candidates: peaks.map { PanoramaLabels.Candidate(x: $0.1, bottom: bottoms[$0.0] ?? 200, width: 80, height: 20) },
             widthPx: 600, maxCount: max, layoutKey: [key], edgeMargin: 8, avoid: avoid)
         return Dictionary(uniqueKeysWithValues: shown.map { (peaks[$0.index].0, $0) })
     }
@@ -104,6 +105,35 @@ final class PanoramaLabelTrackerTests: XCTestCase {
         at(tracker, 3600, all)
         XCTAssertFalse(at(tracker, 6000, all).isEmpty)
         XCTAssertFalse(tracker.animating)
+    }
+
+    func testTwoBlockedPeaksDoNotFightForTheSamePlace() {
+        let tracker = PanoramaLabelTracker()
+        let low: [(String, Double)] = [("x", 300), ("y", 310), ("z", 320)]
+        at(tracker, 0, low)
+        at(tracker, 300, low)
+        let all = [("a", 305), ("b", 315)] + low
+        for ms in stride(from: 1000.0, through: 8000, by: 16) { at(tracker, ms, all) }
+        let shown = at(tracker, 8016, all)
+        XCTAssertEqual(["a", "b", "x"], shown.keys.sorted())
+        XCTAssertEqual([152, 176, 200], shown.values.map(\.bottom).sorted())
+        XCTAssertFalse(tracker.animating)
+    }
+
+    func testMakingRoomKeepsLabelsThatAreNotInTheWay() {
+        let tracker = PanoramaLabelTracker()
+        // e は横の位置が同じでも、縦に離れていてじゃまをしていない。
+        let bottoms = ["e": 400.0]
+        let low: [(String, Double)] = [("b", 300), ("c", 310), ("d", 320), ("e", 305)]
+        at(tracker, 0, low, bottoms: bottoms)
+        at(tracker, 300, low, bottoms: bottoms)
+        let all = [("a", 305)] + low
+        for ms in stride(from: 1000.0, through: 5000, by: 16) {
+            let e = at(tracker, ms, all, bottoms: bottoms)["e"]
+            XCTAssertEqual(1.0, e?.alpha)
+            XCTAssertEqual(400.0, e?.bottom)
+        }
+        XCTAssertEqual(["a", "b", "c", "e"], at(tracker, 5016, all, bottoms: bottoms).keys.sorted())
     }
 
     func testZoomSlidesLabelsInsteadOfJumping() throws {

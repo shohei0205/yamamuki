@@ -192,11 +192,15 @@ public final class PanoramaLabelTracker {
                 let removed = lower.suffix(count)
                 let removedBoxes = removed.map(boxOf)
                 let areas = taken.filter { !removedBoxes.contains($0) }
-                guard let spot = place([i], 1, areas).first else { continue }
+                // ほかの待っている山のために空けた場所も避ける。同じ場所を取り合うと、どちらも出せなくなる。
+                guard let found = place([i], 1, areas + reserved.filter { $0.key != i }.values).first else { continue }
                 // 消えきるまでのあいだ、空けた場所をほかの新しい札に取られないようにする。
-                reserved[i] = box(i, spot.placed.bottom)
-                taken = areas
-                for j in removed {
+                let spot = box(i, found.placed.bottom)
+                reserved[i] = spot
+                // 外して試した札のうち、決まった場所に重ならないものは、そのまま残す。
+                let blocking = removed.filter { !free(spot, [boxOf($0)]) }
+                taken = areas + removed.filter { !blocking.contains($0) }.map(boxOf)
+                for j in blocking {
                     if let other = place([j], 1, taken + reserved.values + removedBoxes + unsettled()).first {
                         move(j, other.placed)
                         taken.append(boxOf(j))

@@ -12,11 +12,12 @@ import kotlin.test.assertTrue
 class PanoramaLabelTrackerTest {
     private val width = 600.0
 
-    /** 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。 */
+    /** 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。0 段目の下端は、[bottoms] に無ければ 200。 */
     private fun PanoramaLabelTracker.at(
         ms: Long, vararg peaks: Pair<String, Double>, max: Int = 15, key: Any = 0, avoid: List<PanoramaLabels.Area> = emptyList(),
+        bottoms: Map<String, Double> = emptyMap(),
     ): Map<String, PanoramaLabelTracker.Shown> = update(
-        ms, peaks.map { it.first }, peaks.map { PanoramaLabels.Candidate(it.second, 200.0, 80.0, 20.0) }, width, max, key, edgeMargin = 8.0, avoid = avoid,
+        ms, peaks.map { it.first }, peaks.map { PanoramaLabels.Candidate(it.second, bottoms[it.first] ?: 200.0, 80.0, 20.0) }, width, max, key, edgeMargin = 8.0, avoid = avoid,
     ).associateBy { peaks[it.index].first }
 
     @Test
@@ -111,6 +112,37 @@ class PanoramaLabelTrackerTest {
         tracker.at(3600, *all)
         assertFalse(tracker.at(6000, *all).isEmpty())
         assertFalse(tracker.animating)
+    }
+
+    @Test
+    fun twoBlockedPeaksDoNotFightForTheSamePlace() {
+        val tracker = PanoramaLabelTracker()
+        val low = arrayOf("x" to 300.0, "y" to 310.0, "z" to 320.0)
+        tracker.at(0, *low)
+        tracker.at(300, *low)
+        val all = arrayOf("a" to 305.0, "b" to 315.0, *low)
+        for (ms in 1000L..8000L step 16) tracker.at(ms, *all)
+        val shown = tracker.at(8016, *all)
+        assertEquals(setOf("a", "b", "x"), shown.keys)
+        assertEquals(setOf(200.0, 176.0, 152.0), shown.values.map { it.bottom }.toSet())
+        assertFalse(tracker.animating)
+    }
+
+    @Test
+    fun makingRoomKeepsLabelsThatAreNotInTheWay() {
+        val tracker = PanoramaLabelTracker()
+        // e は横の位置が同じでも、縦に離れていてじゃまをしていない。
+        val bottoms = mapOf("e" to 400.0)
+        val low = arrayOf("b" to 300.0, "c" to 310.0, "d" to 320.0, "e" to 305.0)
+        tracker.at(0, *low, bottoms = bottoms)
+        tracker.at(300, *low, bottoms = bottoms)
+        val all = arrayOf("a" to 305.0, *low)
+        for (ms in 1000L..5000L step 16) {
+            val e = tracker.at(ms, *all, bottoms = bottoms).getValue("e")
+            assertEquals(1.0, e.alpha)
+            assertEquals(400.0, e.bottom)
+        }
+        assertEquals(setOf("a", "b", "c", "e"), tracker.at(5016, *all, bottoms = bottoms).keys)
     }
 
     @Test
