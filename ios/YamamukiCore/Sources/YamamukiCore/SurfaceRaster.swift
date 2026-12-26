@@ -496,8 +496,24 @@ public enum SurfaceRaster {
         return imageTiles(frame, level: level).sorted { distance($0) < distance($1) }
     }
 
+    /// 画面の原点からの画素差を、北を上とした格子の座標に変換する。
+    public struct GpuView: Equatable, Sendable {
+        public let u, v, cosine, sine: Float
+    }
+
+    public static func gpuView(_ frame: SurfaceFrame, lat: Double, lon: Double, heading: Double, pixelsPerKm: Double) -> GpuView {
+        let distance = GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon)
+        let bearing = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon)
+        let offset = DialGeometry.project(distanceKm: distance, bearingDeg: bearing, headingDeg: 0)
+        let units = Double(size) / (2 * frame.radiusKm)
+        let angle = heading * .pi / 180
+        return GpuView(u: Float(Double(size / 2) + offset.x * units), v: Float(Double(size / 2) - offset.y * units),
+                       cosine: Float(cos(angle) * units / pixelsPerKm), sine: Float(sin(angle) * units / pixelsPerKm))
+    }
+
     /// Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。
-    public struct GpuInput {
+    public final class GpuInput: Sendable {
+        init(meta: [UInt32], pixels: [UInt32]) { self.meta = meta; self.pixels = pixels }
         public let meta: [UInt32]
         public let pixels: [UInt32]
     }

@@ -101,6 +101,8 @@ struct DialCanvasView: View, Animatable {
     var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
     var surface: SurfaceLayers?
+    var onSurfaceGpuFailure: () -> Void = {}
+    @State private var gpuReady = false
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
     var surfaceShown = false
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字(「ほか 3 山」、方位と標高の札)に、
@@ -141,6 +143,14 @@ struct DialCanvasView: View, Animatable {
                 draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed))
             } symbols: {
                 ForEach(PeakIconSymbol.all, id: \.id) { $0 }
+            }
+        }
+        .background {
+            if let detail = surface?.detail, let input = detail.gpu, let center = viewportLocation ?? observerLocation {
+                SurfaceMapView(input: input, frame: detail.frame, center: center, rangeKm: rangeKm, heading: headingDeg,
+                               bottom: originBottom + bottomBleed, onFailure: onSurfaceGpuFailure, onReady: { gpuReady = true })
+                    .allowsHitTesting(false)
+                    .onDisappear { gpuReady = false }
             }
         }
         .padding(.bottom, -bottomBleed)
@@ -256,15 +266,15 @@ struct DialCanvasView: View, Animatable {
         ctx.translateBy(x: origin.x, y: origin.y)
         ctx.rotate(by: .degrees(-headingDeg))
         let rect = surface.detail.map(bounds)
-        if let preview = surface.preview {
+        if let preview = surface.preview, let image = preview.image {
             var background = ctx
             // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
-            if let rect, surface.detail?.complete == true {
+            if let rect, surface.detail?.complete == true, surface.detail?.gpu == nil || gpuReady {
                 background.clip(to: Path(rect), options: .inverse)
             }
-            background.draw(preview.image, in: bounds(preview))
+            background.draw(image, in: bounds(preview))
         }
-        if let detail = surface.detail, let rect { ctx.draw(detail.image, in: rect) }
+        if let image = surface.detail?.image, let rect { ctx.draw(image, in: rect) }
     }
 
     /// 距離の円の間を、現在地に近いほど濃い淡い色で塗り分ける(groundBands)。遠い帯から順に重ねる。

@@ -478,6 +478,21 @@ object SurfaceRaster {
         }
     }
 
+    /** 画面の原点からの画素差を、北を上とした格子の座標に変換する。 */
+    data class GpuView(val u: Float, val v: Float, val cosine: Float, val sine: Float)
+
+    fun gpuView(frame: SurfaceFrame, lat: Double, lon: Double, heading: Double, pixelsPerKm: Double): GpuView {
+        val distance = GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon)
+        val bearing = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon)
+        val offset = DialGeometry.project(distance, bearing, 0.0)
+        val units = SIZE / (2 * frame.radiusKm)
+        val angle = Math.toRadians(heading)
+        return GpuView(
+            (SIZE / 2 + offset.x * units).toFloat(), (SIZE / 2 - offset.y * units).toFloat(),
+            (kotlin.math.cos(angle) * units / pixelsPerKm).toFloat(), (kotlin.math.sin(angle) * units / pixelsPerKm).toFloat(),
+        )
+    }
+
     /** Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。 */
     class GpuInput(val meta: IntArray, val pixels: IntArray)
 

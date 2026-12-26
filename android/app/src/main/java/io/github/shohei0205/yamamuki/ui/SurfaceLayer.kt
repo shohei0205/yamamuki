@@ -3,7 +3,6 @@
 
 package io.github.shohei0205.yamamuki.ui
 
-import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
@@ -43,11 +42,12 @@ import java.io.File
  * その場所は透明になっている(しばらくしてから作り直す)。[substitute] は、圏外で地図を描けず、代わりに地表データで作った画像。
  */
 class SurfaceImage(
-    val bitmap: ImageBitmap,
+    val bitmap: ImageBitmap?,
     val frame: SurfaceFrame,
     val complete: Boolean = true,
     val substitute: Boolean = false,
     val deferred: Boolean = false,
+    val gpu: SurfaceRaster.GpuInput? = null,
 )
 
 data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?) {
@@ -78,9 +78,8 @@ class FileSurfaceRenderer(
     private val file: File,
     private val datasetId: String,
     private val hillshade: Boolean,
-    assets: AssetManager?,
+    val useGpu: Boolean,
 ) : SurfaceRenderer {
-    private val gpu = assets?.let(::SurfaceGpuRenderer)
     private val mutex = Mutex()
     private var source: SurfaceTileSource? = null
     private val decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
@@ -107,11 +106,13 @@ class FileSurfaceRenderer(
                     null
                 }
             }
-            val pixels = gpu?.takeUnless { preview }?.render {
-                SurfaceRaster.gpuInput(frame, level, shade = shade, checkCancellation = { coroutineContext.ensureActive() }) {
+            if (useGpu && !preview) {
+                val input = SurfaceRaster.gpuInput(frame, level, shade = shade, checkCancellation = { coroutineContext.ensureActive() }) {
                     load(it)
                 }
-            } ?: SurfaceRaster.render(
+                if (input != null) return@withContext SurfaceImage(null, frame, gpu = input)
+            }
+            val pixels = SurfaceRaster.render(
                 frame, level, SurfacePalette.DIAL, shade, size, sharpen = !preview,
                 checkCancellation = { coroutineContext.ensureActive() },
             ) { tile -> load(tile) }
@@ -121,7 +122,6 @@ class FileSurfaceRenderer(
     }
 
     override suspend fun close() = mutex.withLock {
-        gpu?.close()
         source?.close()
         source = null
     }
@@ -134,14 +134,9 @@ class FileSurfaceRenderer(
 class OnlineSurfaceRenderer(
     private val client: OnlineSurfaceClient,
     private val surface: OnlineSurface,
-    assets: AssetManager?,
+    private val useGpu: Boolean,
 ) : SurfaceRenderer {
-    private val gpu = assets?.let(::SurfaceGpuRenderer)
     private val mutex = Mutex()
-
-    override suspend fun close() {
-        mutex.withLock { gpu?.close() }
-    }
 
     override var previewRevision by mutableStateOf(0)
         private set
@@ -192,12 +187,14 @@ class OnlineSurfaceRenderer(
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
-            val pixels = gpu?.render {
-                SurfaceRaster.gpuInput(
+            if (useGpu && fetched.failed == 0) {
+                val input = SurfaceRaster.gpuInput(
                     frame, level, online = surface, checkCancellation = { coroutineContext.ensureActive() },
                     image = { tile -> fetched.tiles[tile]?.let { decode(tile, it, false) } },
                 )
-            } ?: SurfaceRaster.renderImage(
+                if (input != null) return@withContext SurfaceImage(null, frame, gpu = input)
+            }
+            val pixels = SurfaceRaster.renderImage(
                 frame, level, size, checkCancellation = { coroutineContext.ensureActive() },
             ) { tile -> fetched.tiles[tile]?.let { decode(tile, it, false) } }
             coroutineContext.ensureActive()
@@ -226,7 +223,7 @@ class SubstitutingSurfaceRenderer(
         val image = map.render(frame)
         if (image?.complete == true || connected()) return image
         val substitute = offline.render(frame) ?: return image
-        return SurfaceImage(substitute.bitmap, substitute.frame, substitute.complete, substitute = true)
+        return SurfaceImage(substitute.bitmap, substitute.frame, substitute.complete, substitute = true, gpu = substitute.gpu)
     }
 
     override suspend fun close() {
@@ -331,7 +328,22 @@ fun rememberSurfaceImage(
     LaunchedEffect(renderer, connected, image) {
         if (connected && image?.substitute == true) retryRequested = true
     }
-    LaunchedEffect(renderer, centerLat, centerLon, rangeKm, retryRequested) {
+    if (renderer is FileSurfaceRenderer && renderer.useGpu) {
+        // タイルの準備は中断せず、終わったら最新の表示範囲だけを確認する。
+        LaunchedEffect(renderer) {
+            snapshotFlow { view }.conflate().collect { v ->
+                if (v == null || !SurfaceRaster.needsRender(image?.frame, v.lat, v.lon, v.rangeKm)) return@collect
+                try {
+                    val frame = SurfaceFrame(v.lat, v.lon, SurfaceRaster.radiusKm(v.rangeKm))
+                    renderer.render(frame)?.let { image = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "地表のタイルを準備できませんでした", e)
+                }
+            }
+        }
+    } else LaunchedEffect(renderer, centerLat, centerLon, rangeKm, retryRequested) {
         if (renderer == null || centerLat == null || centerLon == null) return@LaunchedEffect
         if (!retryRequested && !SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) return@LaunchedEffect
         // 詳細画像は拡縮や移動が落ち着いてから作る。

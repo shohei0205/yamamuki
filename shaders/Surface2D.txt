@@ -30,7 +30,7 @@ using namespace metal;
 #define ivec2 int2
 #define LOCAL thread
 #define META device const uint *meta,
-#define DATA device const uint *tiles,
+#define DATA texture2d<float> tiles,
 #define BITS(x) as_type<float>(x)
 #define ROOT rsqrt
 #define PARAM meta,
@@ -38,10 +38,12 @@ using namespace metal;
 #else
 precision highp float;
 precision highp int;
-layout(local_size_x=8, local_size_y=8) in;
 layout(std430,binding=0) readonly buffer Parameters {uint meta[];};
-layout(std430,binding=1) readonly buffer Tiles {uint tiles[];};
-layout(std430,binding=2) writeonly buffer OutputPixels {uint pixels[];};
+uniform highp sampler2D tiles;
+uniform vec4 placement;
+uniform vec4 transform;
+uniform float screenHeight;
+layout(location=0) out vec4 color;
 #define LOCAL
 #define META
 #define DATA
@@ -270,8 +272,11 @@ vec4 unpackColor(uint c) {
 }
 vec4 readPixel(DATA ivec2 pos,int side,int cols,int rows,bool masks) {
     if (pos.x<0 || pos.y<0 || pos.x>=cols*side || pos.y>=rows*side) return vec4(0.);
-    int tile=(pos.y/side)*cols+pos.x/side;
-    vec4 c=unpackColor(tiles[tile*side*side+(pos.y%side)*side+pos.x%side]);
+#ifdef __METAL_VERSION__
+    vec4 c=tiles.read(uint2(pos));
+#else
+    vec4 c=texelFetch(tiles,pos,0).bgra;
+#endif
     // 地図は透明度を掛けて補間する。地表は森林・陰影・水域を独立に扱う。
     return masks ? c : vec4(c.rgb*c.a,c.a);
 }
@@ -342,15 +347,8 @@ vec3 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float
     vec2 sharp=sharpenMasks(value,mag);
     if (center.x<1 || center.y<1 || center.x+1>=cols*side || center.y+1>=rows*side) return vec3(sharp,0.);
     vec4 s[9];
-    // タイル内ならアドレスを 1 回だけ計算する。境界をまたぐときは隣のタイルからも読む。
-    ivec2 localPos=center%side;
-    if (localPos.x>0 && localPos.y>0 && localPos.x<side-1 && localPos.y<side-1) {
-        int tile=(center.y/side)*cols+center.x/side;
-        int first=tile*side*side+(localPos.y-1)*side+localPos.x-1;
-        for (int k=0;k<9;k++) s[k]=unpackColor(tiles[first+k%3+k/3*side]);
-    } else {
-        for (int k=0;k<9;k++) s[k]=readPixel(INPUT center+ivec2(k%3-1,k/3-1),side,cols,rows,true);
-    }
+    // テクスチャ内では隣のタイルの画素も連続している。
+    for (int k=0;k<9;k++) s[k]=readPixel(INPUT center+ivec2(k%3-1,k/3-1),side,cols,rows,true);
     for (int k=0;k<9;k++) if (s[k].a<1.) return vec3(sharp,0.);
     // 森林・水域と同じ 9 画素の陰影から、構造テンソルの方向成分を求める。
     float dir=0.;
@@ -373,69 +371,105 @@ vec3 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float
     return vec3(sharp,dir);
 }
 
+// 画面の画素中心から、北が上の格子へ逆変換する。格子の単位は出力解像度と独立。
 #ifdef __METAL_VERSION__
-kernel void drawSurface(device const uint *meta [[buffer(0)]], device const uint *tiles [[buffer(1)]],
-                        device uint *pixels [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+vertex float4 surfaceVertex(uint id [[vertex_id]]) {
+    return float4(id==1u ? 3. : -1.,id==2u ? 3. : -1.,0.,1.);
+}
+fragment float4 drawSurface(float4 position [[position]],device const uint *meta [[buffer(0)]],
+                            constant float4 *viewData [[buffer(1)]],texture2d<float> tiles [[texture(0)]]) {
+    vec4 placement=viewData[0], transform=viewData[1];
+    vec2 fragPoint=position.xy;
 #else
 void main() {
-    uvec2 gid=gl_GlobalInvocationID.xy;
+    vec2 fragPoint=vec2(gl_FragCoord.x,screenHeight-gl_FragCoord.y);
 #endif
-    if (gid.x>=meta[0] || gid.y>=meta[0]) return;
+    vec2 v=fragPoint-placement.xy;
+    vec2 gridPos=placement.zw+vec2(transform.x*v.x-transform.y*v.y,transform.y*v.x+transform.x*v.y);
+    if (fragPoint.y<transform.z || gridPos.x<0. || gridPos.y<0. || gridPos.x>=float(meta[0]) || gridPos.y>=float(meta[0])) {
+#ifdef __METAL_VERSION__
+        return float4(0.);
+#else
+        color=vec4(0.);
+        return;
+#endif
+    }
     int side=int(meta[1]),cols=int(meta[2]),rows=int(meta[3]),nodes=int(meta[4]);
     bool masks=meta[6]==0u;
-    vec2 uv=(vec2(gid)+.5)/float(meta[5]);
+    vec2 uv=gridPos/float(meta[5]);
     vec2 f=fract(uv);
     int j=int(uv.y)*nodes+int(uv.x);
     vec2 a=node(PARAM j), b=node(PARAM j+1), c=node(PARAM j+nodes), d=node(PARAM j+nodes+1);
     vec2 q=mix(mix(a,b,f.x),mix(c,d,f.x),f.y)-.5;
     float footprint=max(length(mix(b-a,d-c,f.y)),length(mix(c-a,d-b,f.x)))/float(meta[5]);
-    ivec2 anchor=ivec2(floor(q));
-    vec2 delta=fract(q);
-    vec4 p00=readPixel(INPUT anchor,side,cols,rows,masks);
-    vec4 p10=readPixel(INPUT anchor+ivec2(1,0),side,cols,rows,masks);
-    vec4 p01=readPixel(INPUT anchor+ivec2(0,1),side,cols,rows,masks);
-    vec4 p11=readPixel(INPUT anchor+ivec2(1,1),side,cols,rows,masks);
-    vec4 base=mix(mix(p00,p10,delta.x),mix(p01,p11,delta.x),delta.y);
-    // 元解像度に近づくと通常補間へ戻す。欠損の縁には架空の輪郭を作らない。
-    if (!masks && footprint<1. && meta[6]!=2u && anchor.x>=2 && anchor.y>=2
-        && anchor.x+3<cols*side && anchor.y+3<rows*side) {
-        vec4 samples[36];
-        bool complete=true;
-        vec4 spread=vec4(0.);
-        vec4 center=readPixel(INPUT anchor,side,cols,rows,masks);
+    footprint=max(footprint*length(transform.xy),1e-6);
+    vec4 base;
+    if (footprint>=1.) {
+        // 縮小率だけで段を選ぶ。移動中も同じ補間を使う。
+        vec2 texCoord=(q+.5)/vec2(float(cols*side),float(rows*side));
+        float lod=log2(footprint);
+#ifdef __METAL_VERSION__
+        constexpr sampler linearSampler(coord::normalized,address::clamp_to_edge,filter::linear,mip_filter::linear);
+        base=tiles.sample(linearSampler,texCoord,level(lod));
+#else
+        base=textureLod(tiles,texCoord,lod).bgra;
+#endif
+        if (!masks) base.rgb*=base.a;
+    } else {
+        ivec2 anchor=ivec2(floor(q));
+        vec2 delta=fract(q);
+        vec4 p00=readPixel(INPUT anchor,side,cols,rows,masks);
+        vec4 p10=readPixel(INPUT anchor+ivec2(1,0),side,cols,rows,masks);
+        vec4 p01=readPixel(INPUT anchor+ivec2(0,1),side,cols,rows,masks);
+        vec4 p11=readPixel(INPUT anchor+ivec2(1,1),side,cols,rows,masks);
+        base=mix(mix(p00,p10,delta.x),mix(p01,p11,delta.x),delta.y);
+        // 元解像度に近づくと通常補間へ戻す。欠損の縁には架空の輪郭を作らない。
+        if (!masks && footprint<1. && meta[6]!=2u && anchor.x>=2 && anchor.y>=2
+            && anchor.x+3<cols*side && anchor.y+3<rows*side) {
+            vec4 samples[36];
+            bool complete=true;
+            vec4 spread=vec4(0.);
+            vec4 center=readPixel(INPUT anchor,side,cols,rows,masks);
 #define SAMPLE_POINT(k) { \
-            vec4 value=readPixel(INPUT anchor+ivec2(k%6-2,k/6-2),side,cols,rows,masks); \
-            if (value.a<1.) complete=false; \
-            if (k%6>=1 && k%6<=4 && k>=6 && k<30) spread=max(spread,abs(center-value)); \
-            samples[k]=value; \
-        }
-        FOR36(SAMPLE_POINT)
+                vec4 value=readPixel(INPUT anchor+ivec2(k%6-2,k/6-2),side,cols,rows,masks); \
+                if (value.a<1.) complete=false; \
+                if (k%6>=1 && k%6<=4 && k>=6 && k<30) spread=max(spread,abs(center-value)); \
+                samples[k]=value; \
+            }
+            FOR36(SAMPLE_POINT)
 #undef SAMPLE_POINT
-        if (complete) {
-            float blend=1.-smoothstep(.7,1.,footprint);
-            if (dot(spread,spread)>0.) base=mix(base,contour(samples,delta),blend);
+            if (complete) {
+                float blend=1.-smoothstep(.7,1.,footprint);
+                if (dot(spread,spread)>0.) base=mix(base,contour(samples,delta),blend);
+            }
+        }
+        if (masks) {
+            float mag=min(8.,1./footprint);
+            if (mag>1.) {
+                ivec2 center=ivec2(floor(q+.5));
+                vec2 value=vec2(base.r/max(base.a,1e-8),base.b);
+                vec3 coverage=maskCoverage(INPUT center,q-vec2(center),side,cols,rows,mag,value,BITS(meta[8])>0.);
+                // 方向の確かさと拡大率に応じて、通常補間から三角形補間に近づける。
+                float weight=coverage.z>0. ? min(delta.x*(1.-delta.y),(1.-delta.x)*delta.y)
+                                           : min((1.-delta.x)*(1.-delta.y),delta.x*delta.y);
+                base.g+=(p00.g+p11.g-p10.g-p01.g)*weight*coverage.z*min(mag-1.,1.);
+                base.r=coverage.x*base.a;
+                base.b=coverage.y;
+            }
         }
     }
     if (masks) {
-        float mag=float(meta[12+2*nodes*nodes])/256.;
-        if (mag>1.) {
-            ivec2 center=ivec2(floor(q+.5));
-            vec2 value=vec2(base.r/max(base.a,1e-8),base.b);
-            vec3 coverage=maskCoverage(INPUT center,q-vec2(center),side,cols,rows,mag,value,BITS(meta[8])>0.);
-            // 方向の確かさと拡大率に応じて、通常補間から三角形補間に近づける。
-            float weight=coverage.z>0. ? min(delta.x*(1.-delta.y),(1.-delta.x)*delta.y)
-                                       : min((1.-delta.x)*(1.-delta.y),delta.x*delta.y);
-            base.g+=(p00.g+p11.g-p10.g-p01.g)*weight*coverage.z*min(mag-1.,1.);
-            base.r=coverage.x*base.a;
-            base.b=coverage.y;
-        }
         float neutral=float(meta[7])/255.;
         float gain=1.+BITS(meta[8])*(base.g/max(base.a,1e-8)-neutral)/neutral;
         vec3 ground=mix(unpackColor(meta[9]).rgb,unpackColor(meta[10]).rgb,base.r/max(base.a,1e-8));
         vec3 land=clamp(ground*gain,vec3(0.),vec3(1.))*base.a;
         base=mix(vec4(land,base.a),vec4(unpackColor(meta[11]).rgb,1.),base.b);
     }
-    vec3 rgb=clamp(base.rgb/max(base.a,1e-8),vec3(0.),vec3(1.))*255.+.5;
-    uint alpha=uint(clamp(base.a,0.,1.)*255.+.5);
-    pixels[gid.y*meta[0]+gid.x]=alpha==0u?0u:(alpha<<24)|(uint(rgb.r)<<16)|(uint(rgb.g)<<8)|uint(rgb.b);
+    // 画面への合成には透明度を掛けた色を渡す。
+    base.rgb=clamp(base.rgb,vec3(0.),vec3(base.a));
+#ifdef __METAL_VERSION__
+    return base;
+#else
+    color=base;
+#endif
 }

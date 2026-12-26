@@ -12,6 +12,20 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun gpuViewFollowsPanRotationAndZoom() {
+        val frame = SurfaceFrame(0.0, 0.0, 10.0)
+        val north = SurfaceRaster.gpuView(frame, 0.0, 0.0, 0.0, 64.0)
+        assertEquals(640f, north.u)
+        assertEquals(640f, north.v)
+        assertEquals(1f, north.cosine)
+        val east = SurfaceRaster.gpuView(frame, 0.0, 0.01, 90.0, 128.0)
+        assertEquals(711.17f, east.u, 0.2f)
+        assertEquals(640f, east.v)
+        assertEquals(0f, east.cosine, 0.00001f)
+        assertEquals(0.5f, east.sine)
+    }
+
+    @Test
     fun shadeDirectionUsesOuterSamplesForThinRidges() {
         // 左上の 2×2 だけでは、どちらの対角線も明暗差がゼロになる。
         val ridge = intArrayOf(180, 60, 60, 60, 180, 60, 60, 60, 180)

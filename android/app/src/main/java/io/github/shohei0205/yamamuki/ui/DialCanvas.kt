@@ -6,7 +6,13 @@ package io.github.shohei0205.yamamuki.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box as CanvasBox
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import io.github.shohei0205.yamamuki.core.GeoMath
+import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -190,6 +197,7 @@ fun DialCanvas(
     bottomBleed: Dp = 0.dp,
     /** 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは null。 */
     surface: SurfaceLayers? = null,
+    onSurfaceGpuFailure: () -> Unit = {},
     /** 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。 */
     surfaceShown: Boolean = false,
     /**
@@ -226,7 +234,11 @@ fun DialCanvas(
         }
     }
     // 距離の帯と視野の扇だけを画面下端の余白まで描くので、全体では切り抜かず、それ以外を描く範囲で切り抜く。
-    Canvas(modifier.then(tapModifier)) {
+    var mapHeight by remember { mutableStateOf(0) }
+    val detail = surface?.detail
+    val input = detail?.gpu
+    var gpuReady by remember(input != null) { mutableStateOf(false) }
+    val foreground: DrawScope.() -> Unit = {
         // 読むだけで、山名の出し入れの間は毎フレーム描き直される。
         peakSelection.frameTick = frameTick
         val headerHeight = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()
@@ -242,7 +254,7 @@ fun DialCanvas(
         // 距離の帯と視野の扇は、画面下端の余白まで描く。
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
-                drawSurface(surface, origin, pxPerKm, headingDeg, viewportLatitude ?: latitude, viewportLongitude ?: longitude)
+                drawSurface(surface, origin, pxPerKm, headingDeg, viewportLatitude ?: latitude, viewportLongitude ?: longitude, gpuReady)
             }
             if (pxPerKm > 0f && !surfaceShown) drawGroundBands(observer, pxPerKm, rangeKm)
             if (viewFanAlpha > 0f) {
@@ -298,6 +310,31 @@ fun DialCanvas(
             }
         }
     }
+    CanvasBox(modifier.onSizeChanged { mapHeight = it.height }) {
+        val lat = viewportLatitude ?: latitude
+        val lon = viewportLongitude ?: longitude
+        val density = LocalDensity.current
+        val bottom = with(density) { originBottom.toPx() }
+        val top = with(density) { (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp.toPx() }
+        val chart = with(density) { DialGeometry.CHART_TOP_DP.dp.toPx() }
+        val scale = (mapHeight - bottom - chart) / rangeKm
+        if (input != null && lat != null && lon != null && scale > 0) {
+            val view = SurfaceRaster.gpuView(detail.frame, lat, lon, headingDeg, scale)
+            AndroidView(
+                factory = { SurfaceMapView(it) },
+                modifier = Modifier.matchParentSize().layout { measurable, limits ->
+                    val child = measurable.measure(Constraints.fixed(limits.maxWidth, limits.maxHeight + bottomBleed.roundToPx()))
+                    layout(limits.maxWidth, limits.maxHeight) { child.place(0, 0) }
+                },
+                update = {
+                    it.onFailure = onSurfaceGpuFailure
+                    it.onReady = { ready -> gpuReady = ready }
+                    it.update(SurfaceMapView.State(input, view, bottom + with(density) { bottomBleed.roundToPx() }, top))
+                },
+            )
+        }
+        Canvas(Modifier.matchParentSize().then(tapModifier), onDraw = foreground)
+    }
 }
 
 /**
@@ -313,6 +350,7 @@ private fun DrawScope.drawSurface(
     headingDeg: Double,
     latitude: Double,
     longitude: Double,
+    gpuReady: Boolean,
 ) {
     fun bounds(layer: SurfaceImage): IntRect {
         val frame = layer.frame
@@ -327,7 +365,7 @@ private fun DrawScope.drawSurface(
     }
 
     fun DrawScope.paint(layer: SurfaceImage, rect: IntRect) {
-        drawImage(layer.bitmap, dstOffset = rect.topLeft, dstSize = rect.size, filterQuality = FilterQuality.Medium)
+        drawImage(layer.bitmap ?: return, dstOffset = rect.topLeft, dstSize = rect.size, filterQuality = FilterQuality.Medium)
     }
 
     rotate(-headingDeg.toFloat(), pivot = origin) {
@@ -335,7 +373,7 @@ private fun DrawScope.drawSurface(
         val rect = detail?.let(::bounds)
         surface.preview?.let { preview ->
             // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
-            if (rect != null && detail?.complete == true) {
+            if (rect != null && detail.complete && (detail.gpu == null || gpuReady)) {
                 clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(), ClipOp.Difference) {
                     paint(preview, bounds(preview))
                 }

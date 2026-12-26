@@ -3,7 +3,6 @@
 
 package io.github.shohei0205.yamamuki.ui
 
-import android.content.res.AssetManager
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -15,7 +14,6 @@ import android.opengl.GLES31
 import android.util.Log
 import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
 import io.github.shohei0205.yamamuki.core.PanoramaGpuShader
-import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
@@ -50,30 +48,6 @@ class PanoramaGpuRenderer : AutoCloseable {
     override fun close() = gpu.close()
 }
 
-/** 方位盤用。失敗したら以降のフレームはタイルの詰め直しも省く。 */
-internal class SurfaceGpuRenderer(assets: AssetManager) : AutoCloseable {
-    private val gpu = ComputeRenderer("SurfaceGpu") {
-        "#version 310 es\n" + assets.open("Surface2D.txt").bufferedReader().use { it.readText() }
-    }
-    private var failed = false
-
-    fun render(prepare: () -> SurfaceRaster.GpuInput?): IntArray? {
-        if (failed) return null
-        val input = prepare() ?: return null
-        val size = SurfaceRaster.SIZE
-        val out = IntArray(size * size)
-        val groups = (size + 7) / 8
-        failed = !gpu.render(out, 2, groups, groups) {
-            upload(0, input.meta.size * 4) { it.asIntBuffer().put(input.meta) }
-            upload(1, input.pixels.size * 4) { it.asIntBuffer().put(input.pixels) }
-        }
-        return if (failed) null else out
-    }
-
-    override fun close() = gpu.close()
-}
-
-/** 眺望と方位盤で共通の EGL 初期化・転送処理。文脈と専用スレッドは描画器ごとに持つ。 */
 private class ComputeRenderer(private val tag: String, private val source: () -> String) : AutoCloseable {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, tag) }
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY

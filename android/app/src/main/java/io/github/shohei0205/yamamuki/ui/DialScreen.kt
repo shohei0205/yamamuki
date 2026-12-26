@@ -866,18 +866,19 @@ fun DialScreen(
         // 地図のタイルを取りに行けるか。圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない。
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
-        val gpuAssets = if (BuildConfig.DEBUG && state.settings.hardwareAcceleration) app.assets else null
+        var gpuFailed by remember(state.settings.hardwareAcceleration) { mutableStateOf(false) }
+        val useSurfaceGpu = BuildConfig.DEBUG && state.settings.hardwareAcceleration && !gpuFailed
         val surfaceRenderer: SurfaceRenderer? = remember(
-            dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade, gpuAssets,
+            dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade, useSurfaceGpu,
         ) {
             val offline = surfaceInstalled?.takeUnless { panorama }?.let {
-                FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade, gpuAssets)
+                FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade, useSurfaceGpu)
             }
             when {
                 // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
                 panorama -> null
                 dialOnlineSurface != null -> {
-                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface, gpuAssets)
+                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface, useSurfaceGpu)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
                     if (offline != null) SubstitutingSurfaceRenderer(map, offline) { currentReachable } else map
                 }
@@ -936,6 +937,7 @@ fun DialScreen(
             viewportLatitude = state.location?.latitude,
             viewportLongitude = state.location?.longitude,
             surface = surfaceImage,
+            onSurfaceGpuFailure = { gpuFailed = true },
             // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
             surfaceShown = surfaceRenderer != null && (dialOnlineSurface == null || surfaceImage != null),
             mapShown = mapShown,

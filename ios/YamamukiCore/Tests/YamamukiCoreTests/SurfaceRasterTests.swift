@@ -5,6 +5,19 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testGpuViewFollowsPanRotationAndZoom() {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 10)
+        let north = SurfaceRaster.gpuView(frame, lat: 0, lon: 0, heading: 0, pixelsPerKm: 64)
+        XCTAssertEqual(north.u, 640)
+        XCTAssertEqual(north.v, 640)
+        XCTAssertEqual(north.cosine, 1)
+        let east = SurfaceRaster.gpuView(frame, lat: 0, lon: 0.01, heading: 90, pixelsPerKm: 128)
+        XCTAssertEqual(east.u, 711.17, accuracy: 0.2)
+        XCTAssertEqual(east.v, 640)
+        XCTAssertEqual(east.cosine, 0, accuracy: 0.00001)
+        XCTAssertEqual(east.sine, 0.5)
+    }
+
     func testShadeDirectionUsesOuterSamplesForThinRidges() {
         // 左上の 2×2 だけでは、どちらの対角線も明暗差がゼロになる。
         let ridge = [180, 60, 60, 60, 180, 60, 60, 60, 180]
