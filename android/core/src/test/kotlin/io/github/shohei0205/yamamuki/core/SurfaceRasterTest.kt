@@ -12,26 +12,26 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
-    fun unsharpMaskPreservesSlopesAndOnlyChangesHillshade() {
-        val slope = ByteArray(25) { (100 + it).toByte() }
-        val layers = SurfaceRaster.TileLayers(ByteArray(25), slope, ByteArray(25))
-        assertTrue(slope.contentEquals(SurfaceRaster.sharpenHillshade(layers, 5).hillshade))
-        val off = SurfaceRaster.TileLayers(null, null, null)
-        assertNull(SurfaceRaster.sharpenHillshade(off, 1).hillshade)
-        fun center(value: Int): Int {
-            val original = ByteArray(9) { 128.toByte() }.also { it[4] = value.toByte() }
-            val raw = SurfaceRaster.TileLayers(ByteArray(9), original, ByteArray(9))
-            val result = SurfaceRaster.sharpenHillshade(raw, 3)
-            assertTrue(result.forest === raw.forest && result.water === raw.water)
-            assertEquals(value, original[4].toInt() and 255)
-            return requireNotNull(result.hillshade)[4].toInt() and 255
+    fun shadeFollowsEitherDiagonalAcrossFourTiles() {
+        val frame = SurfaceFrame(0.0, 0.0, 0.1)
+        val level = SurfaceLevel(12, 16)
+        val palette = SurfacePalette(ground = 0x808080, forest = 0xFFFFFF, water = 0x0000FF)
+        fun draw(corners: IntArray, detail: Boolean): IntArray =
+            SurfaceRaster.render(frame, level, palette, SurfaceShade(128, 1.0), 32, sharpen = detail) { tile ->
+                val index = (tile.y - 2047) * 2 + tile.x - 2047
+                SurfaceRaster.TileLayers(ByteArray(256), ByteArray(256) { corners[index].toByte() }, null)
+            }.map { it and 255 }.toIntArray()
+        // 赤道と本初子午線の交点で、異なる 4 枚から補間する。
+        for (corners in listOf(intArrayOf(180, 60, 180, 180), intArrayOf(60, 180, 180, 180))) {
+            val preview = draw(corners, false)
+            val detail = draw(corners, true)
+            assertTrue(preview[16 * 32 + 16] in 149..151)
+            assertTrue(detail[16 * 32 + 16] in 175..180)
+            assertTrue(detail.all { it in 60..180 })
         }
-        assertEquals(153, center(144))
-        assertEquals(103, center(112))
-        assertEquals(216, center(200))
-        assertEquals(44, center(60))
-        assertEquals(255, center(250))
-        assertEquals(0, center(5))
+        for (corners in listOf(intArrayOf(80, 120, 140, 180), intArrayOf(40, 200, 200, 40))) {
+            assertTrue(draw(corners, false).contentEquals(draw(corners, true)))
+        }
     }
 
     @Test

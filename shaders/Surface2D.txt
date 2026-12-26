@@ -382,10 +382,11 @@ void main() {
     float footprint=max(length(mix(b-a,d-c,f.y)),length(mix(c-a,d-b,f.x)))/float(meta[5]);
     ivec2 anchor=ivec2(floor(q));
     vec2 delta=fract(q);
-    vec4 base=mix(mix(readPixel(INPUT anchor,side,cols,rows,masks),
-                      readPixel(INPUT anchor+ivec2(1,0),side,cols,rows,masks),delta.x),
-                  mix(readPixel(INPUT anchor+ivec2(0,1),side,cols,rows,masks),
-                      readPixel(INPUT anchor+ivec2(1,1),side,cols,rows,masks),delta.x),delta.y);
+    vec4 p00=readPixel(INPUT anchor,side,cols,rows,masks);
+    vec4 p10=readPixel(INPUT anchor+ivec2(1,0),side,cols,rows,masks);
+    vec4 p01=readPixel(INPUT anchor+ivec2(0,1),side,cols,rows,masks);
+    vec4 p11=readPixel(INPUT anchor+ivec2(1,1),side,cols,rows,masks);
+    vec4 base=mix(mix(p00,p10,delta.x),mix(p01,p11,delta.x),delta.y);
     // 元解像度に近づくと通常補間へ戻す。欠損の縁には架空の輪郭を作らない。
     if (!masks && footprint<1. && meta[6]!=2u && anchor.x>=2 && anchor.y>=2
         && anchor.x+3<cols*side && anchor.y+3<rows*side) {
@@ -409,6 +410,14 @@ void main() {
     if (masks) {
         float mag=float(meta[12+2*nodes*nodes])/256.;
         if (mag>1.) {
+            // 陰影だけ、変化の小さい対角線に沿う三角形補間へ徐々に切り替える。
+            if (BITS(meta[8])>0. && min(min(p00.a,p10.a),min(p01.a,p11.a))==1.) {
+                float down=abs(p00.g-p11.g), up=abs(p10.g-p01.g);
+                float weight=down<up ? min(delta.x*(1.-delta.y),(1.-delta.x)*delta.y)
+                                     : min((1.-delta.x)*(1.-delta.y),delta.x*delta.y);
+                float directionWeight=(up-down)/(up+down+8./255.);
+                base.g+=(p00.g+p11.g-p10.g-p01.g)*weight*directionWeight*min(mag-1.,1.);
+            }
             ivec2 center=ivec2(floor(q+.5));
             vec2 value=vec2(base.r/max(base.a,1e-8),base.b);
             vec2 coverage=maskCoverage(INPUT center,q-vec2(center),side,cols,rows,mag,value);

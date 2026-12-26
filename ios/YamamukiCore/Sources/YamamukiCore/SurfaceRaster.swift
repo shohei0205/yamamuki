@@ -181,34 +181,16 @@ public enum SurfaceRaster {
         }
     }
 
-    /// 詳細用の陰影だけを作り、森林・水域と広域表示用の元画像はそのまま使う。
-    public static func sharpenHillshade(_ layers: TileLayers, side: Int) -> TileLayers {
-        guard let input = layers.hillshade else { return layers }
-        precondition(side > 0 && input.count == side * side)
-        var output = [UInt8](repeating: 0, count: input.count)
-        // 縦横とも 1:2:1 でぼかす。境界ではタイルをまたぐ方向の強調を省く。
-        for y in 0..<side {
-            let row = y * side
-            let dy = y == 0 || y == side - 1 ? 0 : side
-            func column(_ i: Int) -> Int {
-                Int(input[i - dy]) + 2 * Int(input[i]) + Int(input[i + dy])
-            }
-            var center = column(row)
-            var left = center
-            for x in 0..<side {
-                let i = row + x
-                let right = x + 1 < side ? column(i + 1) : center
-                let sum = x == 0 || x == side - 1 ? 4 * center : left + 2 * center + right
-                let value = Int(input[i])
-                // 元との差の 75% を加える。急な明暗差で白や黒の縁が目立たないようにする。
-                let delta = 3 * (16 * value - sum)
-                let correction = min(16, max(-16, (delta + (delta < 0 ? -32 : 32)) / 64))
-                output[i] = UInt8(clamping: value + correction)
-                left = center
-                center = right
-            }
-        }
-        return TileLayers(forest: layers.forest, hillshade: output, water: layers.water)
+    // 変化の小さい対角線で四角形を分けた三角形補間と、通常補間の差。
+    // 方向が曖昧なときは補正を弱める。重みの単位は通常補間と共通。
+    static func shadeCorrection(_ s: [Int], _ w00: Int, _ w10: Int, _ w01: Int, _ w11: Int, _ blend: Double) -> Int {
+        let down = abs(s[0] - s[3])
+        let up = abs(s[1] - s[2])
+        if down == up { return 0 }
+        let weight = down < up ? min(w10, w01) : min(w00, w11)
+        let direction = Double(up - down) / Double(up + down + 8)
+        let difference = (s[0] + s[3] - s[1] - s[2]) * weight
+        return Int((Double(difference) * direction * blend).rounded())
     }
 
     /// 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。
@@ -296,10 +278,10 @@ public enum SurfaceRaster {
     ///
     /// 色にする前の濃さを補間し、森林と水域は境目の濃さで切って輪郭を鋭くする。色を補間すると、元の画素より細かく作ったときに
     /// 輪郭がぼけるため。切る急さは拡大の倍率(`magnification`)で決め、拡大しないときは補間のままにする。
-    /// 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。陰影は鋭くしない。
+    /// 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は明暗差が小さい対角線を優先して補間する。
     ///
     /// - Parameter tile: `level` のタイルの濃さ。データの無いタイルは nil を返す。その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
-    /// - Parameter sharpen: false なら輪郭を鋭くしない(補間だけ)。
+    /// - Parameter sharpen: false なら森林・水域・陰影に通常のバイリニア補間を使う。
     /// - Throws: タイルの画素数が `tilePixels` の 2 乗と合わないとき。
     public static func render(_ frame: SurfaceFrame, level: SurfaceLevel, palette: SurfacePalette, shade: SurfaceShade?,
                               size: Int = SurfaceRaster.size, sharpen: Bool = true,
@@ -312,6 +294,7 @@ public enum SurfaceRaster {
         let tilePixels = level.tilePixels
         let painter = SurfaceCompositor.Painter(palette: palette, shade: shade)
         let gain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
+        let shadeBlend = shade == nil ? 0.0 : min(1.0, Double(gain) / Double(gainOne) - 1.0)
         let unit = weightOne * weightOne
 
         let worldGrid = WorldGrid(frame, size: size)
@@ -423,7 +406,8 @@ public enum SurfaceRaster {
                         forestValue = forestValue * full / groundValue
                         shadeValue = min(max((h - painter.neutral * (full - groundValue) / 255) * 255 / groundValue, 0), 255)
                     } else {
-                        shadeValue = (h + unit / 2) / unit
+                        let correction = shadeBlend > 0 ? shadeCorrection(hillshade, w00, w10, w01, w11, shadeBlend) : 0
+                        shadeValue = (h + correction + unit / 2) / unit
                     }
                 }
                 out[j * size + i] = painter.paint(

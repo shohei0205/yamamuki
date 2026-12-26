@@ -155,33 +155,15 @@ object SurfaceRaster {
     /** 1 枚のタイルの、森林・陰影・水域の濃さ(1 画素 1 バイト、0〜255)。無いレイヤーは null。 */
     class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?)
 
-    /** 詳細用の陰影だけを作り、森林・水域と広域表示用の元画像はそのまま使う。 */
-    fun sharpenHillshade(layers: TileLayers, side: Int): TileLayers {
-        val input = layers.hillshade ?: return layers
-        require(side > 0 && input.size == side * side)
-        val output = ByteArray(input.size)
-        // 縦横とも 1:2:1 でぼかす。境界ではタイルをまたぐ方向の強調を省く。
-        for (y in 0 until side) {
-            val row = y * side
-            val dy = if (y == 0 || y == side - 1) 0 else side
-            fun column(i: Int) = (input[i - dy].toInt() and 255) + 2 * (input[i].toInt() and 255) +
-                (input[i + dy].toInt() and 255)
-            var center = column(row)
-            var left = center
-            for (x in 0 until side) {
-                val i = row + x
-                val right = if (x + 1 < side) column(i + 1) else center
-                val sum = if (x == 0 || x == side - 1) 4 * center else left + 2 * center + right
-                val value = input[i].toInt() and 255
-                // 元との差の 75% を加える。急な明暗差で白や黒の縁が目立たないようにする。
-                val delta = 3 * (16 * value - sum)
-                val correction = ((delta + if (delta < 0) -32 else 32) / 64).coerceIn(-16, 16)
-                output[i] = (value + correction).coerceIn(0, 255).toByte()
-                left = center
-                center = right
-            }
-        }
-        return TileLayers(layers.forest, output, layers.water)
+    // 変化の小さい対角線で四角形を分けた三角形補間と、通常補間の差。
+    // 方向が曖昧なときは補正を弱める。重みの単位は通常補間と共通。
+    internal fun shadeCorrection(s: IntArray, w00: Int, w10: Int, w01: Int, w11: Int, blend: Double): Int {
+        val down = kotlin.math.abs(s[0] - s[3])
+        val up = kotlin.math.abs(s[1] - s[2])
+        if (down == up) return 0
+        val weight = if (down < up) minOf(w10, w01) else minOf(w00, w11)
+        val direction = (up - down).toDouble() / (up + down + 8)
+        return ((s[0] + s[3] - s[1] - s[2]) * weight * direction * blend).roundToInt()
     }
 
     /** 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。 */
@@ -264,10 +246,10 @@ object SurfaceRaster {
      *
      * 色にする前の濃さを補間し、森林と水域は境目の濃さで切って輪郭を鋭くする。色を補間すると、元の画素より細かく作ったときに
      * 輪郭がぼけるため。切る急さは拡大の倍率([magnification])で決め、拡大しないときは補間のままにする。
-     * 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。陰影は鋭くしない。
+     * 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は明暗差が小さい対角線を優先して補間する。
      *
      * @param tile [level] のタイルの濃さ。データの無いタイルは null を返す。その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
-     * @param sharpen false なら輪郭を鋭くしない(補間だけ)。
+     * @param sharpen false なら森林・水域・陰影に通常のバイリニア補間を使う。
      */
     fun render(
         frame: SurfaceFrame,
@@ -286,6 +268,7 @@ object SurfaceRaster {
         val tilePixels = level.tilePixels
         val painter = SurfaceCompositor.Painter(palette, shade)
         val gain = if (sharpen) (magnification(frame, level, size) * GAIN_ONE).roundToInt() else GAIN_ONE
+        val shadeBlend = if (shade == null) 0.0 else minOf(1.0, gain.toDouble() / GAIN_ONE - 1.0)
 
         val grid = WorldGrid(frame, size)
         val nodes = grid.nodes
@@ -398,7 +381,8 @@ object SurfaceRaster {
                         shadeValue = ((h.toLong() - painter.neutral.toLong() * (FULL - groundValue) / 255) * 255 / groundValue).toInt()
                             .coerceIn(0, 255)
                     } else {
-                        shadeValue = (h + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE)
+                        val correction = if (shadeBlend > 0) shadeCorrection(hillshade, w00, w10, w01, w11, shadeBlend) else 0
+                        shadeValue = (h + correction + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE)
                     }
                 }
                 out[j * size + i] = painter.paint(
