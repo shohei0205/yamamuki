@@ -13,6 +13,15 @@ class MapPatchTest {
     private val initial = MapPatch(SurfaceRaster.GpuView(640f, 640f, 1f, 0f), 0.0, 1080, 2200, 200f)
 
     @Test
+    fun scrollYieldsTheGpuButZoomFinishesInOnePass() {
+        assertTrue(splitMapDraw(1.0, contour = false))
+        assertTrue(splitMapDraw(0.99999, contour = false))
+        assertFalse(splitMapDraw(0.9, contour = false))
+        assertFalse(splitMapDraw(1.1, contour = false))
+        assertTrue(splitMapDraw(1.1, contour = true))
+    }
+
+    @Test
     fun zoomOutLooksAheadWithoutMovingTheOrigin() {
         assertEquals(initial, initial.anticipateZoomOut(0.5))
         assertEquals(initial, initial.anticipateZoomOut(1.01))

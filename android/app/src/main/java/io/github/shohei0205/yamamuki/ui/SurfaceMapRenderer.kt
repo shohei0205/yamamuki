@@ -27,6 +27,10 @@ import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+// 縮尺を保った移動では、次の画面合成が長く待たされないよう補間を小分けにする。
+// 拡縮時は描画の遅れで元の画像が引き伸ばされるため、一度に仕上げる。
+internal fun splitMapDraw(ratio: Double, contour: Boolean) = contour || abs(ratio - 1.0) < 0.001
+
 /** 画面の四辺に余白を足し、その内側の移動は山名と同じ Canvas の座標変換だけで追う。 */
 internal data class MapPatch(
     val view: SurfaceRaster.GpuView, val heading: Double, val width: Int, val height: Int, val bottom: Float,
@@ -139,7 +143,9 @@ internal class SurfaceMapRenderer(private val context: Context) {
             val made = try {
                 val shift = last?.takeIf { it.layer === layer }?.patch?.reuse(next)
                 val target = shift?.patch ?: next
-                MapSnapshot(target, layer, renderer.draw(requireNotNull(layer.gpu), target, shift))
+                val input = requireNotNull(layer.gpu)
+                val bitmap = renderer.draw(input, target, shift, splitMapDraw(ratio, input.usesContour))
+                MapSnapshot(target, layer, bitmap)
             } catch (e: Exception) {
                 failed = true
                 Log.w("SurfaceGpu", "地図の描画に失敗したので CPU で描きます", e)
@@ -275,9 +281,8 @@ internal class SurfaceMapRenderer(private val context: Context) {
             GL.glBindTexture(GL.GL_TEXTURE_2D, atlas)
         }
 
-        // 全面を描き直す拡縮時も、重い輪郭優先補間以外は GPU の完了を最後にまとめて待つ。
-        private fun shade(x: Int, y: Int, width: Int, height: Int) {
-            if (uploaded?.usesContour != true) {
+        private fun shade(x: Int, y: Int, width: Int, height: Int, split: Boolean) {
+            if (!split) {
                 GL.glScissor(x, y, width, height)
                 GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
                 return
@@ -290,7 +295,7 @@ internal class SurfaceMapRenderer(private val context: Context) {
             }
         }
 
-        fun draw(input: SurfaceRaster.GpuInput, patch: MapPatch, shift: MapPatch.Shift?): ImageBitmap {
+        fun draw(input: SurfaceRaster.GpuInput, patch: MapPatch, shift: MapPatch.Shift?, split: Boolean): ImageBitmap {
             if (display == EGL14.EGL_NO_DISPLAY) prepare()
             val w = patch.width + 2 * patch.margin
             val h = patch.height + 2 * patch.margin
@@ -322,7 +327,8 @@ internal class SurfaceMapRenderer(private val context: Context) {
                     GL.glUniform1f(GL.glGetUniformLocation(program, "screenHeight"), h.toFloat())
                     if (shift != null) copyOverlap(shift)
                     GL.glEnable(GL.GL_SCISSOR_TEST)
-                    if (shift == null) shade(0, 0, w, h) else shift.exposed(::shade)
+                    if (shift == null) shade(0, 0, w, h, split)
+                    else shift.exposed { x, y, width, height -> shade(x, y, width, height, split) }
                     GL.glDisable(GL.GL_SCISSOR_TEST)
                     saveMap(w, h)
                     val error = GL.glGetError()
