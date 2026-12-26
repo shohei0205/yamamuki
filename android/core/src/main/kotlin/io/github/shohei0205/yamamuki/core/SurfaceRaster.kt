@@ -104,6 +104,12 @@ object SurfaceRaster {
         if (previous != null && previous.radiusKm <= 4 * radius &&
             GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm
         ) return null
+        // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
+        if (previous != null && previous.radiusKm == 2 * radius) {
+            val bearing = GeoMath.bearingDeg(lat, lon, previous.centerLat, previous.centerLon) + 180
+            val (aheadLat, aheadLon) = GeoMath.destination(lat, lon, radius / 2, bearing)
+            return SurfaceFrame(aheadLat, aheadLon, 2 * radius)
+        }
         return SurfaceFrame(lat, lon, 2 * radius)
     }
 

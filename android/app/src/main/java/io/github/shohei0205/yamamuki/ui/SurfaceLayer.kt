@@ -7,7 +7,6 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
-import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,6 +23,8 @@ import io.github.shohei0205.yamamuki.core.SurfaceFrame
 import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import io.github.shohei0205.yamamuki.core.SurfaceTile
+import io.github.shohei0205.yamamuki.core.SurfaceTileCache
+import io.github.shohei0205.yamamuki.core.SurfaceTiles
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,13 @@ import java.io.File
  * 方位盤の背景に貼る地表の画像と、その範囲。[complete] が false なら、通信に失敗して取れなかったタイルがあり、
  * その場所は透明になっている(しばらくしてから作り直す)。[substitute] は、圏外で地図を描けず、代わりに地表データで作った画像。
  */
-class SurfaceImage(val bitmap: ImageBitmap, val frame: SurfaceFrame, val complete: Boolean = true, val substitute: Boolean = false)
+class SurfaceImage(
+    val bitmap: ImageBitmap,
+    val frame: SurfaceFrame,
+    val complete: Boolean = true,
+    val substitute: Boolean = false,
+    val deferred: Boolean = false,
+)
 
 data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?) {
     val substitute get() = detail?.substitute == true
@@ -55,7 +62,7 @@ private data class Viewport(val lat: Double, val lon: Double, val rangeKm: Doubl
  */
 interface SurfaceRenderer {
     val previewRevision: Int get() = 0
-    suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int): SurfaceImage? = null
+    suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int, deferFine: Boolean): SurfaceImage? = null
 
     /** [frame] の画像を作る。作れなければ null。 */
     suspend fun render(frame: SurfaceFrame): SurfaceImage?
@@ -76,11 +83,10 @@ class FileSurfaceRenderer(
     private val gpu = assets?.let(::SurfaceGpuRenderer)
     private val mutex = Mutex()
     private var source: SurfaceTileSource? = null
-    // 同じ段を使うときは広域画像の復号結果を再利用する。512 画素角の 3 層で最大 9 MiB。
-    private val decoded = LruCache<SurfaceTile, SurfaceRaster.TileLayers>(12)
+    private val decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
 
     override suspend fun render(frame: SurfaceFrame) = make(frame, SurfaceRaster.SIZE)
-    override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int) = make(frame, size)
+    override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int, deferFine: Boolean) = make(frame, size)
 
     private suspend fun make(frame: SurfaceFrame, size: Int): SurfaceImage? = mutex.withLock {
         withContext(Dispatchers.Default) {
@@ -88,8 +94,9 @@ class FileSurfaceRenderer(
             val preview = size != SurfaceRaster.SIZE
             val level = SurfaceRaster.chooseLevel(source.levels, frame, size) ?: return@withContext null
             val shade = source.shade.takeIf { hillshade }
-            fun load(tile: SurfaceTile) = decoded.get(tile) ?: source.tile(tile, level, hillshade)?.also {
-                if (level.tilePixels <= 512) decoded.put(tile, it)
+            fun load(tile: SurfaceTile) = decoded.get(tile, preview) ?: source.tile(tile, level, hillshade)?.also {
+                val bytes = (it.forest?.size ?: 0) + (it.hillshade?.size ?: 0) + (it.water?.size ?: 0)
+                decoded.put(tile, it, bytes, preview)
             }
             val pixels = gpu?.takeUnless { preview }?.render {
                 SurfaceRaster.gpuInput(frame, level, shade = shade, checkCancellation = { coroutineContext.ensureActive() }) {
@@ -130,21 +137,43 @@ class OnlineSurfaceRenderer(
     override var previewRevision by mutableStateOf(0)
         private set
 
-    // 取得中の広域画像と詳細画像で復号結果を共有する。256 画素角で最大 8 MiB。
-    private val decoded = LruCache<ByteArray, IntArray>(32)
-    private fun decode(bytes: ByteArray) = decoded.get(bytes) ?: decodeOnlineTile(bytes)?.also { decoded.put(bytes, it) }
+    private class Decoded(val data: ByteArray, val pixels: IntArray)
+    private val decoded = SurfaceTileCache<Decoded>()
 
-    override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int) = withContext(Dispatchers.Default) {
+    private fun decode(tile: SurfaceTile, data: ByteArray?, coarse: Boolean): IntArray? {
+        val hit = decoded.get(tile, coarse)
+        if (data == null) return hit?.pixels
+        if (hit != null && hit.data === data) return hit.pixels
+        val pixels = decodeOnlineTile(data) ?: return null
+        decoded.put(tile, Decoded(data, pixels), data.size + pixels.size * 4, coarse)
+        return pixels
+    }
+
+    override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int, deferFine: Boolean) = withContext(Dispatchers.Default) {
         val lod = SurfaceRaster.PreviewLod(frame, surface, size)
         val tiles = client.cachedTiles(surface, lod.candidates)
-        if (tiles.isEmpty()) return@withContext null
+        // 圧縮データが通信側のキャッシュから消えた後も、復号済みのタイルは使える。
+        val available = lod.candidates.filter { it in tiles || decoded.contains(it) }
+        if (available.isEmpty()) return@withContext null
         // 詳細の段しかなければ、間引かず元の画素から直接補間する。
-        val mixed = tiles.keys.any { it.z < lod.level.z }
+        val mixed = available.any { it.z < lod.level.z }
         val level = if (mixed) lod.level else lod.level.copy(tilePixels = OnlineSurface.TILE_PIXELS)
-        val pixels = SurfaceRaster.renderImage(frame, level, size, checkCancellation = { coroutineContext.ensureActive() }) { tile ->
-            if (mixed) lod.pixels(tile) { tiles[it]?.let(::decode) } else tiles[tile]?.let(::decode)
+        // 中央を粗いタイルで表示できるなら、周辺の細かいタイルの復号は次回に回す。
+        val quick = deferFine && available.any {
+            it.z < level.z && it == SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, it.z)
         }
-        SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = false)
+        var deferred = false
+        fun load(tile: SurfaceTile): IntArray? {
+            if (quick && tile.z == level.z && tile in tiles && !decoded.contains(tile)) {
+                deferred = true
+                return null
+            }
+            return decode(tile, tiles[tile], tile.z < level.z)
+        }
+        val pixels = SurfaceRaster.renderImage(frame, level, size, checkCancellation = { coroutineContext.ensureActive() }) { tile ->
+            if (mixed) lod.pixels(tile, ::load) else load(tile)
+        }
+        SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = false, deferred = deferred)
     }
 
     override suspend fun render(frame: SurfaceFrame): SurfaceImage? = mutex.withLock {
@@ -157,11 +186,11 @@ class OnlineSurfaceRenderer(
             val pixels = gpu?.render {
                 SurfaceRaster.gpuInput(
                     frame, level, online = surface, checkCancellation = { coroutineContext.ensureActive() },
-                    image = { fetched.tiles[it]?.let(::decode) },
+                    image = { tile -> fetched.tiles[tile]?.let { decode(tile, it, false) } },
                 )
             } ?: SurfaceRaster.renderImage(
                 frame, level, size, checkCancellation = { coroutineContext.ensureActive() },
-            ) { tile -> fetched.tiles[tile]?.let(::decode) }
+            ) { tile -> fetched.tiles[tile]?.let { decode(tile, it, false) } }
             coroutineContext.ensureActive()
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
         }
@@ -178,9 +207,9 @@ class SubstitutingSurfaceRenderer(
     private val connected: () -> Boolean,
 ) : SurfaceRenderer {
     override val previewRevision get() = map.previewRevision
-    override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int): SurfaceImage? {
-        if (!substitute) return map.preview(frame, false, size)
-        val made = offline.preview(frame, true, size) ?: return null
+    override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int, deferFine: Boolean): SurfaceImage? {
+        if (!substitute) return map.preview(frame, false, size, deferFine)
+        val made = offline.preview(frame, true, size, false) ?: return null
         return SurfaceImage(made.bitmap, frame, substitute = true)
     }
 
@@ -248,7 +277,17 @@ fun rememberSurfaceImage(
             val previous = preview?.takeIf { it.substitute == substitute && !refresh }
             val frame = SurfaceRaster.previewFrame(previous?.frame, v.lat, v.lon, v.rangeKm) ?: return@collect
             try {
-                renderer.preview(frame, substitute, SurfaceRaster.previewSizeForMove(previous?.frame, frame))?.let { preview = it }
+                val size = SurfaceRaster.previewSizeForMove(previous?.frame, frame)
+                val made = renderer.preview(frame, substitute, size, deferFine = !refresh)
+                if (made != null) preview = made
+                if (made?.deferred == true) {
+                    delay(150)
+                    // 移動中なら最新の位置を優先し、次の更新で欠けた部分を補う。
+                    if (renderer.previewRevision != revision || image?.substitute == true) return@collect
+                    val latest = view ?: return@collect
+                    if (SurfaceRaster.previewFrame(frame, latest.lat, latest.lon, latest.rangeKm) != null) return@collect
+                    renderer.preview(frame, substitute, size, deferFine = false)?.let { preview = it }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

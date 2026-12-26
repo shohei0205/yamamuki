@@ -12,6 +12,40 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun detailCannotEvictCoarseTilesAndZoomReusesPixels() {
+        val cache = SurfaceTileCache<String>(wideBytes = 4, detailBytes = 3)
+        val a = SurfaceTile(5, 0, 0)
+        val b = SurfaceTile(6, 1, 1)
+        val c = SurfaceTile(7, 2, 2)
+        val d = SurfaceTile(7, 3, 2)
+        cache.put(a, "a", 2, true)
+        cache.put(b, "b", 2, false)
+        assertEquals("b", cache.get(b, true))
+        cache.put(c, "c", 3, false)
+        cache.put(d, "d", 3, false)
+        assertFalse(cache.contains(c))
+        assertTrue(cache.contains(b))
+        assertEquals("a", cache.get(a, false))
+        cache.put(c, "c", 2, true)
+        assertFalse(cache.contains(b))
+        assertTrue(cache.contains(a) && cache.contains(d))
+        cache.put(b, "large", 5, true)
+        assertFalse(cache.contains(b))
+        assertTrue(cache.contains(c))
+    }
+
+    @Test
+    fun previewLooksAheadWithoutLosingTheCurrentView() {
+        val old = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 10.0))
+        val north = requireNotNull(SurfaceRaster.previewFrame(old, 35.5, 139.0, 10.0))
+        assertTrue(north.centerLat > 35.5)
+        assertNull(SurfaceRaster.previewFrame(north, 35.5, 139.0, 10.0))
+        val south = requireNotNull(SurfaceRaster.previewFrame(north, 35.0, 139.0, 10.0))
+        assertTrue(south.centerLat < 35.0)
+        assertNull(SurfaceRaster.previewFrame(south, 35.0, 139.0, 10.0))
+    }
+
+    @Test
     fun previewLodUsesTheRightPartOfEachCachedLevel() {
         val frame = SurfaceFrame(0.0, 0.0, 40.0)
         assertEquals(640, SurfaceRaster.previewSizeForMove(null, frame))

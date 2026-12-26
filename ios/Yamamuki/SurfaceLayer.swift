@@ -22,12 +22,13 @@ struct SurfaceLayers {
 private struct RenderedSurface {
     let image: CGImage
     let complete: Bool
+    var deferred = false
 }
 
 /// 方位盤に貼る地表の画像を作るもの。地表データ(`FileSurfaceRenderer`)と、通信して取る地図(`OnlineSurfaceRenderer`)がある。
 /// 地形データは方位盤の代わりに眺望に使う(`PanoramaModel`)。
 private protocol SurfaceRenderer: Actor {
-    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface?
+    func preview(_ frame: SurfaceFrame, size: Int, deferFine: Bool) async -> RenderedSurface?
 
     /// `frame` の画像を作る。作れなければ nil。
     func render(_ frame: SurfaceFrame) async -> RenderedSurface?
@@ -64,9 +65,7 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     private let datasetId: String
     private let hillshade: Bool
     private var source: SurfaceTileSource?
-    // 同じ段を使うときは広域画像の復号結果を再利用する。512 画素角の 3 層で最大 9 MiB。
-    private var decoded: [SurfaceTile: SurfaceRaster.TileLayers] = [:]
-    private var recent: [SurfaceTile] = []
+    private let decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
     private let gpu: SurfaceGpuRenderer?
 
     init(file: URL, datasetId: String, hillshade: Bool, useGpu: Bool) {
@@ -80,7 +79,7 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         make(frame, size: SurfaceRaster.size)
     }
 
-    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
+    func preview(_ frame: SurfaceFrame, size: Int, deferFine: Bool) async -> RenderedSurface? {
         make(frame, size: size)
     }
 
@@ -90,13 +89,10 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size) else { return nil }
         let shade = hillshade ? source.shade : nil
         func load(_ tile: SurfaceTile) -> SurfaceRaster.TileLayers? {
-            if let hit = decoded[tile] { return hit }
+            if let hit = decoded.get(tile, coarse: preview) { return hit }
             guard let layers = source.tile(tile, level: level, hillshade: hillshade) else { return nil }
-            if level.tilePixels <= 512 {
-                if recent.count == 12 { decoded[recent.removeFirst()] = nil }
-                recent.append(tile)
-                decoded[tile] = layers
-            }
+            let bytes = (layers.forest?.count ?? 0) + (layers.hillshade?.count ?? 0) + (layers.water?.count ?? 0)
+            decoded.put(tile, value: layers, bytes: bytes, coarse: preview)
             return layers
         }
         let rendered = (preview ? nil : gpu)?.render {
@@ -122,33 +118,49 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
     private let gpu: SurfaceGpuRenderer?
 
     private let onTile: @Sendable () -> Void
-    // 取得中の広域画像と詳細画像で復号結果を共有する。256 画素角で最大 8 MiB。
-    private var decoded: [Data: [UInt32]] = [:]
-    private var recent: [Data] = []
+    private struct Decoded {
+        let data: Data
+        let pixels: [UInt32]
+    }
 
-    private func decode(_ data: Data) -> [UInt32]? {
-        if let hit = decoded[data] { return hit }
+    private let decoded = SurfaceTileCache<Decoded>()
+
+    private func decode(_ tile: SurfaceTile, _ data: Data?, coarse: Bool) -> [UInt32]? {
+        let hit = decoded.get(tile, coarse: coarse)
+        guard let data else { return hit?.pixels }
+        if let hit, hit.data == data { return hit.pixels }
         guard let pixels = decodeOnlineTile(data) else { return nil }
-        if recent.count == 32 { decoded[recent.removeFirst()] = nil }
-        recent.append(data)
-        decoded[data] = pixels
+        decoded.put(tile, value: Decoded(data: data, pixels: pixels), bytes: data.count + pixels.count * 4, coarse: coarse)
         return pixels
     }
 
-    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
+    func preview(_ frame: SurfaceFrame, size: Int, deferFine: Bool) async -> RenderedSurface? {
         guard let lod = SurfaceRaster.PreviewLod(frame, surface: surface, size: size) else { return nil }
         let tiles = await client.cachedTiles(surface, tiles: lod.candidates)
+        // 圧縮データが通信側のキャッシュから消えた後も、復号済みのタイルは使える。
+        let available = lod.candidates.filter { tiles[$0] != nil || decoded.contains($0) }
         // 詳細の段しかなければ、間引かず元の画素から直接補間する。
-        let mixed = tiles.keys.contains { $0.z < lod.level.z }
+        let mixed = available.contains { $0.z < lod.level.z }
         let level = mixed ? lod.level : SurfaceLevel(z: lod.level.z, tilePixels: OnlineSurface.tilePixels)
-        guard !tiles.isEmpty, !Task.isCancelled, let pixels = try? SurfaceRaster.renderImage(
+        // 中央を粗いタイルで表示できるなら、周辺の細かいタイルの復号は次回に回す。
+        let quick = deferFine && available.contains {
+            $0.z < level.z && $0 == SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: $0.z)
+        }
+        var deferred = false
+        func load(_ tile: SurfaceTile) -> [UInt32]? {
+            if quick && tile.z == level.z && tiles[tile] != nil && !decoded.contains(tile) {
+                deferred = true
+                return nil
+            }
+            return decode(tile, tiles[tile], coarse: tile.z < level.z)
+        }
+        guard !available.isEmpty, !Task.isCancelled, let pixels = try? SurfaceRaster.renderImage(
             frame, level: level, size: size, checkCancellation: { try Task.checkCancellation() },
             tile: { tile in
-                if mixed { return lod.pixels(tile) { tiles[$0].flatMap(decode) } }
-                return tiles[tile].flatMap(decode)
+                mixed ? lod.pixels(tile, read: load) : load(tile)
             }
         ), let image = makeImage(pixels, size: size) else { return nil }
-        return RenderedSurface(image: image, complete: false)
+        return RenderedSurface(image: image, complete: false, deferred: deferred)
     }
 
     init(client: OnlineSurfaceClient, surface: OnlineSurface, useGpu: Bool, onTile: @escaping @Sendable () -> Void) {
@@ -165,12 +177,15 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         else { return nil }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
+        func load(_ tile: SurfaceTile) -> [UInt32]? {
+            fetched.tiles[tile].flatMap { decode(tile, $0, coarse: false) }
+        }
         let rendered = gpu?.render {
-            SurfaceRaster.gpuInput(frame, level: level, online: surface, image: { fetched.tiles[$0].flatMap(decode) })
+            SurfaceRaster.gpuInput(frame, level: level, online: surface, image: { load($0) })
         }
         guard !Task.isCancelled, let pixels = try? rendered ?? SurfaceRaster.renderImage(
             frame, level: level, size: size, checkCancellation: { try Task.checkCancellation() },
-            tile: { fetched.tiles[$0].flatMap(decode) }
+            tile: { load($0) }
         ), let image = makeImage(pixels, size: size) else { return nil }
         return RenderedSurface(image: image, complete: fetched.failed == 0)
     }
@@ -255,8 +270,16 @@ final class SurfaceLayerModel: ObservableObject {
                 guard let frame = SurfaceRaster.previewFrame(force ? nil : self.preview?.frame,
                                                             lat: lat, lon: lon, rangeKm: view.rangeKm) else { return }
                 let size = SurfaceRaster.previewSizeForMove(force ? nil : self.preview?.frame, next: frame)
-                if let made = await source.preview(frame, size: size), !Task.isCancelled {
+                if let made = await source.preview(frame, size: size, deferFine: !force), !Task.isCancelled {
                     self.preview = SurfaceLayerImage(image: Image(decorative: made.image, scale: 1), frame: frame, complete: made.complete)
+                    if made.deferred {
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        guard !Task.isCancelled, let latest = self.latest, let lat = latest.centerLat, let lon = latest.centerLon else { return }
+                        if self.refresh || SurfaceRaster.previewFrame(frame, lat: lat, lon: lon, rangeKm: latest.rangeKm) != nil { continue }
+                        if let filled = await source.preview(frame, size: size, deferFine: false), !Task.isCancelled {
+                            self.preview = SurfaceLayerImage(image: Image(decorative: filled.image, scale: 1), frame: frame, complete: filled.complete)
+                        }
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 150_000_000)
             }

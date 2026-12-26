@@ -120,6 +120,12 @@ public enum SurfaceRaster {
            GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm {
             return nil
         }
+        // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
+        if let previous, previous.radiusKm == 2 * radius {
+            let bearing = GeoMath.bearingDeg(lat, lon, previous.centerLat, previous.centerLon) + 180
+            let ahead = GeoMath.destination(lat, lon, distanceKm: radius / 2, bearingDeg: bearing)
+            return SurfaceFrame(centerLat: ahead.lat, centerLon: ahead.lon, radiusKm: 2 * radius)
+        }
         return SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: 2 * radius)
     }
 

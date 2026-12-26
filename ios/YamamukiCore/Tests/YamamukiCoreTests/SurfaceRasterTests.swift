@@ -5,6 +5,38 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testDetailCannotEvictCoarseTilesAndZoomReusesPixels() {
+        let cache = SurfaceTileCache<String>(wideBytes: 4, detailBytes: 3)
+        let a = SurfaceTile(z: 5, x: 0, y: 0)
+        let b = SurfaceTile(z: 6, x: 1, y: 1)
+        let c = SurfaceTile(z: 7, x: 2, y: 2)
+        let d = SurfaceTile(z: 7, x: 3, y: 2)
+        cache.put(a, value: "a", bytes: 2, coarse: true)
+        cache.put(b, value: "b", bytes: 2, coarse: false)
+        XCTAssertEqual(cache.get(b, coarse: true), "b")
+        cache.put(c, value: "c", bytes: 3, coarse: false)
+        cache.put(d, value: "d", bytes: 3, coarse: false)
+        XCTAssertFalse(cache.contains(c))
+        XCTAssertTrue(cache.contains(b))
+        XCTAssertEqual(cache.get(a, coarse: false), "a")
+        cache.put(c, value: "c", bytes: 2, coarse: true)
+        XCTAssertFalse(cache.contains(b))
+        XCTAssertTrue(cache.contains(a) && cache.contains(d))
+        cache.put(b, value: "large", bytes: 5, coarse: true)
+        XCTAssertFalse(cache.contains(b))
+        XCTAssertTrue(cache.contains(c))
+    }
+
+    func testPreviewLooksAheadWithoutLosingTheCurrentView() throws {
+        let old = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 35, lon: 139, rangeKm: 10))
+        let north = try XCTUnwrap(SurfaceRaster.previewFrame(old, lat: 35.5, lon: 139, rangeKm: 10))
+        XCTAssertGreaterThan(north.centerLat, 35.5)
+        XCTAssertNil(SurfaceRaster.previewFrame(north, lat: 35.5, lon: 139, rangeKm: 10))
+        let south = try XCTUnwrap(SurfaceRaster.previewFrame(north, lat: 35, lon: 139, rangeKm: 10))
+        XCTAssertLessThan(south.centerLat, 35)
+        XCTAssertNil(SurfaceRaster.previewFrame(south, lat: 35, lon: 139, rangeKm: 10))
+    }
+
     func testPreviewLodUsesTheRightPartOfEachCachedLevel() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 40)
         XCTAssertEqual(SurfaceRaster.previewSizeForMove(nil, next: frame), 640)
