@@ -24,6 +24,12 @@ public enum GeoMath {
         return (degrees(atan2(y, x)) + 360).truncatingRemainder(dividingBy: 360)
     }
 
+    /// 地点1から地点2へ大円に沿って進む間に、方位角が増える量(°)。経度が違うと真北の向きがずれるために生じ、
+    /// 北半球では東へ進むと正になる。同じ地点なら 0。
+    public static func convergenceDeg(_ lat1: Double, _ lon1: Double, _ lat2: Double, _ lon2: Double) -> Double {
+        degrees(2 * atan(tan(radians(lon2 - lon1) / 2) * sin(radians(lat1 + lat2) / 2) / cos(radians(lat2 - lat1) / 2)))
+    }
+
     /// 地点から方位角 `bearingDeg`(真北 0°、時計回り)へ大円に沿って `distanceKm` 進んだ地点の緯度と経度。
     /// `distanceKm` と `bearingDeg` の逆の計算で、経度は -180〜180° に収める。
     public static func destination(_ lat: Double, _ lon: Double, distanceKm: Double, bearingDeg: Double) -> (lat: Double, lon: Double) {

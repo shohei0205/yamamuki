@@ -310,7 +310,9 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         if (!state.value.exploring || state.value.panorama) return
         northUpJob?.cancel()
         val here = state.value.location ?: return
-        val next = PanGeometry.drag(MapCenter(here.latitude, here.longitude), dxPx.toDouble(), dyPx.toDouble(),
+        val observer = state.value.observer ?: here
+        val next = PanGeometry.pan(MapCenter(observer.latitude, observer.longitude),
+            MapCenter(here.latitude, here.longitude), dxPx.toDouble(), dyPx.toDouble(),
             chartHeightPx / state.value.rangeKm, state.value.lockedHeading ?: headingDeg)
         if (next.latitude == here.latitude && next.longitude == here.longitude) return
         val point = GeoPoint(next.latitude, next.longitude)

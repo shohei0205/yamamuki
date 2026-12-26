@@ -83,6 +83,25 @@ object PanGeometry {
         return drag(observer, -(center.x + before.x - after.x), center.y + before.y - after.y, 1.0, 0.0)
     }
 
+    /**
+     * 一本指のドラッグ。山と同じく現在地([observer])を中心にした平面の上で動かし、遠くへ動かしても地図が指の動く向きに付いていくようにする。
+     * 移動量は px で、y は下向き。
+     */
+    fun pan(observer: MapCenter, viewport: MapCenter, dxPx: Double, dyPx: Double, pxPerKm: Double, headingDeg: Double): MapCenter {
+        if (dxPx == 0.0 && dyPx == 0.0) return viewport
+        return transformViewport(observer, viewport, PlanOffset(0.0, 0.0), PlanOffset(dxPx, dyPx), pxPerKm, pxPerKm, headingDeg, headingDeg)
+    }
+
+    /**
+     * [imageCenter] を中心にした北が上の画像を、画面の基準の位置([viewport])に合わせて貼るときの、地図の上の方位。
+     * 経度が違うと真北の向きもずれるので、[headingDeg] のまま貼ると、画像を作り直して中心が変わった瞬間に地図が回って見える。
+     * 山は現在地([observer])を中心に置くので、画面の基準の位置での画像の向きを、いつもその平面に合わせる。
+     */
+    fun imageHeading(observer: MapCenter, viewport: MapCenter, imageCenter: MapCenter, headingDeg: Double): Double =
+        Heading.normalize(headingDeg +
+            GeoMath.convergenceDeg(observer.latitude, observer.longitude, viewport.latitude, viewport.longitude) -
+            GeoMath.convergenceDeg(imageCenter.latitude, imageCenter.longitude, viewport.latitude, viewport.longitude))
+
     /** Offset of the fixed observer from the viewport origin, in screen-oriented km (y up). */
     fun observerOffset(observer: MapCenter, viewport: MapCenter, headingDeg: Double): PlanOffset {
         val p = DialGeometry.project(

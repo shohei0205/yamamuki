@@ -4,12 +4,14 @@
 package io.github.shohei0205.yamamuki.core
 
 import kotlin.math.asin
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 object GeoMath {
     const val EARTH_RADIUS_KM = 6371.0088
@@ -32,6 +34,14 @@ object GeoMath {
         val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLon)
         return (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
     }
+
+    /**
+     * 地点1から地点2へ大円に沿って進む間に、方位角が増える量(°)。経度が違うと真北の向きがずれるために生じ、
+     * 北半球では東へ進むと正になる。同じ地点なら 0。
+     */
+    fun convergenceDeg(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double =
+        Math.toDegrees(2 * atan(tan(Math.toRadians(lon2 - lon1) / 2) *
+            sin(Math.toRadians(lat1 + lat2) / 2) / cos(Math.toRadians(lat2 - lat1) / 2)))
 
     /**
      * 地点から方位角 [bearingDeg](真北 0°、時計回り)へ大円に沿って [distanceKm] 進んだ地点の緯度と経度。

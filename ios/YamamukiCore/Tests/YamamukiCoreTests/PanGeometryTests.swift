@@ -295,4 +295,63 @@ final class PanGeometryTests: XCTestCase {
         var infinite = HeadingTurn(start: 10, target: .infinity)
         XCTAssertEqual(infinite.heading(target: .nan, progress: 1), 10, accuracy: 1e-8)
     }
+
+    /// center からの距離と方位で置いたときの、viewport から見た地点 place の画面上の位置(1km = 10pt、y は下向き)。
+    private func planePoint(_ center: MapCenter, viewport: MapCenter, place: MapCenter, heading: Double) -> PlanOffset {
+        let a = PanGeometry.observerOffset(center, viewport: viewport, heading: heading)
+        let b = PanGeometry.observerOffset(center, viewport: place, heading: heading)
+        return PlanOffset(x: (a.x - b.x) * 10, y: -(a.y - b.y) * 10)
+    }
+
+    private func away(_ km: Double, _ bearing: Double, from: MapCenter) -> MapCenter {
+        PanGeometry.drag(from, dx: 0, dy: km, scale: 1, heading: bearing)
+    }
+
+    func testRedrawingTheMapImageFarAwayDoesNotRotateIt() {
+        for bearing in [0.0, 60, 90, 200, 270] {
+            for heading in [0.0, 37, 250] {
+                let viewport = away(200, bearing, from: tokyo)
+                for placeBearing in [0.0, 90, 215] {
+                    let place = away(60, placeBearing, from: viewport)
+                    // 山は現在地からの距離と方位で置く。
+                    let mountain = planePoint(tokyo, viewport: viewport, place: place, heading: heading)
+                    // 作り直す前(現在地が中心)、途中で一度作った画像、作り直した後(移動先が中心)。
+                    for center in [tokyo, away(90, 120, from: tokyo), viewport] {
+                        let drawn = PanGeometry.imageHeading(tokyo, viewport: viewport, imageCenter: center, heading: heading)
+                        let point = planePoint(center, viewport: viewport, place: place, heading: drawn)
+                        // 1km = 10pt なので、0.02km まで。補正しないと東西では 1km 以上ずれる。
+                        XCTAssertEqual(point.x, mountain.x, accuracy: 0.2)
+                        XCTAssertEqual(point.y, mountain.y, accuracy: 0.2)
+                    }
+                }
+            }
+        }
+    }
+
+    func testImageHeadingIsUnchangedWithoutPanning() {
+        XCTAssertEqual(PanGeometry.imageHeading(tokyo, viewport: tokyo, imageCenter: tokyo, heading: 123), 123, accuracy: 1e-9)
+    }
+
+    func testConvergenceMatchesTheChangeOfBearing() {
+        for (a, b) in [(tokyo, MapCenter(35, 137)), (tokyo, MapCenter(43, 145)), (MapCenter(-30, 179), MapCenter(-32, -179))] {
+            let outward = GeoMath.bearingDeg(b.latitude, b.longitude, a.latitude, a.longitude) + 180
+            let expected = Heading.delta(GeoMath.bearingDeg(a.latitude, a.longitude, b.latitude, b.longitude), Heading.normalize(outward))
+            XCTAssertEqual(GeoMath.convergenceDeg(a.latitude, a.longitude, b.latitude, b.longitude), expected, accuracy: 1e-8)
+        }
+        XCTAssertEqual(GeoMath.convergenceDeg(35, 139, 35, 139), 0, accuracy: 1e-12)
+    }
+
+    func testOneFingerPanFollowsTheFingerFarFromTheObserver() {
+        let start = away(500, 270, from: tokyo)
+        for heading in [0.0, 75, 310] {
+            let before = PanGeometry.observerOffset(tokyo, viewport: start, heading: heading)
+            let next = PanGeometry.pan(tokyo, viewport: start, dx: 80, dy: -30, scale: 10, heading: heading)
+            let after = PanGeometry.observerOffset(tokyo, viewport: next, heading: heading)
+            XCTAssertEqual(after.x - before.x, 8, accuracy: 1e-6)
+            XCTAssertEqual(after.y - before.y, 3, accuracy: 1e-6)
+        }
+        XCTAssertEqual(PanGeometry.pan(tokyo, viewport: start, dx: 0, dy: 0, scale: 10, heading: 0), start)
+        XCTAssertEqual(PanGeometry.pan(tokyo, viewport: start, dx: .nan, dy: 0, scale: 10, heading: 0), start)
+        XCTAssertEqual(PanGeometry.pan(tokyo, viewport: start, dx: 10, dy: 0, scale: 0, heading: 0), start)
+    }
 }
