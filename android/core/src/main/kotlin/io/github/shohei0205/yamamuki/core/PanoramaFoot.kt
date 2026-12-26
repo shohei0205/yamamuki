@@ -87,6 +87,6 @@ class PanoramaFoot(val eyeM: Double, val targetM: Double?) {
         }
 
         /** 下げる範囲の端(km)。 */
-        private const val REACH_KM = RADIUS_M * 2 / 1000
+        internal const val REACH_KM = RADIUS_M * 2 / 1000
     }
 }

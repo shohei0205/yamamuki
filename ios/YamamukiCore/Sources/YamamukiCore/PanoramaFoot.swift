@@ -30,7 +30,7 @@ public struct PanoramaFoot: Sendable {
     private static let minLandM = 0.1
 
     /// 下げる範囲の端(km)。
-    private static let reachKm = radiusM * 2 / 1000
+    static let reachKm = radiusM * 2 / 1000
 
     public let eyeM: Double
     public let targetM: Double?

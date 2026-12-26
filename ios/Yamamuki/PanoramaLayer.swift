@@ -205,9 +205,9 @@ actor PanoramaBuilder {
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
         let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
         if stop.isSet { return nil }
-        // 山頂から見下ろす足もとの斜面が切れないよう、いちばん近い地面を見る角度まで画像の下端を広げる。
+        // 山頂から見下ろす足もとの斜面や、下げた地面の縁が切れないよう、画像の下端を広げる。
         let view = TerrainPanorama.fitView(skyline, base: preview ? TerrainPanorama.previewView : PanoramaView(),
-                                           lowestDeg: TerrainPanorama.lowestGroundDeg(measured, eyeM: eyeM))
+                                           lowestDeg: TerrainPanorama.footBottomDeg(measured: measured, lowered: grid, eyeM: eyeM))
         let width = view.width
         let height = view.height
         guard var pixels = draw(grid: grid, eyeM: eyeM, view: view, cover: cover, texture: loadedMap?.texture, gpu: gpu, stop: stop,

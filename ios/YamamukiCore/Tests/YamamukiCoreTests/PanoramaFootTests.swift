@@ -84,6 +84,38 @@ final class PanoramaFootTests: XCTestCase {
         for km in [0.2, 0.5] { XCTAssertEqual(original.heightAt(km, km), lowered.heightAt(km, km)) }
     }
 
+    func testImageBottomIncludesTheEdgeOfTheLoweredGround() {
+        // 25 m 先まで緩く、その先は東だけ急に落ちる山頂(奥穂高岳に似た形)。下げた地面の縁は、東では -15° より低い。
+        let original = grid { e, n in
+            let d = hypot(e, n)
+            let east = e > 2.5 * abs(n)
+            return 1000 - 40 * d - max(0, d - 0.025) * (east ? 380 : 60) - max(0, d - 0.05) * (east ? 480 : 0)
+        }
+        let eye = TerrainPanorama.eyeAltitude(1000)
+        let lowered = PanoramaFoot.lowered(original, eyeM: eye)
+        // いちばん近い地面を見る角度だけでは、下端が広がらない。
+        XCTAssertEqual(TerrainPanorama.fitView([5], lowestDeg: TerrainPanorama.lowestGroundDeg(original, eyeM: eye)), PanoramaView())
+        let edge = TerrainPanorama.footEdgeDeg(lowered, eyeM: eye)
+        XCTAssertTrue(edge < -15 && edge > -19, "edge=\(edge)")
+        XCTAssertEqual(TerrainPanorama.footBottomDeg(measured: original, lowered: lowered, eyeM: eye), edge)
+        let view = TerrainPanorama.fitView([5], lowestDeg: edge)
+        XCTAssertTrue(view.bottomDeg <= edge - 1 && view.bottomDeg >= -20, "bottom=\(view.bottomDeg)")
+        // 縁が画像に入っていれば、どの方位でも下端の行に足もとの地面が写る。
+        for bearing in 0..<360 {
+            let r = (Double(bearing) + 0.5) * .pi / 180
+            var near = -Double.infinity
+            for m in 1...200 {
+                let km = Double(m) / 1000
+                near = max(near, GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: lowered.heightAt(km * sin(r), km * cos(r)),
+                                                           distanceKm: km))
+            }
+            XCTAssertTrue(near > view.bottomDeg, "bearing=\(bearing) near=\(near)")
+        }
+        // 地形データが無ければ NaN。
+        let empty = grid { _, _ in .nan }
+        XCTAssertTrue(TerrainPanorama.footBottomDeg(measured: empty, lowered: empty, eyeM: eye).isNaN)
+    }
+
     func testNearbyPeakLabelFollowsTheLoweredGround() throws {
         // 視点から 100 m の所にある山頂。札は下げた地面の高さに付ける。
         let eye = TerrainPanorama.eyeAltitude(1000)
