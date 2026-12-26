@@ -3,7 +3,11 @@
 
 package io.github.shohei0205.yamamuki.core
 
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -95,6 +99,34 @@ class PanoramaFootTest {
         assertEquals(before, original.heightAt(0.0, 0.075), "もとの格子は変えない")
         for (km in listOf(0.2, 0.5)) assertEquals(original.heightAt(km, km), lowered.heightAt(km, km))
         assertSame(original.rings, lowered.rings)
+    }
+
+    @Test
+    fun imageBottomIncludesTheEdgeOfTheLoweredGround() {
+        // 25 m 先まで緩く、その先は東だけ急に落ちる山頂(奥穂高岳に似た形)。下げた地面の縁は、東では -15° より低い。
+        val original = grid { e, n ->
+            val d = hypot(e, n)
+            val east = e > 2.5 * abs(n)
+            1000 - 40 * d - max(0.0, d - 0.025) * (if (east) 380 else 60) - max(0.0, d - 0.05) * (if (east) 480 else 0)
+        }
+        val eye = TerrainPanorama.eyeAltitude(1000.0)
+        val lowered = PanoramaFoot.lowered(original, eye)
+        // いちばん近い地面を見る角度だけでは、下端が広がらない。
+        assertEquals(PanoramaView(), TerrainPanorama.fitView(listOf(5.0), lowestDeg = TerrainPanorama.lowestGroundDeg(original, eye)))
+        val edge = TerrainPanorama.footEdgeDeg(lowered, eye)
+        assertTrue(edge < -15 && edge > -19, "edge=$edge")
+        assertEquals(edge, TerrainPanorama.footBottomDeg(original, lowered, eye))
+        val view = TerrainPanorama.fitView(listOf(5.0), lowestDeg = edge)
+        assertTrue(view.bottomDeg <= edge - 1 && view.bottomDeg >= -20, "bottom=${view.bottomDeg}")
+        // 縁が画像に入っていれば、どの方位でも下端の行に足もとの地面が写る。
+        for (bearing in 0 until 360) {
+            val r = Math.toRadians(bearing + 0.5)
+            val near = (1..200).maxOf { GeoMath.elevationAngleDeg(eye, lowered.heightAt(it / 1000.0 * sin(r), it / 1000.0 * cos(r)), it / 1000.0) }
+            assertTrue(near > view.bottomDeg, "bearing=$bearing near=$near")
+        }
+        // 地形データが無ければ NaN。
+        val empty = grid { _, _ -> Double.NaN }
+        assertTrue(TerrainPanorama.footBottomDeg(empty, empty, eye).isNaN())
     }
 
     @Test

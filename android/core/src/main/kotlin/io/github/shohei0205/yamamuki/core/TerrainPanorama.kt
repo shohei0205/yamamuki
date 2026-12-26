@@ -551,7 +551,7 @@ object TerrainPanorama {
 
     /**
      * 眺望の画像の範囲。[base] の上端より高い稜線([angles] の最大)があれば、その山頂が切れないように上端を広げる
-     * ([MAX_TOP_DEG] まで)。足もとの地面を見下ろす角度 [lowestDeg]([lowestGroundDeg])が [base] の下端より深ければ、
+     * ([MAX_TOP_DEG] まで)。足もとの地面を見下ろす角度 [lowestDeg]([footBottomDeg])が [base] の下端より深ければ、
      * 山頂から見下ろす斜面が切れないように下端を広げる([MIN_BOTTOM_DEG] まで)。
      */
     fun fitView(angles: List<Double>, base: PanoramaView = PanoramaView(), lowestDeg: Double = Double.NaN): PanoramaView {
@@ -563,7 +563,7 @@ object TerrainPanorama {
 
     /**
      * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、いちばん近い地面(たどり始める距離)を見る角度のうち、最も深い角度(°)。
-     * 画像の下端をここまで広げれば、足もとの斜面が切れない([fitView])。足もとを下げる前の格子([PanoramaFoot])で求める。
+     * 画像の下端をここまで広げれば、足もとの斜面が切れない([footBottomDeg])。足もとを下げる前の格子([PanoramaFoot])で求める。
      * 地形データがまったく無ければ NaN。
      */
     fun lowestGroundDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0): Double {
@@ -580,6 +580,41 @@ object TerrainPanorama {
         }
         return lowest
     }
+
+    /**
+     * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、足もとの地面(地面を下げる範囲の [PanoramaFoot.REACH_KM] km まで)を見上げる
+     * 角度の最大(足もとの地面の縁)を求め、そのうち最も低い角度(°)。画像の下端がこれより上だと、下端の行に、足もとの地面が写る方位と、
+     * その奥の谷や斜面が写る方位が混ざり、画面で下へ引き伸ばしたときに色の違う長方形に見える。描画と同じ、足もとを下げた格子
+     * ([PanoramaFoot.lowered])で、描画と同じ地点をたどって求める。地形データがまったく無ければ NaN。
+     */
+    internal fun footEdgeDeg(grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0): Double {
+        var lowest = Double.NaN
+        var bearingDeg = 0.0
+        while (bearingDeg < 360.0) {
+            val bearing = Math.toRadians(bearingDeg)
+            val se = sin(bearing)
+            val ce = cos(bearing)
+            var edge = Double.NEGATIVE_INFINITY
+            var found = false
+            var d = DRAW_START_KM
+            while (d <= PanoramaFoot.REACH_KM) {
+                val raw = grid.heightAt(d * se, d * ce)
+                if (!raw.isNaN()) found = true
+                edge = max(edge, GeoMath.elevationAngleDeg(eyeM, surfaceM(raw), d))
+                d += max(min(MIN_STEP_KM, d * NEAR_STEP_RATIO), d * STEP_RATIO)
+            }
+            if (found && (lowest.isNaN() || edge < lowest)) lowest = edge
+            bearingDeg += stepDeg
+        }
+        return lowest
+    }
+
+    /**
+     * 画像の下端に入れる、足もとの地面を見下ろす角度(°)。いちばん近い地面を見る角度([lowestGroundDeg]、足もとを下げる前の格子
+     * [measured])と、足もとの地面の縁([footEdgeDeg]、下げた格子 [lowered])の、低い方。地形データがまったく無ければ NaN。
+     */
+    fun footBottomDeg(measured: PanoramaGrid, lowered: PanoramaGrid, eyeM: Double): Double =
+        listOf(lowestGroundDeg(measured, eyeM), footEdgeDeg(lowered, eyeM)).filter { !it.isNaN() }.minOrNull() ?: Double.NaN
 
     /**
      * 視点(目の高さ [eyeM] m)から方位 [stepDeg] 度ごとに、遠くへ向かって地形を見上げる角度の最大(稜線の見上げる角度)。
