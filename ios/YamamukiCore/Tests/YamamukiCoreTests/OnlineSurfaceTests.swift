@@ -97,7 +97,11 @@ final class OnlineSurfaceTests: XCTestCase {
         config.protocolClasses = [OnlineStubProtocol.self]
         let client = OnlineSurfaceClient(session: URLSession(configuration: config), userAgent: "test")
         let tiles = [SurfaceTile(z: 15, x: 0, y: 1), SurfaceTile(z: 15, x: 0, y: 2), SurfaceTile(z: 15, x: 0, y: 3)]
+        let before = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertTrue(before.isEmpty)
         let first = try await client.fetch(.gsiPale, tiles: tiles)
+        let after = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertEqual(after, first.tiles)
         XCTAssertEqual(Set(first.tiles.keys), [SurfaceTile(z: 15, x: 0, y: 1)])
         XCTAssertEqual(first.tiles[SurfaceTile(z: 15, x: 0, y: 1)], Data([1, 2, 3]))
         // 404 はタイルが無いだけなので失敗に数えない。

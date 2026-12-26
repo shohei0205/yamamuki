@@ -82,16 +82,24 @@ class OnlineSurfaceClient(
     /** 取った結果。[tiles] はタイルごとの画像(タイルが無い場所は入らない)、[failed] は通信に失敗して取れなかった枚数。 */
     class Result(val tiles: Map<SurfaceTile, ByteArray>, val failed: Int)
 
+    /** 広域画像用に手元のタイルだけを返す。通信もキャッシュの使用順の変更もしない。 */
+    fun cachedTiles(surface: OnlineSurface, tiles: List<SurfaceTile>): Map<SurfaceTile, ByteArray> {
+        val snapshot = synchronized(cache) { cache.toMap() }
+        return tiles.mapNotNull { tile ->
+            snapshot[surface.url(tile)]?.takeIf { it.isNotEmpty() }?.let { tile to it }
+        }.toMap()
+    }
+
     /**
      * [surface] の [tiles] を、まとめて取る。取れたタイルはすぐメモリに覚えるので、途中で取り消されても次に取り直さない。
      * 通信に失敗したタイルは [Result.failed] に数え、ほかのタイルは返す。
      */
-    suspend fun fetch(surface: OnlineSurface, tiles: List<SurfaceTile>): Result = coroutineScope {
+    suspend fun fetch(surface: OnlineSurface, tiles: List<SurfaceTile>, onTile: (() -> Unit)? = null): Result = coroutineScope {
         val results = tiles.map { tile ->
             async {
                 tile to semaphore.withPermit {
                     try {
-                        fetchOne(surface, tile)
+                        fetchOne(surface, tile, onTile)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -107,7 +115,7 @@ class OnlineSurfaceClient(
     }
 
     /** 1 枚を取る。タイルが無い(404)ときは空の配列。通信に失敗したら例外。 */
-    private suspend fun fetchOne(surface: OnlineSurface, tile: SurfaceTile): ByteArray {
+    private suspend fun fetchOne(surface: OnlineSurface, tile: SurfaceTile, onTile: (() -> Unit)?): ByteArray {
         val url = surface.url(tile)
         synchronized(cache) { cache[url] }?.let { return it }
         if (!allowed()) throw IllegalStateException("今の回線では地図を取らない設定です")
@@ -118,6 +126,7 @@ class OnlineSurfaceClient(
             else -> throw IllegalStateException("タイル $url の取得に失敗(HTTP ${response.status.value})")
         }
         synchronized(cache) { cache[url] = bytes }
+        if (bytes.isNotEmpty()) onTile?.invoke()
         return bytes
     }
 }

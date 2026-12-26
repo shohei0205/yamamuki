@@ -101,6 +101,125 @@ class SurfaceRasterTest {
         }
     }
 
+    @Test
+    fun missingTileUsesNearestParentAndPreservesExistingLayers() {
+        val tile = SurfaceTile(4, 5, 6)
+        val level = SurfaceLevel(4, 3)
+        val levels = listOf(1, 3, 2, 4).map { SurfaceLevel(it, 8) }
+        val seen = mutableListOf<SurfaceTile>()
+        val parent = SurfaceRaster.TileLayers(null, null, ByteArray(64) { it.toByte() })
+        val result = SurfaceRaster.tileWithParents(tile, level, levels) { key, _ ->
+            seen.add(key)
+            parent.takeIf { key.z <= 2 }
+        }
+        assertEquals(listOf(tile, SurfaceTile(3, 2, 3), SurfaceTile(2, 1, 1)), seen)
+        assertEquals(9, result?.water?.size)
+        assertEquals(39, result?.water?.get(4)?.toInt())
+        assertNull(result?.forest)
+        val land = SurfaceRaster.TileLayers(ByteArray(9), null, null)
+        assertTrue(land === SurfaceRaster.tileWithParents(tile, level, levels) { key, _ ->
+            if (key == tile) land else parent
+        })
+        assertNull(SurfaceRaster.tileWithParents(tile, level, levels) { _, _ -> null })
+    }
+
+    @Test
+    fun bosoOffshoreUsesLowerLeftPartOfZoomSeven() {
+        val level = SurfaceLevel(10, 384)
+        val parent = ByteArray(512 * 512)
+        for (y in 255..320) parent.fill(255.toByte(), y * 512, y * 512 + 65)
+        val result = SurfaceRaster.tileWithParents(SurfaceTile(10, 912, 404), level, (5..9).map { SurfaceLevel(it, 512) }) { key, _ ->
+            if (key == SurfaceTile(7, 114, 50)) SurfaceRaster.TileLayers(null, null, parent) else null
+        }
+        val water = requireNotNull(result?.water)
+        assertEquals(384 * 384, water.size)
+        assertTrue(water.all { it == 255.toByte() })
+    }
+
+    @Test
+    fun parallelDetailReusesCachedTilesAcrossBandsAndFrames() = kotlinx.coroutines.runBlocking {
+        val frame = SurfaceFrame(0.0, 0.0, 1500.0)
+        val level = SurfaceLevel(4, 16)
+        val cache = SurfaceTileCache<IntArray>()
+        fun data(key: SurfaceTile) = IntArray(256) { 0xff000000.toInt() or (key.x shl 8) or key.y }
+        val expected = SurfaceRaster.renderImage(frame, level, 67, tile = ::data)
+        val first = SurfaceRaster.renderImageDetail(frame, level, 67) { key ->
+            data(key).also { cache.put(key, it, it.size * 4, coarse = false) }
+        }
+        val second = SurfaceRaster.renderImageDetail(frame, level, 67) { key ->
+            checkNotNull(cache.get(key, coarse = true))
+        }
+        kotlin.test.assertContentEquals(expected, first)
+        kotlin.test.assertContentEquals(expected, second)
+    }
+
+    @Test
+    fun detailCannotEvictCoarseTilesAndZoomReusesPixels() {
+        val cache = SurfaceTileCache<String>(wideBytes = 4, detailBytes = 3)
+        val a = SurfaceTile(5, 0, 0)
+        val b = SurfaceTile(6, 1, 1)
+        val c = SurfaceTile(7, 2, 2)
+        val d = SurfaceTile(7, 3, 2)
+        cache.put(a, "a", 2, true)
+        cache.put(b, "b", 2, false)
+        assertEquals("b", cache.get(b, true))
+        cache.put(c, "c", 3, false)
+        cache.put(d, "d", 3, false)
+        assertFalse(cache.contains(c))
+        assertTrue(cache.contains(b))
+        assertEquals("a", cache.get(a, false))
+        cache.put(c, "c", 2, true)
+        assertFalse(cache.contains(b))
+        assertTrue(cache.contains(a) && cache.contains(d))
+        cache.put(b, "large", 5, true)
+        assertFalse(cache.contains(b))
+        assertTrue(cache.contains(c))
+    }
+
+    @Test
+    fun previewLooksAheadWithoutLosingTheCurrentView() {
+        val old = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 10.0))
+        val north = requireNotNull(SurfaceRaster.previewFrame(old, 35.5, 139.0, 10.0))
+        assertTrue(north.centerLat > 35.5)
+        assertNull(SurfaceRaster.previewFrame(north, 35.5, 139.0, 10.0))
+        val south = requireNotNull(SurfaceRaster.previewFrame(north, 35.0, 139.0, 10.0))
+        assertTrue(south.centerLat < 35.0)
+        assertNull(SurfaceRaster.previewFrame(south, 35.0, 139.0, 10.0))
+    }
+
+    @Test
+    fun previewLodUsesTheRightPartOfEachCachedLevel() {
+        val frame = SurfaceFrame(0.0, 0.0, 40.0)
+        assertEquals(640, SurfaceRaster.previewSizeForMove(null, frame))
+        assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 0.2)))
+        assertEquals(320, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0)))
+        val source = IntArray(256 * 256) { it }
+        for (size in listOf(320, 640)) {
+            val lod = SurfaceRaster.PreviewLod(frame, OnlineSurface.GSI_STD, size)
+            val side = if (size == 320) 32 else 64
+            assertEquals(side, lod.level.tilePixels)
+            val tile = SurfaceTiles.tileAt(0.001, -0.001, lod.level.z)
+            val parent = SurfaceTiles.tileAt(0.001, -0.001, lod.candidates.minOf { it.z })
+            val coarse = requireNotNull(lod.pixels(tile) { if (it == parent) source else null })
+            assertTrue(parent in lod.candidates && tile in lod.candidates)
+            assertEquals((256 - side) * 257, coarse.first())
+            assertEquals(65535, coarse.last())
+            val fine = requireNotNull(lod.pixels(tile) { if (it == tile) source else null })
+            assertEquals((128 / side) * 257, fine.first())
+            assertNull(lod.pixels(tile) { null })
+        }
+    }
+
+    @Test
+    fun previewSurvivesSmallPansAndRefreshesOnLargeChanges() {
+        val frame = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 10.0))
+        assertEquals(2 * SurfaceRaster.radiusKm(10.0), frame.radiusKm)
+        assertNull(SurfaceRaster.previewFrame(frame, 35.01, 139.0, 10.0))
+        assertTrue(SurfaceRaster.previewFrame(frame, 36.0, 139.0, 10.0) != null)
+        assertTrue(SurfaceRaster.previewFrame(frame, 35.0, 139.0, 1.0) != null)
+        assertTrue(SurfaceRaster.previewFrame(frame, 35.0, 139.0, 100.0) != null)
+    }
+
     private val fujiLat = 35.3606
     private val fujiLon = 138.7274
     private val z9Levels = (5..9).map { SurfaceLevel(it, 512) }

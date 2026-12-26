@@ -20,7 +20,7 @@ public struct SurfaceFrame: Hashable, Sendable {
 /// 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
 ///
 /// タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
-/// そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを 1 枚だけ回して貼る。
+/// そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。
 /// 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す(`needsRender`)。
 public enum SurfaceRaster {
     /// 画像の一辺の画素数。
@@ -57,6 +57,76 @@ public enum SurfaceRaster {
         let drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
         if drift + rangeKm * reach > frame.radiusKm { return true }
         return frame.radiusKm > radiusKm(rangeKm) * tooWide
+    }
+
+    public static let previewSize = size / 2
+
+    // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
+    public static func previewSizeForMove(_ previous: SurfaceFrame?, next: SurfaceFrame) -> Int {
+        guard let previous else { return previewSize }
+        let drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
+        return drift >= previous.radiusKm ? previewSize / 2 : previewSize
+    }
+
+    /// 広域画像に適した段から詳細の段まで、手元にあるタイルを区画ごとに選ぶ。
+    public struct PreviewLod {
+        public let level: SurfaceLevel
+        public let candidates: [SurfaceTile]
+        private let depth: Int
+
+        private static func parent(_ tile: SurfaceTile, _ d: Int) -> SurfaceTile {
+            SurfaceTile(z: tile.z - d, x: tile.x >> d, y: tile.y >> d)
+        }
+
+        public init?(_ frame: SurfaceFrame, surface: OnlineSurface, size: Int) {
+            let inner = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon, radiusKm: frame.radiusKm / 2)
+            guard let detail = SurfaceRaster.chooseLevel(surface.levels, frame: inner),
+                  let wide = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size) else { return nil }
+            let depth = min(3, max(0, detail.z - wide.z))
+            self.depth = depth
+            // 詳細の区画のまま画素数を減らし、違う段のタイルも同じ格子で補間する。
+            level = SurfaceLevel(z: detail.z, tilePixels: detail.tilePixels >> depth)
+            var tiles = Set<SurfaceTile>()
+            for tile in SurfaceRaster.imageTiles(frame, level: level, size: size) {
+                for d in 0...depth { tiles.insert(Self.parent(tile, d)) }
+            }
+            candidates = Array(tiles)
+        }
+
+        public func pixels(_ tile: SurfaceTile, read: (SurfaceTile) -> [UInt32]?) -> [UInt32]? {
+            let side = level.tilePixels
+            for d in (0...depth).reversed() {
+                guard let source = read(Self.parent(tile, d)) else { continue }
+                if depth == 0 { return source }
+                let step = 1 << (depth - d)
+                let mask = (1 << d) - 1
+                let left = (tile.x & mask) * side * step + step / 2
+                let top = (tile.y & mask) * side * step + step / 2
+                var result = [UInt32](repeating: 0, count: side * side)
+                for i in result.indices {
+                    let row = (top + i / side * step) * OnlineSurface.tilePixels
+                    result[i] = source[row + left + i % side * step]
+                }
+                return result
+            }
+            return nil
+        }
+    }
+
+    // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
+    public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double) -> SurfaceFrame? {
+        let radius = radiusKm(rangeKm)
+        if let previous, previous.radiusKm <= 4 * radius,
+           GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm {
+            return nil
+        }
+        // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
+        if let previous, previous.radiusKm == 2 * radius {
+            let bearing = GeoMath.bearingDeg(lat, lon, previous.centerLat, previous.centerLon) + 180
+            let ahead = GeoMath.destination(lat, lon, distanceKm: radius / 2, bearingDeg: bearing)
+            return SurfaceFrame(centerLat: ahead.lat, centerLon: ahead.lon, radiusKm: 2 * radius)
+        }
+        return SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: 2 * radius)
     }
 
     /// `frame` の画像の 1 画素の長さ(m)。
@@ -166,6 +236,52 @@ public enum SurfaceRaster {
         let down = energy(s[0] - s[4], s[1] - s[5], s[3] - s[7], s[4] - s[8])
         let up = energy(s[1] - s[3], s[2] - s[4], s[4] - s[6], s[5] - s[7])
         return (up - down) / (up + down + 64)
+    }
+
+    /// 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。
+    public static func tileWithParents(
+        _ tile: SurfaceTile, level: SurfaceLevel, levels: [SurfaceLevel],
+        read: (SurfaceTile, SurfaceLevel) -> TileLayers?
+    ) -> TileLayers? {
+        if let exact = read(tile, level) { return exact }
+        for parent in levels.filter({ $0.z < tile.z }).sorted(by: { $0.z > $1.z }) {
+            let shift = tile.z - parent.z
+            let key = SurfaceTile(z: parent.z, x: tile.x >> shift, y: tile.y >> shift)
+            guard let layers = read(key, parent) else { continue }
+            let parts = 1 << shift
+            let side = level.tilePixels
+            let width = parent.tilePixels
+            // 親子でタイルの一辺が異なる場合も、画素の中心を親の座標に合わせる。
+            func axis(_ index: Int) -> [Double] {
+                (0..<side).map { i in
+                    let offset = Double(index % parts) + (Double(i) + 0.5) / Double(side)
+                    return min(max(offset * Double(width) / Double(parts) - 0.5, 0), Double(width - 1))
+                }
+            }
+            let xs = axis(tile.x)
+            let ys = axis(tile.y)
+            func expand(_ mask: [UInt8]?) -> [UInt8]? {
+                guard let mask else { return nil }
+                var out = [UInt8](repeating: 0, count: side * side)
+                for y in ys.indices {
+                    let top = Int(ys[y])
+                    let bottom = min(top + 1, width - 1)
+                    let fy = ys[y] - Double(top)
+                    func column(_ x: Int) -> Double {
+                        Double(mask[top * width + x]) * (1 - fy) + Double(mask[bottom * width + x]) * fy
+                    }
+                    for x in xs.indices {
+                        let left = Int(xs[x])
+                        let fx = xs[x] - Double(left)
+                        let value = column(left) * (1 - fx) + column(min(left + 1, width - 1)) * fx
+                        out[y * side + x] = UInt8(value.rounded())
+                    }
+                }
+                return out
+            }
+            return TileLayers(forest: expand(layers.forest), hillshade: expand(layers.hillshade), water: expand(layers.water))
+        }
+        return nil
     }
 
     /// 元の画素が画像の何画素に拡大されるか(1 以上)。1 画素より細かい段が無くて拡大するときだけ、1 より大きくなる。
@@ -470,7 +586,18 @@ public enum SurfaceRaster {
     /// `frame` の画像を地図の画像のタイル(`OnlineSurface`)から作るのに読む、`level` のタイル。画像の範囲にかかるものだけ
     /// (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
     public static func imageTiles(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size) -> [SurfaceTile] {
-        let worldGrid = WorldGrid(frame, size: size)
+        let (xs, ys) = tileBounds(WorldGrid(frame, size: size), level: level)
+        return ys.flatMap { y in xs.map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+    }
+
+    /// 2D 地図は、広域画像にすぐ使えるよう中央に近いタイルから取る。
+    public static func detailTiles(_ frame: SurfaceFrame, level: SurfaceLevel) -> [SurfaceTile] {
+        let center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z)
+        func distance(_ tile: SurfaceTile) -> Int { abs(tile.x - center.x) + abs(tile.y - center.y) }
+        return imageTiles(frame, level: level).sorted { distance($0) < distance($1) }
+    }
+
+    private static func tileBounds(_ worldGrid: WorldGrid, level: SurfaceLevel) -> (ClosedRange<Int>, ClosedRange<Int>) {
         let tilesPerSide = Int(SurfaceTiles.tileCount(level.z))
         let worldPixels = Double(tilesPerSide * level.tilePixels)
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -483,7 +610,7 @@ public enum SurfaceRaster {
         }
         let x0 = tileIndex(minU, -1), x1 = tileIndex(maxU, 1)
         let y0 = tileIndex(minV, -1), y1 = tileIndex(maxV, 1)
-        return (y0...y1).flatMap { y in (x0...x1).map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+        return (x0...x1, y0...y1)
     }
 
     /// `frame` の画像を、地図の画像のタイル(`OnlineSurface`)から作る。左上から行ごとに並べた一辺 `size` の画像で、

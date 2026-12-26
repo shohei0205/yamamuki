@@ -25,7 +25,7 @@ data class SurfaceFrame(val centerLat: Double, val centerLon: Double, val radius
  * 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
  *
  * タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
- * そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを 1 枚だけ回して貼る。
+ * そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。
  * 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す([needsRender])。
  */
 object SurfaceRaster {
@@ -65,6 +65,58 @@ object SurfaceRaster {
         val drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
         if (drift + rangeKm * REACH > frame.radiusKm) return true
         return frame.radiusKm > radiusKm(rangeKm) * TOO_WIDE
+    }
+
+    const val PREVIEW_SIZE = SIZE / 2
+
+    // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
+    fun previewSizeForMove(previous: SurfaceFrame?, next: SurfaceFrame): Int {
+        if (previous == null) return PREVIEW_SIZE
+        val drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
+        return if (drift >= previous.radiusKm) PREVIEW_SIZE / 2 else PREVIEW_SIZE
+    }
+
+    /** 広域画像に適した段から詳細の段まで、手元にあるタイルを区画ごとに選ぶ。 */
+    class PreviewLod(frame: SurfaceFrame, surface: OnlineSurface, size: Int) {
+        private val detail = requireNotNull(chooseLevel(surface.levels, frame.copy(radiusKm = frame.radiusKm / 2)))
+        private val depth = (detail.z - requireNotNull(chooseLevel(surface.levels, frame, size)).z).coerceIn(0, 3)
+        // 詳細の区画のまま画素数を減らし、違う段のタイルも同じ格子で補間する。
+        val level = SurfaceLevel(detail.z, detail.tilePixels shr depth)
+        private fun parent(tile: SurfaceTile, d: Int) = SurfaceTile(tile.z - d, tile.x shr d, tile.y shr d)
+        val candidates = imageTiles(frame, level, size).flatMap { tile ->
+            (depth downTo 0).map { parent(tile, it) }
+        }.distinct()
+
+        fun pixels(tile: SurfaceTile, read: (SurfaceTile) -> IntArray?): IntArray? {
+            val side = level.tilePixels
+            for (d in depth downTo 0) {
+                val source = read(parent(tile, d)) ?: continue
+                if (depth == 0) return source
+                val stride = 1 shl (depth - d)
+                val mask = (1 shl d) - 1
+                val left = (tile.x and mask) * side * stride + stride / 2
+                val top = (tile.y and mask) * side * stride + stride / 2
+                return IntArray(side * side) { i ->
+                    source[(top + i / side * stride) * detail.tilePixels + left + i % side * stride]
+                }
+            }
+            return null
+        }
+    }
+
+    // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
+    fun previewFrame(previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double): SurfaceFrame? {
+        val radius = radiusKm(rangeKm)
+        if (previous != null && previous.radiusKm <= 4 * radius &&
+            GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm
+        ) return null
+        // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
+        if (previous != null && previous.radiusKm == 2 * radius) {
+            val bearing = GeoMath.bearingDeg(lat, lon, previous.centerLat, previous.centerLon) + 180
+            val (aheadLat, aheadLon) = GeoMath.destination(lat, lon, radius / 2, bearing)
+            return SurfaceFrame(aheadLat, aheadLon, 2 * radius)
+        }
+        return SurfaceFrame(lat, lon, 2 * radius)
     }
 
     /** [frame] の画像の 1 画素の長さ(m)。 */
@@ -163,6 +215,48 @@ object SurfaceRaster {
         val down = energy(s[0] - s[4], s[1] - s[5], s[3] - s[7], s[4] - s[8])
         val up = energy(s[1] - s[3], s[2] - s[4], s[4] - s[6], s[5] - s[7])
         return (up - down) / (up + down + 64.0)
+    }
+
+    /** 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。 */
+    fun tileWithParents(
+        tile: SurfaceTile, level: SurfaceLevel, levels: List<SurfaceLevel>,
+        read: (SurfaceTile, SurfaceLevel) -> TileLayers?,
+    ): TileLayers? {
+        read(tile, level)?.let { return it }
+        for (parent in levels.filter { it.z < tile.z }.sortedByDescending { it.z }) {
+            val shift = tile.z - parent.z
+            val key = SurfaceTile(parent.z, tile.x shr shift, tile.y shr shift)
+            val layers = read(key, parent) ?: continue
+            val parts = 1 shl shift
+            val side = level.tilePixels
+            val width = parent.tilePixels
+            // 親子でタイルの一辺が異なる場合も、画素の中心を親の座標に合わせる。
+            fun axis(index: Int) = DoubleArray(side) { i ->
+                ((index % parts + (i + 0.5) / side) * width / parts - 0.5).coerceIn(0.0, width - 1.0)
+            }
+            val xs = axis(tile.x)
+            val ys = axis(tile.y)
+            fun expand(mask: ByteArray?): ByteArray? {
+                if (mask == null) return null
+                val out = ByteArray(side * side)
+                for (y in ys.indices) {
+                    val top = ys[y].toInt()
+                    val bottom = minOf(top + 1, width - 1)
+                    val fy = ys[y] - top
+                    fun column(x: Int) = (mask[top * width + x].toInt() and 255) * (1 - fy) +
+                        (mask[bottom * width + x].toInt() and 255) * fy
+                    for (x in xs.indices) {
+                        val left = xs[x].toInt()
+                        val fx = xs[x] - left
+                        val value = column(left) * (1 - fx) + column(minOf(left + 1, width - 1)) * fx
+                        out[y * side + x] = value.roundToInt().toByte()
+                    }
+                }
+                return out
+            }
+            return TileLayers(expand(layers.forest), expand(layers.hillshade), expand(layers.water))
+        }
+        return null
     }
 
     /**
@@ -561,7 +655,21 @@ object SurfaceRaster {
      * (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
      */
     fun imageTiles(frame: SurfaceFrame, level: SurfaceLevel, size: Int = SIZE): List<SurfaceTile> {
-        val grid = WorldGrid(frame, size)
+        val bounds = tileBounds(WorldGrid(frame, size), level)
+        return bounds.y.flatMap { y -> bounds.x.map { x -> SurfaceTile(level.z, x, y) } }
+    }
+
+    /** 2D 地図は、広域画像にすぐ使えるよう中央に近いタイルから取る。 */
+    fun detailTiles(frame: SurfaceFrame, level: SurfaceLevel): List<SurfaceTile> {
+        val center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, level.z)
+        return imageTiles(frame, level).sortedBy {
+            kotlin.math.abs(it.x - center.x) + kotlin.math.abs(it.y - center.y)
+        }
+    }
+
+    private class TileBounds(val x: IntRange, val y: IntRange)
+
+    private fun tileBounds(grid: WorldGrid, level: SurfaceLevel): TileBounds {
         val worldPixels = SurfaceTiles.tileCount(level.z) * level.tilePixels
         val last = SurfaceTiles.tileCount(level.z).toInt() - 1
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -581,7 +689,7 @@ object SurfaceRaster {
         val x1 = tileIndex(maxU, 1.0)
         val y0 = tileIndex(minV, -1.0)
         val y1 = tileIndex(maxV, 1.0)
-        return (y0..y1).flatMap { y -> (x0..x1).map { x -> SurfaceTile(level.z, x, y) } }
+        return TileBounds(x0..x1, y0..y1)
     }
 
     /**
