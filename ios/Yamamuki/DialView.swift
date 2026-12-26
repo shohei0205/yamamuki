@@ -20,6 +20,8 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
+    /// 眺望の山名の札の、出し入れの途中の状態。
+    @State private var panoramaLabels = PanoramaLabelState()
     /// 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
     @State private var landscapeFov: Double?
@@ -101,7 +103,8 @@ struct DialView: View {
                             selectedId = mountain.id
                         },
                         fling: model.fling,
-                        canFling: { panoramaManualHeading != nil }
+                        canFling: { panoramaManualHeading != nil },
+                        labelState: panoramaLabels
                     )
                     // 横画面プレビューは画面いっぱいに描く。
                     .ignoresSafeArea(edges: landscape ? .all : .bottom)
