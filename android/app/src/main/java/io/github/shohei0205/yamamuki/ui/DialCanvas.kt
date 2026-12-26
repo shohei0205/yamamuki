@@ -6,13 +6,14 @@ package io.github.shohei0205.yamamuki.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Box as CanvasBox
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -234,10 +235,29 @@ fun DialCanvas(
         }
     }
     // 距離の帯と視野の扇だけを画面下端の余白まで描くので、全体では切り抜かず、それ以外を描く範囲で切り抜く。
-    var mapHeight by remember { mutableStateOf(0) }
+    var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val detail = surface?.detail
-    val input = detail?.gpu
-    var gpuReady by remember(input != null) { mutableStateOf(false) }
+    val lat = viewportLatitude ?: latitude
+    val lon = viewportLongitude ?: longitude
+    var snapshot by remember(detail?.gpu != null, detail?.substitute) { mutableStateOf<MapSnapshot?>(null) }
+    if (android.os.Build.VERSION.SDK_INT >= 29 && detail?.gpu != null && lat != null && lon != null) {
+        val context = LocalContext.current
+        val density = LocalDensity.current
+        val bottom = with(density) { originBottom.toPx() }
+        val bleed = with(density) { bottomBleed.roundToPx() }
+        val chart = with(density) { DialGeometry.CHART_TOP_DP.dp.toPx() }
+        val pixels = (mapSize.height - bottom - chart) / rangeKm
+        if (pixels > 0 && mapSize.width > 0) {
+            val renderer = remember(context, detail.substitute) { SurfaceMapRenderer(context) }
+            DisposableEffect(renderer) { onDispose { renderer.close() } }
+            val patch = MapPatch(SurfaceRaster.gpuView(detail.frame, lat, lon, headingDeg, pixels), headingDeg,
+                mapSize.width, mapSize.height + bleed, bottom + bleed)
+            val failure by rememberUpdatedState(onSurfaceGpuFailure)
+            LaunchedEffect(renderer, detail, patch) {
+                renderer.request(detail, patch) { if (it == null) failure() else snapshot = it }
+            }
+        }
+    }
     val foreground: DrawScope.() -> Unit = {
         // 読むだけで、山名の出し入れの間は毎フレーム描き直される。
         peakSelection.frameTick = frameTick
@@ -254,7 +274,7 @@ fun DialCanvas(
         // 距離の帯と視野の扇は、画面下端の余白まで描く。
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
-                drawSurface(surface, origin, pxPerKm, headingDeg, viewportLatitude ?: latitude, viewportLongitude ?: longitude, gpuReady)
+                drawSurface(surface, origin, pxPerKm, headingDeg, viewportLatitude ?: latitude, viewportLongitude ?: longitude, snapshot)
             }
             if (pxPerKm > 0f && !surfaceShown) drawGroundBands(observer, pxPerKm, rangeKm)
             if (viewFanAlpha > 0f) {
@@ -310,31 +330,7 @@ fun DialCanvas(
             }
         }
     }
-    CanvasBox(modifier.onSizeChanged { mapHeight = it.height }) {
-        val lat = viewportLatitude ?: latitude
-        val lon = viewportLongitude ?: longitude
-        val density = LocalDensity.current
-        val bottom = with(density) { originBottom.toPx() }
-        val top = with(density) { (DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP).dp.toPx() }
-        val chart = with(density) { DialGeometry.CHART_TOP_DP.dp.toPx() }
-        val scale = (mapHeight - bottom - chart) / rangeKm
-        if (input != null && lat != null && lon != null && scale > 0) {
-            val view = SurfaceRaster.gpuView(detail.frame, lat, lon, headingDeg, scale)
-            AndroidView(
-                factory = { SurfaceMapView(it) },
-                modifier = Modifier.matchParentSize().layout { measurable, limits ->
-                    val child = measurable.measure(Constraints.fixed(limits.maxWidth, limits.maxHeight + bottomBleed.roundToPx()))
-                    layout(limits.maxWidth, limits.maxHeight) { child.place(0, 0) }
-                },
-                update = {
-                    it.onFailure = onSurfaceGpuFailure
-                    it.onReady = { ready -> gpuReady = ready }
-                    it.update(SurfaceMapView.State(input, view, bottom + with(density) { bottomBleed.roundToPx() }, top))
-                },
-            )
-        }
-        Canvas(Modifier.matchParentSize().then(tapModifier), onDraw = foreground)
-    }
+    Canvas(modifier.onSizeChanged { mapSize = it }.then(tapModifier), onDraw = foreground)
 }
 
 /**
@@ -350,7 +346,7 @@ private fun DrawScope.drawSurface(
     headingDeg: Double,
     latitude: Double,
     longitude: Double,
-    gpuReady: Boolean,
+    snapshot: MapSnapshot?,
 ) {
     fun bounds(layer: SurfaceImage): IntRect {
         val frame = layer.frame
@@ -368,12 +364,56 @@ private fun DrawScope.drawSurface(
         drawImage(layer.bitmap ?: return, dstOffset = rect.topLeft, dstSize = rect.size, filterQuality = FilterQuality.Medium)
     }
 
+    // 新しい範囲を準備中でも、手元の地図と山名は必ず同じ表示位置を使う。
+    val cached = snapshot?.takeIf { surface.detail?.gpu != null }
+    val detail = cached?.layer ?: surface.detail
+    val placement = cached?.let {
+        val next = SurfaceRaster.gpuView(it.layer.frame, latitude, longitude, headingDeg, pxPerKm.toDouble())
+        it.patch.placement(it.patch.copy(view = next, heading = headingDeg))
+    }
+    fun DrawScope.placeMap(block: DrawScope.() -> Unit) {
+        if (cached == null || placement == null) return
+        translate(origin.x + placement.x, origin.y + placement.y) {
+            rotate(placement.degrees, Offset.Zero) {
+                scale(placement.zoom, pivot = Offset.Zero) {
+                    translate(-cached.patch.originX, -cached.patch.originY, block)
+                }
+            }
+        }
+    }
+    if (cached != null) placeMap { drawImage(cached.bitmap, dstOffset = IntOffset.Zero, filterQuality = FilterQuality.Low) }
     rotate(-headingDeg.toFloat(), pivot = origin) {
-        val detail = surface.detail
         val rect = detail?.let(::bounds)
         surface.preview?.let { preview ->
             // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
-            if (rect != null && detail.complete && (detail.gpu == null || gpuReady)) {
+            if (rect != null && cached != null && placement != null) {
+                // 詳細画像が覆う範囲だけ広域画像から除く。地図の端と GPU の描画範囲の両方で切る。
+                val angle = Math.toRadians(cached.patch.heading)
+                val cos = kotlin.math.cos(angle).toFloat() * placement.zoom
+                val sin = kotlin.math.sin(angle).toFloat() * placement.zoom
+                val view = cached.patch.view
+                val gridScale = placement.zoom / cached.patch.scale
+                val x = rect.left + view.u * gridScale
+                val y = rect.top + view.v * gridScale
+                val patch = Path().apply {
+                    fun corner(u: Int, v: Int, first: Boolean = false) {
+                        val dx = u - cached.patch.originX
+                        val dy = v - cached.patch.originY
+                        val px = x + cos * dx - sin * dy
+                        val py = y + sin * dx + cos * dy
+                        if (first) moveTo(px, py) else lineTo(px, py)
+                    }
+                    corner(0, 0, true)
+                    corner(cached.bitmap.width, 0)
+                    corner(cached.bitmap.width, cached.bitmap.height)
+                    corner(0, cached.bitmap.height)
+                    close()
+                }
+                val area = Path().apply { addRect(Rect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat())) }
+                clipPath(Path.combine(PathOperation.Intersect, area, patch), ClipOp.Difference) {
+                    paint(preview, bounds(preview))
+                }
+            } else if (rect != null && detail.complete && detail.gpu == null) {
                 clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(), ClipOp.Difference) {
                     paint(preview, bounds(preview))
                 }

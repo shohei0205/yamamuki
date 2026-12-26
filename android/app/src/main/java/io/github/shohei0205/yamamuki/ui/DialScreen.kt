@@ -867,7 +867,7 @@ fun DialScreen(
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
         var gpuFailed by remember(state.settings.hardwareAcceleration) { mutableStateOf(false) }
-        val useSurfaceGpu = BuildConfig.DEBUG && state.settings.hardwareAcceleration && !gpuFailed
+        val useSurfaceGpu = BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT >= 29 && state.settings.hardwareAcceleration && !gpuFailed
         val surfaceRenderer: SurfaceRenderer? = remember(
             dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade, useSurfaceGpu,
         ) {
