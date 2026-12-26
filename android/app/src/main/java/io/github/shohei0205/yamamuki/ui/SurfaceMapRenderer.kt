@@ -44,9 +44,16 @@ internal data class MapPatch(
         return (shift + change * hypot(width / 2f, height.toFloat())) / scale < margin * 0.65f
     }
 
-    // タイルの細かさと実際に描いたバッファの両方を見る。拡大した古い画像でより細かい完成画像を隠さない。
+    // 元タイルの範囲ではなく、描画済みのバッファの 1 画素が表す距離で完成画像と比べる。
     fun coarserThanDetail(radiusKm: Double, detailRadiusKm: Double): Boolean =
-        radiusKm * maxOf(1f, scale) > detailRadiusKm * 1.5
+        radiusKm * scale > detailRadiusKm * 1.5
+
+    // 前回の描画中に縮小した割合だけ外側まで描く。Canvas 側の配置で現在の倍率に戻す。
+    fun anticipateZoomOut(ratio: Double): MapPatch {
+        if (ratio <= 1.04) return this
+        val factor = ratio.coerceAtMost(1.8).toFloat()
+        return copy(view = view.copy(cosine = view.cosine * factor, sine = view.sine * factor))
+    }
 
     fun placement(next: MapPatch): Placement {
         val u = (view.u - next.view.u) / next.scale
@@ -104,19 +111,34 @@ internal class SurfaceMapRenderer(private val context: Context) {
     private var closed = false
     @Volatile private var failed = false
     private var last: MapSnapshot? = null
+    private var lastPixelSpan = 0.0
+    private var lastRequestMs = 0L
     private var requestedLayer: SurfaceImage? = null
     private var requestedPatch: MapPatch? = null
 
     fun request(layer: SurfaceImage, patch: MapPatch, publish: (MapSnapshot?) -> Unit) {
         if (closed || failed || (requestedLayer === layer && requestedPatch == patch)) return
+        // 縮小の開始直後は前の描画との差が小さいので、直近の操作速度から約 100 ms 先を見積もる。
+        val now = android.os.SystemClock.uptimeMillis()
+        val elapsed = now - lastRequestMs
+        val span = patch.scale * layer.frame.radiusKm
+        val previous = (requestedLayer?.frame?.radiusKm ?: 0.0) * (requestedPatch?.scale ?: 0f)
+        val lead = if (previous > 0 && span > previous * 1.005 && elapsed in 1..100)
+            Math.pow(span / previous, 100.0 / elapsed) else 1.0
+        lastRequestMs = now
         requestedLayer = layer
         requestedPatch = patch
         handler.removeCallbacksAndMessages(null)
         handler.post {
-            if (failed || last?.let { it.layer === layer && it.patch.covers(patch) } == true) return@post
+            if (failed) return@post
+            // 半径を掛けてタイルの段の違いを除き、画面上の縮小率だけを見る。
+            val ratio = if (lastPixelSpan > 0) span / lastPixelSpan else 1.0
+            val next = patch.anticipateZoomOut(maxOf(lead, ratio))
+            if (last?.let { it.layer === layer && it.patch.covers(next) } == true) return@post
+            lastPixelSpan = span
             val made = try {
-                val shift = last?.takeIf { it.layer === layer }?.patch?.reuse(patch)
-                val target = shift?.patch ?: patch
+                val shift = last?.takeIf { it.layer === layer }?.patch?.reuse(next)
+                val target = shift?.patch ?: next
                 MapSnapshot(target, layer, renderer.draw(requireNotNull(layer.gpu), target, shift))
             } catch (e: Exception) {
                 failed = true

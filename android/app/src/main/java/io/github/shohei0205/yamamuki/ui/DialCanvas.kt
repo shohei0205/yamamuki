@@ -381,7 +381,7 @@ private fun DrawScope.drawSurface(
     val cached = snapshot?.takeIf {
         val frame = it.layer.frame
         surface.detail?.gpu != null &&
-            (it.layer === surface.detail || SurfaceRaster.canReuseMotion(frame, viewport.latitude, viewport.longitude, rangeKm)) &&
+            (it.layer === surface.detail || SurfaceRaster.canReuseMotion(frame, viewport.latitude, viewport.longitude, rangeKm, zooming = true)) &&
             !(fallback?.complete == true && it.patch.coarserThanDetail(frame.radiusKm, fallback.frame.radiusKm) &&
                 !SurfaceRaster.needsRender(fallback.frame, viewport.latitude, viewport.longitude, rangeKm))
     }

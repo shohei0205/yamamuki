@@ -22,6 +22,17 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertLessThan(SurfaceRaster.forestSpline(clearing, 0.5, 0.5), 127.5)
     }
 
+    func testZoomKeepsTheCenterAndPreparesOneWiderLevel() {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 8)
+        XCTAssertTrue(SurfaceRaster.canReuseMotion(frame, 35, 139, 40, zooming: true))
+        XCTAssertFalse(SurfaceRaster.canReuseMotion(frame, 36, 139, 40, zooming: true))
+        let radius = SurfaceRaster.motionRadiusKm(frame, 40)
+        XCTAssertGreaterThan(radius, SurfaceRaster.radiusKm(40))
+        let wider = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: radius)
+        XCTAssertFalse(SurfaceRaster.needsRender(wider, centerLat: 35, centerLon: 139, rangeKm: 40, prefetch: true))
+        XCTAssertEqual(SurfaceRaster.radiusKm(2), SurfaceRaster.motionRadiusKm(frame, 2))
+    }
+
     func testRapidZoomDoesNotCoverFinerPreviewWithOldFinalImage() {
         let old = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 128)
         let preview = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 40)

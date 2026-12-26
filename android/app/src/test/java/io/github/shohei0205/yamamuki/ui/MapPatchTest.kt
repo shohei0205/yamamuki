@@ -13,9 +13,23 @@ class MapPatchTest {
     private val initial = MapPatch(SurfaceRaster.GpuView(640f, 640f, 1f, 0f), 0.0, 1080, 2200, 200f)
 
     @Test
+    fun zoomOutLooksAheadWithoutMovingTheOrigin() {
+        assertEquals(initial, initial.anticipateZoomOut(0.5))
+        assertEquals(initial, initial.anticipateZoomOut(1.01))
+        val wider = initial.anticipateZoomOut(1.5)
+        val placement = wider.placement(initial)
+        assertEquals(1.5f, placement.zoom, 0.001f)
+        assertEquals(0f, placement.x, 0.001f)
+        assertEquals(0f, placement.y, 0.001f)
+        assertEquals(1.8f, initial.anticipateZoomOut(5.0).scale, 0.001f)
+    }
+
+    @Test
     fun avoidsStretchingAnOldZoomOverFinerDetail() {
         assertFalse(initial.coarserThanDetail(8.0, 8.0))
         assertTrue(initial.coarserThanDetail(32.0, 8.0))
+        // 広い範囲のタイルでも、画面に合わせて描き直した画像は細かい。
+        assertFalse(initial.copy(view = initial.view.copy(cosine = 0.1f)).coarserThanDetail(32.0, 8.0))
         val small = initial.copy(view = initial.view.copy(cosine = 4f))
         assertTrue(small.coarserThanDetail(8.0, 8.0))
     }

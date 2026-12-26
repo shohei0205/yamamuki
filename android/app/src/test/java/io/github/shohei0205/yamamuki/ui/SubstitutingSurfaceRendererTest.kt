@@ -41,6 +41,20 @@ class SubstitutingSurfaceRendererTest {
     }
 
     @Test
+    fun rapidZoomKeepsTheGpuMapInsteadOfStretchingTheLastCpuImage() {
+        val old = SurfaceImage(null, frame.copy(radiusKm = 90.5))
+        val moving = SurfaceImage(null, frame.copy(radiusKm = 64.0))
+        val view = Viewport(frame.centerLat, frame.centerLon, 4.0)
+        val target = frame.copy(radiusKm = 8.0)
+        assertSame(moving, displaySurface(old, moving, target, view, settled = false))
+        assertSame(moving, displaySurface(old, moving, target, view))
+        assertSame(moving, displaySurface(null, moving, target, view, settled = false))
+        assertSame(old, displaySurface(old, moving, target, view.copy(lat = 39.0), settled = false))
+        val finished = SurfaceImage(null, target)
+        assertSame(finished, displaySurface(finished, moving, target, view))
+    }
+
+    @Test
     fun staleGpuImageDoesNotHideTheLastMapOrPreview() {
         val final = image()
         val moving = image()

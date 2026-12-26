@@ -50,6 +50,13 @@ public enum SurfaceRaster {
         return radius
     }
 
+    // 縮小でタイルの範囲が足りなくなるときはもう 1 段外まで用意する。
+    public static func motionRadiusKm(_ previous: SurfaceFrame?, _ rangeKm: Double) -> Double {
+        let radius = radiusKm(rangeKm)
+        guard let previous, previous.radiusKm < radius else { return radius }
+        return radius * radiusStep
+    }
+
     // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
     // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
     public static func detailFrame(_ lat: Double, _ lon: Double, _ rangeKm: Double) -> SurfaceFrame {
@@ -70,9 +77,9 @@ public enum SurfaceRaster {
     }
 
     // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
-    public static func canReuseMotion(_ frame: SurfaceFrame, _ lat: Double, _ lon: Double, _ rangeKm: Double) -> Bool {
-        // 拡縮時は作り直しの境目で広域画像だけに戻さず、倍率に 2 倍の余裕を持たせる。
-        frame.radiusKm >= rangeKm * reach / 2 && frame.radiusKm <= radiusKm(rangeKm) * tooWide * 2 &&
+    public static func canReuseMotion(_ frame: SurfaceFrame, _ lat: Double, _ lon: Double, _ rangeKm: Double, zooming: Bool = false) -> Bool {
+        // 拡縮に追いつくまでは、元タイルの縮尺だけで描画済みの画像を捨てない。
+        (zooming || (frame.radiusKm >= rangeKm * reach / 2 && frame.radiusKm <= radiusKm(rangeKm) * tooWide * 2)) &&
             GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
     }
 

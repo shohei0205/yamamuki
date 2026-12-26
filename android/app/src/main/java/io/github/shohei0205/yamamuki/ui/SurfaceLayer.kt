@@ -358,12 +358,19 @@ fun rememberSurfaceImage(
     if (useGpu && renderer != null) {
         // 準備中の移動要求は最新の位置だけを残す。GPU の結果で完成画像を上書きしない。
         LaunchedEffect(renderer, substitute) {
+            var previousRange = Double.MAX_VALUE
             snapshotFlow { view }.conflate().collect { v ->
                 if (v == null) return@collect
                 val current = moving?.takeIf { it.substitute == substitute }
-                if (!SurfaceRaster.needsRender(current?.frame, v.lat, v.lon, v.rangeKm, prefetch = true)) return@collect
+                // 端末内の地図を急に縮小するときだけ、少し先の倍率でタイルを用意する。
+                val fast = renderer is FileSurfaceRenderer && v.rangeKm > previousRange * 1.03
+                previousRange = v.rangeKm
+                val range = if (fast) v.rangeKm * 1.5 else v.rangeKm
+                if (!SurfaceRaster.needsRender(current?.frame, v.lat, v.lon, range, prefetch = true)) return@collect
                 try {
-                    val frame = SurfaceFrame(v.lat, v.lon, SurfaceRaster.radiusKm(v.rangeKm))
+                    val radius = if (renderer is FileSurfaceRenderer && !fast)
+                        SurfaceRaster.motionRadiusKm(current?.frame, range) else SurfaceRaster.radiusKm(range)
+                    val frame = SurfaceFrame(v.lat, v.lon, radius)
                     renderer.motion(frame, substitute)?.let { moving = it }
                 } catch (e: CancellationException) {
                     throw e
@@ -412,7 +419,9 @@ internal fun displaySurface(
 ): SurfaceImage? {
     if (view == null || (settled && final?.frame == target)) return final
     if (moving == null || moving.substitute != (final?.substitute == true)) return final
-    if (!SurfaceRaster.canReuseMotion(moving.frame, view.lat, view.lon, view.rangeKm)) return final
+    val zooming = !settled || (final != null && final.frame.radiusKm != target?.radiusKm)
+    if (!SurfaceRaster.canReuseMotion(moving.frame, view.lat, view.lon, view.rangeKm, zooming)) return final
+    if (zooming) return moving
     // 新しい完成画像だけが全体を覆う場合は、欠けた GPU 画像に戻さない。
     if (SurfaceRaster.needsRender(moving.frame, view.lat, view.lon, view.rangeKm) &&
         !SurfaceRaster.needsRender(final?.frame, view.lat, view.lon, view.rangeKm)) return final

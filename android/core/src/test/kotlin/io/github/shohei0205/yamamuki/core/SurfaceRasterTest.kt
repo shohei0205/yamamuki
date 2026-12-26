@@ -29,6 +29,17 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun zoomKeepsTheCenterAndPreparesOneWiderLevel() {
+        val frame = SurfaceFrame(35.0, 139.0, 8.0)
+        assertTrue(SurfaceRaster.canReuseMotion(frame, 35.0, 139.0, 40.0, zooming = true))
+        assertFalse(SurfaceRaster.canReuseMotion(frame, 36.0, 139.0, 40.0, zooming = true))
+        val radius = SurfaceRaster.motionRadiusKm(frame, 40.0)
+        assertTrue(radius > SurfaceRaster.radiusKm(40.0))
+        assertFalse(SurfaceRaster.needsRender(frame.copy(radiusKm = radius), 35.0, 139.0, 40.0, prefetch = true))
+        assertEquals(SurfaceRaster.radiusKm(2.0), SurfaceRaster.motionRadiusKm(frame, 2.0))
+    }
+
+    @Test
     fun rapidZoomDoesNotCoverFinerPreviewWithOldFinalImage() {
         val old = SurfaceFrame(35.0, 139.0, 128.0)
         val preview = SurfaceFrame(35.0, 139.0, 40.0)

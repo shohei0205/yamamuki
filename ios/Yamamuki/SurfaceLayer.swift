@@ -277,10 +277,11 @@ final class SurfaceLayerModel: ObservableObject {
             fallback = nil
         }
         var visible = fallback
+        let zooming = settledRange != latest?.rangeKm || (fallback != nil && fallback?.frame.radiusKm != target?.radiusKm)
         if let moving, let view = latest, detail?.frame != target || settledRange != view.rangeKm,
            let lat = view.centerLat, let lon = view.centerLon,
-           SurfaceRaster.canReuseMotion(moving.frame, lat, lon, view.rangeKm),
-           !SurfaceRaster.needsRender(moving.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) ||
+           SurfaceRaster.canReuseMotion(moving.frame, lat, lon, view.rangeKm, zooming: zooming),
+           zooming || !SurfaceRaster.needsRender(moving.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) ||
             SurfaceRaster.needsRender(fallback?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
             visible = moving
         }
@@ -290,10 +291,12 @@ final class SurfaceLayerModel: ObservableObject {
 
     private var latest: Request?
     private var tileTask: Task<Void, Never>?
+    private var previousRange = Double.greatestFiniteMagnitude
 
     func stopTiles() {
         tileTask?.cancel()
         tileTask = nil
+        previousRange = Double.greatestFiniteMagnitude
         moving = nil
     }
 
@@ -303,11 +306,18 @@ final class SurfaceLayerModel: ObservableObject {
         tileTask = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { self.tileTask = nil } }
-            while !Task.isCancelled, let view = self.latest, let lat = view.centerLat, let lon = view.centerLon,
-                  SurfaceRaster.needsRender(self.moving?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm, prefetch: true) {
-                let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(view.rangeKm))
+            while !Task.isCancelled, let view = self.latest, let lat = view.centerLat, let lon = view.centerLon {
+                // 端末内の地図を急に縮小するときだけ、少し先の倍率でタイルを用意する。
+                let local = source is FileSurfaceRenderer
+                let fast = local && view.rangeKm > self.previousRange * 1.03
+                self.previousRange = view.rangeKm
+                let range = fast ? view.rangeKm * 1.5 : view.rangeKm
+                guard SurfaceRaster.needsRender(self.moving?.frame, centerLat: lat, centerLon: lon, rangeKm: range, prefetch: true) else { return }
+                let radius = local && !fast ? SurfaceRaster.motionRadiusKm(self.moving?.frame, range) : SurfaceRaster.radiusKm(range)
+                let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: radius)
                 guard let input = await source.motion(frame), !Task.isCancelled else { return }
                 self.moving = SurfaceLayerImage(image: nil, gpu: input, frame: frame, complete: true)
+                if self.latest == view { return }
             }
         }
     }

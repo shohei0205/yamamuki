@@ -50,6 +50,12 @@ object SurfaceRaster {
         return radius
     }
 
+    // 縮小でタイルの範囲が足りなくなるときはもう 1 段外まで用意する。
+    fun motionRadiusKm(previous: SurfaceFrame?, rangeKm: Double): Double {
+        val radius = radiusKm(rangeKm)
+        return if (previous != null && previous.radiusKm < radius) radius * RADIUS_STEP else radius
+    }
+
     // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
     // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
     fun detailFrame(lat: Double, lon: Double, rangeKm: Double): SurfaceFrame {
@@ -73,9 +79,9 @@ object SurfaceRaster {
     }
 
     // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
-    fun canReuseMotion(frame: SurfaceFrame, lat: Double, lon: Double, rangeKm: Double): Boolean =
-        // 拡縮時は作り直しの境目で広域画像だけに戻さず、倍率に 2 倍の余裕を持たせる。
-        frame.radiusKm >= rangeKm * REACH / 2 && frame.radiusKm <= radiusKm(rangeKm) * TOO_WIDE * 2 &&
+    fun canReuseMotion(frame: SurfaceFrame, lat: Double, lon: Double, rangeKm: Double, zooming: Boolean = false): Boolean =
+        // 拡縮に追いつくまでは、元タイルの縮尺だけで描画済みの画像を捨てない。
+        (zooming || (frame.radiusKm >= rangeKm * REACH / 2 && frame.radiusKm <= radiusKm(rangeKm) * TOO_WIDE * 2)) &&
             GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
 
     // 画素が覆う距離を比べる。画面全体を覆えない広域画像では詳細画像を外さない。
