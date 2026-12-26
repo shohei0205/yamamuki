@@ -5,6 +5,30 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testUnsharpMaskPreservesSlopesAndOnlyChangesHillshade() throws {
+        let slope = (0..<25).map { UInt8(100 + $0) }
+        let layers = SurfaceRaster.TileLayers(forest: nil, hillshade: slope, water: nil)
+        XCTAssertEqual(SurfaceRaster.sharpenHillshade(layers, side: 5).hillshade, slope)
+        let off = SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: nil)
+        XCTAssertNil(SurfaceRaster.sharpenHillshade(off, side: 1).hillshade)
+        func center(_ value: UInt8) throws -> UInt8 {
+            var original = [UInt8](repeating: 128, count: 9)
+            original[4] = value
+            let raw = SurfaceRaster.TileLayers(forest: original, hillshade: original, water: original)
+            let result = SurfaceRaster.sharpenHillshade(raw, side: 3)
+            XCTAssertEqual(result.forest, raw.forest)
+            XCTAssertEqual(result.water, raw.water)
+            XCTAssertEqual(raw.hillshade?[4], value)
+            return try XCTUnwrap(result.hillshade?[4])
+        }
+        XCTAssertEqual(try center(144), 153)
+        XCTAssertEqual(try center(112), 103)
+        XCTAssertEqual(try center(200), 216)
+        XCTAssertEqual(try center(60), 44)
+        XCTAssertEqual(try center(250), 255)
+        XCTAssertEqual(try center(5), 0)
+    }
+
     func testMissingTileUsesNearestParentAndPreservesExistingLayers() {
         let tile = SurfaceTile(z: 4, x: 5, y: 6)
         let level = SurfaceLevel(z: 4, tilePixels: 3)

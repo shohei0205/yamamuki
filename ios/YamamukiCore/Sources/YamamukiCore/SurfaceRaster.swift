@@ -181,6 +181,36 @@ public enum SurfaceRaster {
         }
     }
 
+    /// 詳細用の陰影だけを作り、森林・水域と広域表示用の元画像はそのまま使う。
+    public static func sharpenHillshade(_ layers: TileLayers, side: Int) -> TileLayers {
+        guard let input = layers.hillshade else { return layers }
+        precondition(side > 0 && input.count == side * side)
+        var output = [UInt8](repeating: 0, count: input.count)
+        // 縦横とも 1:2:1 でぼかす。境界ではタイルをまたぐ方向の強調を省く。
+        for y in 0..<side {
+            let row = y * side
+            let dy = y == 0 || y == side - 1 ? 0 : side
+            func column(_ i: Int) -> Int {
+                Int(input[i - dy]) + 2 * Int(input[i]) + Int(input[i + dy])
+            }
+            var center = column(row)
+            var left = center
+            for x in 0..<side {
+                let i = row + x
+                let right = x + 1 < side ? column(i + 1) : center
+                let sum = x == 0 || x == side - 1 ? 4 * center : left + 2 * center + right
+                let value = Int(input[i])
+                // 元との差の 75% を加える。急な明暗差で白や黒の縁が目立たないようにする。
+                let delta = 3 * (16 * value - sum)
+                let correction = min(16, max(-16, (delta + (delta < 0 ? -32 : 32)) / 64))
+                output[i] = UInt8(clamping: value + correction)
+                left = center
+                center = right
+            }
+        }
+        return TileLayers(forest: layers.forest, hillshade: output, water: layers.water)
+    }
+
     /// 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。
     public static func tileWithParents(
         _ tile: SurfaceTile, level: SurfaceLevel, levels: [SurfaceLevel],

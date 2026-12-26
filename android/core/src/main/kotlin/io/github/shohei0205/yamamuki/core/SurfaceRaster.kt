@@ -155,6 +155,35 @@ object SurfaceRaster {
     /** 1 枚のタイルの、森林・陰影・水域の濃さ(1 画素 1 バイト、0〜255)。無いレイヤーは null。 */
     class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?)
 
+    /** 詳細用の陰影だけを作り、森林・水域と広域表示用の元画像はそのまま使う。 */
+    fun sharpenHillshade(layers: TileLayers, side: Int): TileLayers {
+        val input = layers.hillshade ?: return layers
+        require(side > 0 && input.size == side * side)
+        val output = ByteArray(input.size)
+        // 縦横とも 1:2:1 でぼかす。境界ではタイルをまたぐ方向の強調を省く。
+        for (y in 0 until side) {
+            val row = y * side
+            val dy = if (y == 0 || y == side - 1) 0 else side
+            fun column(i: Int) = (input[i - dy].toInt() and 255) + 2 * (input[i].toInt() and 255) +
+                (input[i + dy].toInt() and 255)
+            var center = column(row)
+            var left = center
+            for (x in 0 until side) {
+                val i = row + x
+                val right = if (x + 1 < side) column(i + 1) else center
+                val sum = if (x == 0 || x == side - 1) 4 * center else left + 2 * center + right
+                val value = input[i].toInt() and 255
+                // 元との差の 75% を加える。急な明暗差で白や黒の縁が目立たないようにする。
+                val delta = 3 * (16 * value - sum)
+                val correction = ((delta + if (delta < 0) -32 else 32) / 64).coerceIn(-16, 16)
+                output[i] = (value + correction).coerceIn(0, 255).toByte()
+                left = center
+                center = right
+            }
+        }
+        return TileLayers(layers.forest, output, layers.water)
+    }
+
     /** 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。 */
     fun tileWithParents(
         tile: SurfaceTile, level: SurfaceLevel, levels: List<SurfaceLevel>,

@@ -83,7 +83,8 @@ class FileSurfaceRenderer(
     private val gpu = assets?.let(::SurfaceGpuRenderer)
     private val mutex = Mutex()
     private var source: SurfaceTileSource? = null
-    private val decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
+    private class CachedLayers(val original: SurfaceRaster.TileLayers, val detail: SurfaceRaster.TileLayers?)
+    private val decoded = SurfaceTileCache<CachedLayers>()
 
     override suspend fun render(frame: SurfaceFrame) = make(frame, SurfaceRaster.SIZE)
     override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int, deferFine: Boolean) = make(frame, size)
@@ -99,13 +100,18 @@ class FileSurfaceRenderer(
                 coroutineContext.ensureActive()
                 val coarse = preview || zoom.z < level.z
                 if (key in missing) return@tileWithParents null
-                decoded.get(key, coarse) ?: source.tile(key, zoom, hillshade)?.also {
-                    val bytes = (it.forest?.size ?: 0) + (it.hillshade?.size ?: 0) + (it.water?.size ?: 0)
-                    decoded.put(key, it, bytes, coarse)
-                } ?: run {
+                val hit = decoded.get(key, coarse)
+                val raw = hit?.original ?: source.tile(key, zoom, hillshade) ?: run {
                     missing.add(key)
-                    null
+                    return@tileWithParents null
                 }
+                val sharp = !preview && shade != null && raw.hillshade != null
+                if (hit != null && (!sharp || hit.detail != null)) return@tileWithParents if (sharp) hit.detail else raw
+                val detail = if (sharp) SurfaceRaster.sharpenHillshade(raw, zoom.tilePixels) else null
+                val bytes = (raw.forest?.size ?: 0) + (raw.hillshade?.size ?: 0) + (raw.water?.size ?: 0) +
+                    (detail?.hillshade?.size ?: 0)
+                decoded.put(key, CachedLayers(raw, detail), bytes, coarse)
+                detail ?: raw
             }
             val pixels = gpu?.takeUnless { preview }?.render {
                 SurfaceRaster.gpuInput(frame, level, shade = shade, checkCancellation = { coroutineContext.ensureActive() }) {

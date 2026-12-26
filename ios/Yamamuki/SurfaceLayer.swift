@@ -65,7 +65,11 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     private let datasetId: String
     private let hillshade: Bool
     private var source: SurfaceTileSource?
-    private let decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
+    private struct CachedLayers {
+        let original: SurfaceRaster.TileLayers
+        let detail: SurfaceRaster.TileLayers?
+    }
+    private let decoded = SurfaceTileCache<CachedLayers>()
     private let gpu: SurfaceGpuRenderer?
 
     init(file: URL, datasetId: String, hillshade: Bool, useGpu: Bool) {
@@ -93,14 +97,18 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
             SurfaceRaster.tileWithParents(tile, level: level, levels: source.levels) { key, zoom in
                 guard !Task.isCancelled, !missing.contains(key) else { return nil }
                 let coarse = preview || zoom.z < level.z
-                if let hit = decoded.get(key, coarse: coarse) { return hit }
-                guard let layers = source.tile(key, level: zoom, hillshade: hillshade) else {
+                let hit = decoded.get(key, coarse: coarse)
+                guard let raw = hit?.original ?? source.tile(key, level: zoom, hillshade: hillshade) else {
                     missing.insert(key)
                     return nil
                 }
-                let bytes = (layers.forest?.count ?? 0) + (layers.hillshade?.count ?? 0) + (layers.water?.count ?? 0)
-                decoded.put(key, value: layers, bytes: bytes, coarse: coarse)
-                return layers
+                let sharp = !preview && shade != nil && raw.hillshade != nil
+                if let hit, !sharp || hit.detail != nil { return sharp ? hit.detail : raw }
+                let detail = sharp ? SurfaceRaster.sharpenHillshade(raw, side: zoom.tilePixels) : nil
+                let bytes = (raw.forest?.count ?? 0) + (raw.hillshade?.count ?? 0) + (raw.water?.count ?? 0)
+                let entry = CachedLayers(original: raw, detail: detail)
+                decoded.put(key, value: entry, bytes: bytes + (detail?.hillshade?.count ?? 0), coarse: coarse)
+                return detail ?? raw
             }
         }
         let rendered = (preview ? nil : gpu)?.render {

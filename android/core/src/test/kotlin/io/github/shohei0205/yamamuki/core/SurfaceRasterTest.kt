@@ -12,6 +12,29 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun unsharpMaskPreservesSlopesAndOnlyChangesHillshade() {
+        val slope = ByteArray(25) { (100 + it).toByte() }
+        val layers = SurfaceRaster.TileLayers(ByteArray(25), slope, ByteArray(25))
+        assertTrue(slope.contentEquals(SurfaceRaster.sharpenHillshade(layers, 5).hillshade))
+        val off = SurfaceRaster.TileLayers(null, null, null)
+        assertNull(SurfaceRaster.sharpenHillshade(off, 1).hillshade)
+        fun center(value: Int): Int {
+            val original = ByteArray(9) { 128.toByte() }.also { it[4] = value.toByte() }
+            val raw = SurfaceRaster.TileLayers(ByteArray(9), original, ByteArray(9))
+            val result = SurfaceRaster.sharpenHillshade(raw, 3)
+            assertTrue(result.forest === raw.forest && result.water === raw.water)
+            assertEquals(value, original[4].toInt() and 255)
+            return requireNotNull(result.hillshade)[4].toInt() and 255
+        }
+        assertEquals(153, center(144))
+        assertEquals(103, center(112))
+        assertEquals(216, center(200))
+        assertEquals(44, center(60))
+        assertEquals(255, center(250))
+        assertEquals(0, center(5))
+    }
+
+    @Test
     fun missingTileUsesNearestParentAndPreservesExistingLayers() {
         val tile = SurfaceTile(4, 5, 6)
         val level = SurfaceLevel(4, 3)
