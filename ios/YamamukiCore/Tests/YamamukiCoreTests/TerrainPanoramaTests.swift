@@ -434,6 +434,18 @@ final class TerrainPanoramaTests: XCTestCase {
                                                skylineRatio: PanoramaScreen.landscapeSkylineRatio), 540, accuracy: 1e-9)
     }
 
+    func testPicksNearestLabelWithinReach() {
+        // 4 だけ離れて縦に並ぶ札。
+        let boxes = [PanoramaLabels.Area(left: 100, top: 100, right: 180, bottom: 116),
+                     PanoramaLabels.Area(left: 100, top: 120, right: 180, bottom: 136)]
+        XCTAssertEqual(PanoramaLabels.nearest(boxes, x: 140, y: 110, reach: 12), 0)
+        // 先の札からも 12 以内だが、中に入っている後の札を選ぶ。
+        XCTAssertEqual(PanoramaLabels.nearest(boxes, x: 140, y: 121, reach: 12), 1)
+        XCTAssertEqual(PanoramaLabels.nearest(boxes, x: 140, y: 148, reach: 12), 1)
+        XCTAssertNil(PanoramaLabels.nearest(boxes, x: 140, y: 149, reach: 12))
+        XCTAssertNil(PanoramaLabels.nearest([], x: 140, y: 110, reach: 12))
+    }
+
     func testStacksLabelsWithoutOverlap() {
         let c = { (x: Double) in PanoramaLabels.Candidate(x: x, bottom: 200, width: 80, height: 20) }
         let placed = PanoramaLabels.place([c(100), c(120), c(140), c(160), c(400), c(590)], widthPx: 600, maxCount: 10)

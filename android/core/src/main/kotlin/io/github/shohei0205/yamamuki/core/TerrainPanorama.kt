@@ -1001,6 +1001,13 @@ object PanoramaLabels {
     /** 札を重ねない範囲(画素)。上に重ねて置くボタンなど。 */
     data class Area(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
+    /** ([x], [y]) から [reach] 画素以内にある [boxes] のうち、最も近いものの番号。無ければ null。同じ近さなら先のものを選ぶ。 */
+    fun nearest(boxes: List<Area>, x: Double, y: Double, reach: Double): Int? {
+        // 隣り合う札では、まわりの受ける範囲が重なる。先に見つけた札ではなく、近い方を選ぶ。
+        fun distance(box: Area) = hypot(maxOf(box.left - x, 0.0, x - box.right), maxOf(box.top - y, 0.0, y - box.bottom))
+        return boxes.indices.minByOrNull { distance(boxes[it]) }?.takeIf { distance(boxes[it]) <= reach }
+    }
+
     /** 計算の誤差で、ちょうど [place] の gap だけ離れた札を重なっているとみなさないための余裕(画素)。 */
     private const val SLACK = 1e-6
 

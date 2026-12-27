@@ -988,6 +988,17 @@ public enum PanoramaLabels {
         }
     }
 
+    /// (`x`, `y`) から `reach` 画素以内にある `boxes` のうち、最も近いものの番号。無ければ nil。同じ近さなら先のものを選ぶ。
+    public static func nearest(_ boxes: [Area], x: Double, y: Double, reach: Double) -> Int? {
+        // 隣り合う札では、まわりの受ける範囲が重なる。先に見つけた札ではなく、近い方を選ぶ。
+        func distance(_ box: Area) -> Double {
+            hypot(max(box.left - x, 0, x - box.right), max(box.top - y, 0, y - box.bottom))
+        }
+        guard let index = boxes.indices.min(by: { distance(boxes[$0]) < distance(boxes[$1]) }),
+              distance(boxes[index]) <= reach else { return nil }
+        return index
+    }
+
     /// 計算の誤差で、ちょうど `place` の gap だけ離れた札を重なっているとみなさないための余裕(画素)。
     private static let slack = 1e-6
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import CoreGraphics
+import CoreText
 import os
 import SwiftUI
 import UIKit
@@ -684,13 +685,19 @@ struct PanoramaChrome {
 /// 眺望の山名の札の、前に描いたときからの続きの状態。描くたびに書き換えるが、画面を作り直すきっかけにはしない。
 @MainActor
 final class PanoramaLabelState {
+    /// 山名のまわりの、タップを受ける幅。文字だけの小さな札でも押しやすいように広めにとる。
+    private static let touch = 12.0
+
     let tracker = PanoramaLabelTracker()
     /// 最後に描いた札のうち、タップを受けるもの(出す順)。
     fileprivate(set) var hits: [(box: CGRect, mountain: Mountain)] = []
 
     /// 札の少し外側までを含めて、`point` にある札の山を探す。
     func mountain(at point: CGPoint) -> Mountain? {
-        hits.first { $0.box.insetBy(dx: -8, dy: -8).contains(point) }?.mountain
+        let boxes = hits.map {
+            PanoramaLabels.Area(left: Double($0.box.minX), top: Double($0.box.minY), right: Double($0.box.maxX), bottom: Double($0.box.maxY))
+        }
+        return PanoramaLabels.nearest(boxes, x: Double(point.x), y: Double(point.y), reach: Self.touch).map { hits[$0].mountain }
     }
 }
 
@@ -758,8 +765,15 @@ struct PanoramaSceneView: View {
     private static let labelOutside = 80.0
     /// 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。
     private static let footFade: CGFloat = 48
-    private static let padX: CGFloat = 6
-    private static let padY: CGFloat = 3
+    /// 山名の文字のまわりの余白。文字の縁取りが収まる幅にする。
+    private static let padX: CGFloat = 3
+    private static let padY: CGFloat = 1
+    /// 山名の文字の縁取りの太さ。
+    private static let halo: CGFloat = 1.6
+    private static let tagMark = Color(hex: 0xE08A00)
+    /// タグの印の幅と、山名との間。どちらも文字の行の高さに対する比。
+    private static let tagMarkWidth: CGFloat = 0.65
+    private static let tagMarkGap: CGFloat = 0.12
 
     var body: some View {
         GeometryReader { geometry in
@@ -815,7 +829,7 @@ struct PanoramaSceneView: View {
     /// 札 1 枚。
     private struct Label {
         let mountain: Mountain
-        let name: String
+        let text: LabelText
         let peak: CGPoint
         let box: CGRect
         /// 山頂へ線を引き、点を描くか(`PanoramaLabels.Placed.pointer`)。
@@ -823,7 +837,32 @@ struct PanoramaSceneView: View {
         let alpha: Double
     }
 
-    private var font: UIFont { UIFont.systemFont(ofSize: 14 * textScale, weight: .medium) }
+    /// 札の山名と、その大きさ。
+    private struct LabelText {
+        let line: CTLine
+        let tagged: Bool
+        let width: CGFloat
+        let height: CGFloat
+        let ascent: CGFloat
+        /// タグの印のために、山名の左に空ける幅。
+        let markSpace: CGFloat
+    }
+
+    /// 山名の文字を測る。タグ(「日本百名山」など)のある山は、少し大きい太字にする。
+    private func labelText(_ mountain: Mountain) -> LabelText {
+        let tagged = !mountain.displayTags.isEmpty
+        let font = UIFont.systemFont(ofSize: (tagged ? 14 : 13) * textScale, weight: tagged ? .bold : .medium)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: mountain.name, attributes: [
+            .font: font,
+            // 縁と文字を別の色で描けるよう、色は描くときに決める。
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+        ]))
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        let height = ascent + descent
+        return LabelText(line: line, tagged: tagged, width: width, height: height, ascent: ascent,
+                         markSpace: tagged ? height * (Self.tagMarkWidth + Self.tagMarkGap) : 0)
+    }
 
     private func screen(_ size: CGSize) -> PanoramaScreen {
         let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
@@ -843,14 +882,13 @@ struct PanoramaSceneView: View {
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         let half = screen.fovDeg / 2 + max(5, Self.labelOutside / screen.pxPerDeg)
         let shown = visible.filter { abs(Heading.delta(headingDeg, $0.peak.bearingDeg)) < half }
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let sizes = shown.map { ($0.peak.mountain.name as NSString).size(withAttributes: attributes) }
-        let candidates = zip(shown, sizes).map { (p, s) in
+        let texts = shown.map { labelText($0.peak.mountain) }
+        let candidates = zip(shown, texts).map { (p, text) in
             PanoramaLabels.Candidate(
                 x: screen.x(p.peak.bearingDeg),
                 bottom: screen.y(p.angleDeg) - Double(Self.leader),
-                width: Double(s.width + Self.padX * 2),
-                height: Double(s.height + Self.padY * 2),
+                width: Double(text.width + text.markSpace + Self.padX * 2),
+                height: Double(text.height + Self.padY * 2),
                 peakY: screen.y(p.angleDeg)
             )
         }
@@ -876,7 +914,7 @@ struct PanoramaSceneView: View {
             let p = shown[placed.index]
             return Label(
                 mountain: p.peak.mountain,
-                name: p.peak.mountain.name,
+                text: texts[placed.index],
                 peak: CGPoint(x: c.x, y: c.peakY),
                 box: CGRect(x: c.x - c.width / 2, y: placed.bottom - c.height, width: c.width, height: c.height),
                 pointer: placed.pointer,
@@ -942,7 +980,7 @@ struct PanoramaSceneView: View {
                 context.fill(Path(CGRect(x: 0, y: fadeEnd, width: size.width, height: size.height - fadeEnd)), with: .color(foot))
             }
         }
-        // 線と山頂の点は、札より先にまとめて描く。札は少し透けるので、ほかの山の札に重なる部分は描かない。Android と同じ。
+        // 線と山頂の点は、山名より先にまとめて描く。山名には下地が無いので、山名に重なる部分は描かない。Android と同じ。
         var lines = context
         if !labels.isEmpty {
             var boxArea = Path()
@@ -960,10 +998,42 @@ struct PanoramaSceneView: View {
                        with: .color(Self.labelText.opacity(0.8 * label.alpha)))
         }
         for label in labels {
-            context.fill(Path(roundedRect: label.box, cornerRadius: 4), with: .color(Color.white.opacity(0.85 * label.alpha)))
-            let text = Text(label.name).font(.system(size: 14 * textScale, weight: .medium))
-                .foregroundColor(Self.labelText.opacity(label.alpha))
-            context.draw(text, at: CGPoint(x: label.box.midX, y: label.box.midY), anchor: .center)
+            drawLabel(context, label)
+        }
+    }
+
+    /// 山名の札 1 枚。景色を隠さないよう下地は敷かず、空でも山肌でも読めるように文字を白く縁取る。
+    /// タグのある山は、色だけに頼らず見分けられるよう、山名の左に金色の三角の印を付ける(文字も太字にしてある)。
+    private func drawLabel(_ context: GraphicsContext, _ label: Label) {
+        let text = label.text
+        let left = label.box.minX + Self.padX
+        if text.tagged {
+            let width = text.height * Self.tagMarkWidth
+            let half = width * 0.43
+            var mark = Path()
+            mark.move(to: CGPoint(x: left, y: label.box.midY + half))
+            mark.addLine(to: CGPoint(x: left + width / 2, y: label.box.midY - half))
+            mark.addLine(to: CGPoint(x: left + width, y: label.box.midY + half))
+            mark.closeSubpath()
+            context.stroke(mark, with: .color(.white.opacity(label.alpha)), style: StrokeStyle(lineWidth: Self.halo * 2, lineJoin: .round))
+            context.fill(mark, with: .color(Self.tagMark.opacity(label.alpha)))
+        }
+        // SwiftUI の Text は縁取れないので、Core Text で縁と文字を順に描く。
+        context.withCGContext { cg in
+            cg.setAlpha(label.alpha)
+            // 画面は下向きが正、文字は上向きが正なので、文字だけ上下を返す。
+            cg.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            let origin = CGPoint(x: left + text.markSpace, y: label.box.minY + Self.padY + text.ascent)
+            cg.setLineWidth(Self.halo * 2)
+            cg.setLineJoin(.round)
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setTextDrawingMode(.stroke)
+            cg.textPosition = origin
+            CTLineDraw(text.line, cg)
+            cg.setFillColor(UIColor(Self.labelText).cgColor)
+            cg.setTextDrawingMode(.fill)
+            cg.textPosition = origin
+            CTLineDraw(text.line, cg)
         }
     }
 
