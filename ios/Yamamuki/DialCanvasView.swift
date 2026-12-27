@@ -260,6 +260,19 @@ struct DialCanvasView: View, Animatable {
 
         var ctx = ctx
         ctx.translateBy(x: origin.x, y: origin.y)
+        if let layer = surface.detail ?? surface.preview, let tiles = layer.tiles {
+            let rect = bounds(layer)
+            ctx.rotate(by: .degrees(-imageHeading(layer, location)))
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.scaleBy(x: pxPerKm, y: pxPerKm)
+            ctx.withCGContext { canvas in
+                canvas.setShouldAntialias(false)
+                canvas.interpolationQuality = .low
+                let visible = canvas.boundingBoxOfClipPath
+                for tile in tiles { drawTile(tile, on: canvas, visible: visible) }
+            }
+            return
+        }
         let angle = surface.detail.map { imageHeading($0, location) } ?? headingDeg
         ctx.rotate(by: .degrees(-angle))
         let rect = surface.detail.map(bounds)
@@ -273,18 +286,46 @@ struct DialCanvasView: View, Animatable {
             background.draw(image, in: bounds(preview))
         }
         guard let detail = surface.detail, let rect else { return }
-        if let screen = detail.screen {
-            // 画面用の画像を動かして見える端は、下の広域画像で補う。
-            let view = screen.view
-            let scale = pxPerKm / CGFloat(view.pixelsPerKm)
-            let area = CGRect(x: -CGFloat(view.originX) * scale, y: -CGFloat(view.originY) * scale,
-                width: CGFloat(view.width) * scale, height: CGFloat(view.height) * scale)
-            ctx.clip(to: Path(rect))
-            ctx.translateBy(x: rect.midX, y: rect.midY)
-            ctx.rotate(by: .degrees(view.heading))
-            ctx.draw(screen.image, in: area)
-        } else if let image = detail.image {
-            ctx.draw(image, in: rect)
+        if let image = detail.image { ctx.draw(image, in: rect) }
+    }
+
+    /// 格子の各区画を三角形に分け、元のタイルの該当部分を地図の座標へ写す。
+    private func drawTile(_ tile: MapTile, on canvas: CGContext, visible: CGRect) {
+        let n = tile.mesh.divisions
+        let vertices = tile.mesh.vertices
+        func point(_ i: Int) -> CGPoint {
+            CGPoint(x: vertices[i].x, y: vertices[i].y)
+        }
+        func triangle(_ origin: CGPoint, _ right: CGPoint, _ down: CGPoint, _ x: Int, _ y: Int, reversed: Bool) {
+            canvas.saveGState()
+            canvas.beginPath()
+            canvas.move(to: origin)
+            canvas.addLine(to: right)
+            canvas.addLine(to: down)
+            canvas.closePath()
+            canvas.clip()
+            // 右下側は頂点の順と画像をともに 180 度回し、対角線を共有する。
+            canvas.concatenate(CGAffineTransform(a: right.x - origin.x, b: right.y - origin.y,
+                                                 c: down.x - origin.x, d: down.y - origin.y,
+                                                 tx: origin.x, ty: origin.y))
+            if reversed {
+                canvas.translateBy(x: 1, y: 1)
+                canvas.scaleBy(x: -1, y: -1)
+            }
+            canvas.translateBy(x: -CGFloat(x), y: CGFloat(n - y))
+            canvas.scaleBy(x: 1, y: -1)
+            canvas.draw(tile.image, in: CGRect(x: 0, y: 0, width: n, height: n))
+            canvas.restoreGState()
+        }
+        for y in 0..<n {
+            for x in 0..<n {
+                let i = y * (n + 1) + x
+                let a = point(i), b = point(i + 1), c = point(i + n + 1), d = point(i + n + 2)
+                if max(a.x, b.x, c.x, d.x) < visible.minX || min(a.x, b.x, c.x, d.x) > visible.maxX ||
+                    max(a.y, b.y, c.y, d.y) < visible.minY || min(a.y, b.y, c.y, d.y) > visible.maxY { continue }
+                triangle(a, b, c, x, y, reversed: false)
+                triangle(d, c, b, x, y, reversed: true)
+            }
         }
     }
 

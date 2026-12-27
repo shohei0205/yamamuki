@@ -76,22 +76,47 @@ object SurfaceRaster {
         return if (drift >= previous.radiusKm) PREVIEW_SIZE / 2 else PREVIEW_SIZE
     }
 
-    /** 広域画像も詳細と同じズームを優先し、足りない区画だけ近い親から最大 3 段まで探す。 */
-    class PreviewLod(private val frame: SurfaceFrame, surface: OnlineSurface, private val size: Int) {
-        val level = requireNotNull(chooseLevel(surface.levels, frame.copy(radiusKm = frame.radiusKm / 2)))
-        private val depth = minOf(3, level.z - surface.minZoom)
+    /** 表示する区画ごとに、同じズームから最大 3 段上の親までを探す。 */
+    class TilePlan(val keys: List<SurfaceTile>, minZoom: Int) {
+        private val depth = ((keys.firstOrNull()?.z ?: minZoom) - minZoom).coerceIn(0, 3)
         private fun parent(tile: SurfaceTile, d: Int) = SurfaceTile(tile.z - d, tile.x shr d, tile.y shr d)
-        val candidates = imageTiles(frame, level, size).flatMap { tile ->
-            (0..depth).map { parent(tile, it) }
-        }.distinct()
+        val candidates = keys.flatMap { tile -> (0..depth).map { parent(tile, it) } }.distinct()
 
-        internal fun source(tile: SurfaceTile, read: (SurfaceTile) -> IntArray?): ImageTile? {
-            for (d in 0..depth) {
-                val pixels = read(parent(tile, d)) ?: continue
-                return ImageTile(pixels, d)
-            }
+        fun <T : Any> source(tile: SurfaceTile, read: (SurfaceTile, Int) -> T?): T? {
+            for (d in 0..depth) read(parent(tile, d), d)?.let { return it }
             return null
         }
+    }
+
+    /** 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。 */
+    class TileMesh(frame: SurfaceFrame, tile: SurfaceTile) {
+        val divisions = 1 shl (13 - tile.z).coerceIn(0, 3)
+        val vertices = FloatArray((divisions + 1) * (divisions + 1) * 2)
+        init {
+            val count = SurfaceTiles.tileCount(tile.z) * divisions
+            var i = 0
+            for (y in 0..divisions) {
+                val lat = SurfaceTiles.latitude((tile.y * divisions + y) / count)
+                for (x in 0..divisions) {
+                    val lon = SurfaceTiles.longitude((tile.x * divisions + x) / count)
+                    val p = DialGeometry.project(
+                        GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon),
+                        GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon), 0.0,
+                    )
+                    vertices[i++] = p.x.toFloat()
+                    vertices[i++] = -p.y.toFloat()
+                }
+            }
+        }
+    }
+
+    class PreviewLod(private val frame: SurfaceFrame, surface: OnlineSurface, private val size: Int) {
+        val level = requireNotNull(chooseLevel(surface.levels, frame.copy(radiusKm = frame.radiusKm / 2)))
+        private val plan = TilePlan(imageTiles(frame, level, size), surface.minZoom)
+        val candidates = plan.candidates
+
+        internal fun source(tile: SurfaceTile, read: (SurfaceTile) -> IntArray?): ImageTile? =
+            plan.source(tile) { key, depth -> read(key)?.let { ImageTile(it, depth) } }
 
         fun render(checkCancellation: () -> Unit = {}, tile: (SurfaceTile) -> IntArray?): IntArray {
             // 複数の区画を同じ親で補うときも、復号は 1 回だけにする。

@@ -62,8 +62,7 @@ struct DialView: View {
         GeometryReader { geometry in
             ZStack {
                 dialGround.ignoresSafeArea()
-                SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer,
-                    size: geometry.size, originBottom: originBottom, bottomBleed: geometry.safeAreaInsets.bottom)
+                SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer)
                 PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh)
                 // ステータスバーの裏は、ヘッダーの空の上端と同じ色で塗り、空がつながって見えるようにする。
                 VStack(spacing: 0) {

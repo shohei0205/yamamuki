@@ -68,17 +68,63 @@ public enum SurfaceRaster {
         return drift >= previous.radiusKm ? previewSize / 2 : previewSize
     }
 
-    /// 広域画像も詳細と同じズームを優先し、足りない区画だけ近い親から最大 3 段まで探す。
-    public struct PreviewLod {
-        public let level: SurfaceLevel
+    /// 表示する区画ごとに、同じズームから最大 3 段上の親までを探す。
+    public struct TilePlan: Sendable {
+        public let keys: [SurfaceTile]
         public let candidates: [SurfaceTile]
         private let depth: Int
-        private let frame: SurfaceFrame
-        private let size: Int
 
         private static func parent(_ tile: SurfaceTile, _ d: Int) -> SurfaceTile {
             SurfaceTile(z: tile.z - d, x: tile.x >> d, y: tile.y >> d)
         }
+
+        public init(_ keys: [SurfaceTile], minZoom: Int) {
+            self.keys = keys
+            depth = min(3, max(0, (keys.first?.z ?? minZoom) - minZoom))
+            var tiles = Set<SurfaceTile>()
+            for tile in keys {
+                for d in 0...depth { tiles.insert(Self.parent(tile, d)) }
+            }
+            candidates = Array(tiles)
+        }
+
+        public func source<T>(_ tile: SurfaceTile, read: (SurfaceTile, Int) -> T?) -> T? {
+            for d in 0...depth {
+                if let found = read(Self.parent(tile, d), d) { return found }
+            }
+            return nil
+        }
+    }
+
+    /// 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。
+    public struct TileMesh: Sendable {
+        public let divisions: Int
+        public let vertices: [PlanOffset]
+
+        public init(_ frame: SurfaceFrame, tile: SurfaceTile) {
+            divisions = 1 << min(3, max(0, 13 - tile.z))
+            let count = SurfaceTiles.tileCount(tile.z) * Double(divisions)
+            var points: [PlanOffset] = []
+            for y in 0...divisions {
+                let lat = SurfaceTiles.latitude(Double(tile.y * divisions + y) / count)
+                for x in 0...divisions {
+                    let lon = SurfaceTiles.longitude(Double(tile.x * divisions + x) / count)
+                    let p = DialGeometry.project(
+                        distanceKm: GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon),
+                        bearingDeg: GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon), headingDeg: 0)
+                    points.append(PlanOffset(x: p.x, y: -p.y))
+                }
+            }
+            vertices = points
+        }
+    }
+
+    public struct PreviewLod {
+        public let level: SurfaceLevel
+        public var candidates: [SurfaceTile] { plan.candidates }
+        private let plan: TilePlan
+        private let frame: SurfaceFrame
+        private let size: Int
 
         public init?(_ frame: SurfaceFrame, surface: OnlineSurface, size: Int) {
             let inner = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon, radiusKm: frame.radiusKm / 2)
@@ -86,20 +132,11 @@ public enum SurfaceRaster {
             self.frame = frame
             self.size = size
             level = detail
-            depth = min(3, detail.z - surface.minZoom)
-            var tiles = Set<SurfaceTile>()
-            for tile in SurfaceRaster.imageTiles(frame, level: detail, size: size) {
-                for d in 0...depth { tiles.insert(Self.parent(tile, d)) }
-            }
-            candidates = Array(tiles)
+            plan = TilePlan(SurfaceRaster.imageTiles(frame, level: detail, size: size), minZoom: surface.minZoom)
         }
 
         func source(_ tile: SurfaceTile, read: (SurfaceTile) -> [UInt32]?) -> ImageTile? {
-            for d in 0...depth {
-                guard let pixels = read(Self.parent(tile, d)) else { continue }
-                return ImageTile(pixels: pixels, depth: d)
-            }
-            return nil
+            plan.source(tile) { key, depth in read(key).map { ImageTile(pixels: $0, depth: depth) } }
         }
 
         public func render(checkCancellation: () throws -> Void = {}, tile: (SurfaceTile) -> [UInt32]?) throws -> [UInt32] {

@@ -317,6 +317,23 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertLessThan(large.pixelsPerKm, 900)
     }
 
+    func testTileMeshesShareEdgesAndKeepTheMapOrigin() {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 2)
+        for z in 7...18 {
+            let half = 1 << (z - 1)
+            let a = SurfaceRaster.TileMesh(frame, tile: SurfaceTile(z: z, x: half - 1, y: half))
+            let b = SurfaceRaster.TileMesh(frame, tile: SurfaceTile(z: z, x: half, y: half))
+            let n = a.divisions
+            for y in 0...n {
+                let i = y * (n + 1)
+                XCTAssertEqual(a.vertices[i + n], b.vertices[i])
+            }
+            XCTAssertEqual(0, b.vertices[0].x, accuracy: 0.00001)
+            XCTAssertEqual(0, b.vertices[0].y, accuracy: 0.00001)
+            XCTAssertTrue(b.vertices[1].x > 0 && b.vertices[n + 1].y > 0)
+        }
+    }
+
     func testScreenLeavesMissingTilesTransparentOverPreview() async throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 40)
         let level = SurfaceLevel(z: 10, tilePixels: 256)

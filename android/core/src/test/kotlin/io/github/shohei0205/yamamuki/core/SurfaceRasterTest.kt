@@ -344,6 +344,25 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun tileMeshesShareEdgesAndKeepTheMapOrigin() {
+        val frame = SurfaceFrame(0.0, 0.0, 2.0)
+        for (z in 7..18) {
+            val half = 1 shl (z - 1)
+            val a = SurfaceRaster.TileMesh(frame, SurfaceTile(z, half - 1, half))
+            val b = SurfaceRaster.TileMesh(frame, SurfaceTile(z, half, half))
+            val n = a.divisions
+            for (y in 0..n) {
+                val i = y * (n + 1) * 2
+                assertEquals(a.vertices[i + 2 * n], b.vertices[i])
+                assertEquals(a.vertices[i + 2 * n + 1], b.vertices[i + 1])
+            }
+            assertEquals(0f, b.vertices[0], 0.00001f)
+            assertEquals(0f, b.vertices[1], 0.00001f)
+            assertTrue(b.vertices[2] > 0 && b.vertices[2 * (n + 1) + 1] > 0)
+        }
+    }
+
+    @Test
     fun screenLeavesMissingTilesTransparentOverPreview() = kotlinx.coroutines.runBlocking<Unit> {
         val frame = SurfaceFrame(0.0, 0.0, 40.0)
         val level = SurfaceLevel(10, 256)

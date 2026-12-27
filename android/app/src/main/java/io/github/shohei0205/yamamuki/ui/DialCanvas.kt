@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -301,6 +302,8 @@ fun DialCanvas(
     }
 }
 
+private val mapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+
 private fun SurfaceImage.imageHeading(observer: MapCenter, viewport: MapCenter, heading: Double) =
     PanGeometry.imageHeading(observer, viewport, MapCenter(frame.centerLat, frame.centerLon), heading)
 
@@ -336,6 +339,33 @@ private fun DrawScope.drawSurface(
     }
 
     val detail = surface.detail
+    val map = detail ?: surface.preview
+    if (map?.tiles != null) {
+        val frame = map.frame
+        val offset = DialGeometry.project(
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude),
+            GeoMath.bearingDeg(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude), 0.0,
+        )
+        rotate(-map.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            drawIntoCanvas {
+                val canvas = it.nativeCanvas
+                canvas.save()
+                try {
+                    canvas.translate(origin.x - offset.x.toFloat() * pxPerKm, origin.y + offset.y.toFloat() * pxPerKm)
+                    canvas.scale(pxPerKm, pxPerKm)
+                    for (tile in map.tiles) {
+                        @Suppress("DEPRECATION")
+                        if (canvas.quickReject(tile.bounds, android.graphics.Canvas.EdgeType.AA)) continue
+                        val mesh = tile.mesh
+                        canvas.drawBitmapMesh(tile.bitmap, mesh.divisions, mesh.divisions, mesh.vertices, 0, null, 0, mapPaint)
+                    }
+                } finally {
+                    canvas.restore()
+                }
+            }
+        }
+        return
+    }
     val angle = detail?.imageHeading(observer, viewport, headingDeg) ?: headingDeg
     rotate(-angle.toFloat(), pivot = origin) {
         val rect = detail?.let(::bounds)
@@ -356,24 +386,7 @@ private fun DrawScope.drawSurface(
             }
         }
         if (detail == null || rect == null) return@rotate
-        val screen = detail.screen
-        if (screen == null) {
-            paint(detail, rect)
-            return@rotate
-        }
-        // 画面用の画像を動かして見える端は、下の広域画像で補う。
-        val view = screen.view
-        val ratio = pxPerKm / view.pixelsPerKm
-        val center = Offset(rect.left + rect.width / 2f, rect.top + rect.height / 2f)
-        val left = (center.x - view.originX * ratio).roundToInt()
-        val top = (center.y - view.originY * ratio).roundToInt()
-        val width = (view.width * ratio).roundToInt().coerceAtLeast(1)
-        val height = (view.height * ratio).roundToInt().coerceAtLeast(1)
-        clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat()) {
-            rotate(view.heading.toFloat(), pivot = center) {
-                drawImage(screen.bitmap, dstOffset = IntOffset(left, top), dstSize = IntSize(width, height), filterQuality = FilterQuality.Low)
-            }
-        }
+        paint(detail, rect)
     }
 }
 

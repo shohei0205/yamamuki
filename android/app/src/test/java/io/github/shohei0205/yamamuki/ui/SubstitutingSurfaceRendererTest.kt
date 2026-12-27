@@ -4,10 +4,9 @@
 package io.github.shohei0205.yamamuki.ui
 
 import android.graphics.Bitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
-import io.github.shohei0205.yamamuki.core.SurfaceLevel
+import io.github.shohei0205.yamamuki.core.SurfaceTiles
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -32,34 +31,34 @@ class SubstitutingSurfaceRendererTest {
         runBlocking { SubstitutingSurfaceRenderer(Fixed(map), Fixed(offline)) { connected }.render(frame) }
 
     @Test
-    fun screenUsesDetailTilesAndKeepsPreviewSeparate() = runBlocking {
-        val tiles = OnlineTiles(SurfaceLevel(10, 16)) { IntArray(256) { -1 } }
+    fun screenUsesDetailTilesAndKeepsPreviewSeparate() {
+        val bitmap = Bitmap.createBitmap(IntArray(256 * 256) { -1 }, 256, 256, Bitmap.Config.ARGB_8888)
+        val mesh = SurfaceRaster.TileMesh(frame, SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, 10))
+        val tiles = listOf(MapTile(bitmap, mesh))
         val base = SurfaceImage(null, frame, tiles = tiles)
         val preview = image(complete = false)
-        val view = SurfaceRaster.Viewport(55, 79, 27.0, 60.0, 10.0, 37.0)
-        val screen = tiles.draw(frame, view)
-        val layers = SurfaceLayers(base.withScreen(screen), preview)
+        val layers = SurfaceLayers(base, preview)
         assertNull(layers.detail?.bitmap)
         assertSame(tiles, layers.detail?.tiles)
-        assertEquals(55, screen.bitmap.width)
-        assertEquals(79, screen.bitmap.height)
-        assertEquals(-1, screen.bitmap.asAndroidBitmap().getPixel(27, 60))
+        val direct = requireNotNull(layers.detail?.tiles).single()
+        assertSame(bitmap, direct.bitmap)
+        assertEquals(256, direct.bitmap.width)
+        assertEquals(256, direct.bitmap.height)
+        assertEquals(-1, direct.bitmap.getPixel(27, 60))
         assertSame(preview, layers.preview)
-        assertSame(screen, layers.detail?.screen)
-        assertNull(layers.preview?.screen)
+        assertSame(mesh, direct.mesh)
+        assertNull(layers.preview?.tiles)
     }
 
     @Test
-    fun partialScreenLeavesMissingTilesTransparentForPreview() = runBlocking {
-        val tiles = OnlineTiles(SurfaceLevel(10, 16)) { null }
+    fun partialScreenLeavesMissingTilesTransparentForPreview() {
+        val tiles = emptyList<MapTile>()
         val partial = SurfaceImage(null, frame, complete = false, tiles = tiles)
-        val view = SurfaceRaster.Viewport(55, 79, 27.0, 60.0, 10.0, 37.0)
-        val screen = tiles.draw(frame, view)
-        val result = partial.withScreen(screen)
+        val result = requireNotNull(render(partial, null, connected = true))
         assertEquals(false, result.complete)
         assertNull(result.bitmap)
-        assertEquals(0, screen.bitmap.asAndroidBitmap().getPixel(27, 60))
         assertSame(tiles, result.tiles)
+        assertEquals(0, result.tiles?.size)
     }
 
     @Test
