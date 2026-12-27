@@ -118,6 +118,36 @@ object SurfaceRaster {
                 }
             }
         }
+
+        // 格子を半分にすると、消える頂点は水平・垂直・右上から左下への辺の中点になる。
+        // 各段の最大のずれを足し、元の格子からのずれの上限を求める。
+        private val errorsKm by lazy {
+            DoubleArray(divisions.countTrailingZeroBits()).also { errors ->
+                for (level in errors.indices) {
+                    val h = 1 shl level
+                    var worst = 0.0
+                    for (y in 0..divisions step h) for (x in 0..divisions step h) {
+                        val dx = x and h
+                        val dy = y and h
+                        if (dx == 0 && dy == 0) continue
+                        val i = 2 * (y * (divisions + 1) + x)
+                        val offset = 2 * (dy * (divisions + 1) - dx)
+                        fun delta(j: Int) = vertices[j] - (vertices[j - offset].toDouble() + vertices[j + offset]) / 2
+                        worst = maxOf(worst, kotlin.math.hypot(delta(i), delta(i + 1)))
+                    }
+                    errors[level] = errors.getOrElse(level - 1) { 0.0 } + worst
+                }
+            }
+        }
+
+        fun drawingStep(pixelsPerKm: Double): Int {
+            var step = 1
+            for (error in errorsKm) {
+                if (error * pixelsPerKm > 0.5) break
+                step *= 2
+            }
+            return step
+        }
     }
 
     // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。

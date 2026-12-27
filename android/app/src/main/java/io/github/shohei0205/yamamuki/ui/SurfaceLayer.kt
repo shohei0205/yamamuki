@@ -91,15 +91,17 @@ class MapTile(val bitmap: Bitmap, val mesh: SurfaceRaster.TileMesh) {
         for (i in 2 until v.size step 2) union(v[i], v[i + 1])
     }
 
-    private val texture = tileTextures.getValue(mesh.divisions)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
     }
 
-    fun draw(canvas: Canvas) {
+    fun draw(canvas: Canvas, step: Int = 1) {
+        val singleDraw = Build.VERSION.SDK_INT >= 29 || !canvas.isHardwareAccelerated
+        val divisions = if (singleDraw) mesh.divisions else mesh.divisions / step
+        val texture = tileTextures.getValue(divisions)
         val vertices = mesh.vertices
         val indices = texture.indices
-        if (Build.VERSION.SDK_INT >= 29 || !canvas.isHardwareAccelerated) {
+        if (singleDraw) {
             canvas.drawVertices(Canvas.VertexMode.TRIANGLES, vertices.size, vertices, 0,
                 texture.uv, 0, null, 0, indices, 0, indices.size, paint)
             return
@@ -111,8 +113,11 @@ class MapTile(val bitmap: Bitmap, val mesh: SurfaceRaster.TileMesh) {
         val triangle = Path()
         for (start in indices.indices step 3) {
             for (i in 0..2) {
-                val p = indices[start + i] * 2
-                texture.uv.copyInto(from, i * 2, p, p + 2)
+                val index = indices[start + i].toInt()
+                texture.uv.copyInto(from, i * 2, index * 2, index * 2 + 2)
+                val x = index % (divisions + 1)
+                val y = index / (divisions + 1)
+                val p = 2 * step * (y * (mesh.divisions + 1) + x)
                 vertices.copyInto(to, i * 2, p, p + 2)
             }
             if (!matrix.setPolyToPoly(from, 0, to, 0, 3)) continue

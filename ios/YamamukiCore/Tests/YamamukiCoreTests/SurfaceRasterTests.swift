@@ -337,6 +337,20 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(258 * 258 - 256 * 256, covered.count)
     }
 
+    func testTileDrawingStepChangesWithScreenScale() {
+        let frame = SurfaceFrame(centerLat: 35.69, centerLon: 139.85, radiusKm: 50)
+        for z in 10...13 {
+            let tile = SurfaceTiles.tileAt(35.69, 139.85, z: z)
+            let mesh = SurfaceRaster.TileMesh(frame, tile: tile)
+            let width = mesh.vertices[mesh.divisions].x - mesh.vertices[0].x
+            let step = mesh.drawingStep(pixelsPerKm: 300 / width)
+            XCTAssertEqual(step, mesh.divisions)
+            XCTAssertEqual(mesh.drawingStep(pixelsPerKm: 700 / width), z == 10 ? 4 : mesh.divisions)
+            XCTAssertEqual(mesh.drawingStep(pixelsPerKm: 1), mesh.divisions)
+            XCTAssertEqual(mesh.drawingStep(pixelsPerKm: 100000), 1)
+        }
+    }
+
     func testTileMeshesShareEdgesAndKeepTheMapOrigin() {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 2)
         for z in 7...18 {
