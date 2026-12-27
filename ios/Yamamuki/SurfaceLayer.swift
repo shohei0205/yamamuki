@@ -11,6 +11,8 @@ struct SurfaceLayerImage {
     let image: Image
     let frame: SurfaceFrame
     let complete: Bool
+    var tiles: OnlineTiles?
+    var screen: MapDetail?
 }
 
 struct SurfaceLayers {
@@ -18,11 +20,33 @@ struct SurfaceLayers {
     let preview: SurfaceLayerImage?
 }
 
+struct MapDetail {
+    let image: Image
+    let view: SurfaceRaster.Viewport
+}
+
+// 詳細画像と同じタイルを使い、画面の解像度で描き直すための通信はしない。
+final class OnlineTiles: Sendable {
+    let level: SurfaceLevel
+    let tile: @Sendable (SurfaceTile) -> [UInt32]?
+
+    init(level: SurfaceLevel, tile: @escaping @Sendable (SurfaceTile) -> [UInt32]?) {
+        self.level = level
+        self.tile = tile
+    }
+
+    func draw(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport) async -> CGImage? {
+        guard let pixels = try? await SurfaceRaster.renderImageDetail(frame, level: level, view: view, tile: tile), !Task.isCancelled else { return nil }
+        return makeImage(pixels, size: view.width, height: view.height)
+    }
+}
+
 /// 方位盤に貼る地表の画像を作ったもの。`complete` が false なら、通信に失敗して取れなかったタイルがあり、その場所は透明。
 private struct RenderedSurface {
     let image: CGImage
     let complete: Bool
     var deferred = false
+    var tiles: OnlineTiles?
 }
 
 /// 方位盤に貼る地表の画像を作るもの。地表データ(`FileSurfaceRenderer`)と、通信して取る地図(`OnlineSurfaceRenderer`)がある。
@@ -34,8 +58,8 @@ private protocol SurfaceRenderer: Actor {
     func render(_ frame: SurfaceFrame) async -> RenderedSurface?
 }
 
-/// 0xAARRGGBB(透明度を掛けていない色)の画素を、一辺 `size` の CGImage にする。
-private func makeImage(_ pixels: [UInt32], size: Int) -> CGImage? {
+/// 0xAARRGGBB(透明度を掛けていない色)の画素を、幅 `size` の CGImage にする。
+private func makeImage(_ pixels: [UInt32], size: Int, height: Int? = nil) -> CGImage? {
     var pixels = pixels
     // CGImage は色に透明度を掛けた形で持つ。
     for index in pixels.indices {
@@ -52,7 +76,7 @@ private func makeImage(_ pixels: [UInt32], size: Int) -> CGImage? {
     // 0xAARRGGBB を下位のバイトから並べると、青・緑・赤・透明度の順になる。
     let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
     return CGImage(
-        width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
+        width: size, height: height ?? size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
         provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
     )
@@ -180,7 +204,10 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
             frame, level: level, size: size,
             tile: { tile in fetched.tiles[tile].flatMap { self.decode(tile, $0, coarse: false) } }
         ), let image = makeImage(pixels, size: size) else { return nil }
-        return RenderedSurface(image: image, complete: fetched.failed == 0)
+        return RenderedSurface(image: image, complete: fetched.failed == 0,
+            tiles: fetched.failed == 0 ? OnlineTiles(level: level) { tile in
+                fetched.tiles[tile].flatMap { self.decode(tile, $0, coarse: false) }
+            } : nil)
     }
 }
 
@@ -305,6 +332,16 @@ final class SurfaceLayerModel: ObservableObject {
         var terrain = false
     }
 
+    func updateDetail(_ view: SurfaceRaster.Viewport?) async {
+        guard let view, let base = detail, let tiles = base.tiles, base.screen?.view != view else { return }
+        if base.screen != nil {
+            try? await Task.sleep(nanoseconds: UInt64(Self.onlineRenderDelay * 1_000_000_000))
+        }
+        guard !Task.isCancelled, let made = await tiles.draw(base.frame, view: view),
+              !Task.isCancelled, detail?.tiles === tiles else { return }
+        detail?.screen = MapDetail(image: Image(decorative: made, scale: 1), view: view)
+    }
+
     private var renderer: (any SurfaceRenderer)?
     /// 圏外で地図を描けないときに、代わりの画像を作るもの(取得済みの地表データ)。
     private var substituteRenderer: (any SurfaceRenderer)?
@@ -393,7 +430,7 @@ final class SurfaceLayerModel: ObservableObject {
             // 作っている間に地表の種類が変わっていたら、古い画像は使わない。
             guard !Task.isCancelled, key == rendererKey else { return }
             if let rendered {
-                detail = SurfaceLayerImage(image: Image(decorative: rendered.image, scale: 1), frame: frame, complete: rendered.complete)
+                detail = SurfaceLayerImage(image: Image(decorative: rendered.image, scale: 1), frame: frame, complete: rendered.complete, tiles: rendered.tiles)
                 if substituted != substitute {
                     stopPreview()
                     preview = nil
@@ -416,13 +453,41 @@ final class SurfaceLayerModel: ObservableObject {
 struct SurfaceLayerDriver: View {
     @ObservedObject var model: DialModel
     @ObservedObject var surface: SurfaceDataModel
-    let layer: SurfaceLayerModel
+    @ObservedObject var layer: SurfaceLayerModel
+    let size: CGSize
+    let originBottom: CGFloat
+    let bottomBleed: CGFloat
+    @Environment(\.displayScale) private var displayScale
+
+    private struct DetailRequest: Equatable {
+        let source: ObjectIdentifier
+        let view: SurfaceRaster.Viewport
+    }
+
+    private var detailRequest: DetailRequest? {
+        guard let base = layer.image?.detail, let tiles = base.tiles, let center = model.location, let observer = model.observer,
+              !SurfaceRaster.needsRender(base.frame, centerLat: center.latitude, centerLon: center.longitude, rangeKm: model.rangeKm)
+        else { return nil }
+        let scale = Double(displayScale)
+        let originY = Double(size.height - originBottom) * scale
+        let angle = model.displayHeading
+        // 方位センサーの細かな揺れは描画済みの画像を回して追う。
+        guard let view = SurfaceRaster.screenViewport(base.frame,
+            observer: MapCenter(observer.latitude, observer.longitude), center: MapCenter(center.latitude, center.longitude),
+            heading: model.exploring ? angle : (angle / 4).rounded() * 4,
+            width: Double(size.width) * scale, height: Double(size.height + bottomBleed) * scale,
+            originY: originY, pixelsPerKm: (originY - Double(DialGeometry.chartTop) * scale) / model.rangeKm)
+        else { return nil }
+        return DetailRequest(source: ObjectIdentifier(tiles), view: view)
+    }
 
     var body: some View {
+        let detail = detailRequest
         Color.clear
             .allowsHitTesting(false)
             .onDisappear { layer.stopPreview() }
             .task(id: request) { await layer.update(request, onlineClient: model.onlineSurfaceClient) }
+            .task(id: detail) { await layer.updateDetail(detail?.view) }
     }
 
     private var request: SurfaceLayerModel.Request {

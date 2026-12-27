@@ -272,7 +272,22 @@ struct DialCanvasView: View, Animatable {
             background.rotate(by: .degrees(angle - imageHeading(preview, location)))
             background.draw(preview.image, in: bounds(preview))
         }
-        if let image = surface.detail?.image, let rect { ctx.draw(image, in: rect) }
+        guard let detail = surface.detail, let rect else { return }
+        if let screen = detail.screen {
+            // 画面用の画像は詳細画像と同じ投影。詳細画像の外側には広域画像を残す。
+            let view = screen.view
+            let scale = pxPerKm / CGFloat(view.pixelsPerKm)
+            let area = CGRect(x: -CGFloat(view.originX) * scale, y: -CGFloat(view.originY) * scale,
+                width: CGFloat(view.width) * scale, height: CGFloat(view.height) * scale)
+            ctx.clip(to: Path(rect))
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.rotate(by: .degrees(view.heading))
+            ctx.draw(screen.image, in: area)
+            ctx.clip(to: Path(area), options: .inverse)
+            ctx.rotate(by: .degrees(-view.heading))
+            ctx.translateBy(x: -rect.midX, y: -rect.midY)
+        }
+        ctx.draw(detail.image, in: rect)
     }
 
     /// 距離の円の間を、現在地に近いほど濃い淡い色で塗り分ける(groundBands)。遠い帯から順に重ねる。

@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
+import io.github.shohei0205.yamamuki.core.SurfaceLevel
 import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import io.github.shohei0205.yamamuki.core.SurfaceTile
@@ -47,6 +48,8 @@ class SurfaceImage(
     val complete: Boolean = true,
     val substitute: Boolean = false,
     val deferred: Boolean = false,
+    val tiles: OnlineTiles? = null,
+    val screen: MapDetail? = null,
 )
 
 data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?) {
@@ -54,6 +57,35 @@ data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?) 
 }
 
 private data class Viewport(val lat: Double, val lon: Double, val rangeKm: Double)
+
+class MapDetail(val bitmap: ImageBitmap, val view: SurfaceRaster.Viewport)
+
+// 詳細画像と同じタイルを使い、画面の解像度で描き直すための通信はしない。
+class OnlineTiles(private val level: SurfaceLevel, private val tile: (SurfaceTile) -> IntArray?) {
+    suspend fun draw(frame: SurfaceFrame, view: SurfaceRaster.Viewport): MapDetail = withContext(Dispatchers.Default) {
+        val pixels = SurfaceRaster.renderImageDetail(frame, level, view = view, tile = tile)
+        coroutineContext.ensureActive()
+        MapDetail(Bitmap.createBitmap(pixels, view.width, view.height, Bitmap.Config.ARGB_8888).asImageBitmap(), view)
+    }
+}
+
+@Composable
+internal fun rememberMapDetail(base: SurfaceImage?, view: SurfaceRaster.Viewport?): SurfaceImage? {
+    val tiles = base?.tiles ?: return base
+    var detail by remember(base) { mutableStateOf<MapDetail?>(null) }
+    LaunchedEffect(base, view) {
+        if (view == null || detail?.view == view) return@LaunchedEffect
+        if (detail != null) delay(ONLINE_RENDER_DELAY_MS)
+        try {
+            detail = tiles.draw(base.frame, view)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "地図の詳細を描けませんでした", e)
+        }
+    }
+    return remember(base, detail) { SurfaceImage(base.bitmap, base.frame, tiles = tiles, screen = detail) }
+}
 
 /**
  * 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。
@@ -186,7 +218,12 @@ class OnlineSurfaceRenderer(
                 fetched.tiles[tile]?.let { decode(tile, it, false) }
             }
             coroutineContext.ensureActive()
-            SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
+            SurfaceImage(
+                Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame,
+                complete = fetched.failed == 0, tiles = if (fetched.failed == 0) OnlineTiles(level) { tile ->
+                    fetched.tiles[tile]?.let { decode(tile, it, false) }
+                } else null,
+            )
         }
     }
 }

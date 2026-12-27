@@ -355,7 +355,28 @@ private fun DrawScope.drawSurface(
                 paintBackground()
             }
         }
-        if (detail != null && rect != null) paint(detail, rect)
+        if (detail == null || rect == null) return@rotate
+        val screen = detail.screen
+        if (screen == null) {
+            paint(detail, rect)
+            return@rotate
+        }
+        // 画面用の画像は詳細画像と同じ投影。詳細画像の外側には広域画像を残す。
+        val view = screen.view
+        val ratio = pxPerKm / view.pixelsPerKm
+        val center = Offset(rect.left + rect.width / 2f, rect.top + rect.height / 2f)
+        val left = (center.x - view.originX * ratio).roundToInt()
+        val top = (center.y - view.originY * ratio).roundToInt()
+        val width = (view.width * ratio).roundToInt().coerceAtLeast(1)
+        val height = (view.height * ratio).roundToInt().coerceAtLeast(1)
+        clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat()) {
+            rotate(view.heading.toFloat(), pivot = center) {
+                clipRect(left.toFloat(), top.toFloat(), (left + width).toFloat(), (top + height).toFloat(), ClipOp.Difference) {
+                    rotate(-view.heading.toFloat(), pivot = center) { paint(detail, rect) }
+                }
+                drawImage(screen.bitmap, dstOffset = IntOffset(left, top), dstSize = IntSize(width, height), filterQuality = FilterQuality.Low)
+            }
+        }
     }
 }
 
