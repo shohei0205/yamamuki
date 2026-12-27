@@ -705,8 +705,8 @@ fun PanoramaScene(
         labelFrame // 読んでおき、変わるたびに描き直す。
         val placed = tracker.update(
             SystemClock.uptimeMillis(), shown.map { it.peak.mountain.id }, candidates, size.width.toDouble(), maxPeaks,
-            // 上下に動かしただけでは並べ直さない(向きを変えたときと同じ)。
-            layoutKey = listOf(pxPerDeg, screen.horizonY - tiltDeg * pxPerDeg * verticalScale, size.width, size.height, textScale),
+            // 上下に動かしただけでは並べ直さない(向きを変えたときと同じ)よう、ずらす前の地平線の高さを使う。
+            layoutKey = listOf(pxPerDeg, baseHorizonY(image, size.height.toDouble(), pxPerDeg, verticalScale, chrome.skylineRatio), size.width, size.height, textScale),
             edgeMargin = LABEL_EDGE_MARGIN.toPx().toDouble(),
             minTop = chrome.labelTop.toPx().toDouble(),
             maxBottom = size.height - (DialGeometry.ORIGIN_BOTTOM_DP.dp + chrome.insetBottom).toPx().toDouble(),
@@ -779,10 +779,13 @@ private fun panoramaScreen(
     skylineRatio: Double,
 ): PanoramaScreen {
     val pxPerDeg = PanoramaScreen.pxPerDeg(widthPx, fovDeg)
-    val horizonY = PanoramaScreen.horizonY(heightPx, pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN, skylineRatio) +
-        tiltDeg * pxPerDeg * verticalScale
+    val horizonY = baseHorizonY(image, heightPx, pxPerDeg, verticalScale, skylineRatio) + tiltDeg * pxPerDeg * verticalScale
     return PanoramaScreen(widthPx, headingDeg, pxPerDeg, horizonY, verticalScale)
 }
+
+/** 景色を上下にずらす前の、地平線の高さ(画素)。 */
+private fun baseHorizonY(image: PanoramaImage?, heightPx: Double, pxPerDeg: Double, verticalScale: Double, skylineRatio: Double): Double =
+    PanoramaScreen.horizonY(heightPx, pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN, skylineRatio)
 
 /**
  * [chrome] の位置に、方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。画面の幅に入る方位の幅が [spanDeg] 度で、

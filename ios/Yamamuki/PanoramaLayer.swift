@@ -877,11 +877,15 @@ struct PanoramaSceneView: View {
 
     private func screen(_ size: CGSize) -> PanoramaScreen {
         let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
-        let horizonY = PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
-                                               skylineDeg: image?.skylineDeg ?? .nan, skylineRatio: chrome.skylineRatio)
-            + tiltDeg * pxPerDeg * verticalScale
+        let horizonY = baseHorizonY(size, pxPerDeg: pxPerDeg) + tiltDeg * pxPerDeg * verticalScale
         return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,
                               verticalScale: verticalScale)
+    }
+
+    /// 景色を上下にずらす前の、地平線の高さ(画素)。
+    private func baseHorizonY(_ size: CGSize, pxPerDeg: Double) -> Double {
+        PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
+                                skylineDeg: image?.skylineDeg ?? .nan, skylineRatio: chrome.skylineRatio)
     }
 
     /// 画面に入る山の札を、出す順に測って並べる。
@@ -924,8 +928,8 @@ struct PanoramaSceneView: View {
         } ?? []
         let placedLabels = labelState.tracker.update(
             nowMs: nowMs, ids: shown.map(\.peak.mountain.id), candidates: candidates, widthPx: Double(size.width), maxCount: maxPeaks,
-            // 上下に動かしただけでは並べ直さない(向きを変えたときと同じ)。
-            layoutKey: [screen.pxPerDeg, screen.horizonY - tiltDeg * screen.pxPerDeg * verticalScale, Double(size.width), Double(size.height), textScale],
+            // 上下に動かしただけでは並べ直さない(向きを変えたときと同じ)よう、ずらす前の地平線の高さを使う。
+            layoutKey: [screen.pxPerDeg, baseHorizonY(size, pxPerDeg: screen.pxPerDeg), Double(size.width), Double(size.height), textScale],
             edgeMargin: Self.labelEdgeMargin,
             minTop: Double(chrome.labelTop), maxBottom: Double(size.height - chrome.insetBottom) - DialGeometry.originBottom,
             avoid: buttonAreas,
