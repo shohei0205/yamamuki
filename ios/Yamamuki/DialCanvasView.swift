@@ -314,7 +314,9 @@ struct DialCanvasView: View, Animatable {
             }
             canvas.translateBy(x: -CGFloat(x), y: CGFloat(n - y))
             canvas.scaleBy(x: 1, y: -1)
-            canvas.draw(tile.image, in: CGRect(x: 0, y: 0, width: n, height: n))
+            // 三角形の位置は固定し、余白は境界の補間だけに使う。
+            let inset = CGFloat(n) / CGFloat(OnlineSurface.tilePixels)
+            canvas.draw(tile.image, in: CGRect(x: 0, y: 0, width: n, height: n).insetBy(dx: -inset, dy: -inset))
             canvas.restoreGState()
         }
         for y in 0..<n {

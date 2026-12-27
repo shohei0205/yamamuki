@@ -302,8 +302,6 @@ fun DialCanvas(
     }
 }
 
-private val mapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-
 private fun SurfaceImage.imageHeading(observer: MapCenter, viewport: MapCenter, heading: Double) =
     PanGeometry.imageHeading(observer, viewport, MapCenter(frame.centerLat, frame.centerLon), heading)
 
@@ -356,8 +354,7 @@ private fun DrawScope.drawSurface(
                     for (tile in map.tiles) {
                         @Suppress("DEPRECATION")
                         if (canvas.quickReject(tile.bounds, android.graphics.Canvas.EdgeType.AA)) continue
-                        val mesh = tile.mesh
-                        canvas.drawBitmapMesh(tile.bitmap, mesh.divisions, mesh.divisions, mesh.vertices, 0, null, 0, mapPaint)
+                        tile.draw(canvas)
                     }
                 } finally {
                     canvas.restore()

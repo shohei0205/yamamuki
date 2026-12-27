@@ -314,6 +314,29 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertLessThan(large.pixelsPerKm, 900)
     }
 
+    func testBordersCoverExactlyTheOuterPixelAndUseTheFacingEdge() {
+        let key = SurfaceTile(z: 12, x: 100, y: 200)
+        var covered = Set<Int>()
+        XCTAssertEqual(SurfaceRaster.tileBorders.count, 8)
+        for edge in SurfaceRaster.tileBorders {
+            let neighbor = edge.neighbor(key)
+            XCTAssertEqual(key.z, neighbor.z)
+            for y in 0..<edge.height {
+                for x in 0..<edge.width {
+                    let u = edge.x + x - 1
+                    let v = edge.y + y - 1
+                    XCTAssertTrue(!(0...255).contains(u) || !(0...255).contains(v))
+                    XCTAssertTrue(covered.insert((v + 1) * 258 + u + 1).inserted)
+                    XCTAssertEqual(u, (neighbor.x - key.x) * 256 + edge.sourceX(true) + x)
+                    XCTAssertEqual(v, (neighbor.y - key.y) * 256 + edge.sourceY(true) + y)
+                    XCTAssertEqual(min(255, max(0, u)), edge.sourceX(false) + x)
+                    XCTAssertEqual(min(255, max(0, v)), edge.sourceY(false) + y)
+                }
+            }
+        }
+        XCTAssertEqual(258 * 258 - 256 * 256, covered.count)
+    }
+
     func testTileMeshesShareEdgesAndKeepTheMapOrigin() {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 2)
         for z in 7...18 {
