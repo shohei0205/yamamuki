@@ -125,6 +125,23 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertGreaterThan(seen.count, 5)
     }
 
+    func testWaterOutsideTheImageDoesNotLoadMoreNeighbors() throws {
+        // 原点は 4 枚の境界。各タイルの外周にも水があるが、画面から遠い側の補正は不要。
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 300)
+        var seen = Set<SurfaceTile>()
+        func draw(_ level: SurfaceLevel) throws -> [UInt32] {
+            try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil, size: 65) { key in
+                XCTAssertTrue(seen.insert(key).inserted)
+                let water = [UInt8](repeating: 40, count: level.tilePixels * level.tilePixels)
+                return SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: water)
+            }
+        }
+        let expected = try draw(SurfaceLevel(z: 0, tilePixels: 256))
+        seen.removeAll()
+        XCTAssertEqual(expected, try draw(SurfaceLevel(z: 4, tilePixels: 16)))
+        XCTAssertEqual(seen.count, 4)
+    }
+
     func testTileBoundariesDoNotChangePixels() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
         func draw(_ level: SurfaceLevel) throws -> [UInt32] {

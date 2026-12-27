@@ -8,6 +8,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.atan2
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -96,7 +97,9 @@ object SurfaceRaster {
     // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。
     // 細い川では 34/255 まで下げる。境界を 128 にそろえてから画素間を補間する。
     internal fun waterMask(
-        tile: SurfaceTile, side: Int, raw: ByteArray, gain: Int, load: (SurfaceTile) -> TileLayers?,
+        tile: SurfaceTile, side: Int, raw: ByteArray, gain: Int,
+        columns: IntRange = 0 until side, rows: IntRange = 0 until side,
+        load: (SurfaceTile) -> TileLayers?,
     ): ByteArray {
         if (gain <= GAIN_ONE) return raw
         val result = raw.copyOf()
@@ -113,28 +116,29 @@ object SurfaceRaster {
             val data = neighbors[key] ?: return 0
             return data[(y - dy * side) * side + x - dx * side].toInt() and 255
         }
-        for (i in raw.indices) {
-            val v = raw[i].toInt() and 255
-            if (v <= 12 || v == 255) continue
-            val x = i % side
-            val y = i / side
-            val left = sample(x - 1, y)
-            val right = sample(x + 1, y)
-            val up = sample(x, y - 1)
-            val down = sample(x, y + 1)
-            val nw = sample(x - 1, y - 1)
-            val ne = sample(x + 1, y - 1)
-            val sw = sample(x - 1, y + 1)
-            val se = sample(x + 1, y + 1)
-            val peak = maxOf(v, maxOf(maxOf(left, right), maxOf(up, down)), maxOf(maxOf(nw, ne), maxOf(sw, se)))
-            // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
-            val banks = maxOf(maxOf(minOf(left, right), minOf(up, down)), maxOf(minOf(nw, se), minOf(ne, sw)))
-            // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
-            val strength = (peak - 145).coerceIn(0, 70)
-            val valley = (strength * (banks - v).coerceIn(0, 46) + 23) / 46
-            val edge = maxOf(34, (peak * 55 + 50) / 100)
-            val normalized = ((128 * v + edge / 2) / edge - valley).coerceIn(0, 255)
-            result[i] = (v + (((normalized - v) * blend + 128) shr 8)).toByte()
+        for (y in rows) {
+            for (x in columns) {
+                val i = y * side + x
+                val v = raw[i].toInt() and 255
+                if (v <= 12 || v == 255) continue
+                val left = sample(x - 1, y)
+                val right = sample(x + 1, y)
+                val up = sample(x, y - 1)
+                val down = sample(x, y + 1)
+                val nw = sample(x - 1, y - 1)
+                val ne = sample(x + 1, y - 1)
+                val sw = sample(x - 1, y + 1)
+                val se = sample(x + 1, y + 1)
+                val peak = maxOf(v, maxOf(maxOf(left, right), maxOf(up, down)), maxOf(maxOf(nw, ne), maxOf(sw, se)))
+                // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
+                val banks = maxOf(maxOf(minOf(left, right), minOf(up, down)), maxOf(minOf(nw, se), minOf(ne, sw)))
+                // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
+                val strength = (peak - 145).coerceIn(0, 70)
+                val valley = (strength * (banks - v).coerceIn(0, 46) + 23) / 46
+                val edge = maxOf(34, (peak * 55 + 50) / 100)
+                val normalized = ((128 * v + edge / 2) / edge - valley).coerceIn(0, 255)
+                result[i] = (v + (((normalized - v) * blend + 128) shr 8)).toByte()
+            }
         }
         return result
     }
@@ -216,8 +220,7 @@ object SurfaceRaster {
         return plan.out
     }
 
-    // 3×3 の補間を行う拡大時だけ、最大 4 本の横帯を並行して描く。
-    // 広域表示では復号の待ち時間が長くなるため、タイルを順に読みながら 1 本で描く。
+    // 復号を先に済ませてから、空いたワーカーが次の帯を描く。SQLite は並行して呼ばない。
     suspend fun renderDetail(
         frame: SurfaceFrame,
         level: SurfaceLevel,
@@ -228,15 +231,20 @@ object SurfaceRaster {
     ): IntArray {
         val plan = RenderPlan(frame, level, palette, shade, size, true, tile)
         val context = currentCoroutineContext()
-        if (plan.gain == GAIN_ONE) {
+        val workers = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)
+        if (workers == 1 || !plan.prepare { context.ensureActive() }) {
             plan.draw(0 until size) { context.ensureActive() }
             return plan.out
         }
-        val bands = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, minOf(4, size))
+        val next = AtomicInteger()
         coroutineScope {
-            repeat(bands) { i ->
+            repeat(workers) {
                 launch(Dispatchers.Default) {
-                    plan.draw(i * size / bands until (i + 1) * size / bands) { ensureActive() }
+                    while (true) {
+                        val start = next.getAndAdd(GRID)
+                        if (start >= size) break
+                        plan.draw(start until minOf(size, start + GRID)) { ensureActive() }
+                    }
                 }
             }
         }
@@ -273,10 +281,44 @@ object SurfaceRaster {
             return originals[key]
         }
 
-        // SQLite の読み込みと補正だけを直列化し、各帯には読み取り専用のタイルを渡す。
-        @Synchronized
+        // 格子内は 4 隅の加重平均。丸めと 3×3 補間の分を含めて外側に 2 画素足す。
+        private val world = (last + 1L) * tilePixels
+        private fun bounds(values: DoubleArray): LongRange {
+            val lo = floor(values.min() * world).toLong() - 2
+            val hi = floor(values.max() * world).toLong() + 2
+            return maxOf(0L, lo)..minOf(world - 1, hi)
+        }
+        private val xs = bounds(grid.us)
+        private val ys = bounds(grid.vs)
+        private var prepared = false
+
+        // 日付変更線をまたぐなど範囲が極端に広いときは、従来どおり必要になったタイルだけを読む。
+        fun prepare(checkCancellation: () -> Unit): Boolean {
+            val columns = xs.first / tilePixels..xs.last / tilePixels
+            val rows = ys.first / tilePixels..ys.last / tilePixels
+            // 一括で準備するのは最大 8×8 枚、合計 1,600 万画素まで。
+            val width = columns.last - columns.first + 1
+            val height = rows.last - rows.first + 1
+            if (width !in 1L..8L || height !in 1L..8L ||
+                width * height * tilePixels * tilePixels > 16_000_000L) return false
+            for (y in rows) {
+                for (x in columns) {
+                    checkCancellation()
+                    load(y * (last + 1L) + x, x.toInt(), y.toInt())
+                }
+            }
+            originals.clear()
+            prepared = true
+            return true
+        }
+
+        private fun local(range: LongRange, index: Int): IntRange {
+            val start = index.toLong() * tilePixels
+            return maxOf(0L, range.first - start).toInt()..minOf(tilePixels - 1L, range.last - start).toInt()
+        }
+
         fun load(key: Long, tx: Int, ty: Int): TileLayers? {
-            if (loaded.containsKey(key)) return loaded[key]
+            if (prepared || loaded.containsKey(key)) return loaded[key]
             val keyTile = SurfaceTile(level.z, tx, ty)
             var layers = original(keyTile)
             if (layers != null) {
@@ -288,7 +330,9 @@ object SurfaceRaster {
             }
             val waterLayer = layers?.water
             if (layers != null && waterLayer != null && gain > GAIN_ONE) {
-                layers = TileLayers(layers.forest, layers.hillshade, waterMask(keyTile, tilePixels, waterLayer, gain, ::original))
+                // 描かない区画の水際を補正するためだけに、隣のタイルを復号しない。
+                val water = waterMask(keyTile, tilePixels, waterLayer, gain, local(xs, tx), local(ys, ty), ::original)
+                layers = TileLayers(layers.forest, layers.hillshade, water)
             }
             loaded[key] = layers
             return layers

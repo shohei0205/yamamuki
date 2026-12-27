@@ -127,6 +127,34 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun waterOutsideTheImageDoesNotLoadMoreNeighbors() = kotlinx.coroutines.runBlocking {
+        // 原点は 4 枚の境界。各タイルの外周にも水があるが、画面から遠い側の補正は不要。
+        val frame = SurfaceFrame(0.0, 0.0, 300.0)
+        val seen = mutableSetOf<SurfaceTile>()
+        fun layers(side: Int) = SurfaceRaster.TileLayers(null, null, ByteArray(side * side) { 40 })
+        val expected = SurfaceRaster.render(frame, SurfaceLevel(0, 256), gray, null, 65) { layers(256) }
+        val actual = SurfaceRaster.renderDetail(frame, SurfaceLevel(4, 16), gray, null, 65) {
+            assertTrue(seen.add(it))
+            layers(16)
+        }
+        kotlin.test.assertContentEquals(expected, actual)
+        assertEquals(4, seen.size)
+    }
+
+    @Test
+    fun bandDrawingMatchesSequentialDrawWhenZoomedOut() = kotlinx.coroutines.runBlocking {
+        val level = SurfaceLevel(5, 16)
+        fun data(key: SurfaceTile) = if (key.x == key.y) null else SurfaceRaster.TileLayers(
+            ByteArray(256) { (key.x * 11 + key.y * 13 + it).toByte() }, null, null)
+        for (radius in listOf(3200.0, 7500.0)) {
+            val frame = SurfaceFrame(0.0, 0.0, radius)
+            val expected = SurfaceRaster.render(frame, level, gray, null, 67, tile = ::data)
+            val actual = SurfaceRaster.renderDetail(frame, level, gray, null, 67, ::data)
+            kotlin.test.assertContentEquals(expected, actual)
+        }
+    }
+
+    @Test
     fun parallelDrawSharesMissingTilesAndPropagatesErrors() = kotlinx.coroutines.runBlocking {
         val frame = SurfaceFrame(0.0, 0.0, 1500.0)
         val level = SurfaceLevel(4, 16)

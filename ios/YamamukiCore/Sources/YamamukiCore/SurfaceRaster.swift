@@ -101,6 +101,7 @@ public enum SurfaceRaster {
     // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。
     // 細い川では 34/255 まで下げる。境界を 128 にそろえてから画素間を補間する。
     static func waterMask(_ tile: SurfaceTile, side: Int, raw: [UInt8], gain: Int,
+                          columns: Range<Int>? = nil, rows: Range<Int>? = nil,
                           load: (SurfaceTile) throws -> TileLayers?) rethrows -> [UInt8] {
         guard gain > gainOne else { return raw }
         var result = raw
@@ -117,28 +118,29 @@ public enum SurfaceRaster {
             guard let data = neighbors[key] ?? nil, data.count == raw.count else { return 0 }
             return Int(data[(y - dy * side) * side + x - dx * side])
         }
-        for i in raw.indices {
-            let v = Int(raw[i])
-            if v <= 12 || v == 255 { continue }
-            let x = i % side
-            let y = i / side
-            let left = try sample(x - 1, y)
-            let right = try sample(x + 1, y)
-            let up = try sample(x, y - 1)
-            let down = try sample(x, y + 1)
-            let nw = try sample(x - 1, y - 1)
-            let ne = try sample(x + 1, y - 1)
-            let sw = try sample(x - 1, y + 1)
-            let se = try sample(x + 1, y + 1)
-            let peak = max(v, max(max(left, right), max(up, down)), max(max(nw, ne), max(sw, se)))
-            // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
-            let banks = max(max(min(left, right), min(up, down)), max(min(nw, se), min(ne, sw)))
-            // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
-            let strength = min(70, max(0, peak - 145))
-            let valley = (strength * min(46, max(0, banks - v)) + 23) / 46
-            let edge = max(34, (peak * 55 + 50) / 100)
-            let normalized = max(0, min(255, (128 * v + edge / 2) / edge - valley))
-            result[i] = UInt8(v + (((normalized - v) * blend + 128) >> 8))
+        for y in rows ?? (0..<side) {
+            for x in columns ?? (0..<side) {
+                let i = y * side + x
+                let v = Int(raw[i])
+                if v <= 12 || v == 255 { continue }
+                let left = try sample(x - 1, y)
+                let right = try sample(x + 1, y)
+                let up = try sample(x, y - 1)
+                let down = try sample(x, y + 1)
+                let nw = try sample(x - 1, y - 1)
+                let ne = try sample(x + 1, y - 1)
+                let sw = try sample(x - 1, y + 1)
+                let se = try sample(x + 1, y + 1)
+                let peak = max(v, max(max(left, right), max(up, down)), max(max(nw, ne), max(sw, se)))
+                // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
+                let banks = max(max(min(left, right), min(up, down)), max(min(nw, se), min(ne, sw)))
+                // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
+                let strength = min(70, max(0, peak - 145))
+                let valley = (strength * min(46, max(0, banks - v)) + 23) / 46
+                let edge = max(34, (peak * 55 + 50) / 100)
+                let normalized = max(0, min(255, (128 * v + edge / 2) / edge - valley))
+                result[i] = UInt8(v + (((normalized - v) * blend + 128) >> 8))
+            }
         }
         return result
     }
@@ -243,6 +245,17 @@ public enum SurfaceRaster {
         var currentKey = -1
         var current: TileLayers?
         let worldPixels = (last + 1) * tilePixels
+        // 格子内は 4 隅の加重平均。丸めと 3×3 補間の分を含めて外側に 2 画素足す。
+        func bounds(_ values: [Double]) -> Range<Int> {
+            let lo = Int(floor((values.min() ?? 0) * Double(worldPixels))) - 2
+            let hi = Int(floor((values.max() ?? 0) * Double(worldPixels))) + 3
+            return lo..<hi
+        }
+        let xs = bounds(us), ys = bounds(vs)
+        func local(_ range: Range<Int>, _ index: Int) -> Range<Int> {
+            let start = index * tilePixels
+            return ((range.lowerBound - start)..<(range.upperBound - start)).clamped(to: 0..<tilePixels)
+        }
         // 4 画素ぶんの、地面を塗る範囲・森林・陰影・水域の濃さ。
         var ground = [Int](repeating: 0, count: 4)
         var forest = [Int](repeating: 0, count: 4)
@@ -284,7 +297,8 @@ public enum SurfaceRaster {
                         }
                     }
                     if let source = layers, let raw = source.water, gain > gainOne {
-                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain, load: original)
+                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain,
+                                                 columns: local(xs, tx), rows: local(ys, ty), load: original)
                         layers = TileLayers(forest: source.forest, hillshade: source.hillshade, water: mask)
                     }
                     loaded[key] = .some(layers)
