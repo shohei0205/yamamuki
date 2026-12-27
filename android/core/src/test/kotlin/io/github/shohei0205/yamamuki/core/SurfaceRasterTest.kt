@@ -171,6 +171,48 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun screenViewportKeepsMapOriginAndLimitsLargeImages() {
+        val frame = SurfaceFrame(35.0, 139.0, 4.0)
+        val observer = MapCenter(35.0, 139.0)
+        val center = MapCenter(35.005, 139.003)
+        fun view(width: Double, height: Double) =
+            SurfaceRaster.screenViewport(frame, observer, center, 37.0, width, height, 2023.0, 900.0)
+        assertNull(view(0.0, 0.0))
+        val v = checkNotNull(view(1080.0, 2243.0))
+        assertEquals(1254, v.width)
+        assertEquals(2417, v.height)
+        assertEquals(900.0, v.pixelsPerKm)
+        val offset = PanGeometry.observerOffset(observer, center, 37.0)
+        assertEquals(627.0 + offset.x * 900, v.originX, 1e-6)
+        assertEquals(2110.0 - offset.y * 900, v.originY, 1e-6)
+        val large = checkNotNull(view(3840.0, 2160.0))
+        assertTrue(large.width * large.height < 4_010_000)
+        assertTrue(large.pixelsPerKm < 900)
+    }
+
+    @Test
+    fun viewportMatchesCropAndRotation() = kotlinx.coroutines.runBlocking<Unit> {
+        val frame = SurfaceFrame(35.0, 139.0, 64.0)
+        val level = SurfaceLevel(10, 32)
+        fun data(key: SurfaceTile) = IntArray(1024) { grayOf((it + key.x + key.y) and 255) }
+        val full = SurfaceRaster.renderImage(frame, level, 128, tile = ::data)
+        for (angle in listOf(0.0, 90.0)) {
+            val view = SurfaceRaster.Viewport(55, 79, 32.0, 64.0, 1.0, angle)
+            val keys = SurfaceRaster.imageTiles(frame, level, view = view).toSet()
+            val actual = SurfaceRaster.renderImageDetail(frame, level, view = view) {
+                check(it in keys)
+                data(it)
+            }
+            val expected = IntArray(55 * 79) {
+                val x = it % 55
+                val y = it / 55
+                if (angle == 0.0) full[y * 128 + x + 32] else full[(32 + x) * 128 + 127 - y]
+            }
+            kotlin.test.assertContentEquals(expected, actual)
+        }
+    }
+
+    @Test
     fun onlineBandsShareDecodedAndMissingTiles() = kotlinx.coroutines.runBlocking<Unit> {
         val frame = SurfaceFrame(0.0, 0.0, 1500.0)
         val level = SurfaceLevel(4, 16)

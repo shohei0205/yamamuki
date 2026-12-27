@@ -142,6 +142,53 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(seen.count, 4)
     }
 
+    func testScreenViewportKeepsMapOriginAndLimitsLargeImages() throws {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 4)
+        let observer = MapCenter(35, 139)
+        let center = MapCenter(35.005, 139.003)
+        func view(_ width: Double, _ height: Double) -> SurfaceRaster.Viewport? {
+            SurfaceRaster.screenViewport(frame, observer: observer, center: center, heading: 37,
+                width: width, height: height, originY: 2023, pixelsPerKm: 900)
+        }
+        XCTAssertNil(view(0, 0))
+        let v = try XCTUnwrap(view(1080, 2243))
+        XCTAssertEqual(v.width, 1254)
+        XCTAssertEqual(v.height, 2417)
+        XCTAssertEqual(v.pixelsPerKm, 900)
+        let offset = PanGeometry.observerOffset(observer, viewport: center, heading: 37)
+        XCTAssertEqual(v.originX, 627 + offset.x * 900, accuracy: 1e-6)
+        XCTAssertEqual(v.originY, 2110 - offset.y * 900, accuracy: 1e-6)
+        let large = try XCTUnwrap(view(3840, 2160))
+        XCTAssertLessThan(large.width * large.height, 4_010_000)
+        XCTAssertLessThan(large.pixelsPerKm, 900)
+    }
+
+    func testViewportMatchesCropAndRotation() async throws {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 64)
+        let level = SurfaceLevel(z: 10, tilePixels: 32)
+        let data: @Sendable (SurfaceTile) -> [UInt32]? = { key in
+            (0..<1024).map { index in
+                let gray = UInt32((index + key.x + key.y) & 255)
+                return 0xFF000000 | gray * 0x010101
+            }
+        }
+        let full = try SurfaceRaster.renderImage(frame, level: level, size: 128, tile: data)
+        for angle in [0.0, 90.0] {
+            let view = SurfaceRaster.Viewport(width: 55, height: 79, originX: 32, originY: 64, pixelsPerKm: 1, heading: angle)
+            let keys = Set(SurfaceRaster.imageTiles(frame, level: level, view: view))
+            let actual = try await SurfaceRaster.renderImageDetail(frame, level: level, view: view) {
+                keys.contains($0) ? data($0) : nil
+            }
+            var expected = [UInt32]()
+            for y in 0..<79 {
+                for x in 0..<55 {
+                    expected.append(angle == 0 ? full[y * 128 + x + 32] : full[(32 + x) * 128 + 127 - y])
+                }
+            }
+            XCTAssertEqual(expected, actual)
+        }
+    }
+
     func testOnlineBandsMatchSequentialImage() async throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
         let level = SurfaceLevel(z: 4, tilePixels: 16)

@@ -25,7 +25,7 @@ data class SurfaceFrame(val centerLat: Double, val centerLon: Double, val radius
  * 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
  *
  * タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
- * そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを 1 枚だけ回して貼る。
+ * そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを回して貼る。オンライン地図では表示範囲の詳細も別に描く。
  * 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す([needsRender])。
  */
 object SurfaceRaster {
@@ -535,17 +535,59 @@ object SurfaceRaster {
     /**
      * 画像の格子の点ごとの、世界全体を 0〜1 とした位置。格子の間隔は [GRID] 画素で、間の画素は格子の値から直線で求める。
      */
-    private class WorldGrid(frame: SurfaceFrame, size: Int) {
-        val nodes = (size + GRID - 1) / GRID + 1
-        val us = DoubleArray(nodes * nodes)
-        val vs = DoubleArray(nodes * nodes)
+    /** 画面の実画素で指定する描画範囲。原点は方位盤の中心で、上方向が [heading] 度。 */
+    data class Viewport(
+        val width: Int, val height: Int, val originX: Double, val originY: Double,
+        val pixelsPerKm: Double, val heading: Double,
+    ) {
+        init {
+            require(width > 0 && height > 0 && width <= Int.MAX_VALUE / height)
+            require(pixelsPerKm.isFinite() && pixelsPerKm > 0 && heading.isFinite())
+            require(originX.isFinite() && originY.isFinite())
+        }
+    }
+
+    /** 広域画像と同じ投影で、画面と短辺の 8% の余白だけを描く。大画面では約 400 万画素に抑える。 */
+    fun screenViewport(
+        frame: SurfaceFrame, observer: MapCenter, center: MapCenter, heading: Double,
+        width: Double, height: Double, originY: Double, pixelsPerKm: Double,
+    ): Viewport? {
+        if (!(width > 0 && height > 0 && pixelsPerKm > 0)) return null
+        val margin = kotlin.math.ceil(minOf(width, height) * 0.08)
+        val w = width + 2 * margin
+        val h = height + 2 * margin
+        val scale = minOf(1.0, kotlin.math.sqrt(4_000_000.0 / (w * h)), 4096.0 / maxOf(w, h))
+        val angle = PanGeometry.imageHeading(observer, center, MapCenter(frame.centerLat, frame.centerLon), heading)
+        val offset = DialGeometry.project(
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
+            GeoMath.bearingDeg(frame.centerLat, frame.centerLon, center.latitude, center.longitude), angle,
+        )
+        return Viewport(
+            kotlin.math.ceil(w * scale).toInt(), kotlin.math.ceil(h * scale).toInt(),
+            (w / 2 - offset.x * pixelsPerKm) * scale, (originY + margin + offset.y * pixelsPerKm) * scale,
+            pixelsPerKm * scale, angle,
+        )
+    }
+
+    private class WorldGrid(frame: SurfaceFrame, size: Int, view: Viewport? = null) {
+        val nodes = ((view?.width ?: size) + GRID - 1) / GRID + 1
+        private val rows = ((view?.height ?: size) + GRID - 1) / GRID + 1
+        val us = DoubleArray(nodes * rows)
+        val vs = DoubleArray(nodes * rows)
 
         init {
-            val kmPerPixel = frame.radiusKm * 2.0 / size
-            for (b in 0 until nodes) {
+            val kmPerPixel = if (view == null) frame.radiusKm * 2.0 / size else 1.0 / view.pixelsPerKm
+            val angle = Math.toRadians(view?.heading ?: 0.0)
+            val c = kotlin.math.cos(angle)
+            val s = kotlin.math.sin(angle)
+            val x0 = view?.originX?.times(kmPerPixel) ?: frame.radiusKm
+            val y0 = view?.originY?.times(kmPerPixel) ?: frame.radiusKm
+            for (b in 0 until rows) {
                 for (a in 0 until nodes) {
-                    val east = a * GRID * kmPerPixel - frame.radiusKm
-                    val north = frame.radiusKm - b * GRID * kmPerPixel
+                    val right = a * GRID * kmPerPixel - x0
+                    val up = y0 - b * GRID * kmPerPixel
+                    val east = right * c + up * s
+                    val north = up * c - right * s
                     val (lat, lon) = GeoMath.destination(
                         frame.centerLat, frame.centerLon, hypot(east, north), Math.toDegrees(atan2(east, north)),
                     )
@@ -560,8 +602,8 @@ object SurfaceRaster {
      * [frame] の画像を地図の画像のタイル([OnlineSurface])から作るのに読む、[level] のタイル。画像の範囲にかかるものだけ
      * (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
      */
-    fun imageTiles(frame: SurfaceFrame, level: SurfaceLevel, size: Int = SIZE): List<SurfaceTile> {
-        val grid = WorldGrid(frame, size)
+    fun imageTiles(frame: SurfaceFrame, level: SurfaceLevel, size: Int = SIZE, view: Viewport? = null): List<SurfaceTile> {
+        val grid = WorldGrid(frame, size, view)
         val worldPixels = SurfaceTiles.tileCount(level.z) * level.tilePixels
         val last = SurfaceTiles.tileCount(level.z).toInt() - 1
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -610,12 +652,15 @@ object SurfaceRaster {
         frame: SurfaceFrame,
         level: SurfaceLevel,
         size: Int = SIZE,
+        view: Viewport? = null,
         tile: (SurfaceTile) -> IntArray?,
     ): IntArray {
         require(size > 0) { "画像の一辺 $size が正の数ではありません" }
-        val workers = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, minOf(size, 4))
-        val grid = WorldGrid(frame, size)
-        val out = IntArray(size * size)
+        val width = view?.width ?: size
+        val height = view?.height ?: size
+        val workers = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, minOf(height, 4))
+        val grid = WorldGrid(frame, size, view)
+        val out = IntArray(width * height)
         // 同じタイルを使う帯だけが復号を待つ。欠けたタイルも含め、復号は 1 枚につき 1 回。
         val shared = HashMap<SurfaceTile, Lazy<IntArray?>>()
         fun decode(key: SurfaceTile): IntArray? {
@@ -626,7 +671,7 @@ object SurfaceRaster {
             repeat(workers) { i ->
                 launch(Dispatchers.Default) {
                     drawImageRows(
-                        grid, level, size, out, size * i / workers, size * (i + 1) / workers,
+                        grid, level, width, out, height * i / workers, height * (i + 1) / workers,
                         { coroutineContext.ensureActive() }, ::decode,
                     )
                 }

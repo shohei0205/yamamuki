@@ -20,7 +20,7 @@ public struct SurfaceFrame: Hashable, Sendable {
 /// 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
 ///
 /// タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
-/// そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを 1 枚だけ回して貼る。
+/// そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを回して貼る。オンライン地図では表示範囲の詳細も別に描く。
 /// 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す(`needsRender`)。
 public enum SurfaceRaster {
     /// 画像の一辺の画素数。
@@ -443,20 +443,68 @@ public enum SurfaceRaster {
     }
 
     /// 画像の格子の点ごとの、世界全体を 0〜1 とした位置。格子の間隔は `grid` 画素で、間の画素は格子の値から直線で求める。
+    /// 画面の実画素で指定する描画範囲。原点は方位盤の中心で、上方向が heading 度。
+    public struct Viewport: Equatable, Sendable {
+        public let width: Int
+        public let height: Int
+        public let originX: Double
+        public let originY: Double
+        public let pixelsPerKm: Double
+        public let heading: Double
+
+        public init(width: Int, height: Int, originX: Double, originY: Double, pixelsPerKm: Double, heading: Double) {
+            precondition(width > 0 && height > 0 && width <= Int.max / height)
+            precondition(pixelsPerKm.isFinite && pixelsPerKm > 0 && heading.isFinite)
+            precondition(originX.isFinite && originY.isFinite)
+            self.width = width
+            self.height = height
+            self.originX = originX
+            self.originY = originY
+            self.pixelsPerKm = pixelsPerKm
+            self.heading = heading
+        }
+    }
+
+    /// 広域画像と同じ投影で、画面と短辺の 8% の余白だけを描く。大画面では約 400 万画素に抑える。
+    public static func screenViewport(_ frame: SurfaceFrame, observer: MapCenter, center: MapCenter, heading: Double,
+                                      width: Double, height: Double, originY: Double, pixelsPerKm: Double) -> Viewport? {
+        guard width > 0, height > 0, pixelsPerKm > 0 else { return nil }
+        let margin = ceil(min(width, height) * 0.08)
+        let w = width + 2 * margin
+        let h = height + 2 * margin
+        let scale = min(1.0, sqrt(4_000_000.0 / (w * h)), 4096.0 / max(w, h))
+        let angle = PanGeometry.imageHeading(observer, viewport: center,
+            imageCenter: MapCenter(frame.centerLat, frame.centerLon), heading: heading)
+        let offset = DialGeometry.project(
+            distanceKm: GeoMath.distanceKm(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
+            bearingDeg: GeoMath.bearingDeg(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
+            headingDeg: angle)
+        return Viewport(width: Int(ceil(w * scale)), height: Int(ceil(h * scale)),
+            originX: (w / 2 - offset.x * pixelsPerKm) * scale, originY: (originY + margin + offset.y * pixelsPerKm) * scale,
+            pixelsPerKm: pixelsPerKm * scale, heading: angle)
+    }
+
     private struct WorldGrid {
         let nodes: Int
         var us: [Double]
         var vs: [Double]
 
-        init(_ frame: SurfaceFrame, size: Int) {
-            nodes = (size + grid - 1) / grid + 1
-            us = [Double](repeating: 0, count: nodes * nodes)
-            vs = [Double](repeating: 0, count: nodes * nodes)
-            let kmPerPixel = frame.radiusKm * 2 / Double(size)
-            for b in 0..<nodes {
+        init(_ frame: SurfaceFrame, size: Int, view: Viewport? = nil) {
+            nodes = ((view?.width ?? size) + grid - 1) / grid + 1
+            let rows = ((view?.height ?? size) + grid - 1) / grid + 1
+            us = [Double](repeating: 0, count: nodes * rows)
+            vs = [Double](repeating: 0, count: nodes * rows)
+            let kmPerPixel = view.map { 1.0 / $0.pixelsPerKm } ?? (frame.radiusKm * 2 / Double(size))
+            let angle = (view?.heading ?? 0) * Double.pi / 180
+            let c = cos(angle), s = sin(angle)
+            let x0 = view.map { $0.originX * kmPerPixel } ?? frame.radiusKm
+            let y0 = view.map { $0.originY * kmPerPixel } ?? frame.radiusKm
+            for b in 0..<rows {
                 for a in 0..<nodes {
-                    let east = Double(a * grid) * kmPerPixel - frame.radiusKm
-                    let north = frame.radiusKm - Double(b * grid) * kmPerPixel
+                    let right = Double(a * grid) * kmPerPixel - x0
+                    let up = y0 - Double(b * grid) * kmPerPixel
+                    let east = right * c + up * s
+                    let north = up * c - right * s
                     let point = GeoMath.destination(
                         frame.centerLat, frame.centerLon, distanceKm: hypot(east, north), bearingDeg: degrees(atan2(east, north))
                     )
@@ -469,8 +517,9 @@ public enum SurfaceRaster {
 
     /// `frame` の画像を地図の画像のタイル(`OnlineSurface`)から作るのに読む、`level` のタイル。画像の範囲にかかるものだけ
     /// (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
-    public static func imageTiles(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size) -> [SurfaceTile] {
-        let worldGrid = WorldGrid(frame, size: size)
+    public static func imageTiles(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size,
+                                  view: Viewport? = nil) -> [SurfaceTile] {
+        let worldGrid = WorldGrid(frame, size: size, view: view)
         let tilesPerSide = Int(SurfaceTiles.tileCount(level.z))
         let worldPixels = Double(tilesPerSide * level.tilePixels)
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -529,23 +578,26 @@ public enum SurfaceRaster {
 
     /// 方位盤の地図を横長の帯に分けて描く。異なるタイルは同時に復号できる。
     public static func renderImageDetail(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size,
+                                         view: Viewport? = nil,
                                          tile: @escaping @Sendable (SurfaceTile) -> [UInt32]?) async throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
-        let workers = min(size, 4, max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
-        let world = WorldGrid(frame, size: size)
+        let width = view?.width ?? size
+        let height = view?.height ?? size
+        let workers = min(height, 4, max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
+        let world = WorldGrid(frame, size: size, view: view)
         let shared = ImageTiles()
         return try await withThrowingTaskGroup(of: (Int, [UInt32]).self) { group in
             for i in 0..<workers {
-                let rows = (size * i / workers)..<(size * (i + 1) / workers)
+                let rows = (height * i / workers)..<(height * (i + 1) / workers)
                 group.addTask {
-                    let pixels = try drawImageRows(world, level: level, size: size, rows: rows,
+                    let pixels = try drawImageRows(world, level: level, size: width, rows: rows,
                                                    checkCancellation: { try Task.checkCancellation() }) {
                         shared.pixels($0, decode: tile)
                     }
-                    return (rows.lowerBound * size, pixels)
+                    return (rows.lowerBound * width, pixels)
                 }
             }
-            var out = [UInt32](repeating: 0, count: size * size)
+            var out = [UInt32](repeating: 0, count: width * height)
             for try await (start, pixels) in group {
                 out.replaceSubrange(start..<(start + pixels.count), with: pixels)
             }

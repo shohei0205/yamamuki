@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import io.github.shohei0205.yamamuki.core.GeoMath
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
@@ -321,13 +322,28 @@ private fun DrawScope.drawSurface(
     val o = DialGeometry.project(distanceKm, bearingDeg, imageHeading)
     val center = Offset(origin.x - (o.x * pxPerKm).toFloat(), origin.y + (o.y * pxPerKm).toFloat())
     val half = (frame.radiusKm * pxPerKm).toFloat()
-    rotate(-imageHeading.toFloat(), pivot = center) {
+    fun DrawScope.drawBase() = rotate(-imageHeading.toFloat(), pivot = center) {
         drawImage(
             surface.bitmap,
             dstOffset = IntOffset((center.x - half).roundToInt(), (center.y - half).roundToInt()),
             dstSize = IntSize((half * 2).roundToInt(), (half * 2).roundToInt()),
             filterQuality = FilterQuality.Medium,
         )
+    }
+    val detail = surface.detail ?: return drawBase()
+    val view = detail.view
+    val ratio = pxPerKm / view.pixelsPerKm
+    val left = (center.x - view.originX * ratio).roundToInt()
+    val top = (center.y - view.originY * ratio).roundToInt()
+    val width = (view.width * ratio).roundToInt().coerceAtLeast(1)
+    val height = (view.height * ratio).roundToInt().coerceAtLeast(1)
+    val rotation = Heading.delta(imageHeading, view.heading).toFloat()
+    rotate(rotation, pivot = center) {
+        // 半透明の地図を二重に重ねず、詳細画像からはみ出した範囲だけ広域画像で埋める。
+        clipRect(left.toFloat(), top.toFloat(), (left + width).toFloat(), (top + height).toFloat(), ClipOp.Difference) {
+            rotate(-rotation, pivot = center) { drawBase() }
+        }
+        drawImage(detail.bitmap, dstOffset = IntOffset(left, top), dstSize = IntSize(width, height), filterQuality = FilterQuality.Low)
     }
 }
 
