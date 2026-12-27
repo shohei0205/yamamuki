@@ -206,4 +206,21 @@ final class PanoramaLabelTrackerTests: XCTestCase {
             }
         }
     }
+
+    func testDropsLoweredLabelWhenPeakGoesOutOfSight() throws {
+        let tracker = PanoramaLabelTracker()
+        func at(_ ms: Double, _ peakY: Double) -> [PanoramaLabelTracker.Shown] {
+            tracker.update(
+                nowMs: ms, ids: ["a"], candidates: [PanoramaLabels.Candidate(x: 300, bottom: peakY - 10, width: 80, height: 20, peakY: peakY)],
+                widthPx: 600, maxCount: 15, layoutKey: [0], edgeMargin: 8, minTop: 100, maxBottom: 400, visibleTop: 100)
+        }
+        // 山頂のすぐ上には置けないので、山頂の下へずらして出す。
+        _ = at(0, 105)
+        XCTAssertGreaterThan(try XCTUnwrap(at(300, 105).first).bottom, 105)
+        XCTAssertTrue(tracker.isShown("a"))
+        // 山頂が目盛りの裏に入ったら消す。
+        _ = at(310, 98)
+        XCTAssertFalse(tracker.isShown("a"))
+        XCTAssertTrue(at(700, 98).isEmpty)
+    }
 }

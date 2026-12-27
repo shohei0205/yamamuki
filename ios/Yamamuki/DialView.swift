@@ -20,11 +20,14 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
+    /// 拡大中に景色を上下にずらした角度(`PanoramaAim.tiltDeg`)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
+    @State private var panoramaTilt = 0.0
     /// 眺望の山名の札の、出し入れの途中の状態。
     @State private var panoramaLabels = PanoramaLabelState()
     /// 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
     @State private var landscapeFov: Double?
+    @State private var landscapeTilt = 0.0
     /// 横画面プレビューの下部中央のバーを出している。触れたら出し、指を離してしばらくしたら隠す(`touchPreview`)。
     @State private var previewBarShown = false
     @State private var previewBarTask: Task<Void, Never>?
@@ -74,13 +77,18 @@ struct DialView: View {
                 if model.panorama {
                     // 地形データを選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える地形と山名(眺望)を出す。
                     // ピンチで見える方位の幅を変える。手動モードでは、横にスワイプして向きを変える(地図を動かす手動位置モードは使わない)。
+                    // 拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
+                    let frame = panoramaFrame(geometry)
+                    let aim = frame.fit(panoramaAim(geometry))
                     PanoramaSceneView(
                         image: panorama.image,
                         detail: panorama.detail,
                         imageId: panorama.imageId,
                         visible: panorama.visible,
                         headingDeg: panoramaHeading,
-                        fovDeg: shownFov(geometry),
+                        fovDeg: aim.fovDeg,
+                        tiltDeg: aim.tiltDeg,
+                        zoom: frame.zoom(fovDeg: aim.fovDeg),
                         verticalScale: panoramaExaggeration,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
                         // 横画面プレビューでは、標高は左下の地点の札に出す。
@@ -89,18 +97,17 @@ struct DialView: View {
                         textScale: model.settings.textScale,
                         chrome: landscape ? previewChrome(geometry.safeAreaInsets)
                             : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.mapButtonsHeight),
-                        onSwipe: { dx in
-                            // 向きを変えるのは手動モードだけ。
-                            guard let heading = panoramaManualHeading else { return }
-                            panoramaManualHeading = PanoramaScreen.swipedHeading(
-                                heading, dxPx: dx, widthPx: Double(landscape ? fullSize(geometry).width : geometry.size.width),
-                                fovDeg: shownFov(geometry))
+                        onSwipe: { dx, dy in
+                            lookAt(panoramaFrame(geometry).swiped(panoramaAim(geometry), dxPx: dx, dyPx: dy, turns: panoramaManualHeading != nil))
                         },
-                        onZoom: {
-                            let fov = shownFov(geometry)
-                            let zoomed = PanoramaScreen.zoomedFov(fov, zoom: $0)
-                            if landscape { landscapeFov = zoomed } else { panoramaFov = zoomed }
-                            return zoomed != fov
+                        onZoom: { zoom, from, to in
+                            let before = panoramaAim(geometry)
+                            let next = panoramaFrame(geometry).pinched(
+                                before, zoom: zoom, fromX: Double(from.x), fromY: Double(from.y), toX: Double(to.x), toY: Double(to.y),
+                                turns: panoramaManualHeading != nil)
+                            if landscape { landscapeFov = next.fovDeg } else { panoramaFov = next.fovDeg }
+                            lookAt(next)
+                            return next.fovDeg != before.fovDeg
                         },
                         onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
@@ -661,9 +668,30 @@ struct DialView: View {
             skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
-    /// 今の画面の向きでの、眺望の方位の幅(°)。
-    private func shownFov(_ geometry: GeometryProxy) -> Double {
-        (landscape ? landscapeFov : panoramaFov) ?? panoramaInitialFov(geometry)
+    /// スワイプとピンチで見る所を決めるための、画面の大きさと眺望の上下の範囲。眺望は画面下端の余白の裏まで描くので、その高さも入れる。
+    private func panoramaFrame(_ geometry: GeometryProxy) -> PanoramaFrame {
+        let image = panorama.image
+        let bleed = Double(geometry.safeAreaInsets.bottom)
+        let size = landscape ? fullSize(geometry) : CGSize(width: geometry.size.width, height: geometry.size.height + geometry.safeAreaInsets.bottom)
+        return PanoramaFrame(
+            widthPx: Double(size.width), heightPx: Double(size.height),
+            bottomInsetPx: bleed + Double(landscape ? Self.previewMargin + Self.previewOriginCenter : originBottom),
+            skylineDeg: image?.skylineDeg ?? .nan, highestDeg: image?.highestDeg ?? .nan, bottomDeg: image?.view.bottomDeg ?? .nan,
+            initialFovDeg: panoramaInitialFov(geometry),
+            skylineRatio: landscape ? PanoramaScreen.landscapeSkylineRatio : PanoramaScreen.skylineRatio,
+            verticalScale: panoramaExaggeration)
+    }
+
+    /// 今の画面の向きで、眺望で見ている所。
+    private func panoramaAim(_ geometry: GeometryProxy) -> PanoramaAim {
+        PanoramaAim(headingDeg: panoramaHeading, fovDeg: (landscape ? landscapeFov : panoramaFov) ?? panoramaInitialFov(geometry),
+                    tiltDeg: landscape ? landscapeTilt : panoramaTilt)
+    }
+
+    /// 眺望で見る所を変える。方位モードの向きは端末で決まるので、向きは手動モードのときだけ変える。
+    private func lookAt(_ aim: PanoramaAim) {
+        if panoramaManualHeading != nil { panoramaManualHeading = aim.headingDeg }
+        if landscape { landscapeTilt = aim.tiltDeg } else { panoramaTilt = aim.tiltDeg }
     }
 
     /// 横画面プレビューを出している。
@@ -848,7 +876,7 @@ struct DialView: View {
                     image: image, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
                     verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
                     textScale: model.settings.textScale, chrome: promoChrome,
-                    onSwipe: { _ in }, onZoom: { _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
+                    onSwipe: { _, _ in }, onZoom: { _, _, _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
                     fling: model.fling, canFling: { false }, interactive: false,
                     labelState: labels, labelTimeMs: Double(i) * 1000 / Double(fps))
                 HStack(alignment: .bottom) {

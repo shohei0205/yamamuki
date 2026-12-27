@@ -69,6 +69,9 @@ public final class PanoramaLabelTracker {
 
     public init() {}
 
+    /// 山の札を出しているか(消しかけのものは除く)。
+    public func isShown(_ id: String) -> Bool { entries[id]?.leaving == false }
+
     /// 時刻 `nowMs`(ミリ秒。起点は問わない)に出す札を、出す順に返す。`ids` は `candidates`(出す順)の山の ID。
     /// `layoutKey` は拡大の倍率や画面の大きさなど、変わったら札を並べ直すもの。`edgeMargin` は、札を出し始める端からの距離(画素)。
     /// ほかの引数は `PanoramaLabels.place` と同じ。
@@ -159,7 +162,9 @@ public final class PanoramaLabelTracker {
         }
         for i in active where !(relayout && idealIndices.contains(i)) {
             let area = boxOf(i)
-            if area.top < minTop - Self.slack || area.bottom > maxBottom + Self.slack || !free(area, taken + reserved.values) {
+            // 山頂の下へずらした札は、山頂が見えなくなったら残さない(新しく出すときと同じ)。
+            let lost = (entries[ids[i]]?.offset ?? 0) > Self.slack && candidates[i].peakY < visibleTop
+            if lost || area.top < minTop - Self.slack || area.bottom > maxBottom + Self.slack || !free(area, taken + reserved.values) {
                 // ボタンなどに当たったら、空いている所へ移す。無ければ消す。
                 guard let other = place([i], 1, taken + reserved.values).first else {
                     entries[ids[i]]?.leaving = true
