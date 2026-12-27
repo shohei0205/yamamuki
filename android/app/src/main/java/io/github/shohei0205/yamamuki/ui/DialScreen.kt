@@ -1113,7 +1113,7 @@ fun DialScreen(
                 // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
                 if (state.peakDataMissing) {
                     // 初回のダウンロードを「あとで」にしたときに、設定画面を探さなくても取得できるようにする。
-                    StatusLine(message = stringResource(R.string.dial_peak_data_missing), labeled = mapShown, mapShown = mapShown)
+                    StatusLine(message = stringResource(R.string.dial_peak_data_missing), labeled = mapShown || panorama, mapShown = mapShown)
                     PeakDataLabel(stringResource(R.string.dial_peak_data_download), onClick = viewModel::updatePeakData)
                 } else if (state.peakDataRefreshNeeded) {
                     PeakDataLabel(stringResource(R.string.peak_data_refresh_needed), onClick = viewModel::updatePeakData)
