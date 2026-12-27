@@ -76,17 +76,9 @@ object SurfaceRaster {
         return if (drift >= previous.radiusKm) PREVIEW_SIZE / 2 else PREVIEW_SIZE
     }
 
-    /** 表示する区画ごとに、同じズームから最大 3 段上の親までを探す。 */
-    class TilePlan(val keys: List<SurfaceTile>, minZoom: Int) {
-        private val depth = ((keys.firstOrNull()?.z ?: minZoom) - minZoom).coerceIn(0, 3)
-        private fun parent(tile: SurfaceTile, d: Int) = SurfaceTile(tile.z - d, tile.x shr d, tile.y shr d)
-        val candidates = keys.flatMap { tile -> (0..depth).map { parent(tile, it) } }.distinct()
-
-        fun <T : Any> source(tile: SurfaceTile, read: (SurfaceTile, Int) -> T?): T? {
-            for (d in 0..depth) read(parent(tile, d), d)?.let { return it }
-            return null
-        }
-    }
+    // 初回と同じズームでの移動は届いた分から表示する。別のズームは全区画の取得が終わるまで待つ。
+    fun canShowTiles(current: Int?, next: Int, complete: Boolean): Boolean =
+        current == null || current == next || complete
 
     /** 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。 */
     class TileMesh(frame: SurfaceFrame, tile: SurfaceTile) {
@@ -107,38 +99,6 @@ object SurfaceRaster {
                     vertices[i++] = -p.y.toFloat()
                 }
             }
-        }
-    }
-
-    class PreviewLod(private val frame: SurfaceFrame, surface: OnlineSurface, private val size: Int) {
-        val level = requireNotNull(chooseLevel(surface.levels, frame.copy(radiusKm = frame.radiusKm / 2)))
-        private val plan = TilePlan(imageTiles(frame, level, size), surface.minZoom)
-        val candidates = plan.candidates
-
-        internal fun source(tile: SurfaceTile, read: (SurfaceTile) -> IntArray?): ImageTile? =
-            plan.source(tile) { key, depth -> read(key)?.let { ImageTile(it, depth) } }
-
-        fun render(checkCancellation: () -> Unit = {}, tile: (SurfaceTile) -> IntArray?): IntArray {
-            // 複数の区画を同じ親で補うときも、復号は 1 回だけにする。
-            val parents = mutableMapOf<SurfaceTile, IntArray?>()
-            val out = IntArray(size * size)
-            drawImageRows(WorldGrid(frame, size), level, size, out, 0, size, checkCancellation) { key ->
-                source(key) { candidate ->
-                    if (candidate.z == level.z) tile(candidate)
-                    else if (parents.containsKey(candidate)) parents[candidate]
-                    else tile(candidate).also { parents[candidate] = it }
-                }
-            }
-            return out
-        }
-    }
-
-    // 親タイルを区画ごとに拡大コピーせず、世界座標を親の段に移して直接読む。
-    internal class ImageTile(val pixels: IntArray, val depth: Int = 0) {
-        fun pixel(x: Long, y: Long, side: Int): Int {
-            val col = ((x shr depth) % side).toInt()
-            val row = ((y shr depth) % side).toInt()
-            return pixels[row * side + col]
         }
     }
 
@@ -741,7 +701,7 @@ object SurfaceRaster {
         return bounds.y.flatMap { y -> bounds.x.map { x -> SurfaceTile(level.z, x, y) } }
     }
 
-    /** 2D 地図は、広域画像にすぐ使えるよう中央に近いタイルから取る。 */
+    /** 2D 地図は、中央に近いタイルから取る。 */
     fun detailTiles(frame: SurfaceFrame, level: SurfaceLevel): List<SurfaceTile> {
         val center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, level.z)
         return imageTiles(frame, level).sortedBy {
@@ -791,7 +751,7 @@ object SurfaceRaster {
     ): IntArray {
         require(size > 0) { "画像の一辺 $size が正の数ではありません" }
         val out = IntArray(size * size)
-        drawImageRows(WorldGrid(frame, size), level, size, out, 0, size, checkCancellation) { tile(it)?.let(::ImageTile) }
+        drawImageRows(WorldGrid(frame, size), level, size, out, 0, size, checkCancellation, tile)
         return out
     }
 
@@ -820,8 +780,8 @@ object SurfaceRaster {
                 launch(Dispatchers.Default) {
                     drawImageRows(
                         grid, level, width, out, height * i / workers, height * (i + 1) / workers,
-                        { coroutineContext.ensureActive() },
-                    ) { decode(it)?.let(::ImageTile) }
+                        { coroutineContext.ensureActive() }, ::decode,
+                    )
                 }
             }
         }
@@ -830,7 +790,7 @@ object SurfaceRaster {
 
     private fun drawImageRows(
         grid: WorldGrid, level: SurfaceLevel, size: Int, out: IntArray, start: Int, end: Int,
-        checkCancellation: () -> Unit, tile: (SurfaceTile) -> ImageTile?,
+        checkCancellation: () -> Unit, tile: (SurfaceTile) -> IntArray?,
     ) {
         val tilePixels = level.tilePixels
         val tilesPerSide = SurfaceTiles.tileCount(level.z).toLong()
@@ -839,9 +799,9 @@ object SurfaceRaster {
         val us = grid.us
         val vs = grid.vs
 
-        val loaded = HashMap<Long, ImageTile?>()
+        val loaded = HashMap<Long, IntArray?>()
         var currentKey = -1L
-        var current: ImageTile? = null
+        var current: IntArray? = null
         // 4 画素ぶんの、透明度と、透明度を掛けた赤・緑・青。
         val alpha = IntArray(4)
         val red = IntArray(4)
@@ -868,15 +828,17 @@ object SurfaceRaster {
                 current = if (loaded.containsKey(key)) {
                     loaded[key]
                 } else {
-                    val source = tile(SurfaceTile(level.z, tx, ty))
-                    require(source == null || source.pixels.size == tilePixels * tilePixels) {
-                        "タイルの画素数 ${source?.pixels?.size} が ${tilePixels * tilePixels} ではありません"
+                    val pixels = tile(SurfaceTile(level.z, tx, ty))
+                    require(pixels == null || pixels.size == tilePixels * tilePixels) {
+                        "タイルの画素数 ${pixels?.size} が ${tilePixels * tilePixels} ではありません"
                     }
-                    loaded[key] = source
-                    source
+                    loaded[key] = pixels
+                    pixels
                 }
             }
-            store(k, current?.pixel(gx, gy, tilePixels) ?: 0)
+            val pixels = current ?: return store(k, 0)
+            val index = (gy - top).toInt() * tilePixels + (gx - left).toInt()
+            store(k, pixels[index])
         }
 
         for (j in start until end) {
@@ -898,9 +860,8 @@ object SurfaceRaster {
                 // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
                 val dx = x0 - left
                 val dy = y0 - top
-                val source = current
-                if (source != null && source.depth == 0 && dx >= 0 && dy >= 0 && dx < tilePixels - 1 && dy < tilePixels - 1) {
-                    val pixels = source.pixels
+                val pixels = current
+                if (pixels != null && dx >= 0 && dy >= 0 && dx < tilePixels - 1 && dy < tilePixels - 1) {
                     val index = dy.toInt() * tilePixels + dx.toInt()
                     store(0, pixels[index])
                     store(1, pixels[index + 1])

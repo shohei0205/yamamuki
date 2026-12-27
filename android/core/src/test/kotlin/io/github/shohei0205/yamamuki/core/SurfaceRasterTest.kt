@@ -188,55 +188,50 @@ class SurfaceRasterTest {
     }
 
     @Test
-    fun onlinePreviewUsesDetailBeforeParentsAndReplacesMissingTiles() {
+    fun onlinePreviewLeavesMissingTilesEmptyUntilTheSameZoomArrives() {
         val frame = SurfaceFrame(0.0, 0.0, 40.0)
-        val lod = SurfaceRaster.PreviewLod(frame, OnlineSurface.GSI_STD, 64)
         val fine = IntArray(65536) { grayOf(it and 255) }
-        val coarse = IntArray(65536) { grayOf(80) }
-        val expected = SurfaceRaster.renderImage(frame, lod.level, 64) { fine }
-        val partial = lod.render { if (it.z == lod.level.z) null else coarse }
-        assertTrue(partial.all { it == grayOf(80) })
-        val seen = mutableSetOf<SurfaceTile>()
-        val mixed = lod.render {
-            assertTrue(seen.add(it))
-            when {
-                it.z < lod.level.z -> { assertEquals(lod.level.z - 1, it.z); coarse }
-                it.x < (1 shl (it.z - 1)) -> fine
-                else -> null
+        for (surface in OnlineSurface.entries) {
+            val level = requireNotNull(SurfaceRaster.chooseLevel(surface.levels, frame))
+            val expected = SurfaceRaster.renderImage(frame, level, 64) { fine }
+            val seen = mutableSetOf<SurfaceTile>()
+            val mixed = SurfaceRaster.renderImage(frame, level, 64) {
+                assertTrue(seen.add(it))
+                assertEquals(level.z, it.z)
+                if (it.x < (1 shl (it.z - 1))) fine else null
             }
+            assertEquals(expected[10], mixed[10])
+            assertEquals(0, mixed[55])
+            val filled = SurfaceRaster.renderImage(frame, level, 64) { assertEquals(level.z, it.z); fine }
+            kotlin.test.assertContentEquals(expected, filled)
         }
-        assertEquals(expected[10], mixed[10])
-        assertEquals(grayOf(80), mixed[55])
-        val filled = lod.render { assertEquals(lod.level.z, it.z); fine }
-        kotlin.test.assertContentEquals(expected, filled)
     }
 
     @Test
-    fun previewLodUsesTheRightPartOfEachCachedLevel() {
+    fun onlineZoomChangesOnlyAfterAllRequestsFinish() {
+        assertTrue(SurfaceRaster.canShowTiles(null, 12, false))
+        assertTrue(SurfaceRaster.canShowTiles(12, 12, false))
+        for (target in listOf(9, 11, 13, 15)) {
+            assertFalse(SurfaceRaster.canShowTiles(12, target, false))
+            assertTrue(SurfaceRaster.canShowTiles(12, target, true))
+        }
+    }
+
+    @Test
+    fun previewSizeAndTileSelectionStayWithinOneLevel() {
         val frame = SurfaceFrame(0.0, 0.0, 40.0)
         assertEquals(640, SurfaceRaster.previewSizeForMove(null, frame))
         assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 0.2)))
         assertEquals(320, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0)))
         assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0), online = true))
-        val source = IntArray(256 * 256) { it }
-        for (size in listOf(320, 640)) {
-            val lod = SurfaceRaster.PreviewLod(frame, OnlineSurface.GSI_STD, size)
-            assertEquals(256, lod.level.tilePixels)
-            val tile = SurfaceTiles.tileAt(0.001, -0.001, lod.level.z)
-            val x = tile.x * 256L
-            val y = tile.y * 256L
-            for (depth in 1..3) {
-                val parent = SurfaceTiles.tileAt(0.001, -0.001, tile.z - depth)
-                val coarse = requireNotNull(lod.source(tile) { if (it == parent) source else null })
-                assertTrue(parent in lod.candidates && tile in lod.candidates)
-                val side = 256 shr depth
-                assertEquals((256 - side) * 257, coarse.pixel(x, y, 256))
-                assertEquals(65535, coarse.pixel(x + 255, y + 255, 256))
-            }
-            val fine = requireNotNull(lod.source(tile) { if (it == tile) source else null })
-            assertEquals(0, fine.pixel(x, y, 256))
-            assertEquals(257, fine.pixel(x + 1, y + 1, 256))
-            assertNull(lod.source(tile) { null })
+        for (surface in OnlineSurface.entries) {
+            val level = requireNotNull(SurfaceRaster.chooseLevel(surface.levels, frame))
+            val tiles = SurfaceRaster.detailTiles(frame, level)
+            assertEquals(256, level.tilePixels)
+            assertTrue(tiles.isNotEmpty() && tiles.all { it.z == level.z })
+            val tile = SurfaceTiles.tileAt(0.001, -0.001, level.z)
+            assertTrue(tile in tiles)
+            for (depth in 1..3) assertFalse(SurfaceTiles.tileAt(0.001, -0.001, tile.z - depth) in tiles)
         }
     }
 

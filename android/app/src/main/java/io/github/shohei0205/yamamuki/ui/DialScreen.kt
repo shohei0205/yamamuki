@@ -880,6 +880,7 @@ fun DialScreen(
         }
         val surfaceImage = rememberSurfaceImage(
             renderer = surfaceRenderer,
+            onlineSurface = dialOnlineSurface,
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
             rangeKm = state.rangeKm,

@@ -46,6 +46,7 @@ class SurfaceImage(
     val complete: Boolean = true,
     val substitute: Boolean = false,
     val tiles: List<MapTile>? = null,
+    val zoom: Int? = null,
 )
 
 data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?) {
@@ -147,17 +148,16 @@ class OnlineSurfaceRenderer(
     private val decoded = SurfaceTileCache<Decoded>()
 
     // 表示中のタイルは容量制限でキャッシュから押し出されても再復号しない。
-    private var visible = emptyMap<SurfaceTile, Decoded>()
     private var lastFrame: SurfaceFrame? = null
     private var placed = emptyMap<SurfaceTile, Pair<Decoded, MapTile>>()
 
-    private fun decode(key: SurfaceTile, data: ByteArray?, coarse: Boolean): Decoded? {
-        val hit = visible[key] ?: decoded.get(key, coarse)
+    private fun decode(key: SurfaceTile, data: ByteArray?): Decoded? {
+        val hit = placed[key]?.first ?: decoded.get(key, coarse = false)
         if (data == null || hit?.data === data) return hit
         val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return null
         if (bitmap.width != OnlineSurface.TILE_PIXELS || bitmap.height != OnlineSurface.TILE_PIXELS) return null
         val entry = Decoded(data, bitmap)
-        decoded.put(key, entry, data.size + bitmap.byteCount, coarse)
+        decoded.put(key, entry, data.size + bitmap.byteCount, coarse = false)
         return entry
     }
 
@@ -165,34 +165,29 @@ class OnlineSurfaceRenderer(
         frame: SurfaceFrame, keys: List<SurfaceTile>, fetched: OnlineSurfaceClient.Result?,
     ) = withContext(Dispatchers.Default) {
         mutex.withLock {
-            val plan = SurfaceRaster.TilePlan(keys, surface.minZoom)
-            val cache = client.cachedTiles(surface, plan.candidates)
-            val sources = mutableMapOf<SurfaceTile, Decoded>()
+            val cache = fetched?.tiles ?: client.cachedTiles(surface, keys)
             val next = mutableMapOf<SurfaceTile, Pair<Decoded, MapTile>>()
-            val tiles = keys.mapNotNull { tile ->
+            var complete = fetched?.failed == 0
+            val tiles = keys.mapNotNull { key ->
                 coroutineContext.ensureActive()
-                plan.source(tile) { key, depth ->
-                    val source = sources[key] ?: decode(key, fetched?.tiles?.get(key) ?: cache[key], depth > 0)
-                        ?.also { sources[key] = it } ?: return@source null
-                    val old = if (frame == lastFrame) placed[tile] else null
-                    if (old != null && old.first === source) {
-                        next[tile] = old
-                        return@source old.second
-                    }
-                    val grid = old?.second?.mesh ?: SurfaceRaster.TileMesh(frame, tile)
-                    val side = OnlineSurface.TILE_PIXELS shr depth
-                    val mask = (1 shl depth) - 1
-                    val bitmap = if (depth == 0) source.bitmap else Bitmap.createBitmap(
-                        source.bitmap, (tile.x and mask) * side, (tile.y and mask) * side, side, side,
-                    )
-                    MapTile(bitmap, grid).also { next[tile] = source to it }
+                val source = decode(key, cache[key])
+                if (source == null) {
+                    // 404 は画像のない区画。取得した画像を復号できないときは切り替えを保留する。
+                    if (key in cache) complete = false
+                    return@mapNotNull null
                 }
+                val old = if (frame == lastFrame) placed[key] else null
+                val entry = if (old != null && old.first === source) old else {
+                    val grid = old?.second?.mesh ?: SurfaceRaster.TileMesh(frame, key)
+                    source to MapTile(source.bitmap, grid)
+                }
+                next[key] = entry
+                entry.second
             }
             if (tiles.isEmpty() && fetched == null) return@withLock null
-            visible = sources
             placed = next
             lastFrame = frame
-            SurfaceImage(null, frame, complete = fetched?.failed == 0, tiles = tiles)
+            SurfaceImage(null, frame, complete = complete, tiles = tiles, zoom = keys.first().z)
         }
     }
 
@@ -274,6 +269,7 @@ internal fun decodeOnlineTile(bytes: ByteArray): IntArray? {
 @Composable
 fun rememberSurfaceImage(
     renderer: SurfaceRenderer?,
+    onlineSurface: OnlineSurface?,
     centerLat: Double?,
     centerLon: Double?,
     rangeKm: Double,
@@ -282,6 +278,10 @@ fun rememberSurfaceImage(
     // 地表の種類を変えたら、画像も捨てる。
     var image by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
     var preview by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
+    fun zoom(frame: SurfaceFrame) = onlineSurface?.let { SurfaceRaster.chooseLevel(it.levels, frame)?.z }
+    fun accepts(level: Int, complete: Boolean) =
+        SurfaceRaster.canShowTiles(image?.zoom ?: preview?.zoom, level, complete)
+
     val view by rememberUpdatedState(
         if (centerLat != null && centerLon != null) Viewport(centerLat, centerLon, rangeKm) else null,
     )
@@ -300,12 +300,16 @@ fun rememberSurfaceImage(
                 if (previous?.frame?.radiusKm == radius &&
                     !SurfaceRaster.needsRender(previous.frame, v.lat, v.lon, v.rangeKm)
                 ) return@collect
-                SurfaceFrame(v.lat, v.lon, radius)
+                val target = SurfaceFrame(v.lat, v.lon, radius)
+                val level = zoom(target) ?: return@collect
+                if (!accepts(level, false)) return@collect
+                target
             } else SurfaceRaster.previewFrame(previous?.frame, v.lat, v.lon, v.rangeKm) ?: return@collect
             try {
                 val size = SurfaceRaster.previewSizeForMove(previous?.frame, frame, online)
                 val made = renderer.preview(frame, substitute, size)
-                if (made != null) preview = made
+                // 復号中に別のズームへ切り替わった場合は古い結果を捨てる。
+                if (made != null && (made.zoom == null || accepts(made.zoom, false))) preview = made
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -323,7 +327,8 @@ fun rememberSurfaceImage(
     }
     // 通信に失敗して作れなかった、または欠けた画像になったら、しばらくしてから作り直させる。
     var failed by remember(renderer) { mutableStateOf(false) }
-    var retryRequested by remember(renderer) { mutableStateOf(false) }
+    var retry by remember(renderer) { mutableStateOf(0) }
+    var handled by remember(renderer) { mutableStateOf(0) }
     // 通信できないので、作り直すのを見合わせている。
     var held by remember(renderer) { mutableStateOf(false) }
     LaunchedEffect(renderer, failed, image, connected) {
@@ -335,20 +340,30 @@ fun rememberSurfaceImage(
         if (!held) delay(RETRY_DELAY_MS)
         held = false
         failed = false
-        retryRequested = true
+        retry++
     }
     LaunchedEffect(renderer, connected, image) {
-        if (connected && image?.substitute == true) retryRequested = true
+        if (connected && image?.substitute == true) retry++
     }
-    LaunchedEffect(renderer, centerLat, centerLon, rangeKm, retryRequested) {
+    LaunchedEffect(renderer, centerLat, centerLon, rangeKm, retry) {
         if (renderer == null || centerLat == null || centerLon == null) return@LaunchedEffect
-        if (!retryRequested && !SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) return@LaunchedEffect
+        val frame = SurfaceFrame(centerLat, centerLon, SurfaceRaster.radiusKm(rangeKm))
+        val changed = image?.zoom != null && image?.zoom != zoom(frame)
+        if (retry == handled && !changed && !SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) {
+            return@LaunchedEffect
+        }
         // 詳細画像は拡縮や移動が落ち着いてから作る。
         delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else CACHE_DELAY_MS)
         try {
-            val rendered = renderer.render(SurfaceFrame(centerLat, centerLon, SurfaceRaster.radiusKm(rangeKm)))
-            retryRequested = false
-            if (rendered == null) failed = true else image = rendered
+            val rendered = renderer.render(frame)
+            handled = retry
+            if (rendered == null || (rendered.zoom != null && !accepts(rendered.zoom, rendered.complete))) {
+                failed = true
+            } else {
+                failed = false
+                if (rendered.zoom != null && rendered.zoom != preview?.zoom) preview = null
+                image = rendered
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
