@@ -224,7 +224,7 @@ actor PanoramaBuilder {
             for y in 0..<height {
                 for a in 0..<w { part[y * w + a] = pixels[y * width + x + a] }
             }
-            guard let image = Self.makeOpaqueImage(part, width: w, height: height) else { return nil }
+            guard let image = Self.makeImage(part, width: w, height: height) else { return nil }
             chunks.append(image)
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
@@ -243,7 +243,7 @@ actor PanoramaBuilder {
             if panorama.texture != nil {
                 TerrainPanorama.fadeFoot(&pixels, view: view, base: panorama.view, foot: panorama.footColor)
             }
-            return Self.makeOpaqueImage(pixels, width: view.width, height: view.height).map { PanoramaDetailImage(image: $0, view: view) }
+            return Self.makeImage(pixels, width: view.width, height: view.height).map { PanoramaDetailImage(image: $0, view: view) }
         } onCancel: {
             stop.set()
         }
@@ -357,12 +357,12 @@ actor PanoramaBuilder {
         return PanoramaCover(rings: rings, forest: forest, water: water)
     }
 
-    /// 透明なところの無い 0xAARRGGBB の画素を CGImage にする。
-    private static func makeOpaqueImage(_ pixels: [UInt32], width: Int, height: Int) -> CGImage? {
+    /// 0xAARRGGBB の画素を CGImage にする。空は透明(`TerrainPanorama.sky`)、ほかは不透明なので、色に透明度を掛け直さなくてよい。
+    private static func makeImage(_ pixels: [UInt32], width: Int, height: Int) -> CGImage? {
         let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) }
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         // 0xAARRGGBB を下位のバイトから並べると、青・緑・赤・透明度の順になる。
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         return CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
@@ -712,6 +712,8 @@ final class PanoramaLabelState {
 /// 目盛りを画面の中央に狭めて出す)。Android 版の PanoramaScene と同じ。
 struct PanoramaSceneView: View {
     let image: PanoramaImage?
+    /// 時間帯ごとの空と山肌の見た目。画像の空は透明なので後ろに空を描き、地面には色を重ねる(画像は作り直さない)。
+    let tone: PanoramaTone
     /// `image` に重ねる、拡大して見えている範囲の細かい画像。
     let detail: PanoramaDetailImage?
     /// `image` を作り直すたびに変わる番号。
@@ -763,7 +765,9 @@ struct PanoramaSceneView: View {
     /// ピンチやスワイプが落ち着くまで、細かく描き直すのを待つ時間(ナノ秒)。Android と同じ。
     private static let detailDelay: UInt64 = 120_000_000
 
-    private static let labelText = Color(hex: 0x2E3A40)
+    /// 山名の文字・線と、その縁取りの色。夜は、明るい文字を紺で縁取る。
+    private var labelText: Color { tone.dark ? Color(hex: 0xF2F5FA) : Color(hex: 0x2E3A40) }
+    private var labelHalo: Color { tone.dark ? Color(hex: 0x0B1533) : .white }
     private static let leader: CGFloat = 10
     /// 札を出し始める、画面の横の端からの距離。端を行き来して点滅しないようにする。
     private static let labelEdgeMargin = 8.0
@@ -956,10 +960,9 @@ struct PanoramaSceneView: View {
 
     private func draw(_ context: inout GraphicsContext, size: CGSize, labels: [Label]) {
         let view = image?.view ?? PanoramaView()
-        // 画像の上より上は空の色で塗る。
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: PanoramaPalette.view.sky(view.topDeg) & 0xFFFFFF)))
+        drawSky(context, size: size)
         defer {
-            if chrome.skyBand { drawSkyBand(context, size: size, view: view) }
+            if chrome.skyBand { drawSkyBand(context, size: size) }
             drawTape(context, size: size)
         }
         guard let image else { return }
@@ -968,44 +971,61 @@ struct PanoramaSceneView: View {
         let top = CGFloat(screen.y(view.topDeg)).rounded()
         let bottom = CGFloat(screen.y(view.bottomDeg)).rounded()
         let fullWidth = 360 * screen.pxPerDeg
-        var chunkStart = 0
-        for chunk in image.chunks {
-            let left0 = screen.x(Double(chunkStart) * view.degPerPx)
-            let resolved = context.resolve(Image(decorative: chunk, scale: 1).resizable().interpolation(.low))
-            for turn in -1...1 {
-                let left = (left0 + Double(turn) * fullWidth).rounded()
-                let right = (left0 + Double(turn) * fullWidth + Double(chunk.width) * scale).rounded()
-                if right < 0 || left > Double(size.width) { continue }
-                let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
-                context.draw(resolved, in: rect)
-                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
-                if bottom < size.height, let row = chunk.cropping(to: CGRect(x: 0, y: chunk.height - 1, width: chunk.width, height: 1)) {
-                    let floor = context.resolve(Image(decorative: row, scale: 1).resizable().interpolation(.low))
-                    context.draw(floor, in: CGRect(x: left, y: bottom, width: right - left, height: size.height - bottom + 1))
+        let detailArea = detail.map { d -> CGRect in
+            let left = screen.x(d.view.leftDeg + d.view.spanDeg / 2) - d.view.spanDeg / 2 * screen.pxPerDeg
+            let minX = left.rounded(), minY = screen.y(d.view.topDeg).rounded()
+            return CGRect(x: minX, y: minY, width: (left + d.view.spanDeg * screen.pxPerDeg).rounded() - minX,
+                          height: screen.y(d.view.bottomDeg).rounded() - minY)
+        }
+        func drawGround(_ context: inout GraphicsContext) {
+            // 細かく描き直した画像の空も透明なので、重ねる所には粗い画像を描かない(粗い稜線が空に透けて見えるため)。
+            var base = context
+            if let detailArea { base.clip(to: Path(detailArea), options: .inverse) }
+            var chunkStart = 0
+            for chunk in image.chunks {
+                let left0 = screen.x(Double(chunkStart) * view.degPerPx)
+                let resolved = context.resolve(Image(decorative: chunk, scale: 1).resizable().interpolation(.low))
+                for turn in -1...1 {
+                    let left = (left0 + Double(turn) * fullWidth).rounded()
+                    let right = (left0 + Double(turn) * fullWidth + Double(chunk.width) * scale).rounded()
+                    if right < 0 || left > Double(size.width) { continue }
+                    let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+                    base.draw(resolved, in: rect)
+                    // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
+                    if bottom < size.height, let row = chunk.cropping(to: CGRect(x: 0, y: chunk.height - 1, width: chunk.width, height: 1)) {
+                        let floor = context.resolve(Image(decorative: row, scale: 1).resizable().interpolation(.low))
+                        base.draw(floor, in: CGRect(x: left, y: bottom, width: right - left, height: size.height - bottom + 1))
+                    }
+                }
+                chunkStart += chunk.width
+            }
+            // 拡大しているときは、細かく描き直した範囲を重ねる。
+            if let detail, let detailArea {
+                context.draw(context.resolve(Image(decorative: detail.image, scale: 1).resizable().interpolation(.low)), in: detailArea)
+            }
+            // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
+            // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。
+            if bottom < size.height {
+                let foot = Color(hex: image.footColor & 0xFFFFFF)
+                let fadeEnd = bottom + Self.footFade
+                context.fill(
+                    Path(CGRect(x: 0, y: bottom, width: size.width, height: Self.footFade)),
+                    with: .linearGradient(Gradient(colors: [foot.opacity(0), foot]),
+                                          startPoint: CGPoint(x: 0, y: bottom), endPoint: CGPoint(x: 0, y: fadeEnd))
+                )
+                if fadeEnd < size.height {
+                    context.fill(Path(CGRect(x: 0, y: fadeEnd, width: size.width, height: size.height - fadeEnd)), with: .color(foot))
                 }
             }
-            chunkStart += chunk.width
         }
-        // 拡大しているときは、細かく描き直した範囲を重ねる。
-        if let detail {
-            let left = screen.x(detail.view.leftDeg + detail.view.spanDeg / 2) - detail.view.spanDeg / 2 * screen.pxPerDeg
-            let detailTop = screen.y(detail.view.topDeg)
-            let rect = CGRect(x: left, y: detailTop, width: detail.view.spanDeg * screen.pxPerDeg,
-                              height: screen.y(detail.view.bottomDeg) - detailTop)
-            context.draw(context.resolve(Image(decorative: detail.image, scale: 1).resizable().interpolation(.low)), in: rect)
-        }
-        // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
-        // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。
-        if bottom < size.height {
-            let foot = Color(hex: image.footColor & 0xFFFFFF)
-            let fadeEnd = bottom + Self.footFade
-            context.fill(
-                Path(CGRect(x: 0, y: bottom, width: size.width, height: Self.footFade)),
-                with: .linearGradient(Gradient(colors: [foot.opacity(0), foot]),
-                                      startPoint: CGPoint(x: 0, y: bottom), endPoint: CGPoint(x: 0, y: fadeEnd))
-            )
-            if fadeEnd < size.height {
-                context.fill(Path(CGRect(x: 0, y: fadeEnd, width: size.width, height: size.height - fadeEnd)), with: .color(foot))
+        if tone.groundTintAlpha == 0 {
+            drawGround(&context)
+        } else {
+            // 地面だけに時間帯の色を重ねる。透明な空に色が付かないよう、別の層に描いてから重ねる。
+            context.drawLayer { layer in
+                drawGround(&layer)
+                layer.blendMode = .sourceAtop
+                layer.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: tone.groundTint).opacity(tone.groundTintAlpha)))
             }
         }
         // 線と山頂の点は、山名より先にまとめて描く。山名には下地が無いので、山名に重なる部分は描かない。Android と同じ。
@@ -1021,9 +1041,9 @@ struct PanoramaSceneView: View {
             var leader = Path()
             leader.move(to: label.peak)
             leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
-            lines.stroke(leader, with: .color(Self.labelText.opacity(0.8 * label.alpha)), lineWidth: 1)
+            lines.stroke(leader, with: .color(labelText.opacity(0.8 * label.alpha)), lineWidth: 1)
             lines.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
-                       with: .color(Self.labelText.opacity(0.8 * label.alpha)))
+                       with: .color(labelText.opacity(0.8 * label.alpha)))
         }
         for label in labels {
             drawLabel(context, label)
@@ -1043,7 +1063,7 @@ struct PanoramaSceneView: View {
             mark.addLine(to: CGPoint(x: left + width / 2, y: label.box.midY - half))
             mark.addLine(to: CGPoint(x: left + width, y: label.box.midY + half))
             mark.closeSubpath()
-            context.stroke(mark, with: .color(.white.opacity(label.alpha)), style: StrokeStyle(lineWidth: Self.halo * 2, lineJoin: .round))
+            context.stroke(mark, with: .color(labelHalo.opacity(label.alpha)), style: StrokeStyle(lineWidth: Self.halo * 2, lineJoin: .round))
             context.fill(mark, with: .color(Self.tagMark.opacity(label.alpha)))
         }
         // SwiftUI の Text は縁取れないので、Core Text で縁と文字を順に描く。
@@ -1054,26 +1074,47 @@ struct PanoramaSceneView: View {
             let origin = CGPoint(x: left + text.markSpace, y: label.box.midY - text.height / 2 + text.ascent)
             cg.setLineWidth(Self.halo * 2)
             cg.setLineJoin(.round)
-            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setStrokeColor(UIColor(labelHalo).cgColor)
             cg.setTextDrawingMode(.stroke)
             cg.textPosition = origin
             CTLineDraw(text.line, cg)
-            cg.setFillColor(UIColor(Self.labelText).cgColor)
+            cg.setFillColor(UIColor(labelText).cgColor)
             cg.setTextDrawingMode(.fill)
             cg.textPosition = origin
             CTLineDraw(text.line, cg)
         }
     }
 
+    /// 画像の後ろの空を描く。夜は星も散らす。Android の drawSky と同じ。
+    private func drawSky(_ context: GraphicsContext, size: CGSize) {
+        let screen = screen(size)
+        guard let low = tone.skyStops.first, let high = tone.skyStops.last else { return }
+        let span = high.elevationDeg - low.elevationDeg
+        let stops = tone.skyStops.reversed().map {
+            Gradient.Stop(color: Color(hex: $0.rgb), location: CGFloat((high.elevationDeg - $0.elevationDeg) / span))
+        }
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+            Gradient(stops: stops), startPoint: CGPoint(x: 0, y: screen.y(high.elevationDeg)), endPoint: CGPoint(x: 0, y: screen.y(low.elevationDeg))))
+        guard tone.dark else { return }
+        for star in PanoramaStars.all {
+            let y = screen.y(star.elevationDeg)
+            guard y >= 0, y <= Double(size.height) else { continue }
+            let x = screen.x(star.bearingDeg)
+            guard x >= 0, x <= Double(size.width) else { continue }
+            context.fill(Path(ellipseIn: CGRect(x: x - star.radius, y: y - star.radius, width: star.radius * 2, height: star.radius * 2)),
+                         with: .color(.white.opacity(star.alpha)))
+        }
+    }
+
     /// 縦画面の最上部、方位盤のヘッダーと同じ高さに敷く、空の色だけの不透明な帯。配布版ではこの上に広告を出し、眺望は帯の下から見せる。
     /// ステータスバーの裏の色から、帯のすぐ下に見える空の色へなだらかにつなぎ、境目を目立たせない。Android の drawSkyBand と同じ。
-    private func drawSkyBand(_ context: GraphicsContext, size: CGSize, view: PanoramaView) {
+    private func drawSkyBand(_ context: GraphicsContext, size: CGSize) {
         let height = CGFloat(DialGeometry.headerHeight)
         let screen = screen(size)
         let belowDeg = (screen.horizonY - Double(height)) / (screen.pxPerDeg * screen.verticalScale)
-        let below = Color(hex: PanoramaPalette.view.sky(min(belowDeg, view.topDeg)) & 0xFFFFFF)
+        let below = Color(hex: tone.sky(belowDeg) & 0xFFFFFF)
         context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: height)),
-                     with: .linearGradient(Gradient(colors: [headerSkyTop, below]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
+                     with: .linearGradient(Gradient(colors: [Color(hex: tone.bandTop), below]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
     }
 
     /// `chrome` の位置に、方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。
@@ -1086,9 +1127,9 @@ struct PanoramaSceneView: View {
         tape.translateBy(x: size.width * (1 - chrome.tapeShare) / 2, y: chrome.readoutTop - (PanoramaChrome.readoutGap + tapeHeight) * zoom)
         tape.scaleBy(x: zoom, y: zoom)
         drawHeadingTape(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg,
-                        spanDeg: screen(size).fovDeg * Double(chrome.tapeShare))
+                        spanDeg: screen(size).fovDeg * Double(chrome.tapeShare), dark: tone.dark)
         drawHeadingReadout(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
-                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5)
+                           fontSize: CGFloat(15 * textScale), panelOpacity: 0.5, dark: tone.dark)
     }
 }
 

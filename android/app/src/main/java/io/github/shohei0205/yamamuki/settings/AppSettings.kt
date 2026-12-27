@@ -18,6 +18,7 @@ import io.github.shohei0205.yamamuki.core.SurfaceSelection
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
+import io.github.shohei0205.yamamuki.core.TimeOfDay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +33,8 @@ data class Settings(
     val hardwareAcceleration: Boolean = true,
     /** 眺望を描く最も遠い距離(km、[TerrainPanorama.DISTANCE_CHOICES_KM] のどれか)。短いほど早く作れる。 */
     val panoramaDistanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
+    /** 眺望の空と山肌の色を、どの時間帯に合わせるか。 */
+    val panoramaTime: PanoramaTime = PanoramaTime.AUTO,
     /** 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。 */
     val maxPeaks: Int = 15,
     /** 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。 */
@@ -128,6 +131,18 @@ enum class ObserverStyle(@StringRes val label: Int) {
     POINT(R.string.settings_observer_style_point),
 }
 
+/** 眺望の見た目の時間帯。設定画面ではこの順に並ぶ。[time] は決まった時間帯で、端末の時刻に合わせるなら null。 */
+enum class PanoramaTime(@StringRes val label: Int, private val time: TimeOfDay?) {
+    AUTO(R.string.settings_panorama_time_auto, null),
+    MORNING(R.string.settings_panorama_time_morning, TimeOfDay.MORNING),
+    DAY(R.string.settings_panorama_time_day, TimeOfDay.DAY),
+    EVENING(R.string.settings_panorama_time_evening, TimeOfDay.EVENING),
+    NIGHT(R.string.settings_panorama_time_night, TimeOfDay.NIGHT);
+
+    /** 端末の時刻が [hour] 時のときに使う時間帯。 */
+    fun at(hour: Int): TimeOfDay = time ?: TimeOfDay.at(hour)
+}
+
 /** 手動位置モードでの、二本指の拡大・縮小と回転のしかた。設定画面ではこの順に並ぶ。 */
 enum class PinchMode(@StringRes val label: Int) {
     /** 拡大・縮小と回転を同時にする。 */
@@ -156,6 +171,7 @@ class AppSettings(private val context: Context) {
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
             .putBoolean(KEY_HARDWARE_ACCELERATION, next.hardwareAcceleration)
             .putInt(KEY_PANORAMA_DISTANCE, next.panoramaDistanceKm)
+            .putString(KEY_PANORAMA_TIME, next.panoramaTime.name)
             .putInt(KEY_MAX_PEAKS, next.maxPeaks)
             .putFloat(KEY_TEXT_SCALE, next.textScale)
             .putString(KEY_GRID_STYLE, next.gridStyle.name)
@@ -223,6 +239,7 @@ class AppSettings(private val context: Context) {
             hardwareAcceleration = prefs.getBoolean(KEY_HARDWARE_ACCELERATION, d.hardwareAcceleration),
             panoramaDistanceKm = prefs.getInt(KEY_PANORAMA_DISTANCE, d.panoramaDistanceKm)
                 .takeIf { it in TerrainPanorama.DISTANCE_CHOICES_KM } ?: d.panoramaDistanceKm,
+            panoramaTime = PanoramaTime.entries.firstOrNull { it.name == prefs.getString(KEY_PANORAMA_TIME, null) } ?: d.panoramaTime,
             // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
             maxPeaks = prefs.getInt(KEY_MAX_PEAKS, d.maxPeaks).coerceIn(Settings.MAX_PEAKS_RANGE),
             textScale = prefs.getFloat(KEY_TEXT_SCALE, d.textScale),
@@ -259,6 +276,7 @@ class AppSettings(private val context: Context) {
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_HARDWARE_ACCELERATION = "hardware_acceleration"
         private const val KEY_PANORAMA_DISTANCE = "panorama_distance_km"
+        private const val KEY_PANORAMA_TIME = "panorama_time"
         private const val KEY_MAX_PEAKS = "max_peaks"
         private const val KEY_TEXT_SCALE = "text_scale"
         private const val KEY_GRID_STYLE = "grid_style"

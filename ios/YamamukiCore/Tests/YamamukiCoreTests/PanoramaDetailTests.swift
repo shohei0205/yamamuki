@@ -113,7 +113,7 @@ final class PanoramaDetailTests: XCTestCase {
             return Float(steps * 20)
         }
         let slope = PanoramaGrid(rings: [ring], heights: [heights])
-        let gray = PanoramaPalette([(0, 0x000000), (1100, 0xFFFFFF)], sea: 0, haze: 0, skyHorizon: 0, skyZenith: 0, shadeStrength: 0)
+        let gray = PanoramaPalette([(0, 0x000000), (1100, 0xFFFFFF)], sea: 0, haze: 0, skyHorizon: 0, shadeStrength: 0)
         let view = PanoramaView(degPerPx: 0.015, topDeg: 36, bottomDeg: 30, leftDeg: 0, spanDeg: 0.15)
         let image = TerrainPanorama.render(slope, eyeM: 100, view: view, palette: gray)
         XCTAssertGreaterThan(Set((0..<view.height).map { image[$0 * view.width] }).count, 130)

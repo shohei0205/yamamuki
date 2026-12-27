@@ -261,6 +261,9 @@ object TerrainPanorama {
     /** 遠くがかすむ距離の目安(km)。この距離で約 63% 空の色に近づく。 */
     internal const val HAZE_KM = 45.0
 
+    /** 眺望の画像の、空の画素(透明)。空は時間帯で色が変わるので、画面に出すときに画像の後ろへ描く([PanoramaTone])。 */
+    const val SKY = 0
+
     /** 水面に映る空の割合の最大と、その割合が約 37% に減る見下ろす角度(°)。 */
     internal const val MAX_REFLECTION = 0.5
     internal const val REFLECTION_DEG = 2.0
@@ -351,9 +354,8 @@ object TerrainPanorama {
         val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
         val light = lightVector()
         val ridgeShade = texture?.ridgeShade ?: palette.ridgeShade
-        val sky = IntArray(height) { palette.sky(view.topDeg - (it + 0.5) * view.degPerPx) }
         for (x in fromX until untilX) {
-            for (y in 0 until height) out[y * width + x] = sky[y]
+            for (y in 0 until height) out[y * width + x] = SKY
             val bearing = Math.toRadians(view.leftDeg + (x + 0.5) * view.degPerPx)
             val se = sin(bearing)
             val ce = cos(bearing)
@@ -716,14 +718,13 @@ object TerrainPanorama {
 /**
  * 眺望の色。地面は標高の段彩([stops]、標高(m)と 0xRRGGBB の組を低い順)に陰影を掛け、遠いほど [haze] に近づける。
  * 地表データがあるときは、森林でない地面を [openStops]、森林を [forestStops] の段彩で塗り、森林の割合で混ぜる。
- * 空は地平線の [skyHorizon] から上の [skyZenith] へ変える。海(標高 0 m 以下・データの外)と水域は [sea]。
+ * 海(標高 0 m 以下・データの外)と水域は [sea] に、映り込む空の色 [skyHorizon] を混ぜる。空そのものは塗らない([PanoramaTone])。
  */
 class PanoramaPalette(
     internal val stops: List<Pair<Double, Int>>,
     internal val sea: Int,
     internal val haze: Int,
     internal val skyHorizon: Int,
-    internal val skyZenith: Int,
     /** 陰影の強さ(0 で陰影なし)。 */
     internal val shadeStrength: Double = 0.55,
     /** 稜線の線の濃さ(色に掛ける倍率)。地図を貼ったときは [PanoramaTexture.ridgeShade] を使う。 */
@@ -736,9 +737,6 @@ class PanoramaPalette(
             require(s.isNotEmpty() && s.zipWithNext().all { (a, b) -> a.first < b.first }) { "段彩の標高は低い順に並べる" }
         }
     }
-
-    /** 仰角 [elevationDeg] の空の色。 */
-    fun sky(elevationDeg: Double): Int = blend(skyHorizon, skyZenith, (elevationDeg / 25.0).coerceIn(0.0, 1.0))
 
     /**
      * 標高 [elevationM] の地面の色。[sea] なら海の色。[shade] は明るさ(平らで 1)、[haze] はかすみの割合(0〜1)。
@@ -817,7 +815,6 @@ class PanoramaPalette(
             sea = 0x7FA3BE,
             haze = 0xB4C6DA,
             skyHorizon = 0xD8E6F2,
-            skyZenith = 0x8DB6E2,
             // 森林でない地面: 低い所は畑や草地の黄緑、森林限界(2,500 m 付近)より上は岩の灰褐色から明るい灰色。
             // 雪は季節で変わるので塗らない。
             openStops = listOf(

@@ -111,7 +111,7 @@ class PanoramaDetailTest {
             listOf(PanoramaRing(4.0, 321)),
             listOf(FloatArray(321 * 321) { max(0, 160 - it / 321) * 20f }),
         )
-        val gray = PanoramaPalette(listOf(0.0 to 0x000000, 1100.0 to 0xFFFFFF), sea = 0, haze = 0, skyHorizon = 0, skyZenith = 0, shadeStrength = 0.0)
+        val gray = PanoramaPalette(listOf(0.0 to 0x000000, 1100.0 to 0xFFFFFF), sea = 0, haze = 0, skyHorizon = 0, shadeStrength = 0.0)
         val view = PanoramaView(0.015, 36.0, 30.0, leftDeg = 0.0, spanDeg = 0.15)
         val image = IntArray(view.width * view.height).also { TerrainPanorama.render(slope, 100.0, view, gray, it) }
         val colors = List(view.height) { image[it * view.width] }.toSet().size
