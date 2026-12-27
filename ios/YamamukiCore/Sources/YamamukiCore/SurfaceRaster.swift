@@ -152,6 +152,42 @@ public enum SurfaceRaster {
                 }
             }
             vertices = points
+            errorsKm = Self.coarseningErrors(points, divisions)
+        }
+
+        private let errorsKm: [Double]
+
+        // 格子を半分にすると、消える頂点は水平・垂直・右上から左下への辺の中点になる。
+        // 各段の最大のずれを足し、元の格子からのずれの上限を求める。
+        private static func coarseningErrors(_ points: [PlanOffset], _ n: Int) -> [Double] {
+            var errors: [Double] = []
+            var h = 1
+            while h < n {
+                var worst = 0.0
+                for y in stride(from: 0, through: n, by: h) {
+                    for x in stride(from: 0, through: n, by: h) {
+                        let dx = x & h
+                        let dy = y & h
+                        if dx == 0 && dy == 0 { continue }
+                        let i = y * (n + 1) + x
+                        let offset = dy * (n + 1) - dx
+                        let a = points[i - offset], b = points[i + offset], p = points[i]
+                        worst = max(worst, hypot(p.x - (a.x + b.x) / 2, p.y - (a.y + b.y) / 2))
+                    }
+                }
+                errors.append((errors.last ?? 0) + worst)
+                h *= 2
+            }
+            return errors
+        }
+
+        public func drawingStep(pixelsPerKm: Double) -> Int {
+            var step = 1
+            for error in errorsKm {
+                if error * pixelsPerKm > 0.5 { break }
+                step *= 2
+            }
+            return step
         }
     }
 

@@ -439,6 +439,21 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun tileDrawingStepChangesWithScreenScale() {
+        val frame = SurfaceFrame(35.69, 139.85, 50.0)
+        for (z in 10..13) {
+            val tile = SurfaceTiles.tileAt(35.69, 139.85, z)
+            val mesh = SurfaceRaster.TileMesh(frame, tile)
+            val width = mesh.vertices[2 * mesh.divisions] - mesh.vertices[0]
+            val step = mesh.drawingStep(300.0 / width)
+            assertEquals(mesh.divisions, step, "z=$z")
+            assertEquals(if (z == 10) 4 else mesh.divisions, mesh.drawingStep(700.0 / width), "z=$z")
+            assertEquals(mesh.divisions, mesh.drawingStep(1.0))
+            assertEquals(1, mesh.drawingStep(100000.0))
+        }
+    }
+
+    @Test
     fun tileMeshesShareEdgesAndKeepTheMapOrigin() {
         val frame = SurfaceFrame(0.0, 0.0, 2.0)
         for (z in 7..18) {
