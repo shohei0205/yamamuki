@@ -849,10 +849,9 @@ struct PanoramaSceneView: View {
     }
 
     /// 山名の文字を測る。タグ(「日本百名山」など)のある山は、少し大きい太字にする。
-    private func labelText(_ mountain: Mountain) -> LabelText {
-        let tagged = !mountain.displayTags.isEmpty
+    private func labelText(_ name: String, tagged: Bool) -> LabelText {
         let font = UIFont.systemFont(ofSize: (tagged ? 14 : 13) * textScale, weight: tagged ? .bold : .medium)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: mountain.name, attributes: [
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: name, attributes: [
             .font: font,
             // 縁と文字を別の色で描けるよう、色は描くときに決める。
             NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
@@ -882,13 +881,15 @@ struct PanoramaSceneView: View {
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         let half = screen.fovDeg / 2 + max(5, Self.labelOutside / screen.pxPerDeg)
         let shown = visible.filter { abs(Heading.delta(headingDeg, $0.peak.bearingDeg)) < half }
-        let texts = shown.map { labelText($0.peak.mountain) }
+        let texts = shown.map { labelText($0.peak.mountain.name, tagged: !$0.peak.mountain.displayTags.isEmpty) }
+        // 札の高さは、タグの有無によらず背の高い方(タグのある山)にそろえる。ばらばらだと、重ねるときにわずかに足りず段が余分に空く。
+        let rowHeight = labelText("山", tagged: true).height // 高さを測るだけ。文言チェック対象外
         let candidates = zip(shown, texts).map { (p, text) in
             PanoramaLabels.Candidate(
                 x: screen.x(p.peak.bearingDeg),
                 bottom: screen.y(p.angleDeg) - Double(Self.leader),
                 width: Double(text.width + text.markSpace + Self.padX * 2),
-                height: Double(text.height + Self.padY * 2),
+                height: Double(max(text.height, rowHeight) + Self.padY * 2),
                 peakY: screen.y(p.angleDeg)
             )
         }
@@ -1023,7 +1024,7 @@ struct PanoramaSceneView: View {
             cg.setAlpha(label.alpha)
             // 画面は下向きが正、文字は上向きが正なので、文字だけ上下を返す。
             cg.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-            let origin = CGPoint(x: left + text.markSpace, y: label.box.minY + Self.padY + text.ascent)
+            let origin = CGPoint(x: left + text.markSpace, y: label.box.midY - text.height / 2 + text.ascent)
             cg.setLineWidth(Self.halo * 2)
             cg.setLineJoin(.round)
             cg.setStrokeColor(UIColor.white.cgColor)

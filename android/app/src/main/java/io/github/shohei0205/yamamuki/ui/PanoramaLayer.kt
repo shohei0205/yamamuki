@@ -556,6 +556,8 @@ fun PanoramaScene(
     val style = TextStyle(fontSize = (13 * textScale).sp, fontWeight = FontWeight.Medium, color = PanoramaLabelText)
     // タグ(「日本百名山」など)のある山は、少し大きい太字にする。
     val taggedStyle = TextStyle(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Bold, color = PanoramaLabelText)
+    // 札の高さは、タグの有無によらず背の高い方(タグのある山)にそろえる。ばらばらだと、重ねるときにわずかに足りず段が余分に空く。
+    val rowHeight = remember(measurer, taggedStyle) { measurer.measure("山", taggedStyle).size.height } // 高さを測るだけ。文言チェック対象外
     // 札の文字の大きさは山と文字の大きさで決まるので、覚えておいて向きを変えるたびに測り直さない。
     val layouts = remember(visible, textScale) { HashMap<String, TextLayoutResult>() }
     // タップを受けたときに、最後に描いた札から山を探す。
@@ -671,7 +673,7 @@ fun PanoramaScene(
                 x = screen.x(p.peak.bearingDeg),
                 bottom = screen.y(p.angleDeg) - leader,
                 width = text.size.width + padX * 2.0 + if (p.peak.mountain.displayTags.isEmpty()) 0f else tagMarkSpace(text),
-                height = text.size.height + padY * 2.0,
+                height = max(text.size.height, rowHeight) + padY * 2.0,
                 peakY = screen.y(p.angleDeg),
             )
         }
@@ -789,7 +791,7 @@ private fun tagMarkSpace(text: TextLayoutResult): Float = text.size.height * (TA
 private fun DrawScope.drawLabel(text: TextLayoutResult, tagged: Boolean, box: Rect, alpha: Float) {
     val halo = Stroke(width = LABEL_HALO.toPx() * 2, join = StrokeJoin.Round)
     val left = box.left + LABEL_PAD_X.toPx()
-    val topLeft = Offset(if (tagged) left + tagMarkSpace(text) else left, box.top + LABEL_PAD_Y.toPx())
+    val topLeft = Offset(if (tagged) left + tagMarkSpace(text) else left, box.center.y - text.size.height / 2f)
     if (tagged) {
         val width = text.size.height * TAG_MARK_WIDTH
         val half = width * 0.43f
