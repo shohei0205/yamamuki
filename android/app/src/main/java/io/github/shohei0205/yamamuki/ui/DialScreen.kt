@@ -178,6 +178,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityManager
 import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.HeadingTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -457,6 +458,7 @@ fun DialScreen(
         coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId, state.settings.panoramaDistanceKm,
         onlineSurface?.id,
     ).joinToString("|")
+    val panoramaTone = PanoramaTone.of(state.settings.panoramaTime.at(rememberCurrentHour()))
     val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
     val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
     val panoramaBuilder = remember(
@@ -716,8 +718,8 @@ fun DialScreen(
         Modifier
             .fillMaxSize()
             .background(DialGround)
-            // ステータスバーの裏は、ヘッダーの空の上端と同じ色で塗り、空がつながって見えるようにする。
-            .drawBehind { drawRect(HeaderSkyTop, size = Size(size.width, safeDrawing.getTop(this).toFloat())) }
+            // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
+            .drawBehind { drawRect(if (panorama) panoramaTone.bandTopColor else HeaderSkyTop, size = Size(size.width, safeDrawing.getTop(this).toFloat())) }
             .then(if (landscape) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
             .onSizeChanged {
                 // 検索画面でキーボードが出ている間は、方位盤の大きさを変えない(選んだ山頂を中央に置く計算がずれるため)。
@@ -940,6 +942,7 @@ fun DialScreen(
         val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
         if (panorama) PanoramaScene(
             image = panoramaImage,
+            tone = panoramaTone,
             headingDeg = panoramaHeading,
             fovDeg = panoramaAim.fovDeg,
             tiltDeg = panoramaAim.tiltDeg,
@@ -1110,7 +1113,7 @@ fun DialScreen(
                 // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
                 if (state.peakDataMissing) {
                     // 初回のダウンロードを「あとで」にしたときに、設定画面を探さなくても取得できるようにする。
-                    StatusLine(message = stringResource(R.string.dial_peak_data_missing), labeled = mapShown, mapShown = mapShown)
+                    StatusLine(message = stringResource(R.string.dial_peak_data_missing), labeled = mapShown || panorama, mapShown = mapShown)
                     PeakDataLabel(stringResource(R.string.dial_peak_data_download), onClick = viewModel::updatePeakData)
                 } else if (state.peakDataRefreshNeeded) {
                     PeakDataLabel(stringResource(R.string.peak_data_refresh_needed), onClick = viewModel::updatePeakData)

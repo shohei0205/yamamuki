@@ -47,7 +47,7 @@ class PanoramaGpuInput(
             listOf(
                 width, height, rings.size, if (cover != null) 1 else 0,
                 palette.stops.size, palette.openStops.size, palette.forestStops.size,
-                palette.sea, palette.haze, palette.skyHorizon, palette.skyZenith,
+                palette.sea, palette.haze, palette.skyHorizon,
                 layers.size, INT_HEADER + rings.size * 2 + stopCount, FLOAT_HEADER + rings.size * 2 + stopCount,
             ) + rings.indices.flatMap { listOf(rings[it].samples, offsets[it]) } + stopLists.flatMap { s -> s.map { it.second } } +
                 layers.indices.flatMap { listOf(layers[it].size, textureOffsets[it]) }
@@ -83,7 +83,7 @@ class PanoramaGpuInput(
         const val MISSING_M = -1.0e9f
 
         /** [ints]・[floats] の、段の値より前に置く値の数。 */
-        const val INT_HEADER = 14
+        const val INT_HEADER = 13
         const val FLOAT_HEADER = 8
     }
 }
@@ -242,12 +242,12 @@ vec3 elevationColor(int fBase, int iBase, int count, float h) {
 // 地図の色(0〜255)と透明度(0〜1)。透明なら次に広い画像で求め直し、どこにも無ければ透明度は 0。
 vec4 textureAt(float e, float n) {
     float r = max(abs(e), abs(n));
-    int layers = I[11];
+    int layers = I[10];
     for (int k = 0; k < layers; k++) {
-        float halfKm = F[I[13] + k];
+        float halfKm = F[I[12] + k];
         if (r > halfKm) continue;
-        int size = I[I[12] + 2 * k];
-        int offset = I[I[12] + 2 * k + 1];
+        int size = I[I[11] + 2 * k];
+        int offset = I[I[11] + 2 * k + 1];
         float perKm = float(size) / (2.0 * halfKm);
         float gx = (e + halfKm) * perKm - 0.5;
         float gy = (halfKm - n) * perKm - 0.5;
@@ -311,12 +311,8 @@ void main() {
     float eyeM = F[2];
     float maxKm = F[3];
     bool hasCover = I[3] != 0;
-    vec3 skyHorizon = rgb(I[9]);
-    vec3 skyZenith = rgb(I[10]);
-    for (int y = 0; y < height; y++) {
-        float deg = topDeg - (float(y) + 0.5) * degPerPx;
-        P[y * width + x] = pack(blend(skyHorizon, skyZenith, clamp(deg / 25.0, 0.0, 1.0)));
-    }
+    // 空は透明にする(TerrainPanorama.SKY)。
+    for (int y = 0; y < height; y++) P[y * width + x] = 0u;
     float bearing = radians(F[7] + (float(x) + 0.5) * degPerPx);
     float se = sin(bearing);
     float ce = cos(bearing);
@@ -365,7 +361,7 @@ void main() {
                     float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
                     float shadeValue = shade(e, n);
                     vec3 color = ground(ground0, sea, shadeValue, forest, water, reflection);
-                    if (I[11] > 0) {
+                    if (I[10] > 0) {
                         vec4 map = textureAt(e, n);
                         if (map.a > 0.0) {
                             vec3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * F[6]));

@@ -60,6 +60,11 @@ struct DialView: View {
     @State private var buttonsBottomInset: CGFloat = 0
     /// 下部中央の 2D/3D の切り替えの高さ。出していなければ 0。
     @State private var viewModeHeight: CGFloat = 0
+    /// 今の時(0〜23、端末の時計)。眺望の時間帯を「自動」にしているときに使う。
+    @State private var currentHour = Calendar.current.component(.hour, from: Date())
+
+    /// 眺望の時間帯ごとの見た目。
+    private var panoramaTone: PanoramaTone { .of(model.settings.panoramaTime.at(hour: currentHour)) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -67,9 +72,9 @@ struct DialView: View {
                 dialGround.ignoresSafeArea()
                 SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer)
                 PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh)
-                // ステータスバーの裏は、ヘッダーの空の上端と同じ色で塗り、空がつながって見えるようにする。
+                // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
                 VStack(spacing: 0) {
-                    headerSkyTop.frame(height: geometry.safeAreaInsets.top)
+                    (model.panorama ? Color(hex: panoramaTone.bandTop) : headerSkyTop).frame(height: geometry.safeAreaInsets.top)
                     Spacer()
                 }
                 .ignoresSafeArea()
@@ -82,6 +87,7 @@ struct DialView: View {
                     let aim = frame.fit(panoramaAim(geometry))
                     PanoramaSceneView(
                         image: panorama.image,
+                        tone: panoramaTone,
                         detail: panorama.detail,
                         imageId: panorama.imageId,
                         visible: panorama.visible,
@@ -231,7 +237,7 @@ struct DialView: View {
                             // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
                             if model.peakDataMissing {
                                 // 初回のダウンロードを「あとで」にしたときに、設定画面を探さなくても取得できるようにする。
-                                StatusLine(message: Strings.text("dial_peak_data_missing"), labeled: mapShown, mapShown: mapShown)
+                                StatusLine(message: Strings.text("dial_peak_data_missing"), labeled: mapShown || model.panorama, mapShown: mapShown)
                                 PeakDataLabel(text: Strings.text("dial_peak_data_download"), identifier: "peakDataDownloadLabel") {
                                     model.updatePeakData()
                                 }
@@ -427,6 +433,13 @@ struct DialView: View {
         .onAppear {
             model.start()
             autoCheckSurface()
+        }
+        // 1 分ごとと、アプリに戻ったときに確かめ直す。
+        .task(id: scenePhase) {
+            while scenePhase == .active, !Task.isCancelled {
+                currentHour = Calendar.current.component(.hour, from: Date())
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+            }
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
@@ -863,6 +876,8 @@ struct DialView: View {
         // 札は出し入れに時間をかけるので、始めのコマから出ているよう、手前の 1 秒分を動画に入れずに描いておく。
         let labels = PanoramaLabelState()
         let lead = fps
+        // 書き出しの途中で時間帯をまたいでも色が変わらないよう、始めの時間帯のまま描く。
+        let tone = panoramaTone
         let began = Date()
         for i in -lead..<count {
             let heading = job.heading(at: Double(i) / Double(count))
@@ -873,7 +888,7 @@ struct DialView: View {
             }
             try await movie.append(ZStack {
                 PanoramaSceneView(
-                    image: image, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
+                    image: image, tone: tone, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
                     verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
                     textScale: model.settings.textScale, chrome: promoChrome,
                     onSwipe: { _, _ in }, onZoom: { _, _, _ in false }, onDetail: { _ in }, onMountainTap: { _ in },

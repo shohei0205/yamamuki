@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,9 +25,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -39,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -51,6 +55,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.Mountain
@@ -68,7 +75,9 @@ import io.github.shohei0205.yamamuki.core.PanoramaPeak
 import io.github.shohei0205.yamamuki.core.PanoramaRing
 import io.github.shohei0205.yamamuki.core.PanoramaRingShift
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.PanoramaStars
 import io.github.shohei0205.yamamuki.core.PanoramaTexture
+import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -97,6 +106,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalTime
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -505,11 +515,13 @@ private val READOUT_GAP = 4.dp
  * 拡大中は、景色を [tiltDeg] 度だけ上下にずらし([PanoramaAim.tiltDeg])、倍率 [zoom]([PanoramaFrame.zoom])に応じて画面の中央に近い山の名前を
  * 先に出す([PanoramaFocus])。
  * 拡大して 360° の画像が粗く見えるときは、見えている範囲を [renderDetail] で細かく描き直して重ねる(描けなければ null を返す)。
+ * 空と山肌の色は時間帯の見た目 [tone] に合わせる。画像の空は透明なので後ろに空を描き、地面には色を重ねる(画像は作り直さない)。
  * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
  */
 @Composable
 fun PanoramaScene(
     image: PanoramaImage?,
+    tone: PanoramaTone,
     headingDeg: Double,
     fovDeg: Double,
     tiltDeg: Double,
@@ -580,7 +592,10 @@ fun PanoramaScene(
     val currentOnTap by rememberUpdatedState(onMountainTap)
     val currentOnBackgroundTap by rememberUpdatedState(onBackgroundTap)
     val density = LocalDensity.current
-    val palette = PanoramaPalette.VIEW
+    // 画像の地面に重ねる色。透明な空には色が付かない。昼は重ねない。
+    val groundFilter = remember(tone) {
+        if (tone.groundTintAlpha == 0.0) null else ColorFilter.tint(rgb(tone.groundTint).copy(alpha = tone.groundTintAlpha.toFloat()), BlendMode.SrcAtop)
+    }
     val tapeMeasurer = rememberTextMeasurer()
     val tapeStyles = remember(textScale) { DialTextStyles(textScale) }
     val tapeTexts = rememberDialTexts()
@@ -603,38 +618,51 @@ fun PanoramaScene(
         // 画面下端の余白の裏まで地面を描く(Canvas は自分の大きさの外にも描ける)。
         val groundBottom = size.height + bottomBleed.toPx()
         val view = image?.view ?: PanoramaView()
-        // 画像の上より上は空の色で塗る。
-        drawRect(Color(palette.sky(view.topDeg)), size = Size(size.width, groundBottom))
+        drawSky(screen, tone, groundBottom)
         if (image == null) {
             synchronized(placedLabels) { placedLabels.clear() }
             labelsAnimating = false
-            if (chrome.skyBand) drawSkyBand(screen, view, palette)
-            drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
+            if (chrome.skyBand) drawSkyBand(screen, tone)
+            drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts, tone.dark)
             return@Canvas
         }
         val scale = pxPerDeg * view.degPerPx
         val top = screen.y(view.topDeg)
         val bottom = screen.y(view.bottomDeg)
         val fullWidth = 360 * pxPerDeg
-        var chunkStart = 0
-        for (chunk in image.chunks) {
-            val left0 = screen.x(chunkStart * view.degPerPx)
-            for (turn in -1..1) {
-                val left = left0 + turn * fullWidth
-                val right = left + chunk.width * scale
-                if (right < 0 || left > size.width) continue
-                val l = left.roundToInt()
-                val r = right.roundToInt()
-                val t = top.roundToInt()
-                val b = bottom.roundToInt()
-                drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), filterQuality = FilterQuality.Low)
-                // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
-                if (b < groundBottom) {
-                    drawImage(chunk, srcOffset = IntOffset(0, chunk.height - 1), srcSize = IntSize(chunk.width, 1),
-                        dstOffset = IntOffset(l, b), dstSize = IntSize(r - l, groundBottom.roundToInt() - b + 1), filterQuality = FilterQuality.Low)
+        val drawChunks = {
+            var chunkStart = 0
+            for (chunk in image.chunks) {
+                val left0 = screen.x(chunkStart * view.degPerPx)
+                for (turn in -1..1) {
+                    val left = left0 + turn * fullWidth
+                    val right = left + chunk.width * scale
+                    if (right < 0 || left > size.width) continue
+                    val l = left.roundToInt()
+                    val r = right.roundToInt()
+                    val t = top.roundToInt()
+                    val b = bottom.roundToInt()
+                    drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), colorFilter = groundFilter, filterQuality = FilterQuality.Low)
+                    // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
+                    if (b < groundBottom) {
+                        drawImage(chunk, srcOffset = IntOffset(0, chunk.height - 1), srcSize = IntSize(chunk.width, 1),
+                            dstOffset = IntOffset(l, b), dstSize = IntSize(r - l, groundBottom.roundToInt() - b + 1),
+                            colorFilter = groundFilter, filterQuality = FilterQuality.Low)
+                    }
                 }
+                chunkStart += chunk.width
             }
-            chunkStart += chunk.width
+        }
+        val detailArea = detail?.let { d ->
+            val left = screen.x(d.view.leftDeg + d.view.spanDeg / 2) - d.view.spanDeg / 2 * pxPerDeg
+            Rect(left.roundToInt().toFloat(), screen.y(d.view.topDeg).roundToInt().toFloat(),
+                (left + d.view.width * d.view.degPerPx * pxPerDeg).roundToInt().toFloat(), screen.y(d.view.bottomDeg).roundToInt().toFloat())
+        }
+        // 細かく描き直した画像の空も透明なので、重ねる所には粗い画像を描かない(粗い稜線が空に透けて見えるため)。
+        if (detailArea == null) {
+            drawChunks()
+        } else {
+            clipRect(detailArea.left, detailArea.top, detailArea.right, detailArea.bottom, ClipOp.Difference) { drawChunks() }
         }
         // 拡大しているときは、細かく描き直した範囲を重ねる。
         detail?.let { d ->
@@ -647,13 +675,13 @@ fun PanoramaScene(
                 x += chunk.width
                 val r = (left + x * d.view.degPerPx * pxPerDeg).roundToInt()
                 if (r < 0 || l > size.width) continue
-                drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), filterQuality = FilterQuality.Low)
+                drawImage(chunk, dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t), colorFilter = groundFilter, filterQuality = FilterQuality.Low)
             }
         }
         // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
         // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。
         if (bottom < groundBottom) {
-            val foot = Color(image.footColor)
+            val foot = Color(tone.ground(image.footColor))
             val fade = FOOT_FADE.toPx()
             val start = bottom.toFloat()
             drawRect(
@@ -728,6 +756,7 @@ fun PanoramaScene(
         }
         // 線と山頂の点は、山名より先にまとめて描く。山名には下地が無いので、山名に重なる部分は描かない。
         val boxArea = Path().apply { boxes.forEach { addRoundRect(RoundRect(it, corner)) } }
+        val labelLine = if (tone.dark) PanoramaLabelLineDark else PanoramaLabelLine
         clipPath(boxArea, ClipOp.Difference) {
             placed.forEachIndexed { i, p ->
                 // 大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
@@ -735,15 +764,15 @@ fun PanoramaScene(
                 val c = candidates[p.index]
                 val peak = Offset(c.x.toFloat(), c.peakY.toFloat())
                 // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。
-                drawLine(PanoramaLabelLine, peak, Offset(peak.x, peak.y.coerceIn(boxes[i].top, boxes[i].bottom)),
+                drawLine(labelLine, peak, Offset(peak.x, peak.y.coerceIn(boxes[i].top, boxes[i].bottom)),
                     strokeWidth = with(density) { 1.dp.toPx() }, alpha = p.alpha.toFloat())
-                drawCircle(PanoramaLabelLine, radius = with(density) { 2.5.dp.toPx() }, center = peak, alpha = p.alpha.toFloat())
+                drawCircle(labelLine, radius = with(density) { 2.5.dp.toPx() }, center = peak, alpha = p.alpha.toFloat())
             }
         }
         placed.forEachIndexed { i, p ->
             val text = texts[p.index]
             val box = boxes[i]
-            drawLabel(text, tagged = shown[p.index].peak.mountain.displayTags.isNotEmpty(), box, alpha = p.alpha.toFloat())
+            drawLabel(text, tagged = shown[p.index].peak.mountain.displayTags.isNotEmpty(), box, alpha = p.alpha.toFloat(), dark = tone.dark)
             // 消えかけの札はタップを受けない。
             if (p.tappable) hits += box to shown[p.index].peak.mountain
         }
@@ -751,8 +780,8 @@ fun PanoramaScene(
             placedLabels.clear()
             placedLabels.addAll(hits)
         }
-        if (chrome.skyBand) drawSkyBand(screen, view, palette)
-        drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts)
+        if (chrome.skyBand) drawSkyBand(screen, tone)
+        drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts, tone.dark)
     }
 }
 
@@ -760,11 +789,52 @@ fun PanoramaScene(
  * 縦画面の最上部、方位盤のヘッダーと同じ高さに敷く、空の色だけの不透明な帯。配布版ではこの上に広告を出し、眺望は帯の下から見せる。
  * ステータスバーの裏の色から、帯のすぐ下に見える空の色へなだらかにつなぎ、境目を目立たせない。
  */
-private fun DrawScope.drawSkyBand(screen: PanoramaScreen, view: PanoramaView, palette: PanoramaPalette) {
+private fun DrawScope.drawSkyBand(screen: PanoramaScreen, tone: PanoramaTone) {
     val height = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()
     val belowDeg = (screen.horizonY - height) / (screen.pxPerDeg * screen.verticalScale)
-    val below = Color(palette.sky(minOf(belowDeg, view.topDeg)))
-    drawRect(Brush.verticalGradient(listOf(HeaderSkyTop, below), startY = 0f, endY = height), size = Size(size.width, height))
+    val below = Color(tone.sky(belowDeg))
+    drawRect(Brush.verticalGradient(listOf(tone.bandTopColor, below), startY = 0f, endY = height), size = Size(size.width, height))
+}
+
+/** 0xRRGGBB の不透明な色。 */
+private fun rgb(value: Int) = Color(0xFF000000.toInt() or value)
+
+/** 最上部の帯の上端とステータスバーの裏の色([PanoramaTone.bandTop])。 */
+internal val PanoramaTone.bandTopColor: Color get() = rgb(bandTop)
+
+/** 画像の後ろの空を、高さ [height] まで描く。夜は星も散らす。 */
+private fun DrawScope.drawSky(screen: PanoramaScreen, tone: PanoramaTone, height: Float) {
+    val (lowDeg, _) = tone.skyStops.first()
+    val (highDeg, _) = tone.skyStops.last()
+    val stops = tone.skyStops.reversed().map { (deg, color) -> ((highDeg - deg) / (highDeg - lowDeg)).toFloat() to rgb(color) }
+    drawRect(
+        Brush.verticalGradient(*stops.toTypedArray(), startY = screen.y(highDeg).toFloat(), endY = screen.y(lowDeg).toFloat()),
+        size = Size(size.width, height),
+    )
+    if (!tone.dark) return
+    for (star in PanoramaStars.ALL) {
+        val y = screen.y(star.elevationDeg).toFloat()
+        if (y < 0 || y > height) continue
+        val x = screen.x(star.bearingDeg).toFloat()
+        if (x < 0 || x > size.width) continue
+        drawCircle(Color.White, radius = star.radius.dp.toPx(), center = Offset(x, y), alpha = star.alpha.toFloat())
+    }
+}
+
+/** 今の時(0〜23、端末の時計)。1 分ごとと、アプリに戻ったときに確かめ直す。 */
+@Composable
+internal fun rememberCurrentHour(): Int {
+    var hour by remember { mutableIntStateOf(LocalTime.now().hour) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                hour = LocalTime.now().hour
+                delay(60_000)
+            }
+        }
+    }
+    return hour
 }
 
 /** 幅 [widthPx]・高さ [heightPx] の画面に [image] の眺望を出すときの位置。 */
@@ -799,12 +869,13 @@ private fun DrawScope.drawHeadingTape(
     textMeasurer: TextMeasurer,
     styles: DialTextStyles,
     texts: DialTexts,
+    dark: Boolean,
 ) {
     val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
     val side = size.width * (1 - chrome.tapeShare) / 2
     inset(left = side, top = (chrome.readoutTop - READOUT_GAP).toPx() - tapeHeight, right = side, bottom = 0f) {
-        drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg * chrome.tapeShare)
-        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts)
+        drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg * chrome.tapeShare, dark)
+        drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts, dark = dark)
     }
 }
 
@@ -813,9 +884,11 @@ private fun tagMarkSpace(text: TextLayoutResult): Float = text.size.height * (TA
 
 /**
  * 山名の札 1 枚。景色を隠さないよう下地は敷かず、空でも山肌でも読めるように文字を白く縁取る。
+ * 夜([dark])は、明るい文字を紺で縁取る。
  * タグのある山([tagged])は、色だけに頼らず見分けられるよう、山名の左に金色の三角の印を付ける(文字も太字にしてある)。
  */
-private fun DrawScope.drawLabel(text: TextLayoutResult, tagged: Boolean, box: Rect, alpha: Float) {
+private fun DrawScope.drawLabel(text: TextLayoutResult, tagged: Boolean, box: Rect, alpha: Float, dark: Boolean) {
+    val haloColor = if (dark) PanoramaLabelHaloDark else Color.White
     val halo = Stroke(width = LABEL_HALO.toPx() * 2, join = StrokeJoin.Round)
     val left = box.left + LABEL_PAD_X.toPx()
     val topLeft = Offset(if (tagged) left + tagMarkSpace(text) else left, box.center.y - text.size.height / 2f)
@@ -828,12 +901,12 @@ private fun DrawScope.drawLabel(text: TextLayoutResult, tagged: Boolean, box: Re
             lineTo(left + width, box.center.y + half)
             close()
         }
-        drawPath(mark, Color.White, alpha = alpha, style = halo)
+        drawPath(mark, haloColor, alpha = alpha, style = halo)
         drawPath(mark, PanoramaTagMark, alpha = alpha)
     }
-    drawText(text, color = Color.White, topLeft = topLeft, alpha = alpha, drawStyle = halo)
+    drawText(text, color = haloColor, topLeft = topLeft, alpha = alpha, drawStyle = halo)
     // 描き方は前に描いたときのものが残るので、塗りに戻す。
-    drawText(text, color = PanoramaLabelText, topLeft = topLeft, alpha = alpha, drawStyle = Fill)
+    drawText(text, color = if (dark) PanoramaLabelTextDark else PanoramaLabelText, topLeft = topLeft, alpha = alpha, drawStyle = Fill)
 }
 
 /** 山名の文字のまわりの余白。文字の縁取りが収まる幅にする。 */
@@ -859,6 +932,9 @@ private val LABEL_OUTSIDE = 80.dp
 private val PanoramaLabelText = Color(0xFF2E3A40)
 private val PanoramaTagMark = Color(0xFFE08A00)
 private val PanoramaLabelLine = Color(0xCC2E3A40)
+private val PanoramaLabelTextDark = Color(0xFFF2F5FA)
+private val PanoramaLabelHaloDark = Color(0xFF0B1533)
+private val PanoramaLabelLineDark = Color(0xCCF2F5FA)
 
 /** 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。[PanoramaBuilder] が近くで作り直すときに写すもと。 */
 private class RingSource(val lat: Double, val lon: Double, val heights: FloatArray) {

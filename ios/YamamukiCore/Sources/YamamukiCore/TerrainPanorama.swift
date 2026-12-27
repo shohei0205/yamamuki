@@ -250,6 +250,9 @@ public enum TerrainPanorama {
     /// 遠くがかすむ距離の目安(km)。この距離で約 63% 空の色に近づく。
     static let hazeKm = 45.0
 
+    /// 眺望の画像の、空の画素(透明)。空は時間帯で色が変わるので、画面に出すときに画像の後ろへ描く(`PanoramaTone`)。
+    public static let sky: UInt32 = 0
+
     /// 水面に映る空の割合の最大と、その割合が約 37% に減る見下ろす角度(°)。
     static let maxReflection = 0.5
     static let reflectionDeg = 2.0
@@ -346,10 +349,9 @@ public enum TerrainPanorama {
         let maxKm = min(maxDistanceKm, grid.reachKm)
         let light = lightVector()
         let ridgeShade = texture?.ridgeShade ?? palette.ridgeShade
-        let sky = (0..<height).map { palette.sky(view.topDeg - (Double($0) + 0.5) * view.degPerPx) }
         // 範囲が空(fromX が untilX 以上)なら何も描かない(Android の until と同じ)。
         for x in fromX..<max(fromX, untilX ?? width) {
-            for y in 0..<height { out[y * width + x] = sky[y] }
+            for y in 0..<height { out[y * width + x] = sky }
             let bearing = (view.leftDeg + (Double(x) + 0.5) * view.degPerPx) * .pi / 180
             let se = sin(bearing)
             let ce = cos(bearing)
@@ -688,7 +690,7 @@ public enum TerrainPanorama {
 
 /// 眺望の色。地面は標高の段彩(`stops`、標高(m)と 0xRRGGBB の組を低い順)に陰影を掛け、遠いほど `haze` に近づける。
 /// 地表データがあるときは、森林でない地面を `openStops`、森林を `forestStops` の段彩で塗り、森林の割合で混ぜる。
-/// 空は地平線の `skyHorizon` から上の `skyZenith` へ変える。海(標高 0 m 以下・データの外)と水域は `sea`。
+/// 海(標高 0 m 以下・データの外)と水域は `sea` に、映り込む空の色 `skyHorizon` を混ぜる。空そのものは塗らない(`PanoramaTone`)。
 /// Android の PanoramaPalette と同じ。
 public struct PanoramaPalette: Sendable {
     let stops: [(elevation: Double, rgb: UInt32)]
@@ -697,14 +699,13 @@ public struct PanoramaPalette: Sendable {
     let sea: UInt32
     let hazeColor: UInt32
     let skyHorizon: UInt32
-    let skyZenith: UInt32
     /// 陰影の強さ(0 で陰影なし)。
     let shadeStrength: Double
     /// 稜線の線の濃さ(色に掛ける倍率)。地図を貼ったときは `PanoramaTexture.ridgeShade` を使う。
     public let ridgeShade: Double
 
     public init(
-        _ stops: [(Double, UInt32)], sea: UInt32, haze: UInt32, skyHorizon: UInt32, skyZenith: UInt32,
+        _ stops: [(Double, UInt32)], sea: UInt32, haze: UInt32, skyHorizon: UInt32,
         shadeStrength: Double = 0.55, ridgeShade: Double = 0.55,
         openStops: [(Double, UInt32)]? = nil, forestStops: [(Double, UInt32)]? = nil
     ) {
@@ -717,14 +718,8 @@ public struct PanoramaPalette: Sendable {
         self.sea = sea
         hazeColor = haze
         self.skyHorizon = skyHorizon
-        self.skyZenith = skyZenith
         self.shadeStrength = shadeStrength
         self.ridgeShade = ridgeShade
-    }
-
-    /// 仰角 `elevationDeg` の空の色。
-    public func sky(_ elevationDeg: Double) -> UInt32 {
-        Self.blend(skyHorizon, skyZenith, min(max(elevationDeg / 25, 0), 1))
     }
 
     /// 標高 `elevationM` の地面の色。`sea` なら海の色。`shade` は明るさ(平らで 1)、`haze` はかすみの割合(0〜1)。
@@ -788,7 +783,7 @@ public struct PanoramaPalette: Sendable {
     /// ハイマツの暗い緑。
     public static let view = PanoramaPalette(
         [(0, 0x7A9A6A), (800, 0x6E8F60), (1600, 0x7D8A64), (2300, 0x8C7F6E), (2800, 0xA59C96), (3300, 0xEDEDF0)],
-        sea: 0x7FA3BE, haze: 0xB4C6DA, skyHorizon: 0xD8E6F2, skyZenith: 0x8DB6E2,
+        sea: 0x7FA3BE, haze: 0xB4C6DA, skyHorizon: 0xD8E6F2,
         openStops: [(0, 0xA7AE7C), (1000, 0x9CA673), (1900, 0x97986F), (2500, 0x938A7B), (3000, 0xA19C95), (3700, 0xC4C1BC)],
         forestStops: [(0, 0x62844C), (1000, 0x587C46), (1800, 0x4A6C40), (2500, 0x566A47)]
     )
