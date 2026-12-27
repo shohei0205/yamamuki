@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TerrainPanoramaTest {
@@ -436,6 +437,18 @@ class TerrainPanoramaTest {
         assertEquals(600.0, PanoramaScreen.horizonY(1000.0, 20.0, Double.NaN), 1e-9)
         // 横画面は稜線を下げ、上に山名の札の余白をとる。
         assertEquals(540.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0, PanoramaScreen.LANDSCAPE_SKYLINE_RATIO), 1e-9)
+    }
+
+    @Test
+    fun picksNearestLabelWithinReach() {
+        // 4 だけ離れて縦に並ぶ札。
+        val boxes = listOf(PanoramaLabels.Area(100.0, 100.0, 180.0, 116.0), PanoramaLabels.Area(100.0, 120.0, 180.0, 136.0))
+        assertEquals(0, PanoramaLabels.nearest(boxes, 140.0, 110.0, 12.0))
+        // 先の札からも 12 以内だが、中に入っている後の札を選ぶ。
+        assertEquals(1, PanoramaLabels.nearest(boxes, 140.0, 121.0, 12.0))
+        assertEquals(1, PanoramaLabels.nearest(boxes, 140.0, 148.0, 12.0))
+        assertNull(PanoramaLabels.nearest(boxes, 140.0, 149.0, 12.0))
+        assertNull(PanoramaLabels.nearest(emptyList(), 140.0, 110.0, 12.0))
     }
 
     @Test

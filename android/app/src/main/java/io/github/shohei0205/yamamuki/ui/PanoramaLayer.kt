@@ -30,11 +30,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.text.TextLayoutResult
@@ -69,6 +72,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.TerrainSurfaceCache
+import io.github.shohei0205.yamamuki.core.displayTags
 import io.github.shohei0205.yamamuki.core.seenFrom
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
 import io.github.shohei0205.yamamuki.data.TerrainTileSource
@@ -549,7 +553,11 @@ fun PanoramaScene(
         }
     }
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Medium, color = PanoramaLabelText)
+    val style = TextStyle(fontSize = (13 * textScale).sp, fontWeight = FontWeight.Medium, color = PanoramaLabelText)
+    // タグ(「日本百名山」など)のある山は、少し大きい太字にする。
+    val taggedStyle = TextStyle(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Bold, color = PanoramaLabelText)
+    // 札の高さは、タグの有無によらず背の高い方(タグのある山)にそろえる。ばらばらだと、重ねるときにわずかに足りず段が余分に空く。
+    val rowHeight = remember(measurer, taggedStyle) { measurer.measure("山", taggedStyle).size.height } // 高さを測るだけ。文言チェック対象外
     // 札の文字の大きさは山と文字の大きさで決まるので、覚えておいて向きを変えるたびに測り直さない。
     val layouts = remember(visible, textScale) { HashMap<String, TextLayoutResult>() }
     // タップを受けたときに、最後に描いた札から山を探す。
@@ -571,7 +579,13 @@ fun PanoramaScene(
     Canvas(
         modifier.onSizeChanged { canvasSize = it }.pointerInput(Unit) {
             detectTapGestures { offset ->
-                val hit = synchronized(placedLabels) { placedLabels.firstOrNull { it.first.inflate(8.dp.toPx()).contains(offset) } }
+                val hit = synchronized(placedLabels) {
+                    val boxes = placedLabels.map { (box, _) ->
+                        PanoramaLabels.Area(box.left.toDouble(), box.top.toDouble(), box.right.toDouble(), box.bottom.toDouble())
+                    }
+                    PanoramaLabels.nearest(boxes, offset.x.toDouble(), offset.y.toDouble(), LABEL_TOUCH.toPx().toDouble())
+                        ?.let { placedLabels[it] }
+                }
                 if (hit != null) currentOnTap(hit.second) else currentOnBackgroundTap()
             }
         },
@@ -646,19 +660,20 @@ fun PanoramaScene(
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         val half = screen.fovDeg / 2 + max(5.0, LABEL_OUTSIDE.toPx() / pxPerDeg)
         val shown = visible.filter { abs(Heading.delta(headingDeg, it.peak.bearingDeg)) < half }
-        val padX = 6.dp.toPx()
-        val padY = 3.dp.toPx()
+        val padX = LABEL_PAD_X.toPx()
+        val padY = LABEL_PAD_Y.toPx()
         val leader = LABEL_LEADER.toPx()
         val texts = shown.map { p ->
-            layouts.getOrPut(p.peak.mountain.id) { measurer.measure(p.peak.mountain.name, style) }
+            val mountain = p.peak.mountain
+            layouts.getOrPut(mountain.id) { measurer.measure(mountain.name, if (mountain.displayTags.isEmpty()) style else taggedStyle) }
         }
         val candidates = shown.mapIndexed { i, p ->
             val text = texts[i]
             PanoramaLabels.Candidate(
                 x = screen.x(p.peak.bearingDeg),
                 bottom = screen.y(p.angleDeg) - leader,
-                width = text.size.width + padX * 2.0,
-                height = text.size.height + padY * 2.0,
+                width = text.size.width + padX * 2.0 + if (p.peak.mountain.displayTags.isEmpty()) 0f else tagMarkSpace(text),
+                height = max(text.size.height, rowHeight) + padY * 2.0,
                 peakY = screen.y(p.angleDeg),
             )
         }
@@ -689,7 +704,7 @@ fun PanoramaScene(
             val c = candidates[p.index]
             Rect(Offset((c.x - c.width / 2).toFloat(), p.bottom.toFloat() - c.height.toFloat()), Size(c.width.toFloat(), c.height.toFloat()))
         }
-        // 線と山頂の点は、札より先にまとめて描く。札は少し透けるので、ほかの山の札に重なる部分は描かない。
+        // 線と山頂の点は、山名より先にまとめて描く。山名には下地が無いので、山名に重なる部分は描かない。
         val boxArea = Path().apply { boxes.forEach { addRoundRect(RoundRect(it, corner)) } }
         clipPath(boxArea, ClipOp.Difference) {
             placed.forEachIndexed { i, p ->
@@ -706,8 +721,7 @@ fun PanoramaScene(
         placed.forEachIndexed { i, p ->
             val text = texts[p.index]
             val box = boxes[i]
-            drawRoundRect(PanoramaLabelBackground, box.topLeft, box.size, corner, alpha = p.alpha.toFloat())
-            drawText(text, topLeft = Offset(box.left + padX, box.top + padY), alpha = p.alpha.toFloat())
+            drawLabel(text, tagged = shown[p.index].peak.mountain.displayTags.isNotEmpty(), box, alpha = p.alpha.toFloat())
             // 消えかけの札はタップを受けない。
             if (p.tappable) hits += box to shown[p.index].peak.mountain
         }
@@ -767,6 +781,48 @@ private fun DrawScope.drawHeadingTape(
     }
 }
 
+/** タグの印([drawLabel])のために、山名の左に空ける幅(画素)。印の大きさは文字の大きさに合わせる。 */
+private fun tagMarkSpace(text: TextLayoutResult): Float = text.size.height * (TAG_MARK_WIDTH + TAG_MARK_GAP)
+
+/**
+ * 山名の札 1 枚。景色を隠さないよう下地は敷かず、空でも山肌でも読めるように文字を白く縁取る。
+ * タグのある山([tagged])は、色だけに頼らず見分けられるよう、山名の左に金色の三角の印を付ける(文字も太字にしてある)。
+ */
+private fun DrawScope.drawLabel(text: TextLayoutResult, tagged: Boolean, box: Rect, alpha: Float) {
+    val halo = Stroke(width = LABEL_HALO.toPx() * 2, join = StrokeJoin.Round)
+    val left = box.left + LABEL_PAD_X.toPx()
+    val topLeft = Offset(if (tagged) left + tagMarkSpace(text) else left, box.center.y - text.size.height / 2f)
+    if (tagged) {
+        val width = text.size.height * TAG_MARK_WIDTH
+        val half = width * 0.43f
+        val mark = Path().apply {
+            moveTo(left, box.center.y + half)
+            lineTo(left + width / 2, box.center.y - half)
+            lineTo(left + width, box.center.y + half)
+            close()
+        }
+        drawPath(mark, Color.White, alpha = alpha, style = halo)
+        drawPath(mark, PanoramaTagMark, alpha = alpha)
+    }
+    drawText(text, color = Color.White, topLeft = topLeft, alpha = alpha, drawStyle = halo)
+    // 描き方は前に描いたときのものが残るので、塗りに戻す。
+    drawText(text, color = PanoramaLabelText, topLeft = topLeft, alpha = alpha, drawStyle = Fill)
+}
+
+/** 山名の文字のまわりの余白。文字の縁取りが収まる幅にする。 */
+private val LABEL_PAD_X = 3.dp
+private val LABEL_PAD_Y = 1.dp
+
+/** 山名の文字の縁取りの太さ。 */
+private val LABEL_HALO = 1.6.dp
+
+/** 山名のまわりの、タップを受ける幅。文字だけの小さな札でも押しやすいように広めにとる。 */
+private val LABEL_TOUCH = 12.dp
+
+/** タグの印の幅と、山名との間。どちらも文字の行の高さに対する比。 */
+private const val TAG_MARK_WIDTH = 0.65f
+private const val TAG_MARK_GAP = 0.12f
+
 /** 札を出し始める、画面の横の端からの距離。端を行き来して点滅しないようにする。 */
 private val LABEL_EDGE_MARGIN = 8.dp
 
@@ -774,7 +830,7 @@ private val LABEL_EDGE_MARGIN = 8.dp
 private val LABEL_OUTSIDE = 80.dp
 
 private val PanoramaLabelText = Color(0xFF2E3A40)
-private val PanoramaLabelBackground = Color(0xD9FFFFFF)
+private val PanoramaTagMark = Color(0xFFE08A00)
 private val PanoramaLabelLine = Color(0xCC2E3A40)
 
 /** 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。[PanoramaBuilder] が近くで作り直すときに写すもと。 */
