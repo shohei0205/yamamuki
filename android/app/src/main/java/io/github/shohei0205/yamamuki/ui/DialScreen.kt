@@ -45,6 +45,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
 import io.github.shohei0205.yamamuki.settings.PinchMode
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
+import io.github.shohei0205.yamamuki.core.displayTags
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +59,7 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -79,6 +81,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1418,6 +1421,7 @@ private fun MountainDetailDialog(
         text = {
             // 横画面では高さが足りないことがあるので、めくれるようにする。
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MountainTags(m.displayTags)
                 DetailRow(stringResource(R.string.detail_elevation), elevationLabel(m.elevationM))
                 DetailRow(stringResource(R.string.detail_coordinate), coordinateLabel(m.latitude, m.longitude))
                 if (viewpoint == null) {
@@ -1443,6 +1447,19 @@ private fun MountainDetailDialog(
     )
 }
 
+/** 山のタグ(「日本百名山」など)の札。幅に収まらなければ折り返す。タグが無ければ何も出さない。 */
+@Composable
+private fun MountainTags(tags: List<String>) {
+    if (tags.isEmpty()) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (tag in tags) {
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
+                Text(tag, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+            }
+        }
+    }
+}
+
 /** 重なる山をまとめた代表の山をタップしたときの一覧。山を選ぶと、その山の詳細を開く。 */
 @Composable
 private fun PeakGroupDialog(peaks: List<NearbyMountain>, onSelect: (NearbyMountain) -> Unit, onDismiss: () -> Unit) {
@@ -1458,8 +1475,10 @@ private fun PeakGroupDialog(peaks: List<NearbyMountain>, onSelect: (NearbyMounta
                             .fillMaxWidth()
                             .clickable { onSelect(nearby) }
                             .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(nearby.mountain.name, style = MaterialTheme.typography.bodyLarge)
+                        MountainTags(nearby.mountain.displayTags)
                         Text(
                             stringResource(
                                 R.string.detail_group_item,
