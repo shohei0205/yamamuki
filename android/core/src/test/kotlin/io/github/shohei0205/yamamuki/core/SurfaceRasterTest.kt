@@ -417,6 +417,28 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun bordersCoverExactlyTheOuterPixelAndUseTheFacingEdge() {
+        val key = SurfaceTile(12, 100, 200)
+        val covered = mutableSetOf<Pair<Int, Int>>()
+        assertEquals(8, SurfaceRaster.tileBorders.size)
+        for (edge in SurfaceRaster.tileBorders) {
+            val neighbor = edge.neighbor(key)
+            assertEquals(key.z, neighbor.z)
+            for (y in 0 until edge.height) for (x in 0 until edge.width) {
+                val u = edge.x + x - 1
+                val v = edge.y + y - 1
+                assertTrue(u !in 0..255 || v !in 0..255)
+                assertTrue(covered.add(u to v))
+                assertEquals(u, (neighbor.x - key.x) * 256 + edge.sourceX(true) + x)
+                assertEquals(v, (neighbor.y - key.y) * 256 + edge.sourceY(true) + y)
+                assertEquals(u.coerceIn(0, 255), edge.sourceX(false) + x)
+                assertEquals(v.coerceIn(0, 255), edge.sourceY(false) + y)
+            }
+        }
+        assertEquals(258 * 258 - 256 * 256, covered.size)
+    }
+
+    @Test
     fun tileMeshesShareEdgesAndKeepTheMapOrigin() {
         val frame = SurfaceFrame(0.0, 0.0, 2.0)
         for (z in 7..18) {

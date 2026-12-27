@@ -111,6 +111,27 @@ public enum SurfaceRaster {
         current == nil || current == next || complete
     }
 
+    // 同じズームの隣接タイルから、補間に使う四辺と四隅を 1 画素ずつ取る。
+    // 座標は元画像の左上から数える。隣が未取得なら自分の端を延ばす。
+    public struct TileBorder: Sendable {
+        let dx: Int
+        let dy: Int
+        private var side: Int { OnlineSurface.tilePixels }
+        public func neighbor(_ tile: SurfaceTile) -> SurfaceTile {
+            SurfaceTile(z: tile.z, x: tile.x + dx, y: tile.y + dy)
+        }
+        public var x: Int { dx < 0 ? 0 : (dx > 0 ? side + 1 : 1) }
+        public var y: Int { dy < 0 ? 0 : (dy > 0 ? side + 1 : 1) }
+        public var width: Int { dx == 0 ? side : 1 }
+        public var height: Int { dy == 0 ? side : 1 }
+        public func sourceX(_ adjacent: Bool) -> Int { (adjacent ? -dx : dx) > 0 ? side - 1 : 0 }
+        public func sourceY(_ adjacent: Bool) -> Int { (adjacent ? -dy : dy) > 0 ? side - 1 : 0 }
+    }
+
+    public static let tileBorders: [TileBorder] = (-1...1).flatMap { y in
+        (-1...1).filter { x in x != 0 || y != 0 }.map { x in TileBorder(dx: x, dy: y) }
+    }
+
     /// 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。
     public struct TileMesh: Sendable {
         public let divisions: Int

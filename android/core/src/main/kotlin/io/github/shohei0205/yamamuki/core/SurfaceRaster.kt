@@ -114,6 +114,24 @@ object SurfaceRaster {
     fun canShowTiles(current: Int?, next: Int, complete: Boolean): Boolean =
         current == null || current == next || complete
 
+    // 同じズームの隣接タイルから、補間に使う四辺と四隅を 1 画素ずつ取る。
+    // 座標は元画像の左上から数える。隣が未取得なら自分の端を延ばす。
+    class TileBorder(private val dx: Int, private val dy: Int) {
+        private val side = OnlineSurface.TILE_PIXELS
+        fun neighbor(tile: SurfaceTile) = SurfaceTile(tile.z, tile.x + dx, tile.y + dy)
+        val x = if (dx < 0) 0 else if (dx > 0) side + 1 else 1
+        val y = if (dy < 0) 0 else if (dy > 0) side + 1 else 1
+        val width = if (dx == 0) side else 1
+        val height = if (dy == 0) side else 1
+        private fun source(offset: Int) = if (offset > 0) side - 1 else 0
+        fun sourceX(adjacent: Boolean) = source(if (adjacent) -dx else dx)
+        fun sourceY(adjacent: Boolean) = source(if (adjacent) -dy else dy)
+    }
+
+    val tileBorders = (-1..1).flatMap { y ->
+        (-1..1).filterNot { x -> x == 0 && y == 0 }.map { x -> TileBorder(x, y) }
+    }
+
     /** 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。 */
     class TileMesh(frame: SurfaceFrame, tile: SurfaceTile) {
         val divisions = 1 shl (13 - tile.z).coerceIn(0, 3)
