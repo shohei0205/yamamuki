@@ -56,15 +56,32 @@ object SurfaceRaster {
         return radius
     }
 
+    // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
+    // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
+    fun detailFrame(lat: Double, lon: Double, rangeKm: Double): SurfaceFrame {
+        fun snap(value: Double) = floor(value * 4000.0 + 0.5) / 4000.0
+        return SurfaceFrame(snap(lat), snap(lon), radiusKm(rangeKm))
+    }
+
     /**
      * 画像を作り直すか。まだ無いとき、画面が画像からはみ出すとき、画像が粗すぎるときに作り直す。
      * [centerLat]・[centerLon] は画面の基準の位置(ヘディングアップでは現在地、手動位置モードでは動かした先)。
      */
-    fun needsRender(frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double): Boolean {
+    fun needsRender(frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double, prefetch: Boolean = false): Boolean {
         if (frame == null) return true
         val drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
-        if (drift + rangeKm * REACH > frame.radiusKm) return true
-        return frame.radiusKm > radiusKm(rangeKm) * TOO_WIDE
+        // 先読みでは余白を使い切る前に次の範囲の準備を始める。
+        val reach = rangeKm * REACH * (if (prefetch) 1.25 else 1.0)
+        if (drift + reach > frame.radiusKm) return true
+        // 拡大中は次の解像度の準備を、通常の作り直しより 1 段早める。
+        val limit = if (prefetch) 1.5 else TOO_WIDE
+        return frame.radiusKm > radiusKm(rangeKm) * limit
+    }
+
+    // CPU でも余白がなくなる前に次の詳細画像を準備し、同じ範囲は二度描かない。
+    fun cpuDetailFrame(current: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double): SurfaceFrame? {
+        if (!needsRender(current, lat, lon, rangeKm, prefetch = true)) return null
+        return detailFrame(lat, lon, rangeKm).takeUnless { it == current }
     }
 
     const val PREVIEW_SIZE = SIZE / 2
@@ -323,11 +340,20 @@ object SurfaceRaster {
         size: Int = SIZE,
         tile: (SurfaceTile) -> TileLayers?,
     ): IntArray {
-        val plan = RenderPlan(frame, level, palette, shade, size, true, tile)
+        return drawDetail(RenderPlan(frame, level, palette, shade, size, true, tile))
+    }
+
+    // 水域の輪郭は詳細画像とそろえ、森林と陰影は画面上の拡大率で補間する。
+    suspend fun renderViewport(
+        frame: SurfaceFrame, level: SurfaceLevel, palette: SurfacePalette, shade: SurfaceShade?,
+        view: Viewport, tile: (SurfaceTile) -> TileLayers?,
+    ): IntArray = drawDetail(RenderPlan(frame, level, palette, shade, SIZE, true, tile, view))
+
+    private suspend fun drawDetail(plan: RenderPlan): IntArray {
         val context = currentCoroutineContext()
         val workers = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)
         if (workers == 1 || !plan.prepare { context.ensureActive() }) {
-            plan.draw(0 until size) { context.ensureActive() }
+            plan.draw(0 until plan.height) { context.ensureActive() }
             return plan.out
         }
         val next = AtomicInteger()
@@ -336,8 +362,8 @@ object SurfaceRaster {
                 launch(Dispatchers.Default) {
                     while (true) {
                         val start = next.getAndAdd(GRID)
-                        if (start >= size) break
-                        plan.draw(start until minOf(size, start + GRID)) { ensureActive() }
+                        if (start >= plan.height) break
+                        plan.draw(start until minOf(plan.height, start + GRID)) { ensureActive() }
                     }
                 }
             }
@@ -350,21 +376,28 @@ object SurfaceRaster {
         val level: SurfaceLevel,
         palette: SurfacePalette,
         shade: SurfaceShade?,
-        val size: Int,
+        size: Int,
         sharpen: Boolean,
         private val tile: (SurfaceTile) -> TileLayers?,
+        view: Viewport? = null,
     ) {
         init { require(size > 0) { "画像の一辺 $size が正の数ではありません" } }
 
-        val out = IntArray(size * size)
+        val width = view?.width ?: size
+        val height = view?.height ?: size
+        val out = IntArray(width * height)
         val last = SurfaceTiles.tileCount(level.z).toInt() - 1
         val tilePixels = level.tilePixels
         val painter = SurfaceCompositor.Painter(palette, shade)
-        val gain = if (sharpen) (magnification(frame, level, size) * GAIN_ONE).roundToInt() else GAIN_ONE
+        private val waterGain = if (sharpen) (magnification(frame, level, size) * GAIN_ONE).roundToInt() else GAIN_ONE
+        private val gain = if (view == null) waterGain else
+            ((SurfaceTiles.metersPerPixel(level, frame.centerLat) * view.pixelsPerKm / 1000)
+                .coerceIn(1.0, MAX_SHARPNESS) * GAIN_ONE).roundToInt()
+        val waterContrast = Contrast(waterGain)
         val blend = minOf(1.0, gain.toDouble() / GAIN_ONE - 1.0)
         val contrast = Contrast(gain)
         val shadeBlend = if (shade == null) 0.0 else blend
-        val grid = WorldGrid(frame, size)
+        val grid = WorldGrid(frame, size, view)
 
         // 水域の補正には隣のタイルの補正前の値が必要。欠損も含め、同じタイルは一度だけ復号する。
         private val originals = HashMap<SurfaceTile, TileLayers?>()
@@ -423,9 +456,9 @@ object SurfaceRaster {
                 }
             }
             val waterLayer = layers?.water
-            if (layers != null && waterLayer != null && gain > GAIN_ONE) {
+            if (layers != null && waterLayer != null && waterGain > GAIN_ONE) {
                 // 描かない区画の水際を補正するためだけに、隣のタイルを復号しない。
-                val water = waterMask(keyTile, tilePixels, waterLayer, gain, local(xs, tx), local(ys, ty), ::original)
+                val water = waterMask(keyTile, tilePixels, waterLayer, waterGain, local(xs, tx), local(ys, ty), ::original)
                 layers = TileLayers(layers.forest, layers.hillshade, water)
             }
             loaded[key] = layers
@@ -442,7 +475,7 @@ object SurfaceRaster {
         val contrast = this.contrast
         val blend = this.blend
         val shadeBlend = this.shadeBlend
-        val size = this.size
+        val size = this.width
         val out = this.out
         var currentKey = -1L
         var current: TileLayers? = null
@@ -614,7 +647,7 @@ object SurfaceRaster {
                     ground = (groundValue + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE),
                     forest = contrast.apply(forestValue),
                     hillshade = shadeValue,
-                    water = contrast.apply(waterValue),
+                    water = waterContrast.apply(waterValue),
                 )
             }
         }

@@ -7,6 +7,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -226,8 +229,25 @@ fun DialCanvas(
             }
         }
     }
+    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    val lat = viewportLatitude ?: latitude
+    val lon = viewportLongitude ?: longitude
+    val local = surface?.source as? FileSurfaceRenderer
+    val base = surface?.detail
+    val screen = if (local != null && base?.bitmap != null && lat != null && lon != null) {
+        val density = LocalDensity.current
+        val originY = mapSize.height - with(density) { originBottom.toPx() }.toDouble()
+        val height = mapSize.height + with(density) { bottomBleed.roundToPx() }
+        val pixels = (originY - with(density) { DialGeometry.CHART_TOP_DP.dp.toPx() }) / rangeKm
+        // 方位センサーの小さな揺れには、作成済みの画像を回して追従する。
+        val angle = if (headingUp) kotlin.math.round(headingDeg / 4) * 4 else headingDeg
+        val view = if (SurfaceRaster.needsRender(base.frame, lat, lon, rangeKm)) null else
+            SurfaceRaster.screenViewport(base.frame, MapCenter(latitude ?: lat, longitude ?: lon), MapCenter(lat, lon),
+                angle, mapSize.width.toDouble(), height.toDouble(), originY, pixels)
+        rememberScreenSurface(local, base.frame, view)
+    } else null
     // 距離の帯と視野の扇だけを画面下端の余白まで描くので、全体では切り抜かず、それ以外を描く範囲で切り抜く。
-    Canvas(modifier.then(tapModifier)) {
+    Canvas(modifier.onSizeChanged { mapSize = it }.then(tapModifier)) {
         // 読むだけで、山名の出し入れの間は毎フレーム描き直される。
         peakSelection.frameTick = frameTick
         val headerHeight = DialGeometry.HEADER_HEIGHT_DP.dp.toPx()
@@ -244,7 +264,7 @@ fun DialCanvas(
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
                 drawSurface(surface, origin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
-                    MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude))
+                    MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude), screen)
             }
             if (pxPerKm > 0f && !surfaceShown) drawGroundBands(observer, pxPerKm, rangeKm)
             if (viewFanAlpha > 0f) {
@@ -321,6 +341,7 @@ private fun DrawScope.drawSurface(
     headingDeg: Double,
     observer: MapCenter,
     viewport: MapCenter,
+    screen: ScreenSurface?,
 ) {
     fun bounds(layer: SurfaceImage): IntRect {
         val frame = layer.frame
@@ -386,7 +407,26 @@ private fun DrawScope.drawSurface(
             }
         }
         if (detail == null || rect == null) return@rotate
-        paint(detail, rect)
+        if (screen == null) {
+            paint(detail, rect)
+            return@rotate
+        }
+        // 画面用の画像は詳細画像と同じ投影。詳細画像の外側には広域画像を残す。
+        val view = screen.view
+        val ratio = pxPerKm / view.pixelsPerKm
+        val center = Offset(rect.left + rect.width / 2f, rect.top + rect.height / 2f)
+        val left = (center.x - view.originX * ratio).roundToInt()
+        val top = (center.y - view.originY * ratio).roundToInt()
+        val width = (view.width * ratio).roundToInt().coerceAtLeast(1)
+        val height = (view.height * ratio).roundToInt().coerceAtLeast(1)
+        clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat()) {
+            rotate(view.heading.toFloat(), pivot = center) {
+                clipRect(left.toFloat(), top.toFloat(), (left + width).toFloat(), (top + height).toFloat(), ClipOp.Difference) {
+                    rotate(-view.heading.toFloat(), pivot = center) { paint(detail, rect) }
+                }
+                drawImage(screen.bitmap, dstOffset = IntOffset(left, top), dstSize = IntSize(width, height), filterQuality = FilterQuality.Low)
+            }
+        }
     }
 }
 

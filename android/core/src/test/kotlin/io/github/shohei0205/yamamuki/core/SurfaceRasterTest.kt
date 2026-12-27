@@ -12,6 +12,18 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun cpuPreparesDetailBeforeTheEdgeAndReusesIt() {
+        val start = SurfaceRaster.detailFrame(35.0, 139.0, 4.0)
+        assertEquals(start, SurfaceRaster.cpuDetailFrame(null, 35.0, 139.0, 4.0))
+        assertNull(SurfaceRaster.cpuDetailFrame(start, 35.001, 139.0, 4.0))
+        assertFalse(SurfaceRaster.needsRender(start, 35.02, 139.0, 4.0))
+        val next = SurfaceRaster.detailFrame(35.02, 139.0, 4.0)
+        assertEquals(next, SurfaceRaster.cpuDetailFrame(start, 35.02, 139.0, 4.0))
+        assertNull(SurfaceRaster.cpuDetailFrame(next, 35.02, 139.0, 4.0))
+        assertEquals(SurfaceRaster.detailFrame(35.02, 139.0, 1.0), SurfaceRaster.cpuDetailFrame(next, 35.02, 139.0, 1.0))
+    }
+
+    @Test
     fun forestSplineMeetsWithTheSameSlopeAcrossPixels() {
         val left = intArrayOf(10, 32, 160, 2, 40, 245, 90, 100, 220)
         val right = intArrayOf(32, 160, 180, 40, 245, 30, 100, 220, 90)
@@ -369,6 +381,26 @@ class SurfaceRasterTest {
         assertEquals(80 * 60, pixels.size)
         assertEquals(-1, pixels[30 * 80 + 10])
         assertEquals(0, pixels[30 * 80 + 70])
+    }
+
+    @Test
+    fun surfaceViewportUsesScreenScaleAndRotatesTheCrop() = kotlinx.coroutines.runBlocking<Unit> {
+        val frame = SurfaceFrame(35.0, 139.0, 64.0)
+        val level = SurfaceLevel(9, 32)
+        fun data(key: SurfaceTile) = SurfaceRaster.TileLayers(
+            ByteArray(1024) { (it + key.x + key.y).toByte() }, null, null,
+        )
+        val full = SurfaceRaster.render(frame, level, gray, null, 128, tile = ::data)
+        for (angle in listOf(0.0, 90.0)) {
+            val view = SurfaceRaster.Viewport(55, 79, 32.0, 64.0, 1.0, angle)
+            val actual = SurfaceRaster.renderViewport(frame, level, gray, null, view, ::data)
+            val expected = IntArray(55 * 79) {
+                val x = it % 55
+                val y = it / 55
+                if (angle == 0.0) full[y * 128 + x + 32] else full[(32 + x) * 128 + 127 - y]
+            }
+            kotlin.test.assertContentEquals(expected, actual)
+        }
     }
 
     @Test
