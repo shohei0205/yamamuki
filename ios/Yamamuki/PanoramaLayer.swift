@@ -19,6 +19,8 @@ struct PanoramaImage {
     let longitude: Double
     /// 稜線の見上げる角度の目安(`TerrainPanorama.skylineDeg`)。画面の地平線の高さを決めるのに使う。
     let skylineDeg: Double
+    /// 最も高い稜線を見上げる角度(°)。拡大中に見上げられる範囲を決めるのに使う。地形が無ければ NaN。
+    let highestDeg: Double
     /// 画像のいちばん下の行の平均の色(`TerrainPanorama.footColor`)。画像より下の足もとを塗るのに使う。
     let footColor: UInt32
     /// 地面の塗り分けと、貼った地図。拡大したときに細かく描き直す(`PanoramaBuilder.renderDetail`)のに使う。
@@ -226,7 +228,7 @@ actor PanoramaBuilder {
             chunks.append(image)
         }
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
-                             skylineDeg: TerrainPanorama.skylineDeg(skyline), footColor: TerrainPanorama.footColor(pixels, view: view),
+                             skylineDeg: TerrainPanorama.skylineDeg(skyline), highestDeg: skyline.max() ?? .nan, footColor: TerrainPanorama.footColor(pixels, view: view),
                              cover: cover, texture: loadedMap?.texture, preview: preview,
                              mapOnly: loadedMap?.complete == true)
     }
@@ -717,15 +719,19 @@ struct PanoramaSceneView: View {
     let visible: [PanoramaPeak]
     let headingDeg: Double
     let fovDeg: Double
+    /// 拡大中に、景色を上下にずらす角度(`PanoramaAim.tiltDeg`)。
+    var tiltDeg = 0.0
+    /// ピンチするまでと比べた倍率(`PanoramaFrame.zoom`)。大きいほど、画面の中央に近い山の名前を先に出す(`PanoramaFocus`)。
+    var zoom = 1.0
     let verticalScale: Double
     let altitudeM: Double?
     let maxPeaks: Int
     let textScale: Double
     let chrome: PanoramaChrome
-    /// 一本指で横に動かした量。一度ピンチしたら、全部の指を離すまで呼ばない(Android と同じ)。
-    let onSwipe: (Double) -> Void
-    /// ピンチの、直前からの倍率。方位の幅が変わったかを返す(限界に当たっていれば false)。
-    let onZoom: (Double) -> Bool
+    /// 一本指で横と縦に動かした量。一度ピンチしたら、全部の指を離すまで呼ばない(Android と同じ)。
+    let onSwipe: (Double, Double) -> Void
+    /// ピンチの、直前からの倍率と、二本指の中点の前と今の位置(この View の左上が原点)。方位の幅が変わったかを返す(限界に当たっていれば false)。
+    let onZoom: (Double, CGPoint, CGPoint) -> Bool
     /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
     let onDetail: (PanoramaView?) async -> Void
     let onMountainTap: (Mountain) -> Void
@@ -793,9 +799,15 @@ struct PanoramaSceneView: View {
                         originBottom: DialGeometry.originBottom,
                         fling: fling,
                         canFling: canFling,
-                        horizontalOnly: true,
-                        onPan: { dx, _, _ in onSwipe(dx) },
-                        onTransform: { zoom, _, _, _, _ in onZoom(zoom) },
+                        pansVertically: { zoom > 1 },
+                        onPan: { dx, dy, _ in onSwipe(dx, dy) },
+                        onTransform: { scale, _, from, to, _ in
+                            // 中点は、画面の下端から `originBottom` 上の中央を原点にして届く。
+                            func point(_ p: PlanOffset) -> CGPoint {
+                                CGPoint(x: size.width / 2 + p.x, y: size.height - DialGeometry.originBottom + p.y)
+                            }
+                            return onZoom(scale, point(from), point(to))
+                        },
                         onTouch: onTouch
                     ) { point in
                         if let mountain = labelState.mountain(at: point) {
@@ -865,10 +877,15 @@ struct PanoramaSceneView: View {
 
     private func screen(_ size: CGSize) -> PanoramaScreen {
         let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
-        let horizonY = PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
-                                               skylineDeg: image?.skylineDeg ?? .nan, skylineRatio: chrome.skylineRatio)
+        let horizonY = baseHorizonY(size, pxPerDeg: pxPerDeg) + tiltDeg * pxPerDeg * verticalScale
         return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,
                               verticalScale: verticalScale)
+    }
+
+    /// 景色を上下にずらす前の、地平線の高さ(画素)。
+    private func baseHorizonY(_ size: CGSize, pxPerDeg: Double) -> Double {
+        PanoramaScreen.horizonY(heightPx: Double(size.height), verticalPxPerDeg: pxPerDeg * verticalScale,
+                                skylineDeg: image?.skylineDeg ?? .nan, skylineRatio: chrome.skylineRatio)
     }
 
     /// 画面に入る山の札を、出す順に測って並べる。
@@ -880,7 +897,15 @@ struct PanoramaSceneView: View {
         let screen = screen(size)
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         let half = screen.fovDeg / 2 + max(5, Self.labelOutside / screen.pxPerDeg)
-        let shown = visible.filter { abs(Heading.delta(headingDeg, $0.peak.bearingDeg)) < half }
+        let near = visible.filter { abs(Heading.delta(headingDeg, $0.peak.bearingDeg)) < half }
+        // 拡大中は、画面の中央に近い山ほど先にする。
+        let halfWidth = Double(size.width) / 2
+        let shown = PanoramaFocus.order(near.map { p in
+            PanoramaFocus.Peak(
+                priority: p.priority,
+                distance: hypot(screen.x(p.peak.bearingDeg) - halfWidth, screen.y(p.angleDeg) - Double(size.height) / 2) / halfWidth,
+                shown: labelState.tracker.isShown(p.peak.mountain.id))
+        }, zoom: zoom).map { near[$0] }
         let texts = shown.map { labelText($0.peak.mountain.name, tagged: !$0.peak.mountain.displayTags.isEmpty) }
         // 札の高さは、タグの有無によらず背の高い方(タグのある山)にそろえる。ばらばらだと、重ねるときにわずかに足りず段が余分に空く。
         let rowHeight = labelText("山", tagged: true).height // 高さを測るだけ。文言チェック対象外
@@ -903,12 +928,14 @@ struct PanoramaSceneView: View {
         } ?? []
         let placedLabels = labelState.tracker.update(
             nowMs: nowMs, ids: shown.map(\.peak.mountain.id), candidates: candidates, widthPx: Double(size.width), maxCount: maxPeaks,
-            layoutKey: [screen.pxPerDeg, screen.horizonY, Double(size.width), Double(size.height), textScale],
+            // 上下に動かしただけでは並べ直さない(向きを変えたときと同じ)よう、ずらす前の地平線の高さを使う。
+            layoutKey: [screen.pxPerDeg, baseHorizonY(size, pxPerDeg: screen.pxPerDeg), Double(size.width), Double(size.height), textScale],
             edgeMargin: Self.labelEdgeMargin,
             minTop: Double(chrome.labelTop), maxBottom: Double(size.height - chrome.insetBottom) - DialGeometry.originBottom,
             avoid: buttonAreas,
             // 縦画面の最上部は不透明な帯に隠れる。
-            visibleTop: chrome.skyBand ? DialGeometry.headerHeight : 0
+            // 見下ろしているときは、方位目盛りの裏に入った遠くの山の札を、目盛りの下に並べない(見たい手前の景色を隠すため)。
+            visibleTop: tiltDeg < 0 ? Double(chrome.labelTop) : chrome.skyBand ? DialGeometry.headerHeight : 0
         )
         let labels = placedLabels.map { placed in
             let c = candidates[placed.index]

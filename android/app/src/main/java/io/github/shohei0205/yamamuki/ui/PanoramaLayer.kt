@@ -57,6 +57,7 @@ import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.PanoramaDetail
+import io.github.shohei0205.yamamuki.core.PanoramaFocus
 import io.github.shohei0205.yamamuki.core.PanoramaFoot
 import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
@@ -98,6 +99,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -106,6 +108,7 @@ import kotlin.math.roundToInt
  * 視点から見た 360° の眺望の画像。端末の GPU が一度に扱える幅を超えないよう、横に [CHUNK_WIDTH] 画素ずつに分けて持つ。
  * 山が見えるかを確かめるため、作るのに使った格子([grid])と目の高さ([eyeM])、視点の位置も残す。
  * [skylineDeg] は稜線の見上げる角度の目安([TerrainPanorama.skylineDeg])で、画面の地平線の高さを決めるのに使う。
+ * [highestDeg] は最も高い稜線を見上げる角度で、拡大中に見上げられる範囲を決めるのに使う(地形が無ければ NaN)。
  * [footColor] は画像のいちばん下の行の平均の色([TerrainPanorama.footColor])で、画像より下の足もとを塗るのに使う。
  * [preview] は、本番の眺望ができるまで先に見せる粗い下書きか。[mapOnly] は、地面をすべて通信して取った地図([PanoramaMap])で
  * 描けたか(地表データの色が見えないので、出典も地図だけにする)。[cover] と [texture] は地面の塗り分けと貼った地図で、
@@ -119,6 +122,7 @@ class PanoramaImage(
     val latitude: Double,
     val longitude: Double,
     val skylineDeg: Double,
+    val highestDeg: Double,
     val footColor: Int,
     val cover: PanoramaCover?,
     val texture: PanoramaTexture?,
@@ -287,7 +291,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.footBottomDeg(measured, grid, eyeM))
         val pixels = draw(grid, eyeM, view, cover, texture, gpu) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
         if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
-        PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), TerrainPanorama.footColor(pixels, view),
+        PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), skyline.maxOrNull() ?: Double.NaN, TerrainPanorama.footColor(pixels, view),
             cover, texture, preview, mapOnly = loadedMap?.complete == true)
     }
 
@@ -498,6 +502,8 @@ private val READOUT_GAP = 4.dp
  * 足もとの地面は、画面下端の余白(ナビゲーションバーなど)の高さ [bottomBleed] だけ下まで描き足す。
  * 上部にはヘディングアップの方位盤と同じ方位目盛りと、方位と標高([altitudeM]。分からなければ出さない)の札を出す。
  * 目盛りの幅は [fovDeg] に合わせ、目盛りの方位と眺望の方位をそろえる。これらの置き方は [chrome] で決める(横画面プレビューでは目盛りを画面の中央に狭めて出す)。
+ * 拡大中は、景色を [tiltDeg] 度だけ上下にずらし([PanoramaAim.tiltDeg])、倍率 [zoom]([PanoramaFrame.zoom])に応じて画面の中央に近い山の名前を
+ * 先に出す([PanoramaFocus])。
  * 拡大して 360° の画像が粗く見えるときは、見えている範囲を [renderDetail] で細かく描き直して重ねる(描けなければ null を返す)。
  * [mountains] は今の視点から見た山の一覧で、画像を作った場所から見直して、地形に隠れていない山だけに札を付ける。
  */
@@ -506,6 +512,8 @@ fun PanoramaScene(
     image: PanoramaImage?,
     headingDeg: Double,
     fovDeg: Double,
+    tiltDeg: Double,
+    zoom: Double,
     verticalScale: Double,
     altitudeM: Double?,
     mountains: List<NearbyMountain>,
@@ -540,7 +548,7 @@ fun PanoramaScene(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     val bleedPx = with(LocalDensity.current) { bottomBleed.toPx() }
     val detailView = image?.takeIf { !it.preview && canvasSize != IntSize.Zero }?.let {
-        PanoramaDetail.view(it.view, panoramaScreen(it, canvasSize.width.toDouble(), canvasSize.height.toDouble(), headingDeg, fovDeg, verticalScale, chrome.skylineRatio),
+        PanoramaDetail.view(it.view, panoramaScreen(it, canvasSize.width.toDouble(), canvasSize.height.toDouble(), headingDeg, fovDeg, tiltDeg, verticalScale, chrome.skylineRatio),
             canvasSize.height + bleedPx.toDouble(), detail?.view)
     }
     val currentRenderDetail by rememberUpdatedState(renderDetail)
@@ -590,7 +598,7 @@ fun PanoramaScene(
             }
         },
     ) {
-        val screen = panoramaScreen(image, size.width.toDouble(), size.height.toDouble(), headingDeg, fovDeg, verticalScale, chrome.skylineRatio)
+        val screen = panoramaScreen(image, size.width.toDouble(), size.height.toDouble(), headingDeg, fovDeg, tiltDeg, verticalScale, chrome.skylineRatio)
         val pxPerDeg = screen.pxPerDeg
         // 画面下端の余白の裏まで地面を描く(Canvas は自分の大きさの外にも描ける)。
         val groundBottom = size.height + bottomBleed.toPx()
@@ -659,7 +667,15 @@ fun PanoramaScene(
         // 山名の札。画面に入る山だけを、出す順に測って並べる。
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         val half = screen.fovDeg / 2 + max(5.0, LABEL_OUTSIDE.toPx() / pxPerDeg)
-        val shown = visible.filter { abs(Heading.delta(headingDeg, it.peak.bearingDeg)) < half }
+        val near = visible.filter { abs(Heading.delta(headingDeg, it.peak.bearingDeg)) < half }
+        // 拡大中は、画面の中央に近い山ほど先にする。
+        val shown = PanoramaFocus.order(near.map { p ->
+            PanoramaFocus.Peak(
+                p.priority,
+                hypot(screen.x(p.peak.bearingDeg) - size.width / 2, screen.y(p.angleDeg) - size.height / 2) / (size.width / 2),
+                tracker.isShown(p.peak.mountain.id),
+            )
+        }, zoom).map { near[it] }
         val padX = LABEL_PAD_X.toPx()
         val padY = LABEL_PAD_Y.toPx()
         val leader = LABEL_LEADER.toPx()
@@ -689,13 +705,19 @@ fun PanoramaScene(
         labelFrame // 読んでおき、変わるたびに描き直す。
         val placed = tracker.update(
             SystemClock.uptimeMillis(), shown.map { it.peak.mountain.id }, candidates, size.width.toDouble(), maxPeaks,
-            layoutKey = listOf(pxPerDeg, screen.horizonY, size.width, size.height, textScale),
+            // 上下に動かしただけでは並べ直さない(向きを変えたときと同じ)よう、ずらす前の地平線の高さを使う。
+            layoutKey = listOf(pxPerDeg, baseHorizonY(image, size.height.toDouble(), pxPerDeg, verticalScale, chrome.skylineRatio), size.width, size.height, textScale),
             edgeMargin = LABEL_EDGE_MARGIN.toPx().toDouble(),
             minTop = chrome.labelTop.toPx().toDouble(),
             maxBottom = size.height - (DialGeometry.ORIGIN_BOTTOM_DP.dp + chrome.insetBottom).toPx().toDouble(),
             avoid = buttonAreas,
             // 縦画面の最上部は不透明な帯に隠れる。
-            visibleTop = if (chrome.skyBand) DialGeometry.HEADER_HEIGHT_DP.dp.toPx().toDouble() else 0.0,
+            // 見下ろしているときは、方位目盛りの裏に入った遠くの山の札を、目盛りの下に並べない(見たい手前の景色を隠すため)。
+            visibleTop = when {
+                tiltDeg < 0 -> chrome.labelTop.toPx().toDouble()
+                chrome.skyBand -> DialGeometry.HEADER_HEIGHT_DP.dp.toPx().toDouble()
+                else -> 0.0
+            },
         )
         labelsAnimating = tracker.animating
         val hits = ArrayList<Pair<Rect, Mountain>>()
@@ -752,13 +774,18 @@ private fun panoramaScreen(
     heightPx: Double,
     headingDeg: Double,
     fovDeg: Double,
+    tiltDeg: Double,
     verticalScale: Double,
     skylineRatio: Double,
 ): PanoramaScreen {
     val pxPerDeg = PanoramaScreen.pxPerDeg(widthPx, fovDeg)
-    val horizonY = PanoramaScreen.horizonY(heightPx, pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN, skylineRatio)
+    val horizonY = baseHorizonY(image, heightPx, pxPerDeg, verticalScale, skylineRatio) + tiltDeg * pxPerDeg * verticalScale
     return PanoramaScreen(widthPx, headingDeg, pxPerDeg, horizonY, verticalScale)
 }
+
+/** 景色を上下にずらす前の、地平線の高さ(画素)。 */
+private fun baseHorizonY(image: PanoramaImage?, heightPx: Double, pxPerDeg: Double, verticalScale: Double, skylineRatio: Double): Double =
+    PanoramaScreen.horizonY(heightPx, pxPerDeg * verticalScale, image?.skylineDeg ?: Double.NaN, skylineRatio)
 
 /**
  * [chrome] の位置に、方位目盛りと、方位と標高の札を描く(ヘディングアップの方位盤と同じ見た目)。画面の幅に入る方位の幅が [spanDeg] 度で、
