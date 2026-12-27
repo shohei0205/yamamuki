@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -60,7 +61,10 @@ class FileSurfaceRenderer(private val file: File, private val datasetId: String,
             val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
             val level = SurfaceRaster.chooseLevel(source.levels, frame) ?: return@withContext null
             val size = SurfaceRaster.SIZE
-            val pixels = SurfaceRaster.render(frame, level, SurfacePalette.DIAL, source.shade.takeIf { hillshade }, size) { tile -> source.tile(tile, level, hillshade) }
+            val pixels = SurfaceRaster.render(
+                frame, level, SurfacePalette.DIAL, source.shade.takeIf { hillshade }, size,
+                checkCancellation = { coroutineContext.ensureActive() },
+            ) { tile -> source.tile(tile, level, hillshade) }
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
         }
     }
@@ -85,7 +89,9 @@ class OnlineSurfaceRenderer(private val client: OnlineSurfaceClient, private val
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
-            val pixels = SurfaceRaster.renderImage(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
+            val pixels = SurfaceRaster.renderImage(
+                frame, level, size, checkCancellation = { coroutineContext.ensureActive() },
+            ) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
         }
     }
@@ -178,7 +184,7 @@ fun rememberSurfaceImage(
         if (renderer == null || centerLat == null || centerLon == null) return@LaunchedEffect
         if (!retryRequested && !SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) return@LaunchedEffect
         // 拡縮や移動の途中では作らず、落ち着いてから作る。
-        delay(RENDER_DELAY_MS)
+        delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else ONLINE_RENDER_DELAY_MS)
         try {
             val rendered = renderer.render(SurfaceFrame(centerLat, centerLon, SurfaceRaster.radiusKm(rangeKm)))
             retryRequested = false
@@ -192,7 +198,8 @@ fun rememberSurfaceImage(
     return image
 }
 
-private const val RENDER_DELAY_MS = 200L
+private const val LOCAL_RENDER_DELAY_MS = 100L
+private const val ONLINE_RENDER_DELAY_MS = 200L
 
 /** 通信に失敗したときに、作り直すまで待つ時間。 */
 private const val RETRY_DELAY_MS = 10_000L

@@ -80,28 +80,83 @@ object SurfaceRaster {
     /** 濃さ 255 を、補間の重みを掛けた値で持つときの値(重みの合計は [WEIGHT_ONE] の 2 乗)。 */
     private const val FULL = 255 * WEIGHT_ONE * WEIGHT_ONE
 
-    /**
-     * 輪郭を鋭くするときの、境目にする濃さ(0〜255 の割合)。森林は中間の濃さを境にする。水域は川のように 1 画素より細い
-     * ものがデータの中で薄く(0.1〜0.3 ほど)入っているので、低い境目から立ち上げて、途切れずに残す。
-     */
     private const val FOREST_EDGE = 0.5
-    private const val WATER_EDGE = 0.175
-
-    /** 立ち上げの始まりの下限(濃さの割合)。これより薄い場所は、データの中の薄いばらつきとして色を付けない。 */
     private const val FOREST_FLOOR = 0.0
-    private const val WATER_FLOOR = 0.05
-
-    /** 輪郭を鋭くする強さ(境目の濃さの傾き)の上限。元の画素が画像の何画素に拡大されても、境目はこの傾きより急にはしない。 */
     private const val MAX_SHARPNESS = 8.0
-
-    /** 水域の傾きの上限。川の薄い濃さが 0.05〜0.3 の間で、なだらかに濃くなるようにする(大きな湖の岸は別に鋭くなる)。 */
-    private const val WATER_MAX_SHARPNESS = 4.0
 
     /** 傾きを整数で持つときの 1.0。 */
     private const val GAIN_ONE = 256
 
     /** 1 枚のタイルの、森林・陰影・水域の濃さ(1 画素 1 バイト、0〜255)。無いレイヤーは null。 */
     class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?)
+
+    // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。
+    // 細い川では 34/255 まで下げる。境界を 128 にそろえてから画素間を補間する。
+    internal fun waterMask(
+        tile: SurfaceTile, side: Int, raw: ByteArray, gain: Int, load: (SurfaceTile) -> TileLayers?,
+    ): ByteArray {
+        if (gain <= GAIN_ONE) return raw
+        val result = raw.copyOf()
+        val blend = minOf(gain - GAIN_ONE, GAIN_ONE)
+        val count = SurfaceTiles.tileCount(tile.z).toInt()
+        val neighbors = mutableMapOf<SurfaceTile, ByteArray?>()
+        fun sample(x: Int, y: Int): Int {
+            if (x in 0 until side && y in 0 until side) return raw[y * side + x].toInt() and 255
+            val dx = if (x < 0) -1 else if (x >= side) 1 else 0
+            val dy = if (y < 0) -1 else if (y >= side) 1 else 0
+            val key = SurfaceTile(tile.z, tile.x + dx, tile.y + dy)
+            if (key.x !in 0 until count || key.y !in 0 until count) return 0
+            if (!neighbors.containsKey(key)) neighbors[key] = load(key)?.water?.takeIf { it.size == raw.size }
+            val data = neighbors[key] ?: return 0
+            return data[(y - dy * side) * side + x - dx * side].toInt() and 255
+        }
+        for (i in raw.indices) {
+            val v = raw[i].toInt() and 255
+            if (v <= 12 || v == 255) continue
+            val x = i % side
+            val y = i / side
+            val left = sample(x - 1, y)
+            val right = sample(x + 1, y)
+            val up = sample(x, y - 1)
+            val down = sample(x, y + 1)
+            val nw = sample(x - 1, y - 1)
+            val ne = sample(x + 1, y - 1)
+            val sw = sample(x - 1, y + 1)
+            val se = sample(x + 1, y + 1)
+            val peak = maxOf(v, maxOf(maxOf(left, right), maxOf(up, down)), maxOf(maxOf(nw, ne), maxOf(sw, se)))
+            // 両側に濃い水面があるときだけ、間の薄い画素を中州として残す。
+            val banks = maxOf(maxOf(minOf(left, right), minOf(up, down)), maxOf(minOf(nw, se), minOf(ne, sw)))
+            // 水面の濃さと中州との濃度差の両方に応じて補正を徐々に強める。
+            val strength = (peak - 145).coerceIn(0, 70)
+            val valley = (strength * (banks - v).coerceIn(0, 46) + 23) / 46
+            val edge = maxOf(34, (peak * 55 + 50) / 100)
+            val normalized = ((128 * v + edge / 2) / edge - valley).coerceIn(0, 255)
+            result[i] = (v + (((normalized - v) * blend + 128) shr 8)).toByte()
+        }
+        return result
+    }
+
+    // 2 次 B スプライン。中心の切り替わりで両側の重みと傾きが一致する。
+    internal fun forestSpline(s: IntArray, x: Double, y: Double): Double {
+        val a = 0.5 * (1 - x) * (1 - x)
+        val c = 0.5 * x * x
+        val b = 1 - a - c
+        fun row(i: Int) = a * s[i] + b * s[i + 1] + c * s[i + 2]
+        val u = 0.5 * (1 - y) * (1 - y)
+        val w = 0.5 * y * y
+        return u * row(0) + (1 - u - w) * row(3) + w * row(6)
+    }
+
+    // 3×3 の中の 4 区画で対角方向の勾配を二乗し、描画位置に応じて重み付けする。
+    // 構造テンソルの -2Jxy / (Jxx + Jyy) に相当。明暗差の小さい場所では通常補間に近づける。
+    internal fun shadeDirection(s: IntArray, x: Double, y: Double): Double {
+        fun square(v: Int) = v * v
+        fun energy(a: Int, b: Int, c: Int, d: Int) =
+            (square(a) * (1 - x) + square(b) * x) * (1 - y) + (square(c) * (1 - x) + square(d) * x) * y
+        val down = energy(s[0] - s[4], s[1] - s[5], s[3] - s[7], s[4] - s[8])
+        val up = energy(s[1] - s[3], s[2] - s[4], s[4] - s[6], s[5] - s[7])
+        return (up - down) / (up + down + 64.0)
+    }
 
     /**
      * 元の画素が画像の何画素に拡大されるか(1 以上)。1 画素より細かい段が無くて拡大するときだけ、1 より大きくなる。
@@ -141,10 +196,10 @@ object SurfaceRaster {
      *
      * 色にする前の濃さを補間し、森林と水域は境目の濃さで切って輪郭を鋭くする。色を補間すると、元の画素より細かく作ったときに
      * 輪郭がぼけるため。切る急さは拡大の倍率([magnification])で決め、拡大しないときは補間のままにする。
-     * 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。陰影は鋭くしない。
+     * 森林が無い場所(データの端)は地面を塗らず、色は混ぜずに透明度だけが変わる。拡大時の陰影は3×3 画素の勾配から方向を推定して補間する。
      *
      * @param tile [level] のタイルの濃さ。データの無いタイルは null を返す。その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
-     * @param sharpen false なら輪郭を鋭くしない(補間だけ)。
+     * @param sharpen false なら森林・水域・陰影に通常のバイリニア補間を使う。
      */
     fun render(
         frame: SurfaceFrame,
@@ -153,6 +208,7 @@ object SurfaceRaster {
         shade: SurfaceShade?,
         size: Int = SIZE,
         sharpen: Boolean = true,
+        checkCancellation: () -> Unit = {},
         tile: (SurfaceTile) -> TileLayers?,
     ): IntArray {
         require(size > 0) { "画像の一辺 $size が正の数ではありません" }
@@ -162,6 +218,8 @@ object SurfaceRaster {
         val tilePixels = level.tilePixels
         val painter = SurfaceCompositor.Painter(palette, shade)
         val gain = if (sharpen) (magnification(frame, level, size) * GAIN_ONE).roundToInt() else GAIN_ONE
+        val blend = minOf(1.0, gain.toDouble() / GAIN_ONE - 1.0)
+        val shadeBlend = if (shade == null) 0.0 else blend
 
         val grid = WorldGrid(frame, size)
         val nodes = grid.nodes
@@ -178,34 +236,14 @@ object SurfaceRaster {
         val forest = IntArray(4)
         val hillshade = IntArray(4)
         val water = IntArray(4)
-        fun read(k: Int, gx: Long, gy: Long) {
+        var left = 0L
+        var top = 0L
+        fun store(k: Int, layers: TileLayers?, index: Int) {
             ground[k] = 0
             forest[k] = 0
             hillshade[k] = painter.neutral
             water[k] = 0
-            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) return
-            val tx = (gx / tilePixels).toInt()
-            val ty = (gy / tilePixels).toInt()
-            val key = ty.toLong() * (last + 1L) + tx
-            if (key != currentKey) {
-                currentKey = key
-                current = if (loaded.containsKey(key)) {
-                    loaded[key]
-                } else {
-                    val layers = tile(SurfaceTile(level.z, tx, ty))
-                    if (layers != null) {
-                        for ((name, layer) in listOf("forest" to layers.forest, "hillshade" to layers.hillshade, "water" to layers.water)) {
-                            require(layer == null || layer.size == tilePixels * tilePixels) {
-                                "タイルの $name の画素数 ${layer?.size} が ${tilePixels * tilePixels} ではありません"
-                            }
-                        }
-                    }
-                    loaded[key] = layers
-                    layers
-                }
-            }
-            val layers = current ?: return
-            val index = (gy - ty.toLong() * tilePixels).toInt() * tilePixels + (gx - tx.toLong() * tilePixels).toInt()
+            if (layers == null) return
             if (layers.forest != null) {
                 ground[k] = 255
                 forest[k] = layers.forest[index].toInt() and 0xFF
@@ -213,8 +251,68 @@ object SurfaceRaster {
             layers.hillshade?.let { hillshade[k] = it[index].toInt() and 0xFF }
             layers.water?.let { water[k] = it[index].toInt() and 0xFF }
         }
+        fun selectTile(gx: Long, gy: Long) {
+            val tx = (gx / tilePixels).toInt()
+            val ty = (gy / tilePixels).toInt()
+            val key = ty.toLong() * (last + 1L) + tx
+            if (key != currentKey) {
+                currentKey = key
+                left = tx.toLong() * tilePixels
+                top = ty.toLong() * tilePixels
+                current = if (loaded.containsKey(key)) {
+                    loaded[key]
+                } else {
+                    val keyTile = SurfaceTile(level.z, tx, ty)
+                    var layers = tile(keyTile)
+                    if (layers != null) {
+                        for ((name, layer) in listOf("forest" to layers.forest, "hillshade" to layers.hillshade, "water" to layers.water)) {
+                            require(layer == null || layer.size == tilePixels * tilePixels) {
+                                "タイルの $name の画素数 ${layer?.size} が ${tilePixels * tilePixels} ではありません"
+                            }
+                        }
+                    }
+                    val waterLayer = layers?.water
+                    if (layers != null && waterLayer != null && gain > GAIN_ONE) {
+                        layers = TileLayers(layers.forest, layers.hillshade, waterMask(keyTile, tilePixels, waterLayer, gain, tile))
+                    }
+                    loaded[key] = layers
+                    layers
+                }
+            }
+        }
+        fun read(k: Int, gx: Long, gy: Long) {
+            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) { store(k, null, 0); return }
+            selectTile(gx, gy)
+            val index = (gy - top).toInt() * tilePixels + (gx - left).toInt()
+            store(k, current, index)
+        }
+
+        // 拡大時は同じ 9 画素を何度も使うので、中心が変わったときだけ読み直す。
+        val forestSamples = IntArray(9)
+        val samples = IntArray(9)
+        var sampleX = -2L
+        var sampleY = -2L
+        fun neighborhood(cx: Long, cy: Long): Boolean {
+            if (cx == sampleX && cy == sampleY) return true
+            sampleX = -2L
+            if (cx < 1 || cy < 1 || cx + 1 >= worldPixels || cy + 1 >= worldPixels) return false
+            for (k in 0..8) {
+                val sx = cx + k % 3 - 1
+                val sy = cy + k / 3 - 1
+                if (sx < left || sx >= left + tilePixels || sy < top || sy >= top + tilePixels) selectTile(sx, sy)
+                val layers = current ?: return false
+                if (layers.forest == null) return false
+                val index = (sy - top).toInt() * tilePixels + (sx - left).toInt()
+                forestSamples[k] = layers.forest[index].toInt() and 255
+                samples[k] = layers.hillshade?.get(index)?.toInt()?.and(255) ?: painter.neutral
+            }
+            sampleX = cx
+            sampleY = cy
+            return true
+        }
 
         for (j in 0 until size) {
+            checkCancellation()
             val b = j / GRID
             val fy = (j + 0.5 - b * GRID) / GRID
             for (i in 0 until size) {
@@ -230,10 +328,22 @@ object SurfaceRaster {
                 val y0 = floor(gy).toLong()
                 val wx = ((gx - x0) * WEIGHT_ONE).toInt()
                 val wy = ((gy - y0) * WEIGHT_ONE).toInt()
-                read(0, x0, y0)
-                read(1, x0 + 1, y0)
-                read(2, x0, y0 + 1)
-                read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                val dx = x0 - left
+                val dy = y0 - top
+                val layers = current
+                if (layers != null && dx >= 0 && dy >= 0 && dx < tilePixels - 1 && dy < tilePixels - 1) {
+                    val index = dy.toInt() * tilePixels + dx.toInt()
+                    store(0, layers, index)
+                    store(1, layers, index + 1)
+                    store(2, layers, index + tilePixels)
+                    store(3, layers, index + tilePixels + 1)
+                } else {
+                    read(0, x0, y0)
+                    read(1, x0 + 1, y0)
+                    read(2, x0, y0 + 1)
+                    read(3, x0 + 1, y0 + 1)
+                }
                 val w00 = (WEIGHT_ONE - wx) * (WEIGHT_ONE - wy)
                 val w10 = wx * (WEIGHT_ONE - wy)
                 val w01 = (WEIGHT_ONE - wx) * wy
@@ -254,14 +364,29 @@ object SurfaceRaster {
                         shadeValue = ((h.toLong() - painter.neutral.toLong() * (FULL - groundValue) / 255) * 255 / groundValue).toInt()
                             .coerceIn(0, 255)
                     } else {
-                        shadeValue = (h + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE)
+                        var correction = 0
+                        val cross = hillshade[0] + hillshade[3] - hillshade[1] - hillshade[2]
+                        if (blend > 0) {
+                            val ox = if (wx >= WEIGHT_ONE / 2) 1 else 0
+                            val oy = if (wy >= WEIGHT_ONE / 2) 1 else 0
+                            if (neighborhood(x0 + ox, y0 + oy)) {
+                                val x = gx - x0 - ox + 0.5
+                                val y = gy - y0 - oy + 0.5
+                                val smooth = forestSpline(forestSamples, x, y) * WEIGHT_ONE * WEIGHT_ONE
+                                forestValue += ((smooth - forestValue) * blend).roundToInt()
+                                val dir = if (shadeBlend > 0 && cross != 0) shadeDirection(samples, x, y) else 0.0
+                                val weight = if (dir > 0) minOf(w10, w01) else minOf(w00, w11)
+                                correction = (cross * weight * dir * shadeBlend).roundToInt()
+                            }
+                        }
+                        shadeValue = (h + correction + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE)
                     }
                 }
                 out[j * size + i] = painter.paint(
                     ground = (groundValue + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE),
                     forest = sharpen(forestValue.coerceAtMost(FULL), FOREST_EDGE, gain, FOREST_FLOOR),
                     hillshade = shadeValue,
-                    water = sharpen(waterValue, WATER_EDGE, minOf(gain, (WATER_MAX_SHARPNESS * GAIN_ONE).toInt()), WATER_FLOOR),
+                    water = sharpen(waterValue, 0.5, gain, 0.0),
                 )
             }
         }
@@ -334,7 +459,13 @@ object SurfaceRaster {
      * @param tile [level] のタイルの画素(0xAARRGGBB、透明度を掛けていない色、一辺は tilePixels)。無いタイルは null を返し、
      *   その場所は透明(0)になる。1 枚のタイルにつき 1 回だけ呼ぶ。
      */
-    fun renderImage(frame: SurfaceFrame, level: SurfaceLevel, size: Int = SIZE, tile: (SurfaceTile) -> IntArray?): IntArray {
+    fun renderImage(
+        frame: SurfaceFrame,
+        level: SurfaceLevel,
+        size: Int = SIZE,
+        checkCancellation: () -> Unit = {},
+        tile: (SurfaceTile) -> IntArray?,
+    ): IntArray {
         require(size > 0) { "画像の一辺 $size が正の数ではありません" }
         val out = IntArray(size * size)
         val tilePixels = level.tilePixels
@@ -353,17 +484,24 @@ object SurfaceRaster {
         val red = IntArray(4)
         val green = IntArray(4)
         val blue = IntArray(4)
+        var left = 0L
+        var top = 0L
+        fun store(k: Int, p: Int) {
+            val a = p ushr 24
+            alpha[k] = a
+            red[k] = (p shr 16 and 0xFF) * a
+            green[k] = (p shr 8 and 0xFF) * a
+            blue[k] = (p and 0xFF) * a
+        }
         fun read(k: Int, gx: Long, gy: Long) {
-            alpha[k] = 0
-            red[k] = 0
-            green[k] = 0
-            blue[k] = 0
-            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) return
+            if (gx < 0 || gy < 0 || gx >= worldPixels || gy >= worldPixels) { store(k, 0); return }
             val tx = (gx / tilePixels).toInt()
             val ty = (gy / tilePixels).toInt()
             val key = ty.toLong() * tilesPerSide + tx
             if (key != currentKey) {
                 currentKey = key
+                left = tx.toLong() * tilePixels
+                top = ty.toLong() * tilePixels
                 current = if (loaded.containsKey(key)) {
                     loaded[key]
                 } else {
@@ -375,16 +513,13 @@ object SurfaceRaster {
                     pixels
                 }
             }
-            val pixels = current ?: return
-            val p = pixels[(gy - ty.toLong() * tilePixels).toInt() * tilePixels + (gx - tx.toLong() * tilePixels).toInt()]
-            val a = p ushr 24
-            alpha[k] = a
-            red[k] = (p shr 16 and 0xFF) * a
-            green[k] = (p shr 8 and 0xFF) * a
-            blue[k] = (p and 0xFF) * a
+            val pixels = current ?: return store(k, 0)
+            val index = (gy - top).toInt() * tilePixels + (gx - left).toInt()
+            store(k, pixels[index])
         }
 
         for (j in 0 until size) {
+            checkCancellation()
             val b = j / GRID
             val fy = (j + 0.5 - b * GRID) / GRID
             for (i in 0 until size) {
@@ -399,10 +534,22 @@ object SurfaceRaster {
                 val y0 = floor(gy).toLong()
                 val wx = ((gx - x0) * WEIGHT_ONE).toInt()
                 val wy = ((gy - y0) * WEIGHT_ONE).toInt()
-                read(0, x0, y0)
-                read(1, x0 + 1, y0)
-                read(2, x0, y0 + 1)
-                read(3, x0 + 1, y0 + 1)
+                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                val dx = x0 - left
+                val dy = y0 - top
+                val pixels = current
+                if (pixels != null && dx >= 0 && dy >= 0 && dx < tilePixels - 1 && dy < tilePixels - 1) {
+                    val index = dy.toInt() * tilePixels + dx.toInt()
+                    store(0, pixels[index])
+                    store(1, pixels[index + 1])
+                    store(2, pixels[index + tilePixels])
+                    store(3, pixels[index + tilePixels + 1])
+                } else {
+                    read(0, x0, y0)
+                    read(1, x0 + 1, y0)
+                    read(2, x0, y0 + 1)
+                    read(3, x0 + 1, y0 + 1)
+                }
                 val w00 = (WEIGHT_ONE - wx) * (WEIGHT_ONE - wy)
                 val w10 = wx * (WEIGHT_ONE - wy)
                 val w01 = (WEIGHT_ONE - wx) * wy

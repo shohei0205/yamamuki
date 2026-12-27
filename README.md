@@ -10,6 +10,8 @@
 |---|---|
 | <img src="docs/images/heading-up-kamikochi.png" width="270" alt="上高地から北へ向けた方位盤。槍ヶ岳・中岳・北穂高岳・奥穂高岳などが並ぶ"> | <img src="docs/images/manual-okuhotaka.png" width="270" alt="奥穂高岳の山頂を中心にした地図。槍ヶ岳・常念岳・焼岳などが周りに並ぶ"> |
 
+2D 地図で「陰影を表示」がオンのときは、地図を拡大しても尾根や谷がぼやけにくいよう、明るさの変化が小さい方向に沿って陰影を補間します。
+
 ## 構成
 
 - `android/` Android 版の Gradle プロジェクト。Android Studio ではこのフォルダを開く。

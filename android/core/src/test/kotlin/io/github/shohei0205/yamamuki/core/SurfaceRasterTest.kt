@@ -11,9 +11,132 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
+    @Test
+    fun forestSplineMeetsWithTheSameSlopeAcrossPixels() {
+        val left = intArrayOf(10, 32, 160, 2, 40, 245, 90, 100, 220)
+        val right = intArrayOf(32, 160, 180, 40, 245, 30, 100, 220, 90)
+        val step = 1e-6
+        for (y in listOf(0.0, 0.25, 0.5, 1.0)) {
+            val at = SurfaceRaster.forestSpline(left, 1.0, y)
+            assertEquals(at, SurfaceRaster.forestSpline(right, 0.0, y), 1e-9)
+            val before = (at - SurfaceRaster.forestSpline(left, 1 - step, y)) / step
+            val after = (SurfaceRaster.forestSpline(right, step, y) - at) / step
+            assertEquals(before, after, 0.001)
+        }
+        val clearing = IntArray(9) { if (it == 4) 0 else 255 }
+        assertTrue(SurfaceRaster.forestSpline(clearing, 0.5, 0.5) < 127.5)
+        assertEquals(255.0, SurfaceRaster.forestSpline(IntArray(9) { 255 }, 0.31, 0.58), 1e-9)
+    }
+
+    @Test
+    fun waterCorrectionChangesGraduallyAtTheBank() {
+        fun mask(peak: Int, bank: Int): Int {
+            val raw = ByteArray(9)
+            raw[3] = peak.toByte()
+            raw[4] = 110
+            raw[5] = bank.toByte()
+            return SurfaceRaster.waterMask(SurfaceTile(10, 909, 403), 3, raw, 2048) { null }[4].toInt() and 255
+        }
+        for (peak in 161..255) {
+            assertTrue(kotlin.math.abs(mask(peak, 160) - mask(peak - 1, 160)) <= 3)
+        }
+        assertTrue(kotlin.math.abs(mask(210, 110) - mask(210, 111)) <= 2)
+    }
+
+    @Test
+    fun waterBoundaryKeepsTheBankBetweenParallelChannelsAcrossTiles() {
+        // 本流と細い水路の間に、水域の濃さが 1/3 残る中州を置く。
+        val row = intArrayOf(255, 255, 85, 187, 0, 50)
+        val tile = SurfaceTile(10, 909, 403)
+        fun mask(start: Int, side: Int): ByteArray {
+            fun data(x: Int) = ByteArray(side * side) { row.getOrElse(x + it % side) { 0 }.toByte() }
+            return SurfaceRaster.waterMask(tile, side, data(start), 2048) {
+                SurfaceRaster.TileLayers(null, null, data(start + (it.x - tile.x) * side))
+            }
+        }
+        val whole = mask(0, 6)
+        val split = mask(0, 3).take(3) + mask(3, 3).take(3)
+        assertEquals(whole.take(6), split)
+        assertTrue((whole[2].toInt() and 255) < 40)
+        assertTrue((whole[3].toInt() and 255) > 200)
+        assertTrue((whole[5].toInt() and 255) > 128)
+    }
+
+    @Test
+    fun shadeDirectionUsesOuterSamplesForThinRidges() {
+        // 左上の 2×2 だけでは、どちらの対角線も明暗差がゼロになる。
+        val ridge = intArrayOf(180, 60, 60, 60, 180, 60, 60, 60, 180)
+        val other = intArrayOf(60, 60, 180, 60, 180, 60, 180, 60, 60)
+        val peak = intArrayOf(60, 60, 60, 60, 180, 60, 60, 60, 60)
+        val direction = SurfaceRaster.shadeDirection(ridge, 0.25, 0.25)
+        assertTrue(direction > 0.95)
+        assertEquals(-direction, SurfaceRaster.shadeDirection(other, 0.75, 0.25))
+        assertEquals(0.0, SurfaceRaster.shadeDirection(peak, 0.5, 0.5))
+        assertEquals(0.0, SurfaceRaster.shadeDirection(IntArray(9) { 128 }, 0.5, 0.5))
+        // 接する区画の中心をまたいでも、共有する列が同じなら方向も同じ。
+        val next = intArrayOf(60, 60, 30, 180, 60, 0, 60, 180, 200)
+        assertEquals(SurfaceRaster.shadeDirection(ridge, 1.0, 0.25), SurfaceRaster.shadeDirection(next, 0.0, 0.25))
+    }
+
+    @Test
+    fun shadeFollowsEitherDiagonalAcrossFourTiles() {
+        val frame = SurfaceFrame(0.0, 0.0, 0.1)
+        val level = SurfaceLevel(12, 16)
+        val palette = SurfacePalette(ground = 0x808080, forest = 0xFFFFFF, water = 0x0000FF)
+        fun draw(corners: IntArray, detail: Boolean): IntArray =
+            SurfaceRaster.render(frame, level, palette, SurfaceShade(128, 1.0), 32, sharpen = detail) { tile ->
+                val index = (tile.y - 2047) * 2 + tile.x - 2047
+                SurfaceRaster.TileLayers(ByteArray(256), ByteArray(256) { corners[index].toByte() }, null)
+            }.map { it and 255 }.toIntArray()
+        // 赤道と本初子午線の交点で、異なる 4 枚から補間する。
+        for (corners in listOf(intArrayOf(180, 60, 180, 180), intArrayOf(60, 180, 180, 180))) {
+            val preview = draw(corners, false)
+            val detail = draw(corners, true)
+            assertTrue(preview[16 * 32 + 16] in 149..151)
+            assertTrue(detail[16 * 32 + 16] in 175..180)
+            assertTrue(detail.all { it in 60..180 })
+        }
+        for (corners in listOf(intArrayOf(80, 120, 140, 180), intArrayOf(40, 200, 200, 40))) {
+            assertTrue(draw(corners, false).contentEquals(draw(corners, true)))
+        }
+    }
+
     private val fujiLat = 35.3606
     private val fujiLon = 138.7274
     private val z9Levels = (5..9).map { SurfaceLevel(it, 512) }
+
+    @Test
+    fun tileBoundariesDoNotChangePixels() {
+        val frame = SurfaceFrame(0.0, 0.0, 1500.0)
+        fun draw(level: SurfaceLevel): IntArray {
+            val side = level.tilePixels
+            return SurfaceRaster.renderImage(frame, level, 64) { tile ->
+                IntArray(side * side) { i ->
+                    val x = tile.x * side + i % side
+                    val y = tile.y * side + i / side
+                    0x80330000.toInt() or (x shl 8) or y
+                }
+            }
+        }
+        kotlin.test.assertContentEquals(draw(SurfaceLevel(0, 256)), draw(SurfaceLevel(4, 16)))
+    }
+
+    @Test
+    fun bothRenderersStopBetweenRows() {
+        val frame = SurfaceFrame(fujiLat, fujiLon, 20.0)
+        val level = SurfaceLevel(9, 16)
+        var rows = 0
+        val check = { if (++rows == 2) error("中断") }
+        assertFailsWith<IllegalStateException> {
+            SurfaceRaster.render(frame, level, gray, null, 32, checkCancellation = check) { null }
+        }
+        assertEquals(2, rows)
+        rows = 0
+        assertFailsWith<IllegalStateException> {
+            SurfaceRaster.renderImage(frame, level, 32, checkCancellation = check) { null }
+        }
+        assertEquals(2, rows)
+    }
 
     @Test
     fun destinationIsTheInverseOfDistanceAndBearing() {
