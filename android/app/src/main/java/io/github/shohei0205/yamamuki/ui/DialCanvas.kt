@@ -372,10 +372,14 @@ private fun DrawScope.drawSurface(
                 try {
                     canvas.translate(origin.x - offset.x.toFloat() * pxPerKm, origin.y + offset.y.toFloat() * pxPerKm)
                     canvas.scale(pxPerKm, pxPerKm)
+                    // 三角形ごとに描く場合だけ、全タイルで共通の間隔に間引く。
+                    val step = if (android.os.Build.VERSION.SDK_INT < 29 && canvas.isHardwareAccelerated) {
+                        map.tiles.minOfOrNull { tile -> tile.mesh.drawingStep(pxPerKm.toDouble()) } ?: 1
+                    } else 1
                     for (tile in map.tiles) {
                         @Suppress("DEPRECATION")
                         if (canvas.quickReject(tile.bounds, android.graphics.Canvas.EdgeType.AA)) continue
-                        tile.draw(canvas)
+                        tile.draw(canvas, step)
                     }
                 } finally {
                     canvas.restore()

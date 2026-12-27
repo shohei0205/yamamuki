@@ -269,7 +269,10 @@ struct DialCanvasView: View, Animatable {
                 canvas.setShouldAntialias(false)
                 canvas.interpolationQuality = .low
                 let visible = canvas.boundingBoxOfClipPath
-                for tile in tiles { drawTile(tile, on: canvas, visible: visible) }
+                // 隣り合う辺の頂点をそろえ、拡縮中もタイルの間に隙間を作らない。
+                let scale = Double(hypot(canvas.ctm.a, canvas.ctm.b))
+                let step = tiles.lazy.map { $0.mesh.drawingStep(pixelsPerKm: scale) }.min() ?? 1
+                for tile in tiles { drawTile(tile, step: step, on: canvas, visible: visible) }
             }
             return
         }
@@ -304,8 +307,9 @@ struct DialCanvasView: View, Animatable {
     }
 
     /// 格子の各区画を三角形に分け、元のタイルの該当部分を地図の座標へ写す。
-    private func drawTile(_ tile: MapTile, on canvas: CGContext, visible: CGRect) {
-        let n = tile.mesh.divisions
+    private func drawTile(_ tile: MapTile, step: Int, on canvas: CGContext, visible: CGRect) {
+        let n = tile.mesh.divisions / step
+        let row = (tile.mesh.divisions + 1) * step
         let vertices = tile.mesh.vertices
         func point(_ i: Int) -> CGPoint {
             CGPoint(x: vertices[i].x, y: vertices[i].y)
@@ -335,8 +339,8 @@ struct DialCanvasView: View, Animatable {
         }
         for y in 0..<n {
             for x in 0..<n {
-                let i = y * (n + 1) + x
-                let a = point(i), b = point(i + 1), c = point(i + n + 1), d = point(i + n + 2)
+                let i = y * row + x * step
+                let a = point(i), b = point(i + step), c = point(i + row), d = point(i + row + step)
                 if max(a.x, b.x, c.x, d.x) < visible.minX || min(a.x, b.x, c.x, d.x) > visible.maxX ||
                     max(a.y, b.y, c.y, d.y) < visible.minY || min(a.y, b.y, c.y, d.y) > visible.maxY { continue }
                 triangle(a, b, c, x, y, reversed: false)
