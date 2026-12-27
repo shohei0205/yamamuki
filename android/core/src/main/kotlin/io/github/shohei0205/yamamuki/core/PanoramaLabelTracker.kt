@@ -62,6 +62,9 @@ class PanoramaLabelTracker {
     var animating = false
         private set
 
+    /** 山の札を出しているか(消しかけのものは除く)。 */
+    fun isShown(id: String): Boolean = entries[id]?.leaving == false
+
     /**
      * 時刻 [nowMs](ミリ秒。起点は問わない)に出す札を、出す順に返す。[ids] は [candidates](出す順)の山の ID。
      * [layoutKey] は拡大の倍率や画面の大きさなど、変わったら札を並べ直すもの。[edgeMargin] は、札を出し始める端からの距離(画素)。
@@ -157,7 +160,9 @@ class PanoramaLabelTracker {
         for (i in active) {
             if (relayout && i in ideal) continue
             val area = boxOf(i)
-            if (area.top < minTop - SLACK || area.bottom > maxBottom + SLACK || !free(area, taken + reserved.values)) {
+            // 山頂の下へずらした札は、山頂が見えなくなったら残さない(新しく出すときと同じ)。
+            val lost = entries.getValue(ids[i]).offset > SLACK && candidates[i].peakY < visibleTop
+            if (lost || area.top < minTop - SLACK || area.bottom > maxBottom + SLACK || !free(area, taken + reserved.values)) {
                 // ボタンなどに当たったら、空いている所へ移す。無ければ消す。
                 val placed = place(listOf(i), 1, taken + reserved.values)[i]
                 if (placed == null) {

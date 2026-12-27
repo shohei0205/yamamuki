@@ -68,7 +68,7 @@ enum SurfaceChoice: Equatable {
 /// (「表示しない」・森林と水域・地理院タイルの地図)。地図はダウンロードせず、選ぶとすぐ表示する。
 /// 「オフラインデータ」では、森林と水域・眺望・地図を読み込めないときの表示に使うデータを、タイプ(「低精細」「標準」)で選び、
 /// ダウンロード・更新・削除する。開発用のアプリは、取得済みの種類とカタログで取得できる種類も並べ、種類を直接選べる。
-/// 「表示の設定」には、陰影と眺望の設定を置く。
+/// 「表示の設定」には、眺望の時間帯をいちばん上にして、陰影と眺望の設定を置く。
 /// 眺望の設定と説明は、眺望に使う地形があるときだけ出す(`SurfaceDataModel.panoramaOffered`)。
 struct SurfaceDataForm: View {
     @ObservedObject var surface: SurfaceDataModel
@@ -229,6 +229,15 @@ struct SurfaceDataForm: View {
                 }
             }
             Section {
+                if surface.panoramaOffered {
+                    Choice(
+                        title: Strings.text("settings_panorama_time"),
+                        options: PanoramaTime.allCases,
+                        selected: settings.panoramaTime,
+                        label: { $0.label },
+                        description: Strings.text("settings_panorama_time_description")
+                    ) { surface.setPanoramaTime($0) }
+                }
                 Toggle(isOn: Binding(get: { settings.showHillshade }, set: { surface.setHillshade($0) })) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(Strings.text("settings_show_hillshade"))

@@ -121,6 +121,12 @@ private val ObserverDot = Color(0xFF2E3A40)
 internal val TapeInk = Color(0xFF2E3A40)
 internal val TapeSubtle = Color(0xFF6B7178)
 
+/** 眺望の夜空の上に描く、方位目盛りと札の色。 */
+private val TapeInkDark = Color(0xFFF2F5FA)
+private val TapeSubtleDark = Color(0xFFC3CCDA)
+private val TapePanelDark = Color(0xFF16244A)
+private val NorthRedDark = Color(0xFFFF8A80)
+
 /**
  * 地図(地理院タイル)を背景に描いているあいだ、地図の上に載る文字に敷く白い下地の濃さ。
  * 地図の線や文字、色別標高図の濃い色の上でも読めるようにする。
@@ -1479,7 +1485,18 @@ private fun DrawScope.drawSearchedDisc(center: Offset) {
  * 画面上部の方位目盛り。向いている方位が中央に来る。画面の幅に方位 [spanDeg] 度を入れる(眺望ではピンチで変わる)。
  * 幅が 30° 以下のときは、1° ごとに線を引き、10° ごとに数字を出す。
  */
-internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasurer: TextMeasurer, spanDeg: Double = TAPE_SPAN_DEG) {
+internal fun DrawScope.drawTape(
+    headingDeg: Double,
+    tapeHeight: Float,
+    textMeasurer: TextMeasurer,
+    spanDeg: Double = TAPE_SPAN_DEG,
+    /** 暗い空(眺望の夜)の上に描く。帯を暗く、線と文字を明るくする。 */
+    dark: Boolean = false,
+) {
+    val panel = if (dark) TapePanelDark else Color.White
+    val inkColor = if (dark) TapeInkDark else TapeInk
+    val subtle = if (dark) TapeSubtleDark else TapeSubtle
+    val north = if (dark) NorthRedDark else NorthRed
     val center = size.width / 2
     val half = spanDeg / 2
     val stepDeg = DialGeometry.tapeStepDeg(spanDeg)
@@ -1490,7 +1507,7 @@ internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasu
     val band = Size(size.width, tapeHeight)
     drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, band), Paint()) }
     drawRect(
-        Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0f), Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0f))),
+        Brush.horizontalGradient(listOf(panel.copy(alpha = 0f), panel.copy(alpha = 0.55f), panel.copy(alpha = 0f))),
         size = band,
     )
     drawRect(
@@ -1514,7 +1531,7 @@ internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasu
         val x = center + (tick.offsetDeg / spanDeg * size.width).toFloat()
         // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
         val edge = (kotlin.math.abs(tick.offsetDeg) / half).toFloat().coerceAtMost(1f)
-        val ink = TapeInk.copy(alpha = 1f - 0.4f * edge * edge)
+        val ink = inkColor.copy(alpha = 1f - 0.4f * edge * edge)
         val major = tick.angleDeg % (if (fine) 5 else 10) == 0
         val length = (if (major) TAPE_MAJOR_TICK_DP else TAPE_MINOR_TICK_DP).dp.toPx()
         drawLine(
@@ -1527,11 +1544,11 @@ internal fun DrawScope.drawTape(headingDeg: Double, tapeHeight: Float, textMeasu
         val cardinal = DialGeometry.cardinalLabel(tick.angleDeg)
         val style = when {
             cardinal != null -> TextStyle(
-                color = if (cardinal == "N") NorthRed else TapeInk,
+                color = if (cardinal == "N") north else inkColor,
                 fontSize = if (cardinal.length == 1) 20.sp else 14.sp,
                 fontWeight = FontWeight.Bold,
             )
-            tick.angleDeg % (if (fine) 10 else 30) == 0 -> TextStyle(color = TapeSubtle.copy(alpha = ink.alpha), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            tick.angleDeg % (if (fine) 10 else 30) == 0 -> TextStyle(color = subtle.copy(alpha = ink.alpha), fontSize = 11.sp, fontWeight = FontWeight.Bold)
             else -> null
         } ?: continue
         val label = textMeasurer.measure(cardinal ?: tick.angleDeg.toString(), style)
@@ -1549,6 +1566,8 @@ internal fun DrawScope.drawReadout(
     texts: DialTexts,
     /** 札の白の濃さ。地図を背景に描いているときは濃くする([MAP_PANEL_ALPHA])。 */
     panelAlpha: Float = 0.5f,
+    /** 暗い空(眺望の夜)の上に描く。札を暗く、文字を明るくする。 */
+    dark: Boolean = false,
 ) {
     val center = size.width / 2
     val caret = 5.dp.toPx()
@@ -1560,25 +1579,25 @@ internal fun DrawScope.drawReadout(
                 Offset(center - caret, tapeHeight),
             ),
         ),
-        NorthRed,
+        if (dark) NorthRedDark else NorthRed,
     )
     val (direction, altitude) = texts.readoutParts(headingDeg, altitudeM)
     val text = androidx.compose.ui.text.buildAnnotatedString {
         append(direction)
         if (altitude.isNotEmpty()) {
-            pushStyle(androidx.compose.ui.text.SpanStyle(color = TapeSubtle))
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = if (dark) TapeSubtleDark else TapeSubtle))
             append(altitude)
             pop()
         }
     }
-    val label = textMeasurer.measure(text, styles.readout.copy(color = TapeInk))
+    val label = textMeasurer.measure(text, styles.readout.copy(color = if (dark) TapeInkDark else TapeInk))
     val padX = 12.dp.toPx()
     val padY = 3.dp.toPx()
     val pill = Size(label.size.width + padX * 2, label.size.height + padY * 2)
     val topLeft = Offset(center - pill.width / 2, tapeHeight + 4.dp.toPx())
     val radius = CornerRadius(pill.height / 2)
     // 札は目盛りの帯と同じくらいの淡い白にして、帯より目立たせない。同心円と重なっても文字が読める程度の濃さは残す。
-    drawRoundRect(Color.White.copy(alpha = panelAlpha), topLeft, pill, radius)
+    drawRoundRect((if (dark) TapePanelDark else Color.White).copy(alpha = panelAlpha), topLeft, pill, radius)
     drawText(label, topLeft = topLeft + Offset(padX, padY))
 }
 

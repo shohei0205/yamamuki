@@ -60,7 +60,7 @@ final class PanoramaCoverTests: XCTestCase {
 
     func testPaletteMixesForestAndWater() {
         let p = PanoramaPalette(
-            [(0, 0x808080)], sea: 0x0000FF, haze: 0xFFFFFF, skyHorizon: 0xFF0000, skyZenith: 0xFFFFFF,
+            [(0, 0x808080)], sea: 0x0000FF, haze: 0xFFFFFF, skyHorizon: 0xFF0000,
             shadeStrength: 0, openStops: [(0, 0x000000)], forestStops: [(0, 0xC8C8C8)]
         )
         // 地表データが無ければ標高の段彩だけで塗る。
@@ -75,7 +75,7 @@ final class PanoramaCoverTests: XCTestCase {
     func testRendersWaterFromCover() {
         let flat = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 25)])
         let p = PanoramaPalette(
-            [(0, 0xFFFFFF)], sea: 0x0000FF, haze: 0x0000FF, skyHorizon: 0x0000FF, skyZenith: 0x000000,
+            [(0, 0xFFFFFF)], sea: 0x0000FF, haze: 0x0000FF, skyHorizon: 0x0000FF,
             shadeStrength: 0, openStops: [(0, 0xFFFFFF)], forestStops: [(0, 0xFFFFFF)]
         )
         let view = PanoramaView(degPerPx: 0.5, topDeg: 1, bottomDeg: -30)

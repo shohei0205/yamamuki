@@ -2872,6 +2872,83 @@
           }
         }
       }
+    },
+    "settings_panorama_time": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の時間帯"
+          }
+        }
+      }
+    },
+    "settings_panorama_time_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、端末の時刻に合わせて変わります。"
+          }
+        }
+      }
+    },
+    "settings_panorama_time_auto": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動"
+          }
+        }
+      }
+    },
+    "settings_panorama_time_morning": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "朝"
+          }
+        }
+      }
+    },
+    "settings_panorama_time_day": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "昼"
+          }
+        }
+      }
+    },
+    "settings_panorama_time_evening": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "夕"
+          }
+        }
+      }
+    },
+    "settings_panorama_time_night": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "夜"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

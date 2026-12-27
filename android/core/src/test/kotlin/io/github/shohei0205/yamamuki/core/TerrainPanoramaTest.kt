@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TerrainPanoramaTest {
@@ -46,16 +47,15 @@ class TerrainPanoramaTest {
         TerrainPanorama.render(grid, eye, view, PanoramaPalette.VIEW, image)
         val x = view.x(0.0).toInt()
         val peakRow = view.y(GeoMath.elevationAngleDeg(eye, 1100.0, 10.0)).roundToInt()
-        val sky = { y: Int -> PanoramaPalette.VIEW.sky(view.topDeg - (y + 0.5) * view.degPerPx) }
         // 山頂の少し上は空、少し下は地面
-        assertEquals(sky(peakRow - 3), image[(peakRow - 3) * view.width + x])
-        assertNotEquals(sky(peakRow + 3), image[(peakRow + 3) * view.width + x])
+        assertEquals(TerrainPanorama.SKY, image[(peakRow - 3) * view.width + x])
+        assertNotEquals(TerrainPanorama.SKY, image[(peakRow + 3) * view.width + x])
         // 東には山が無いので、同じ高さは空
         val east = view.x(90.0).toInt()
-        assertEquals(sky(peakRow + 3), image[(peakRow + 3) * view.width + east])
+        assertEquals(TerrainPanorama.SKY, image[(peakRow + 3) * view.width + east])
         // 地平線の下は地面で埋まる
         val below = view.y(-1.0).toInt()
-        assertNotEquals(sky(below), image[below * view.width + east])
+        assertNotEquals(TerrainPanorama.SKY, image[below * view.width + east])
     }
 
     @Test
@@ -111,8 +111,7 @@ class TerrainPanoramaTest {
     fun flatGroundHasOnlyTheSkylineLine() {
         // 標高 100 m の平地では、空との境の 2 画素だけに線を引き、その下に余分な線を引かない。
         val flat = singleRing(20.0, 401) { _, _ -> 100.0 }
-        val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000,
-            skyZenith = 0x000000, shadeStrength = 0.0)
+        val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000, shadeStrength = 0.0)
         val view = PanoramaView(degPerPx = 0.06, topDeg = 1.0, bottomDeg = -3.0)
         val image = IntArray(view.width * view.height)
         val eyeM = TerrainPanorama.eyeAltitude(100.0)
@@ -127,8 +126,7 @@ class TerrainPanoramaTest {
     fun ridgeLineIsNotDrawnOnTheBottomRows() {
         // 空との境が画像の下端の近くに来るとき、下の 2 行には線を引かない(画面で下へ引き伸ばすため)。
         val flat = singleRing(20.0, 401) { _, _ -> 100.0 }
-        val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000,
-            skyZenith = 0x000000, shadeStrength = 0.0)
+        val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000, shadeStrength = 0.0)
         val eyeM = TerrainPanorama.eyeAltitude(100.0)
         fun column(rows: Int): List<Int> {
             val view = PanoramaView(degPerPx = 0.06, topDeg = 1.0, bottomDeg = 1.0 - rows * 0.06)
@@ -259,12 +257,10 @@ class TerrainPanoramaTest {
     @Test
     fun paletteBlendsHazeAndSea() {
         val p = PanoramaPalette(listOf(0.0 to 0x000000, 1000.0 to 0xC8C8C8), sea = 0x0000FF, haze = 0xFFFFFF,
-            skyHorizon = 0x000000, skyZenith = 0xFFFFFF, shadeStrength = 0.0)
+            skyHorizon = 0x000000, shadeStrength = 0.0)
         assertEquals(0xFF646464.toInt(), p.ground(500.0, false, 1.0, 0.0))
         assertEquals(0xFFFFFFFF.toInt(), p.ground(500.0, false, 1.0, 1.0))
         assertEquals(0xFF0000FF.toInt(), p.ground(500.0, true, 0.3, 0.0))
-        assertEquals(0xFF000000.toInt(), p.sky(-3.0))
-        assertEquals(0xFFFFFFFF.toInt(), p.sky(40.0))
     }
 
     @Test
@@ -436,6 +432,18 @@ class TerrainPanoramaTest {
         assertEquals(600.0, PanoramaScreen.horizonY(1000.0, 20.0, Double.NaN), 1e-9)
         // 横画面は稜線を下げ、上に山名の札の余白をとる。
         assertEquals(540.0, PanoramaScreen.horizonY(1000.0, 20.0, 2.0, PanoramaScreen.LANDSCAPE_SKYLINE_RATIO), 1e-9)
+    }
+
+    @Test
+    fun picksNearestLabelWithinReach() {
+        // 4 だけ離れて縦に並ぶ札。
+        val boxes = listOf(PanoramaLabels.Area(100.0, 100.0, 180.0, 116.0), PanoramaLabels.Area(100.0, 120.0, 180.0, 136.0))
+        assertEquals(0, PanoramaLabels.nearest(boxes, 140.0, 110.0, 12.0))
+        // 先の札からも 12 以内だが、中に入っている後の札を選ぶ。
+        assertEquals(1, PanoramaLabels.nearest(boxes, 140.0, 121.0, 12.0))
+        assertEquals(1, PanoramaLabels.nearest(boxes, 140.0, 148.0, 12.0))
+        assertNull(PanoramaLabels.nearest(boxes, 140.0, 149.0, 12.0))
+        assertNull(PanoramaLabels.nearest(emptyList(), 140.0, 110.0, 12.0))
     }
 
     @Test

@@ -49,6 +49,7 @@ import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.byteSizeText
+import io.github.shohei0205.yamamuki.settings.PanoramaTime
 import io.github.shohei0205.yamamuki.settings.Settings
 
 /** 地表データの種類の名前。アプリが名前を知らない種類(カタログに足した新しい種類)は、カタログのキーを出す。 */
@@ -112,7 +113,7 @@ sealed interface SurfaceChoice {
  * (「表示しない」・森林と水域・地理院タイルの地図)。地図はダウンロードせず、選ぶとすぐ表示する。
  * 「オフラインデータ」では、森林と水域・眺望・地図を読み込めないときの表示に使うデータを、タイプ(「低精細」「標準」)で選び、
  * ダウンロード・更新・削除する。開発用のアプリは、取得済みの種類とカタログで取得できる種類も並べ、種類を直接選べる。
- * 「表示の設定」には、陰影と眺望の設定を置く。
+ * 「表示の設定」には、眺望の時間帯をいちばん上にして、陰影と眺望の設定を置く。
  * 眺望の設定と説明は、眺望に使う地形があるときだけ出す([SurfaceUiState.panoramaOffered])。
  */
 @Composable
@@ -129,6 +130,7 @@ fun SurfaceDataSection(
     onHillshadeChange: (Boolean) -> Unit,
     onHardwareAccelerationChange: (Boolean) -> Unit,
     onPanoramaDistanceChange: (Int) -> Unit,
+    onPanoramaTimeChange: (PanoramaTime) -> Unit,
     onOnlineSurfaceWifiOnlyChange: (Boolean) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
@@ -260,6 +262,17 @@ fun SurfaceDataSection(
 
         SectionHeading(stringResource(R.string.surface_settings_section_title))
         HorizontalDivider()
+        if (state.panoramaOffered) {
+            Choice(
+                title = stringResource(R.string.settings_panorama_time),
+                description = stringResource(R.string.settings_panorama_time_description),
+                options = PanoramaTime.entries,
+                selected = settings.panoramaTime,
+                label = { stringResource(it.label) },
+                onSelect = onPanoramaTimeChange,
+            )
+            HorizontalDivider()
+        }
         SwitchRow(
             title = stringResource(R.string.settings_show_hillshade),
             description = stringResource(R.string.settings_show_hillshade_description),

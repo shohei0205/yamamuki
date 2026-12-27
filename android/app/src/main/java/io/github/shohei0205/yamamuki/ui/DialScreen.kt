@@ -44,7 +44,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
 import io.github.shohei0205.yamamuki.settings.PinchMode
+import io.github.shohei0205.yamamuki.core.PanoramaAim
+import io.github.shohei0205.yamamuki.core.PanoramaFrame
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
+import io.github.shohei0205.yamamuki.core.displayTags
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +61,7 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -79,6 +83,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -101,6 +106,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeJoin
@@ -174,6 +180,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityManager
 import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.HeadingTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -453,6 +460,7 @@ fun DialScreen(
         coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId, state.settings.panoramaDistanceKm,
         onlineSurface?.id,
     ).joinToString("|")
+    val panoramaTone = PanoramaTone.of(state.settings.panoramaTime.at(rememberCurrentHour()))
     val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
     val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
     val panoramaBuilder = remember(
@@ -486,6 +494,8 @@ fun DialScreen(
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
     // 眺望の画面の幅に入れる方位の幅(°)。ピンチするまでは null で、眺望に合わせて決める(panoramaInitialFov)。
     var panoramaFov by rememberSaveable { mutableStateOf<Double?>(null) }
+    // 拡大中に景色を上下にずらした角度(PanoramaAim.tiltDeg)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
+    var panoramaTilt by rememberSaveable { mutableStateOf(0.0) }
     // 眺望の手動モードで見ている向き。null なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
     var panoramaManualHeading by rememberSaveable { mutableStateOf<Double?>(null) }
     // 手動モードから方位モードへ戻す途中の向き。戻していなければ null。
@@ -499,6 +509,7 @@ fun DialScreen(
     // 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     var landscapeRequested by rememberSaveable { mutableStateOf(false) }
     var landscapeFov by rememberSaveable { mutableStateOf<Double?>(null) }
+    var landscapeTilt by rememberSaveable { mutableStateOf(0.0) }
     val landscape = panorama && landscapeRequested
     BackHandler(enabled = landscape) { landscapeRequested = false }
     LandscapeEffect(landscape)
@@ -637,7 +648,24 @@ fun DialScreen(
             PanoramaScreen.initialFov(canvasWidth, canvasHeight, originBottomDp, it.skylineDeg, it.view.bottomDeg, panoramaExaggeration)
         }
     } ?: PanoramaScreen.DEFAULT_FOV_DEG
-    val currentPanoramaInitialFov by rememberUpdatedState(panoramaInitialFov)
+    // スワイプとピンチで見る所を決めるための、画面の大きさと眺望の上下の範囲(dp)。
+    val panoramaFrame = PanoramaFrame(
+        canvasWidth, canvasHeight, if (landscape) previewBottom.value.toDouble() else originBottomDp,
+        skylineDeg = panoramaImage?.skylineDeg ?: Double.NaN,
+        highestDeg = panoramaImage?.highestDeg ?: Double.NaN,
+        bottomDeg = panoramaImage?.view?.bottomDeg ?: Double.NaN,
+        initialFovDeg = panoramaInitialFov,
+        skylineRatio = if (landscape) PanoramaScreen.LANDSCAPE_SKYLINE_RATIO else PanoramaScreen.SKYLINE_RATIO,
+        verticalScale = panoramaExaggeration,
+    )
+    val currentPanoramaFrame by rememberUpdatedState(panoramaFrame)
+    val panoramaAim = panoramaFrame.fit(
+        PanoramaAim(
+            panoramaHeading,
+            (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov,
+            if (landscape) landscapeTilt else panoramaTilt,
+        ),
+    )
 
     // 眺望の方位モードと手動モードを切り替える。
     val togglePanoramaMode: () -> Unit = toggle@{
@@ -692,8 +720,8 @@ fun DialScreen(
         Modifier
             .fillMaxSize()
             .background(DialGround)
-            // ステータスバーの裏は、ヘッダーの空の上端と同じ色で塗り、空がつながって見えるようにする。
-            .drawBehind { drawRect(HeaderSkyTop, size = Size(size.width, safeDrawing.getTop(this).toFloat())) }
+            // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
+            .drawBehind { drawRect(if (panorama) panoramaTone.bandTopColor else HeaderSkyTop, size = Size(size.width, safeDrawing.getTop(this).toFloat())) }
             .then(if (landscape) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
             .onSizeChanged {
                 // 検索画面でキーボードが出ている間は、方位盤の大きさを変えない(選んだ山頂を中央に置く計算がずれるため)。
@@ -720,21 +748,32 @@ fun DialScreen(
                 fling.stop()
                 if (showSettings || showSearch || showSurfaceData) return@pointerInput
                 // 眺望では、ピンチで見える方位の幅を変える。手動モードでは、一本指で横にスワイプして向きを変える
-                // (地図を動かす手動位置モードは使わない)。
+                // (地図を動かす手動位置モードは使わない)。拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
                 if (panorama) {
-                    fun swipe(dx: Double) {
-                        val manualHeading = panoramaManualHeading ?: return
-                        panoramaManualHeading = PanoramaScreen.swipedHeading(
-                            manualHeading, dx, size.width.toDouble(),
-                            (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov,
-                        )
+                    // 見ている所。方位モードの向きは端末で決まるので、方位は手動モードのときだけ使う。
+                    fun aim() = PanoramaAim(
+                        panoramaManualHeading ?: 0.0,
+                        (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaFrame.initialFovDeg,
+                        if (landscape) landscapeTilt else panoramaTilt,
+                    )
+                    fun lookAt(next: PanoramaAim) {
+                        if (panoramaManualHeading != null) panoramaManualHeading = next.headingDeg
+                        if (landscape) landscapeTilt = next.tiltDeg else panoramaTilt = next.tiltDeg
                     }
-                    // 方位の幅が変わったかを返す(限界に当たっていれば false)。
-                    fun zoomBy(zoom: Float): Boolean {
-                        val fov = (if (landscape) landscapeFov else panoramaFov) ?: currentPanoramaInitialFov
-                        val zoomed = PanoramaScreen.zoomedFov(fov, zoom)
-                        if (landscape) landscapeFov = zoomed else panoramaFov = zoomed
-                        return zoomed != fov
+                    // 縦に動かせるのは拡大中だけ。
+                    fun zoomedIn() = currentPanoramaFrame.zoom(aim().fovDeg) > 1
+                    fun swipe(dx: Double, dy: Double) =
+                        lookAt(currentPanoramaFrame.swiped(aim(), dx, dy, turns = panoramaManualHeading != null))
+                    // 指の中点(dp)にあった景色が中点に残るように拡大・縮小する。方位の幅が変わったかを返す(限界に当たっていれば false)。
+                    fun zoomBy(zoom: Double, from: Offset, to: Offset): Boolean {
+                        val before = aim()
+                        val next = currentPanoramaFrame.pinched(
+                            before, zoom, from.x.toDouble(), from.y.toDouble(), to.x.toDouble(), to.y.toDouble(),
+                            turns = panoramaManualHeading != null,
+                        )
+                        if (landscape) landscapeFov = next.fovDeg else panoramaFov = next.fovDeg
+                        lookAt(next)
+                        return next.fovDeg != before.fovDeg
                     }
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
@@ -746,7 +785,9 @@ fun DialScreen(
                         var cancelled = false
                         var multiTouch = false
                         var dragging = false
-                        var pendingDx = 0f
+                        var pending = Offset.Zero
+                        // 二本指の中点(dp)。慣性で拡大・縮小を続けるときの中心にする。
+                        var pinchCenter = Offset.Zero
                         do {
                             val event = awaitPointerEvent()
                             releasedAt = event.changes.first().uptimeMillis / 1000.0
@@ -758,25 +799,36 @@ fun DialScreen(
                                 multiTouch = true
                                 val zoom = event.calculateZoom()
                                 pinch.add(releasedAt, zoom.toDouble(), 0.0)
-                                if (zoom != 1f) zoomBy(zoom)
+                                val from = event.calculateCentroid(useCurrent = false)
+                                val to = event.calculateCentroid(useCurrent = true)
+                                if (from.isSpecified && to.isSpecified) {
+                                    pinchCenter = to / density.density
+                                    if (zoom != 1f || from != to) zoomBy(zoom.toDouble(), from / density.density, pinchCenter)
+                                }
                                 event.changes.forEach { it.consume() }
                             } else if (count == 1 && !multiTouch) {
-                                if (panoramaManualHeading != null) {
-                                    val dx = event.calculatePan().x
-                                    if (dx != 0f) velocity.add(releasedAt, event.changes.first { it.pressed }.position.x / density.density.toDouble(), 0.0)
-                                    pendingDx += dx
-                                    val started = !dragging && abs(pendingDx) > viewConfiguration.touchSlop
+                                // 横は手動モードのとき、縦は拡大中だけ動かせる。
+                                val turns = panoramaManualHeading != null
+                                val tilts = zoomedIn()
+                                if (turns || tilts) {
+                                    val pan = event.calculatePan().let { Offset(if (turns) it.x else 0f, if (tilts) it.y else 0f) }
+                                    if (pan != Offset.Zero) {
+                                        val p = event.changes.first { it.pressed }.position / density.density
+                                        velocity.add(releasedAt, if (turns) p.x.toDouble() else 0.0, if (tilts) p.y.toDouble() else 0.0)
+                                    }
+                                    pending += pan
+                                    val started = !dragging && pending.getDistance() > viewConfiguration.touchSlop
                                     if (started) dragging = true
                                     if (dragging) {
-                                        val step = if (started) pendingDx else dx
-                                        swipe(step.toDouble())
+                                        val step = (if (started) pending else pan) / density.density
+                                        swipe(step.x.toDouble(), step.y.toDouble())
                                         event.changes.forEach { it.consume() }
                                     }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
-                        if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, _ -> swipe(dx * density.density) }
-                        if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom.toFloat()) }
+                        if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, dy -> swipe(dx, dy) }
+                        if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom, pinchCenter, pinchCenter) }
                     }
                     return@pointerInput
                 }
@@ -901,8 +953,11 @@ fun DialScreen(
         val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
         if (panorama) PanoramaScene(
             image = panoramaImage,
+            tone = panoramaTone,
             headingDeg = panoramaHeading,
-            fovDeg = (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov,
+            fovDeg = panoramaAim.fovDeg,
+            tiltDeg = panoramaAim.tiltDeg,
+            zoom = panoramaFrame.zoom(panoramaAim.fovDeg),
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
             // 横画面プレビューでは、標高は左下の地点の札に出す。
@@ -1070,7 +1125,7 @@ fun DialScreen(
                 // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
                 if (state.peakDataMissing) {
                     // 初回のダウンロードを「あとで」にしたときに、設定画面を探さなくても取得できるようにする。
-                    StatusLine(message = stringResource(R.string.dial_peak_data_missing), labeled = mapShown, mapShown = mapShown)
+                    StatusLine(message = stringResource(R.string.dial_peak_data_missing), labeled = mapShown || panorama, mapShown = mapShown)
                     PeakDataLabel(stringResource(R.string.dial_peak_data_download), onClick = viewModel::updatePeakData)
                 } else if (state.peakDataRefreshNeeded) {
                     PeakDataLabel(stringResource(R.string.peak_data_refresh_needed), onClick = viewModel::updatePeakData)
@@ -1430,6 +1485,7 @@ private fun MountainDetailDialog(
         text = {
             // 横画面では高さが足りないことがあるので、めくれるようにする。
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MountainTags(m.displayTags)
                 DetailRow(stringResource(R.string.detail_elevation), elevationLabel(m.elevationM))
                 DetailRow(stringResource(R.string.detail_coordinate), coordinateLabel(m.latitude, m.longitude))
                 if (viewpoint == null) {
@@ -1455,6 +1511,19 @@ private fun MountainDetailDialog(
     )
 }
 
+/** 山のタグ(「日本百名山」など)の札。幅に収まらなければ折り返す。タグが無ければ何も出さない。 */
+@Composable
+private fun MountainTags(tags: List<String>) {
+    if (tags.isEmpty()) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (tag in tags) {
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
+                Text(tag, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+            }
+        }
+    }
+}
+
 /** 重なる山をまとめた代表の山をタップしたときの一覧。山を選ぶと、その山の詳細を開く。 */
 @Composable
 private fun PeakGroupDialog(peaks: List<NearbyMountain>, onSelect: (NearbyMountain) -> Unit, onDismiss: () -> Unit) {
@@ -1470,8 +1539,10 @@ private fun PeakGroupDialog(peaks: List<NearbyMountain>, onSelect: (NearbyMounta
                             .fillMaxWidth()
                             .clickable { onSelect(nearby) }
                             .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(nearby.mountain.name, style = MaterialTheme.typography.bodyLarge)
+                        MountainTags(nearby.mountain.displayTags)
                         Text(
                             stringResource(
                                 R.string.detail_group_item,

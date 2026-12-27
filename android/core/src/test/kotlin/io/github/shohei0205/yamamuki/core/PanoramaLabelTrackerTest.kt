@@ -207,4 +207,21 @@ class PanoramaLabelTrackerTest {
             }
         }
     }
+
+    @Test
+    fun dropsLoweredLabelWhenPeakGoesOutOfSight() {
+        val tracker = PanoramaLabelTracker()
+        fun at(ms: Long, peakY: Double) = tracker.update(
+            ms, listOf("a"), listOf(PanoramaLabels.Candidate(300.0, peakY - 10, 80.0, 20.0, peakY)), width, 15, 0,
+            edgeMargin = 8.0, minTop = 100.0, maxBottom = 400.0, visibleTop = 100.0,
+        )
+        // 山頂のすぐ上には置けないので、山頂の下へずらして出す。
+        at(0, 105.0)
+        assertTrue(at(300, 105.0).single().bottom > 105)
+        assertTrue(tracker.isShown("a"))
+        // 山頂が目盛りの裏に入ったら消す。
+        at(310, 98.0)
+        assertFalse(tracker.isShown("a"))
+        assertTrue(at(700, 98.0).isEmpty())
+    }
 }

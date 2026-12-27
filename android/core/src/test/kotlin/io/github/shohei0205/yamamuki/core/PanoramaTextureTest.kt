@@ -89,7 +89,7 @@ class PanoramaTextureTest {
             val white = PanoramaTexture(listOf(layer(4.0, 4) { _, _ -> 0xFFFFFFFF.toInt() }), 0.0, ridgeShade)
             val out = IntArray(view.width * view.height)
             TerrainPanorama.render(grid, 103.6, view, PanoramaPalette.VIEW, out, texture = white)
-            val top = (0 until view.height).first { out[it * view.width] != PanoramaPalette.VIEW.sky(view.topDeg - (it + 0.5) * view.degPerPx) }
+            val top = (0 until view.height).first { out[it * view.width] != TerrainPanorama.SKY }
             return out[top * view.width] and 0xFF
         }
         val none = line(1.0)
@@ -121,9 +121,9 @@ class PanoramaTextureTest {
         val cover = PanoramaCover(rings, listOf(ByteArray(9), ByteArray(25)), listOf(ByteArray(9), ByteArray(25)))
         for ((c, start) in listOf(null to 1, cover to 34)) {
             val input = PanoramaGpuInput(grid, 0.0, PanoramaView(), PanoramaPalette.VIEW, c, texture)
-            assertEquals(2, input.ints[11])
-            assertContentEquals(intArrayOf(2, start, 3, start + 4), input.ints.copyOfRange(input.ints[12], input.ints.size))
-            assertContentEquals(floatArrayOf(1f, 4f), input.floats.copyOfRange(input.ints[13], input.floats.size))
+            assertEquals(2, input.ints[10])
+            assertContentEquals(intArrayOf(2, start, 3, start + 4), input.ints.copyOfRange(input.ints[11], input.ints.size))
+            assertContentEquals(floatArrayOf(1f, 4f), input.floats.copyOfRange(input.ints[12], input.floats.size))
             assertEquals(0.75f, input.floats[5])
             assertEquals(0.25f, input.floats[6])
             assertEquals(start + 4 + 9, input.coverAndTextureSize)

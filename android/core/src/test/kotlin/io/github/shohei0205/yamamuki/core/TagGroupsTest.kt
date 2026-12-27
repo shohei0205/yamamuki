@@ -57,6 +57,13 @@ class TagGroupsTest {
     }
 
     @Test
+    fun displayTagsKeepDataOrderWithoutBlanksAndDuplicates() {
+        assertEquals(listOf("日本百名山", "北海道百名山"), peak(1, "日本百名山", "", "北海道百名山", "日本百名山").displayTags)
+        assertEquals(emptyList(), peak(2).displayTags)
+        assertEquals(emptyList(), peak(3, "").displayTags)
+    }
+
+    @Test
     fun emptySelectionShowsEveryPeak() {
         assertTrue(peak(1).inTagGroups(emptyList()))
         assertTrue(peak(2, "日本百名山").inTagGroups(emptyList()))
