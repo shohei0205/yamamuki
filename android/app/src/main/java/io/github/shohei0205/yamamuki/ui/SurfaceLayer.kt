@@ -83,9 +83,6 @@ interface SurfaceRenderer {
     /** [frame] の画像を作る。作れなければ null。 */
     suspend fun render(frame: SurfaceFrame): SurfaceImage?
 
-    // 手元のタイルで操作中に描く。停止位置と一致すればそのまま使える。
-    suspend fun motion(frame: SurfaceFrame, substitute: Boolean): SurfaceImage? = null
-
     suspend fun close() {}
 }
 
@@ -104,7 +101,7 @@ class FileSurfaceRenderer(
     private val decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
 
     override suspend fun render(frame: SurfaceFrame) = make(frame, SurfaceRaster.SIZE)
-    override suspend fun motion(frame: SurfaceFrame, substitute: Boolean) =
+    suspend fun motion(frame: SurfaceFrame) =
         if (useGpu) make(frame, SurfaceRaster.SIZE, moving = true) else null
     override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int) = make(frame, size)
 
@@ -171,7 +168,6 @@ class FileSurfaceRenderer(
 class OnlineSurfaceRenderer(
     private val client: OnlineSurfaceClient,
     private val surface: OnlineSurface,
-    private val useGpu: Boolean,
 ) : SurfaceRenderer {
     private val mutex = Mutex()
 
@@ -221,26 +217,8 @@ class OnlineSurfaceRenderer(
             if (tiles.isEmpty() && fetched == null) return@withLock null
             placed = next
             lastFrame = frame
-            // 全区画がそろったときだけ GPU に渡す。描画が終わるまでは同じズームの元画像を使う。
-            val level = SurfaceRaster.chooseLevel(surface.levels, frame)
-            val gpu = if (useGpu && complete && tiles.size == keys.size && level != null) {
-                SurfaceRaster.gpuInput(frame, level, online = surface, checkCancellation = { coroutineContext.ensureActive() },
-                    image = { key ->
-                        next[key]?.first?.bitmap?.let { bitmap ->
-                            val size = bitmap.width
-                            IntArray(size * size).also { bitmap.getPixels(it, 0, size, 0, 0, size, size) }
-                        }
-                    })
-            } else null
-            SurfaceImage(null, frame, complete = complete, gpu = gpu, tiles = tiles, zoom = keys.first().z)
+            SurfaceImage(null, frame, complete = complete, tiles = tiles, zoom = keys.first().z)
         }
-    }
-
-    override suspend fun motion(frame: SurfaceFrame, substitute: Boolean): SurfaceImage? {
-        if (!useGpu) return null
-        val keys = keys(frame) ?: return null
-        val cached = client.cachedDetail(surface, keys) ?: return null
-        return prepare(frame, keys, cached)?.takeIf { it.gpu != null }
     }
 
     private suspend fun keys(frame: SurfaceFrame) = withContext(Dispatchers.Default) {
@@ -278,12 +256,6 @@ class SubstitutingSurfaceRenderer(
         if (!substitute) return map.preview(frame, false, size)
         val made = offline.preview(frame, true, size) ?: return null
         return SurfaceImage(made.bitmap, frame, substitute = true)
-    }
-
-    override suspend fun motion(frame: SurfaceFrame, substitute: Boolean): SurfaceImage? {
-        if (!substitute) return map.motion(frame, false)
-        val made = offline.motion(frame, true) ?: return null
-        return SurfaceImage(null, frame, substitute = true, gpu = made.gpu)
     }
 
     override suspend fun render(frame: SurfaceFrame): SurfaceImage? {
@@ -407,7 +379,7 @@ fun rememberSurfaceImage(
     var moving by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
     val target = view?.let { SurfaceRaster.detailFrame(it.lat, it.lon, it.rangeKm) }
     val substitute = image?.substitute == true
-    if (useGpu && renderer != null) {
+    if (useGpu && renderer is FileSurfaceRenderer) {
         // 準備中の移動要求は最新の位置だけを残す。GPU の結果で完成画像を上書きしない。
         LaunchedEffect(renderer, substitute) {
             var previousRange = Double.MAX_VALUE
@@ -415,15 +387,15 @@ fun rememberSurfaceImage(
                 if (v == null) return@collect
                 val current = moving?.takeIf { it.substitute == substitute }
                 // 端末内の地図を急に縮小するときだけ、少し先の倍率でタイルを用意する。
-                val fast = renderer is FileSurfaceRenderer && v.rangeKm > previousRange * 1.03
+                val fast = v.rangeKm > previousRange * 1.03
                 previousRange = v.rangeKm
                 val range = if (fast) v.rangeKm * 1.5 else v.rangeKm
                 if (!SurfaceRaster.needsRender(current?.frame, v.lat, v.lon, range, prefetch = true)) return@collect
                 try {
-                    val radius = if (renderer is FileSurfaceRenderer && !fast)
+                    val radius = if (!fast)
                         SurfaceRaster.motionRadiusKm(current?.frame, range) else SurfaceRaster.radiusKm(range)
                     val frame = SurfaceRaster.detailFrame(v.lat, v.lon, range).copy(radiusKm = radius)
-                    renderer.motion(frame, substitute)?.let { moving = it }
+                    renderer.motion(frame)?.let { moving = it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

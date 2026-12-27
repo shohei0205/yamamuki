@@ -693,7 +693,16 @@ public enum SurfaceRaster {
                        cosine: Float(cos(angle) * units / pixelsPerKm), sine: Float(sin(angle) * units / pixelsPerKm))
     }
 
-    /// Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。
+    // オンライン地図は種類を問わず、元のタイルをそのまま描く。
+    public static func supportsGpu(_ dataset: SurfaceDataset, online: OnlineSurface?) -> Bool {
+        guard online == nil else { return false }
+        switch dataset {
+        case .esaWorldcoverZ9, .esaWorldcoverZ10, .esaWorldcoverZ11, .esaWorldcoverZ12: return true
+        default: return false
+        }
+    }
+
+    /// Surface2D.txt に渡す地表の格子と森林・陰影・水域の画素。
     public final class GpuInput: Sendable {
         init(meta: [UInt32], pixels: [UInt32]) { self.meta = meta; self.pixels = pixels }
         public let meta: [UInt32]
@@ -701,8 +710,7 @@ public enum SurfaceRaster {
     }
 
     public static func gpuInput(
-        _ frame: SurfaceFrame, level: SurfaceLevel, online: OnlineSurface? = nil, shade: SurfaceShade? = nil,
-        image: (SurfaceTile) -> [UInt32]? = { _ in nil },
+        _ frame: SurfaceFrame, level: SurfaceLevel, shade: SurfaceShade? = nil,
         layers: (SurfaceTile) -> TileLayers? = { _ in nil }
     ) -> GpuInput? {
         let side = level.tilePixels
@@ -711,15 +719,11 @@ public enum SurfaceRaster {
         let (xs, ys) = tileBounds(points, level: level)
         // 転送する画素は 32 MiB まで。範囲が広いときは従来の描画に戻す。
         guard xs.count * ys.count <= 8_388_608 / (side * side) else { return nil }
-        let mode: Int
-        switch online {
-        case nil: mode = 0
-        case .gsiPhoto, .gsiHillshade: mode = 2
-        default: mode = 1
-        }
+        // 水域の輪郭を強調する倍率（256 が等倍）。
+        let gain = Int((magnification(frame, level: level) * Double(gainOne)).rounded())
         let neutral = shade?.neutral ?? 128
         let palette = SurfacePalette.dial
-        var meta = [size, side, xs.count, ys.count, points.nodes, grid, mode, neutral].map { UInt32($0) }
+        var meta = [size, side, xs.count, ys.count, points.nodes, grid, gain, neutral].map { UInt32($0) }
         meta.append(Float(shade?.strength ?? 0).bitPattern)
         meta += [UInt32(palette.ground), UInt32(palette.forest), UInt32(palette.water)]
         // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
@@ -728,21 +732,13 @@ public enum SurfaceRaster {
             meta.append(Float(points.us[i] * world - Double(xs.lowerBound * side)).bitPattern)
             meta.append(Float(points.vs[i] * world - Double(ys.lowerBound * side)).bitPattern)
         }
-        // 末尾は従来の輪郭強調と同じ倍率（256 が等倍）。
-        let gain = Int((magnification(frame, level: level) * Double(gainOne)).rounded())
-        meta.append(UInt32(gain))
         var pixels = [UInt32](repeating: 0, count: xs.count * ys.count * side * side)
         var offset = 0
         for y in ys {
             for x in xs {
                 if Task.isCancelled { return nil }
                 let tile = SurfaceTile(z: level.z, x: x, y: y)
-                if online != nil {
-                    if let data = image(tile) {
-                        guard data.count == side * side else { return nil }
-                        pixels.replaceSubrange(offset..<(offset + data.count), with: data)
-                    }
-                } else if let data = layers(tile) {
+                if let data = layers(tile) {
                     for mask in [data.forest, data.hillshade, data.water] {
                         if let mask, mask.count != side * side { return nil }
                     }

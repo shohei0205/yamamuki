@@ -464,7 +464,7 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         app.settings.update { it.copy(showHillshade = show) }
     }
 
-    /** 2D の地図と 3D の眺望に GPU を使うかを変える。 */
+    /** 2D の ESA 地表データと 3D の眺望に GPU を使うかを変える。 */
     fun setHardwareAcceleration(on: Boolean) {
         app.settings.update { it.copy(hardwareAcceleration = on) }
     }

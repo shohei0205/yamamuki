@@ -251,7 +251,7 @@ fun DialCanvas(
         val chart = with(density) { DialGeometry.CHART_TOP_DP.dp.toPx() }
         val pixels = (mapSize.height - bottom - chart) / rangeKm
         if (pixels > 0 && mapSize.width > 0) {
-            val renderer = remember(context, detail.substitute, detail.gpu.usesContour) { SurfaceMapRenderer(context) }
+            val renderer = remember(context) { SurfaceMapRenderer(context) }
             DisposableEffect(renderer) { onDispose { renderer.close() } }
             val viewport = MapCenter(lat, lon)
             val observer = MapCenter(latitude ?: lat, longitude ?: lon)
@@ -403,7 +403,7 @@ private fun DrawScope.drawSurface(
             !(fallback?.bitmap != null && fallback.complete && it.patch.coarserThanDetail(frame.radiusKm, fallback.frame.radiusKm) &&
                 !SurfaceRaster.needsRender(fallback.frame, viewport.latitude, viewport.longitude, rangeKm))
     }
-    val detail = cached?.layer ?: surface.detail?.takeIf { it.gpu == null || it.tiles != null } ?: surface.fallback
+    val detail = cached?.layer ?: surface.detail?.takeIf { it.gpu == null } ?: surface.fallback
     val map = detail ?: surface.preview
     if (cached == null && map?.tiles != null) {
         val frame = map.frame

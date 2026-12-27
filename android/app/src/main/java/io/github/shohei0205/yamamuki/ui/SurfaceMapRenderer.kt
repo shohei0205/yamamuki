@@ -193,7 +193,7 @@ internal class SurfaceMapRenderer(private val context: Context) {
             config = requireNotNull(configs[0])
         }
 
-        private fun compile(contour: Boolean) {
+        private fun compile() {
             val status = IntArray(1)
             program = GL.glCreateProgram()
             fun attach(type: Int, source: String) {
@@ -210,8 +210,7 @@ internal class SurfaceMapRenderer(private val context: Context) {
             }
             attach(GL.GL_VERTEX_SHADER,
                 "void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}")
-            val prefix = if (contour) "" else "#define OMIT_CONTOUR\n"
-            attach(GL.GL_FRAGMENT_SHADER, prefix + context.assets.open("Surface2D.txt").bufferedReader().use { it.readText() })
+            attach(GL.GL_FRAGMENT_SHADER, context.assets.open("Surface2D.txt").bufferedReader().use { it.readText() })
             GL.glLinkProgram(program)
             GL.glGetProgramiv(program, GL.GL_LINK_STATUS, status, 0)
             check(status[0] != 0) { GL.glGetProgramInfoLog(program) }
@@ -304,19 +303,7 @@ internal class SurfaceMapRenderer(private val context: Context) {
                 check(window != EGL14.EGL_NO_SURFACE)
                 try {
                     check(EGL14.eglMakeCurrent(display, window, window, eglContext))
-                    if (program == 0) {
-                        // 6 × 6 の輪郭優先補間はオンライン地図専用。地表や写真では組み込まない。
-                        val contour = input.usesContour
-                        try {
-                            compile(contour)
-                        } catch (e: IllegalStateException) {
-                            if (!contour) throw e
-                            // 一部の Adreno ではレジスターが足りずリンクに失敗する。
-                            Log.w("SurfaceGpu", "操作中の地図をバイリニア補間で描きます", e)
-                            GL.glDeleteProgram(program)
-                            compile(false)
-                        }
-                    }
+                    if (program == 0) compile()
                     if (uploaded !== input) upload(input)
                     val view = patch.view
                     GL.glViewport(0, 0, w, h)

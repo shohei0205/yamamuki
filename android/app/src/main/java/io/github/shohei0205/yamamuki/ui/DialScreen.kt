@@ -145,6 +145,7 @@ import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.GeoMath
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceKind
+import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
@@ -867,7 +868,8 @@ fun DialScreen(
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
         var gpuFailed by remember(state.settings.hardwareAcceleration) { mutableStateOf(false) }
-        val useSurfaceGpu = Features.SURFACE_GPU && state.settings.hardwareAcceleration && !gpuFailed
+        val useSurfaceGpu = Features.SURFACE_GPU && state.settings.hardwareAcceleration && !gpuFailed &&
+            SurfaceRaster.supportsGpu(surfaceDataset, dialOnlineSurface)
         val surfaceRenderer: SurfaceRenderer? = remember(
             dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade, useSurfaceGpu,
         ) {
@@ -878,7 +880,7 @@ fun DialScreen(
                 // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
                 panorama -> null
                 dialOnlineSurface != null -> {
-                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface, useSurfaceGpu)
+                    val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
                     if (offline != null) SubstitutingSurfaceRenderer(map, offline) { currentReachable } else map
                 }

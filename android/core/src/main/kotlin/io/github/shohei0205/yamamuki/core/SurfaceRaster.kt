@@ -774,18 +774,22 @@ object SurfaceRaster {
         )
     }
 
-    /** Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。 */
-    class GpuInput(val meta: IntArray, val pixels: IntArray) {
-        val usesContour: Boolean get() = meta[6] == 1
-    }
+    // オンライン地図は種類を問わず、元のタイルをそのまま描く。
+    fun supportsGpu(dataset: SurfaceDataset, online: OnlineSurface?): Boolean =
+        online == null && when (dataset) {
+            SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.ESA_WORLDCOVER_Z10,
+            SurfaceDataset.ESA_WORLDCOVER_Z11, SurfaceDataset.ESA_WORLDCOVER_Z12 -> true
+            else -> false
+        }
+
+    /** Surface2D.txt に渡す地表の格子と森林・陰影・水域の画素。 */
+    class GpuInput(val meta: IntArray, val pixels: IntArray)
 
     fun gpuInput(
         frame: SurfaceFrame,
         level: SurfaceLevel,
-        online: OnlineSurface? = null,
         shade: SurfaceShade? = null,
         checkCancellation: () -> Unit = {},
-        image: (SurfaceTile) -> IntArray? = { null },
         layers: (SurfaceTile) -> TileLayers? = { null },
     ): GpuInput? {
         val side = level.tilePixels
@@ -796,19 +800,14 @@ object SurfaceRaster {
         val rows = bounds.y.count()
         // 転送する画素は 32 MiB まで。範囲が広いときは従来の描画に戻す。
         if (cols.toLong() * rows > 8_388_608 / (side * side)) return null
-        val mode = when (online) {
-            null -> 0
-            OnlineSurface.GSI_PHOTO, OnlineSurface.GSI_HILLSHADE -> 2
-            else -> 1
-        }
+        // 水域の輪郭を強調する倍率（256 が等倍）。
+        val gain = (magnification(frame, level) * GAIN_ONE).roundToInt()
         val neutral = shade?.neutral ?: 128
         val palette = SurfacePalette.DIAL
         val meta = intArrayOf(
-            SIZE, side, cols, rows, grid.nodes, GRID, mode, neutral,
+            SIZE, side, cols, rows, grid.nodes, GRID, gain, neutral,
             (shade?.strength ?: 0.0).toFloat().toBits(), palette.ground, palette.forest, palette.water,
-        ).copyOf(12 + grid.us.size * 2 + 1)
-        // 末尾は従来の輪郭強調と同じ倍率（256 が等倍）。
-        meta[meta.lastIndex] = (magnification(frame, level) * GAIN_ONE).roundToInt()
+        ).copyOf(12 + grid.us.size * 2)
         // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
         val world = SurfaceTiles.tileCount(level.z) * side
         for (i in grid.us.indices) {
@@ -820,23 +819,16 @@ object SurfaceRaster {
         for (y in bounds.y) for (x in bounds.x) {
             checkCancellation()
             val tile = SurfaceTile(level.z, x, y)
-            if (online != null) {
-                image(tile)?.let {
-                    if (it.size != side * side) return null
-                    it.copyInto(pixels, offset)
-                }
-            } else {
-                layers(tile)?.let {
-                    val forest = it.forest
-                    val hill = it.hillshade
-                    if (listOfNotNull(forest, it.water, hill).any { mask -> mask.size != side * side }) return null
-                    val water = it.water?.let { raw -> waterMask(tile, side, raw, meta.last(), load = layers) }
-                    for (i in 0 until side * side) {
-                        val land = if (forest == null) 0 else
-                            (0xFF shl 24) or ((forest[i].toInt() and 255) shl 16) or
-                                (((hill?.get(i)?.toInt() ?: neutral) and 255) shl 8)
-                        pixels[offset + i] = land or ((water?.get(i)?.toInt() ?: 0) and 255)
-                    }
+            layers(tile)?.let {
+                val forest = it.forest
+                val hill = it.hillshade
+                if (listOfNotNull(forest, it.water, hill).any { mask -> mask.size != side * side }) return null
+                val water = it.water?.let { raw -> waterMask(tile, side, raw, gain, load = layers) }
+                for (i in 0 until side * side) {
+                    val land = if (forest == null) 0 else
+                        (0xFF shl 24) or ((forest[i].toInt() and 255) shl 16) or
+                            (((hill?.get(i)?.toInt() ?: neutral) and 255) shl 8)
+                    pixels[offset + i] = land or ((water?.get(i)?.toInt() ?: 0) and 255)
                 }
             }
             offset += side * side

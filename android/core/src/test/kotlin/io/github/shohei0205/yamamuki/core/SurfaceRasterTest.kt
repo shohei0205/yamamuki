@@ -509,13 +509,25 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun onlyOfflineEsaUsesSurfaceGpu() {
+        val esa = listOf(SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.ESA_WORLDCOVER_Z10,
+            SurfaceDataset.ESA_WORLDCOVER_Z11, SurfaceDataset.ESA_WORLDCOVER_Z12)
+        for (dataset in esa) {
+            assertTrue(SurfaceRaster.supportsGpu(dataset, null))
+            for (online in OnlineSurface.entries) assertFalse(SurfaceRaster.supportsGpu(dataset, online))
+        }
+        assertFalse(SurfaceRaster.supportsGpu(SurfaceDataset.GSI_TERRAIN_Z10, null))
+        assertFalse(SurfaceRaster.supportsGpu(requireNotNull(SurfaceDataset.of("other-surface")), null))
+    }
+
+    @Test
     fun gpuUsesTheSameTilesAndLocalCoordinates() {
         val frame = SurfaceFrame(0.0, 0.0, 1.0)
         val level = SurfaceLevel(12, 16)
         val seen = mutableListOf<SurfaceTile>()
-        val input = requireNotNull(SurfaceRaster.gpuInput(frame, level, OnlineSurface.GSI_STD, image = {
+        val input = requireNotNull(SurfaceRaster.gpuInput(frame, level, layers = {
             seen.add(it)
-            if (seen.size == 1) IntArray(256) { 0x80402010.toInt() } else null
+            if (seen.size == 1) SurfaceRaster.TileLayers(ByteArray(256) { 64 }, null, null) else null
         }))
         assertEquals(SurfaceRaster.imageTiles(frame, level), seen)
         val order = SurfaceRaster.detailTiles(frame, level)
@@ -523,14 +535,11 @@ class SurfaceRasterTest {
         assertEquals(seen.size, order.size)
         assertEquals(SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, level.z), order.first())
         assertEquals(4, seen.size)
-        assertEquals(1, input.meta[6])
-        assertEquals(0x80402010.toInt(), input.pixels[255])
+        assertEquals(0xff408000.toInt(), input.pixels[255])
         assertEquals(0, input.pixels[256])
         val center = 12 + input.meta[4] * input.meta[4] / 2 * 2
         assertEquals(16f, Float.fromBits(input.meta[center]))
         assertEquals(16f, Float.fromBits(input.meta[center + 1]))
-        val photo = requireNotNull(SurfaceRaster.gpuInput(frame, level, OnlineSurface.GSI_PHOTO))
-        assertEquals(2, photo.meta[6])
     }
 
     @Test
@@ -540,8 +549,8 @@ class SurfaceRasterTest {
         for ((scale, expected) in listOf(0.8 to 256, 1.0 to 256, 2.8125 to 720, 12.0 to 2048)) {
             val input = requireNotNull(SurfaceRaster.gpuInput(SurfaceFrame(36.0, 138.0, radius / scale), level))
             val nodes = input.meta[4]
-            assertEquals(12 + 2 * nodes * nodes + 1, input.meta.size)
-            assertEquals(expected, input.meta.last())
+            assertEquals(12 + 2 * nodes * nodes, input.meta.size)
+            assertEquals(expected, input.meta[6])
         }
     }
 
@@ -551,7 +560,7 @@ class SurfaceRasterTest {
         val input = requireNotNull(SurfaceRaster.gpuInput(frame, SurfaceLevel(12, 16), shade = SurfaceShade(100, 0.5)) {
             SurfaceRaster.TileLayers(ByteArray(256) { -2 }, null, ByteArray(256) { 7 })
         })
-        assertEquals(0, input.meta[6])
+        assertEquals(100, input.meta[7])
         assertTrue(input.pixels.all { it == 0xfffe6407.toInt() })
         assertNull(SurfaceRaster.gpuInput(frame, SurfaceLevel(21, 512)) { error("転送量の上限を超えた") })
     }

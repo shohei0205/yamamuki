@@ -5,7 +5,7 @@ import YamamukiCore
 
 /// 版によって出し入れする機能。
 enum Features {
-    /// 2D 地図の描画と設定画面の両方で、この条件を使う。
+    /// 2D の ESA 地表データの描画と設定画面の両方で、この条件を使う。
     #if DEBUG
     static let surfaceGpu = true
     #else

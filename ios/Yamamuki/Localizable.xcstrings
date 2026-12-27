@@ -1724,7 +1724,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "2D の地図を操作している間と、3D の眺望を描くときに GPU を使います。GPU を使えない場合は、オンでも CPU で描きます。"
+            "value": "2D の ESA 地表データと 3D の眺望の描画に GPU を使います。GPU を使えない場合は、オンでも CPU で描きます。"
           }
         }
       }
@@ -1735,7 +1735,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "2D の地図を操作している間は GPU を使います。GPU を使えない場合は、オンでも CPU で描きます。"
+            "value": "2D の ESA 地表データの描画に GPU を使います。GPU を使えない場合は、オンでも CPU で描きます。"
           }
         }
       }

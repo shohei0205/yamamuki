@@ -475,13 +475,27 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(expected, actual)
     }
 
+    func testOnlyOfflineEsaUsesSurfaceGpu() throws {
+        let esa: [SurfaceDataset] = [.esaWorldcoverZ9, .esaWorldcoverZ10, .esaWorldcoverZ11, .esaWorldcoverZ12]
+        for dataset in esa {
+            XCTAssertTrue(SurfaceRaster.supportsGpu(dataset, online: nil))
+            for online in OnlineSurface.allCases {
+                XCTAssertFalse(SurfaceRaster.supportsGpu(dataset, online: online))
+            }
+        }
+        XCTAssertFalse(SurfaceRaster.supportsGpu(.gsiTerrainZ10, online: nil))
+        let other = try XCTUnwrap(SurfaceDataset.of("other-surface"))
+        XCTAssertFalse(SurfaceRaster.supportsGpu(other, online: nil))
+    }
+
     func testGpuUsesTheSameTilesAndLocalCoordinates() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1)
         let level = SurfaceLevel(z: 12, tilePixels: 16)
         var seen: [SurfaceTile] = []
-        let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level, online: .gsiStd, image: { tile in
+        let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level, layers: { tile in
             seen.append(tile)
-            return seen.count == 1 ? [UInt32](repeating: 0x80402010, count: 256) : nil
+            return seen.count == 1 ? SurfaceRaster.TileLayers(forest: [UInt8](repeating: 64, count: 256),
+                                                             hillshade: nil, water: nil) : nil
         }))
         XCTAssertEqual(SurfaceRaster.imageTiles(frame, level: level), seen)
         let order = SurfaceRaster.detailTiles(frame, level: level)
@@ -489,15 +503,12 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(order.count, seen.count)
         XCTAssertEqual(order.first, SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z))
         XCTAssertEqual(seen.count, 4)
-        XCTAssertEqual(input.meta[6], 1)
-        XCTAssertEqual(input.pixels[255], 0x80402010)
+        XCTAssertEqual(input.pixels[255], 0xff408000)
         XCTAssertEqual(input.pixels[256], 0)
         let nodes = Int(input.meta[4])
         let center = 12 + nodes * nodes / 2 * 2
         XCTAssertEqual(Float(bitPattern: input.meta[center]), 16)
         XCTAssertEqual(Float(bitPattern: input.meta[center + 1]), 16)
-        let photo = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level, online: .gsiPhoto))
-        XCTAssertEqual(photo.meta[6], 2)
     }
 
     func testGpuUsesTheSameMaskMagnificationAsCpu() throws {
@@ -508,8 +519,8 @@ final class SurfaceRasterTests: XCTestCase {
             let frame = SurfaceFrame(centerLat: 36, centerLon: 138, radiusKm: radius / scale)
             let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level))
             let nodes = Int(input.meta[4])
-            XCTAssertEqual(input.meta.count, 12 + 2 * nodes * nodes + 1)
-            XCTAssertEqual(input.meta.last, expected)
+            XCTAssertEqual(input.meta.count, 12 + 2 * nodes * nodes)
+            XCTAssertEqual(input.meta[6], expected)
         }
     }
 
@@ -520,7 +531,7 @@ final class SurfaceRasterTests: XCTestCase {
             SurfaceRaster.TileLayers(forest: [UInt8](repeating: 254, count: 256), hillshade: nil,
                                      water: [UInt8](repeating: 7, count: 256))
         })
-        XCTAssertEqual(input.meta[6], 0)
+        XCTAssertEqual(input.meta[7], 100)
         XCTAssertTrue(input.pixels.allSatisfy { $0 == 0xfffe6407 })
         XCTAssertNil(SurfaceRaster.gpuInput(frame, level: SurfaceLevel(z: 21, tilePixels: 512)) { _ in
             XCTFail("転送量の上限を超えた")

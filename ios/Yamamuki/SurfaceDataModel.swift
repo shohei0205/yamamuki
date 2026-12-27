@@ -460,7 +460,7 @@ final class SurfaceDataModel: ObservableObject {
         updateSettings { $0.showHillshade = show }
     }
 
-    /// 2D の地図と 3D の眺望に GPU を使うかを変える。
+    /// 2D の ESA 地表データと 3D の眺望に GPU を使うかを変える。
     func setHardwareAcceleration(_ on: Bool) {
         updateSettings { $0.hardwareAcceleration = on }
     }
