@@ -34,17 +34,32 @@ class SubstitutingSurfaceRendererTest {
     @Test
     fun screenUsesDetailTilesAndKeepsPreviewSeparate() = runBlocking {
         val tiles = OnlineTiles(SurfaceLevel(10, 16)) { IntArray(256) { -1 } }
-        val base = SurfaceImage(image().bitmap, frame, tiles = tiles)
+        val base = SurfaceImage(null, frame, tiles = tiles)
         val preview = image(complete = false)
         val view = SurfaceRaster.Viewport(55, 79, 27.0, 60.0, 10.0, 37.0)
         val screen = tiles.draw(frame, view)
-        val layers = SurfaceLayers(SurfaceImage(base.bitmap, frame, tiles = tiles, screen = screen), preview)
+        val layers = SurfaceLayers(base.withScreen(screen), preview)
+        assertNull(layers.detail?.bitmap)
+        assertSame(tiles, layers.detail?.tiles)
         assertEquals(55, screen.bitmap.width)
         assertEquals(79, screen.bitmap.height)
         assertEquals(-1, screen.bitmap.asAndroidBitmap().getPixel(27, 60))
         assertSame(preview, layers.preview)
         assertSame(screen, layers.detail?.screen)
         assertNull(layers.preview?.screen)
+    }
+
+    @Test
+    fun partialScreenLeavesMissingTilesTransparentForPreview() = runBlocking {
+        val tiles = OnlineTiles(SurfaceLevel(10, 16)) { null }
+        val partial = SurfaceImage(null, frame, complete = false, tiles = tiles)
+        val view = SurfaceRaster.Viewport(55, 79, 27.0, 60.0, 10.0, 37.0)
+        val screen = tiles.draw(frame, view)
+        val result = partial.withScreen(screen)
+        assertEquals(false, result.complete)
+        assertNull(result.bitmap)
+        assertEquals(0, screen.bitmap.asAndroidBitmap().getPixel(27, 60))
+        assertSame(tiles, result.tiles)
     }
 
     @Test

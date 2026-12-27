@@ -317,6 +317,19 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertLessThan(large.pixelsPerKm, 900)
     }
 
+    func testScreenLeavesMissingTilesTransparentOverPreview() async throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 40)
+        let level = SurfaceLevel(z: 10, tilePixels: 256)
+        let view = SurfaceRaster.Viewport(width: 80, height: 60, originX: 40, originY: 30, pixelsPerKm: 2, heading: 0)
+        let tile = [UInt32](repeating: 0xFFFFFFFF, count: 256 * 256)
+        let pixels = try await SurfaceRaster.renderImageDetail(frame, level: level, view: view) {
+            $0.x < 512 ? tile : nil
+        }
+        XCTAssertEqual(80 * 60, pixels.count)
+        XCTAssertEqual(0xFFFFFFFF, pixels[30 * 80 + 10])
+        XCTAssertEqual(0, pixels[30 * 80 + 70])
+    }
+
     func testViewportMatchesCropAndRotation() async throws {
         let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 64)
         let level = SurfaceLevel(z: 10, tilePixels: 32)

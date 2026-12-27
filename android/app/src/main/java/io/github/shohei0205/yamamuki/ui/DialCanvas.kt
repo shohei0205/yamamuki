@@ -332,7 +332,7 @@ private fun DrawScope.drawSurface(
     }
 
     fun DrawScope.paint(layer: SurfaceImage, rect: IntRect) {
-        drawImage(layer.bitmap, dstOffset = rect.topLeft, dstSize = rect.size, filterQuality = FilterQuality.Medium)
+        drawImage(layer.bitmap ?: return, dstOffset = rect.topLeft, dstSize = rect.size, filterQuality = FilterQuality.Medium)
     }
 
     val detail = surface.detail
@@ -347,7 +347,7 @@ private fun DrawScope.drawSurface(
                 }
             }
             // 森林や水域の半透明の色を二重に重ねない。
-            if (rect != null && detail.complete) {
+            if (rect != null && detail.bitmap != null && detail.complete) {
                 clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(), ClipOp.Difference) {
                     paintBackground()
                 }
@@ -361,7 +361,7 @@ private fun DrawScope.drawSurface(
             paint(detail, rect)
             return@rotate
         }
-        // 画面用の画像は詳細画像と同じ投影。詳細画像の外側には広域画像を残す。
+        // 画面用の画像を動かして見える端は、下の広域画像で補う。
         val view = screen.view
         val ratio = pxPerKm / view.pixelsPerKm
         val center = Offset(rect.left + rect.width / 2f, rect.top + rect.height / 2f)
@@ -371,9 +371,6 @@ private fun DrawScope.drawSurface(
         val height = (view.height * ratio).roundToInt().coerceAtLeast(1)
         clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat()) {
             rotate(view.heading.toFloat(), pivot = center) {
-                clipRect(left.toFloat(), top.toFloat(), (left + width).toFloat(), (top + height).toFloat(), ClipOp.Difference) {
-                    rotate(-view.heading.toFloat(), pivot = center) { paint(detail, rect) }
-                }
                 drawImage(screen.bitmap, dstOffset = IntOffset(left, top), dstSize = IntSize(width, height), filterQuality = FilterQuality.Low)
             }
         }

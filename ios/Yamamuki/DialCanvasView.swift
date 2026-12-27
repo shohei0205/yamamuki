@@ -265,16 +265,16 @@ struct DialCanvasView: View, Animatable {
         let rect = surface.detail.map(bounds)
         var background = ctx
         // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
-        if let rect, surface.detail?.complete == true {
+        if let rect, surface.detail?.image != nil, surface.detail?.complete == true {
             background.clip(to: Path(rect), options: .inverse)
         }
-        if let preview = surface.preview {
+        if let preview = surface.preview, let image = preview.image {
             background.rotate(by: .degrees(angle - imageHeading(preview, location)))
-            background.draw(preview.image, in: bounds(preview))
+            background.draw(image, in: bounds(preview))
         }
         guard let detail = surface.detail, let rect else { return }
         if let screen = detail.screen {
-            // 画面用の画像は詳細画像と同じ投影。詳細画像の外側には広域画像を残す。
+            // 画面用の画像を動かして見える端は、下の広域画像で補う。
             let view = screen.view
             let scale = pxPerKm / CGFloat(view.pixelsPerKm)
             let area = CGRect(x: -CGFloat(view.originX) * scale, y: -CGFloat(view.originY) * scale,
@@ -283,11 +283,9 @@ struct DialCanvasView: View, Animatable {
             ctx.translateBy(x: rect.midX, y: rect.midY)
             ctx.rotate(by: .degrees(view.heading))
             ctx.draw(screen.image, in: area)
-            ctx.clip(to: Path(area), options: .inverse)
-            ctx.rotate(by: .degrees(-view.heading))
-            ctx.translateBy(x: -rect.midX, y: -rect.midY)
+        } else if let image = detail.image {
+            ctx.draw(image, in: rect)
         }
-        ctx.draw(detail.image, in: rect)
     }
 
     /// 距離の円の間を、現在地に近いほど濃い淡い色で塗り分ける(groundBands)。遠い帯から順に重ねる。

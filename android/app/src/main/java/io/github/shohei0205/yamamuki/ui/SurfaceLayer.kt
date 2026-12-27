@@ -42,13 +42,16 @@ import java.io.File
  * その場所は透明になっている(しばらくしてから作り直す)。[substitute] は、圏外で地図を描けず、代わりに地表データで作った画像。
  */
 class SurfaceImage(
-    val bitmap: ImageBitmap,
+    // オンライン地図の詳細は元タイルと画面用の画像だけを持つ。
+    val bitmap: ImageBitmap?,
     val frame: SurfaceFrame,
     val complete: Boolean = true,
     val substitute: Boolean = false,
     val tiles: OnlineTiles? = null,
     val screen: MapDetail? = null,
-)
+) {
+    fun withScreen(next: MapDetail?) = SurfaceImage(bitmap, frame, complete, substitute, tiles, next)
+}
 
 data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?) {
     val substitute get() = detail?.substitute == true
@@ -58,7 +61,7 @@ private data class Viewport(val lat: Double, val lon: Double, val rangeKm: Doubl
 
 class MapDetail(val bitmap: ImageBitmap, val view: SurfaceRaster.Viewport)
 
-// 詳細画像と同じタイルを使い、画面の解像度で描き直すための通信はしない。
+// 取得済みのタイルから画面の解像度で直接描く。
 class OnlineTiles(private val level: SurfaceLevel, private val tile: (SurfaceTile) -> IntArray?) {
     suspend fun draw(frame: SurfaceFrame, view: SurfaceRaster.Viewport): MapDetail = withContext(Dispatchers.Default) {
         val pixels = SurfaceRaster.renderImageDetail(frame, level, view = view, tile = tile)
@@ -82,7 +85,7 @@ internal fun rememberMapDetail(base: SurfaceImage?, view: SurfaceRaster.Viewport
             Log.w(TAG, "地図の詳細を描けませんでした", e)
         }
     }
-    return remember(base, detail) { SurfaceImage(base.bitmap, base.frame, tiles = tiles, screen = detail) }
+    return remember(base, detail) { base.withScreen(detail) }
 }
 
 /**
@@ -200,18 +203,10 @@ class OnlineSurfaceRenderer(
         }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
-        withContext(Dispatchers.Default) {
-            val pixels = SurfaceRaster.renderImageDetail(frame, level, size) { tile ->
-                fetched.tiles[tile]?.let { decode(tile, it, false) }
-            }
-            coroutineContext.ensureActive()
-            SurfaceImage(
-                Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame,
-                complete = fetched.failed == 0, tiles = if (fetched.failed == 0) OnlineTiles(level) { tile ->
-                    fetched.tiles[tile]?.let { decode(tile, it, false) }
-                } else null,
-            )
-        }
+        // 1280 画素はタイルの選択基準だけに使い、描くのは画面の範囲だけにする。
+        SurfaceImage(null, frame, complete = fetched.failed == 0, tiles = OnlineTiles(level) { tile ->
+            fetched.tiles[tile]?.let { decode(tile, it, false) }
+        })
     }
 }
 
@@ -291,8 +286,8 @@ fun rememberSurfaceImage(
         var revision = renderer.previewRevision
         snapshotFlow { Triple(view, renderer.previewRevision, image?.substitute == true) }.conflate().collect { (v, next, substitute) ->
             if (v == null) return@collect
-            val refresh = next != revision && !substitute && (image?.complete != true ||
-                SurfaceRaster.needsRender(image?.frame, v.lat, v.lon, v.rangeKm))
+            // 画面の外側を広域画像だけで補うので、最後に届いたタイルも反映する。
+            val refresh = next != revision && !substitute
             revision = next
             val previous = preview?.takeIf { it.substitute == substitute && !refresh }
             val online = !substitute && renderer !is FileSurfaceRenderer
@@ -342,10 +337,8 @@ fun rememberSurfaceImage(
         delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else CACHE_DELAY_MS)
         try {
             val rendered = renderer.render(SurfaceFrame(centerLat, centerLon, SurfaceRaster.radiusKm(rangeKm)))
-            // 画面用の画像と端を補う画像を同時に切り替える。
             val tiles = rendered?.tiles
-            // まだ何もない初回は、先にできた画像を表示して空白を短くする。
-            val target = if (tiles != null && (image != null || preview != null)) latestScreenView(rendered.frame) else null
+            val target = if (tiles != null) latestScreenView(rendered.frame) else null
             val screen = if (tiles != null && target != null) {
                 try {
                     tiles.draw(rendered.frame, target)
@@ -358,9 +351,7 @@ fun rememberSurfaceImage(
             } else null
             retryRequested = false
             if (rendered == null) failed = true
-            else image = if (screen == null) rendered else SurfaceImage(
-                rendered.bitmap, rendered.frame, tiles = tiles, screen = screen,
-            )
+            else image = if (screen == null) rendered else rendered.withScreen(screen)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

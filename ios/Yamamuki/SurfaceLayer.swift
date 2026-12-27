@@ -8,7 +8,8 @@ import YamamukiCore
 
 /// 方位盤の背景に貼る地表の画像と、その範囲。
 struct SurfaceLayerImage {
-    let image: Image
+    // オンライン地図の詳細は元タイルと画面用の画像だけを持つ。
+    let image: Image?
     let frame: SurfaceFrame
     let complete: Bool
     var tiles: OnlineTiles?
@@ -25,7 +26,7 @@ struct MapDetail {
     let view: SurfaceRaster.Viewport
 }
 
-// 詳細画像と同じタイルを使い、画面の解像度で描き直すための通信はしない。
+// 取得済みのタイルから画面の解像度で直接描く。
 final class OnlineTiles: Sendable {
     let level: SurfaceLevel
     let tile: @Sendable (SurfaceTile) -> [UInt32]?
@@ -43,7 +44,7 @@ final class OnlineTiles: Sendable {
 
 /// 方位盤に貼る地表の画像を作ったもの。`complete` が false なら、通信に失敗して取れなかったタイルがあり、その場所は透明。
 private struct RenderedSurface {
-    let image: CGImage
+    let image: CGImage?
     let complete: Bool
     var tiles: OnlineTiles?
 }
@@ -191,14 +192,10 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
-        guard !Task.isCancelled, let pixels = try? await SurfaceRaster.renderImageDetail(
-            frame, level: level, size: size,
-            tile: { tile in fetched.tiles[tile].flatMap { self.decode(tile, $0, coarse: false) } }
-        ), let image = makeImage(pixels, size: size) else { return nil }
-        return RenderedSurface(image: image, complete: fetched.failed == 0,
-            tiles: fetched.failed == 0 ? OnlineTiles(level: level) { tile in
-                fetched.tiles[tile].flatMap { self.decode(tile, $0, coarse: false) }
-            } : nil)
+        // 1280 画素はタイルの選択基準だけに使い、描くのは画面の範囲だけにする。
+        return RenderedSurface(image: nil, complete: fetched.failed == 0, tiles: OnlineTiles(level: level) { tile in
+            fetched.tiles[tile].flatMap { self.decode(tile, $0, coarse: false) }
+        })
     }
 }
 
@@ -275,15 +272,15 @@ final class SurfaceLayerModel: ObservableObject {
                 self.pending = false
                 guard let view = self.latest, let lat = view.centerLat, let lon = view.centerLon,
                       let source = self.substituted ? self.substituteRenderer : self.renderer else { return }
-                let force = self.refresh && !self.substituted && (self.detail?.complete != true ||
-                    SurfaceRaster.needsRender(self.detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm))
+                // 画面の外側を広域画像だけで補うので、最後に届いたタイルも反映する。
+                let force = self.refresh && !self.substituted
                 self.refresh = false
                 guard let frame = SurfaceRaster.previewFrame(force ? nil : self.preview?.frame,
                                                             lat: lat, lon: lon, rangeKm: view.rangeKm,
                                                             online: self.online) else { return }
                 let size = SurfaceRaster.previewSizeForMove(force ? nil : self.preview?.frame, next: frame, online: self.online)
-                if let made = await source.preview(frame, size: size), !Task.isCancelled {
-                    self.preview = SurfaceLayerImage(image: Image(decorative: made.image, scale: 1), frame: frame, complete: made.complete)
+                if let made = await source.preview(frame, size: size), let image = made.image, !Task.isCancelled {
+                    self.preview = SurfaceLayerImage(image: Image(decorative: image, scale: 1), frame: frame, complete: made.complete)
                 }
                 try? await Task.sleep(nanoseconds: 150_000_000)
             }
@@ -415,11 +412,9 @@ final class SurfaceLayerModel: ObservableObject {
             // 作っている間に地表の種類が変わっていたら、古い画像は使わない。
             guard !Task.isCancelled, key == rendererKey else { return }
             if let rendered {
-                // 画面用の画像と端を補う画像を同時に切り替える。
-                var next = SurfaceLayerImage(image: Image(decorative: rendered.image, scale: 1), frame: frame,
-                                             complete: rendered.complete, tiles: rendered.tiles)
-                // まだ何もない初回は、先にできた画像を表示して空白を短くする。
-                if detail != nil || preview != nil, let tiles = rendered.tiles, let view = screenView(frame),
+                var next = SurfaceLayerImage(image: rendered.image.map { Image(decorative: $0, scale: 1) },
+                                             frame: frame, complete: rendered.complete, tiles: rendered.tiles)
+                if let tiles = rendered.tiles, let view = screenView(frame),
                    let made = await tiles.draw(frame, view: view) {
                     next.screen = MapDetail(image: Image(decorative: made, scale: 1), view: view)
                 }

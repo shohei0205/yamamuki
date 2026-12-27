@@ -344,6 +344,20 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun screenLeavesMissingTilesTransparentOverPreview() = kotlinx.coroutines.runBlocking<Unit> {
+        val frame = SurfaceFrame(0.0, 0.0, 40.0)
+        val level = SurfaceLevel(10, 256)
+        val view = SurfaceRaster.Viewport(80, 60, 40.0, 30.0, 2.0, 0.0)
+        val tile = IntArray(256 * 256) { -1 }
+        val pixels = SurfaceRaster.renderImageDetail(frame, level, view = view) {
+            if (it.x < 512) tile else null
+        }
+        assertEquals(80 * 60, pixels.size)
+        assertEquals(-1, pixels[30 * 80 + 10])
+        assertEquals(0, pixels[30 * 80 + 70])
+    }
+
+    @Test
     fun viewportMatchesCropAndRotation() = kotlinx.coroutines.runBlocking<Unit> {
         val frame = SurfaceFrame(35.0, 139.0, 64.0)
         val level = SurfaceLevel(10, 32)
