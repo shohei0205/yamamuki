@@ -1718,6 +1718,28 @@
         }
       }
     },
+    "settings_hardware_acceleration_map_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2D の地図を操作している間と、3D の眺望を描くときに GPU を使います。GPU を使えない場合は、オンでも CPU で描きます。"
+          }
+        }
+      }
+    },
+    "settings_hardware_acceleration_map_only_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2D の地図を操作している間は GPU を使います。GPU を使えない場合は、オンでも CPU で描きます。"
+          }
+        }
+      }
+    },
     "settings_initial_range": {
       "extractionState": "manual",
       "localizations": {

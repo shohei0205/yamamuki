@@ -33,6 +33,53 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertLessThan(SurfaceRaster.forestSpline(clearing, 0.5, 0.5), 127.5)
     }
 
+    func testZoomKeepsTheCenterAndPreparesOneWiderLevel() {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 8)
+        XCTAssertTrue(SurfaceRaster.canReuseMotion(frame, 35, 139, 40, zooming: true))
+        XCTAssertFalse(SurfaceRaster.canReuseMotion(frame, 36, 139, 40, zooming: true))
+        let radius = SurfaceRaster.motionRadiusKm(frame, 40)
+        XCTAssertGreaterThan(radius, SurfaceRaster.radiusKm(40))
+        let wider = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: radius)
+        XCTAssertFalse(SurfaceRaster.needsRender(wider, centerLat: 35, centerLon: 139, rangeKm: 40, prefetch: true))
+        XCTAssertEqual(SurfaceRaster.radiusKm(2), SurfaceRaster.motionRadiusKm(frame, 2))
+    }
+
+    func testRapidZoomDoesNotCoverFinerPreviewWithOldFinalImage() {
+        let old = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 128)
+        let preview = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 40)
+        XCTAssertTrue(SurfaceRaster.finerPreview(old, preview, 640, 35, 139, 10))
+        XCTAssertFalse(SurfaceRaster.finerPreview(old, preview, 320, 35, 139, 10))
+        XCTAssertFalse(SurfaceRaster.finerPreview(old, preview, 640, 36, 139, 10))
+    }
+
+    func testDetailGridIgnoresGpsNoiseAndKeepsTheViewportCovered() {
+        let center = SurfaceRaster.detailFrame(35, 139, 1.1)
+        XCTAssertEqual(center, SurfaceRaster.detailFrame(35.0001, 138.9999, 1.1))
+        XCTAssertFalse(SurfaceRaster.needsRender(center, centerLat: 35.0001, centerLon: 138.9999, rangeKm: 1.1))
+        XCTAssertTrue(SurfaceRaster.needsRender(center, centerLat: 35.02, centerLon: 139, rangeKm: 1.1))
+        XCTAssertEqual(SurfaceRaster.detailFrame(35.0002, 139, 1.1).centerLat, 35.00025)
+        XCTAssertLessThan(center.radiusKm, SurfaceRaster.detailFrame(35, 139, 2).radiusKm)
+    }
+
+    func testNextTilesStartBeforeTheOldMapLeavesTheScreen() {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 2)
+        XCTAssertFalse(SurfaceRaster.needsRender(frame, centerLat: 35.006, centerLon: 139, rangeKm: 1))
+        XCTAssertTrue(SurfaceRaster.needsRender(frame, centerLat: 35.006, centerLon: 139, rangeKm: 1, prefetch: true))
+        XCTAssertTrue(SurfaceRaster.canReuseMotion(frame, 35.01, 139, 1))
+        XCTAssertFalse(SurfaceRaster.canReuseMotion(frame, 35.02, 139, 1))
+    }
+
+    func testZoomKeepsThePreviousImageWhilePreparingTheNextLevel() {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 8)
+        XCTAssertTrue(SurfaceRaster.needsRender(frame, centerLat: 35, centerLon: 139, rangeKm: 2, prefetch: true))
+        XCTAssertFalse(SurfaceRaster.needsRender(frame, centerLat: 35, centerLon: 139, rangeKm: 2))
+        for range in [1.5, 8.0] {
+            XCTAssertTrue(SurfaceRaster.needsRender(frame, centerLat: 35, centerLon: 139, rangeKm: range))
+            XCTAssertTrue(SurfaceRaster.canReuseMotion(frame, 35, 139, range))
+        }
+        XCTAssertFalse(SurfaceRaster.canReuseMotion(frame, 35, 139, 16))
+    }
+
     func testWaterCorrectionChangesGraduallyAtTheBank() {
         func mask(_ peak: Int, _ bank: Int) -> Int {
             let raw: [UInt8] = [0, 0, 0, UInt8(peak), 110, UInt8(bank), 0, 0, 0]
@@ -67,6 +114,20 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertLessThan(whole[2], 40)
         XCTAssertGreaterThan(whole[3], 200)
         XCTAssertGreaterThan(whole[5], 128)
+    }
+
+
+    func testGpuViewFollowsPanRotationAndZoom() {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 10)
+        let north = SurfaceRaster.gpuView(frame, lat: 0, lon: 0, heading: 0, pixelsPerKm: 64)
+        XCTAssertEqual(north.u, 640)
+        XCTAssertEqual(north.v, 640)
+        XCTAssertEqual(north.cosine, 1)
+        let east = SurfaceRaster.gpuView(frame, lat: 0, lon: 0.01, heading: 90, pixelsPerKm: 128)
+        XCTAssertEqual(east.u, 711.17, accuracy: 0.2)
+        XCTAssertEqual(east.v, 640)
+        XCTAssertEqual(east.cosine, 0, accuracy: 0.00001)
+        XCTAssertEqual(east.sine, 0.5)
     }
 
     func testShadeDirectionUsesOuterSamplesForThinRidges() {
@@ -412,6 +473,59 @@ final class SurfaceRasterTests: XCTestCase {
         let expected = try SurfaceRaster.renderImage(frame, level: level, size: 67, tile: data)
         let actual = try await SurfaceRaster.renderImageDetail(frame, level: level, size: 67, tile: data)
         XCTAssertEqual(expected, actual)
+    }
+
+    func testGpuUsesTheSameTilesAndLocalCoordinates() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1)
+        let level = SurfaceLevel(z: 12, tilePixels: 16)
+        var seen: [SurfaceTile] = []
+        let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level, online: .gsiStd, image: { tile in
+            seen.append(tile)
+            return seen.count == 1 ? [UInt32](repeating: 0x80402010, count: 256) : nil
+        }))
+        XCTAssertEqual(SurfaceRaster.imageTiles(frame, level: level), seen)
+        let order = SurfaceRaster.detailTiles(frame, level: level)
+        XCTAssertEqual(Set(order), Set(seen))
+        XCTAssertEqual(order.count, seen.count)
+        XCTAssertEqual(order.first, SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z))
+        XCTAssertEqual(seen.count, 4)
+        XCTAssertEqual(input.meta[6], 1)
+        XCTAssertEqual(input.pixels[255], 0x80402010)
+        XCTAssertEqual(input.pixels[256], 0)
+        let nodes = Int(input.meta[4])
+        let center = 12 + nodes * nodes / 2 * 2
+        XCTAssertEqual(Float(bitPattern: input.meta[center]), 16)
+        XCTAssertEqual(Float(bitPattern: input.meta[center + 1]), 16)
+        let photo = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level, online: .gsiPhoto))
+        XCTAssertEqual(photo.meta[6], 2)
+    }
+
+    func testGpuUsesTheSameMaskMagnificationAsCpu() throws {
+        let level = SurfaceLevel(z: 12, tilePixels: 256)
+        let radius = SurfaceTiles.metersPerPixel(level, lat: 36) * Double(SurfaceRaster.size) / 2000
+        let cases: [(Double, UInt32)] = [(0.8, 256), (1, 256), (2.8125, 720), (12, 2048)]
+        for (scale, expected) in cases {
+            let frame = SurfaceFrame(centerLat: 36, centerLon: 138, radiusKm: radius / scale)
+            let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: level))
+            let nodes = Int(input.meta[4])
+            XCTAssertEqual(input.meta.count, 12 + 2 * nodes * nodes + 1)
+            XCTAssertEqual(input.meta.last, expected)
+        }
+    }
+
+    func testGpuPacksMasksAndLimitsMemoryBeforeLoading() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1)
+        let shade = SurfaceShade(neutral: 100, strength: 0.5)
+        let input = try XCTUnwrap(SurfaceRaster.gpuInput(frame, level: SurfaceLevel(z: 12, tilePixels: 16), shade: shade) { _ in
+            SurfaceRaster.TileLayers(forest: [UInt8](repeating: 254, count: 256), hillshade: nil,
+                                     water: [UInt8](repeating: 7, count: 256))
+        })
+        XCTAssertEqual(input.meta[6], 0)
+        XCTAssertTrue(input.pixels.allSatisfy { $0 == 0xfffe6407 })
+        XCTAssertNil(SurfaceRaster.gpuInput(frame, level: SurfaceLevel(z: 21, tilePixels: 512)) { _ in
+            XCTFail("転送量の上限を超えた")
+            return nil
+        })
     }
 
     func testTileBoundariesDoNotChangePixels() throws {

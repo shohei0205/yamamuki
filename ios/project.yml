@@ -27,7 +27,10 @@ targets:
   Yamamuki:
     type: application
     platform: iOS
-    sources: [Yamamuki]
+    sources:
+      - Yamamuki
+      - path: ../shaders/Surface2D.txt
+        buildPhase: resources
     dependencies:
       - package: YamamukiCore
       - package: GoogleMobileAds

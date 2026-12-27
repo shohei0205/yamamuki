@@ -20,4 +20,7 @@ object Features {
 
     /** 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。種類を直接選べる開発用のビルドだけ。 */
     val SURFACE_EXPERIMENTAL_BADGE = BuildConfig.DEBUG
+
+    /** ハードウェアアクセラレーションの対象に 2D の地図も含める。 */
+    val SURFACE_GPU = BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT >= 29
 }

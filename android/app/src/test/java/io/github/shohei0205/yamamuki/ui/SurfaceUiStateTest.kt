@@ -3,16 +3,27 @@
 
 package io.github.shohei0205.yamamuki.ui
 
+import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.settings.Settings
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SurfaceUiStateTest {
     private val types = SurfaceType.entries.map { SurfaceTypeEntry(it) }
+
+    @Test
+    fun accelerationSwitchMatchesAvailableViews() {
+        assertEquals(R.string.settings_hardware_acceleration_map_only_description, accelerationDescription(true, false))
+        assertEquals(R.string.settings_hardware_acceleration_map_description, accelerationDescription(true, true))
+        assertEquals(R.string.settings_hardware_acceleration_description, accelerationDescription(false, true))
+        assertNull(accelerationDescription(false, false))
+    }
 
     @Test
     fun panoramaIsNotOfferedWithoutTerrain() {

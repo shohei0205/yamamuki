@@ -56,6 +56,12 @@ object SurfaceRaster {
         return radius
     }
 
+    // 縮小でタイルの範囲が足りなくなるときはもう 1 段外まで用意する。
+    fun motionRadiusKm(previous: SurfaceFrame?, rangeKm: Double): Double {
+        val radius = radiusKm(rangeKm)
+        return if (previous != null && previous.radiusKm < radius) radius * RADIUS_STEP else radius
+    }
+
     // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
     // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
     fun detailFrame(lat: Double, lon: Double, rangeKm: Double): SurfaceFrame {
@@ -83,6 +89,17 @@ object SurfaceRaster {
         if (!needsRender(current, lat, lon, rangeKm, prefetch = true)) return null
         return detailFrame(lat, lon, rangeKm).takeUnless { it == current }
     }
+
+    // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
+    fun canReuseMotion(frame: SurfaceFrame, lat: Double, lon: Double, rangeKm: Double, zooming: Boolean = false): Boolean =
+        // 拡縮に追いつくまでは、元タイルの縮尺だけで描画済みの画像を捨てない。
+        (zooming || (frame.radiusKm >= rangeKm * REACH / 2 && frame.radiusKm <= radiusKm(rangeKm) * TOO_WIDE * 2)) &&
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
+
+    // 画素が覆う距離を比べる。画面全体を覆えない広域画像では詳細画像を外さない。
+    fun finerPreview(old: SurfaceFrame, preview: SurfaceFrame, size: Int, lat: Double, lon: Double, rangeKm: Double): Boolean =
+        preview.radiusKm * SIZE < old.radiusKm * size &&
+            GeoMath.distanceKm(preview.centerLat, preview.centerLon, lat, lon) + rangeKm * REACH <= preview.radiusKm
 
     const val PREVIEW_SIZE = SIZE / 2
 
@@ -343,7 +360,7 @@ object SurfaceRaster {
         return drawDetail(RenderPlan(frame, level, palette, shade, size, true, tile))
     }
 
-    // 水域の輪郭は詳細画像とそろえ、森林と陰影は画面上の拡大率で補間する。
+    // タイルの段と水域の輪郭は GPU とそろえ、森林と陰影は画面上の拡大率で補間する。
     suspend fun renderViewport(
         frame: SurfaceFrame, level: SurfaceLevel, palette: SurfacePalette, shade: SurfaceShade?,
         view: Viewport, tile: (SurfaceTile) -> TileLayers?,
@@ -740,6 +757,91 @@ object SurfaceRaster {
         return imageTiles(frame, level).sortedBy {
             kotlin.math.abs(it.x - center.x) + kotlin.math.abs(it.y - center.y)
         }
+    }
+
+    /** 画面の原点からの画素差を、北を上とした格子の座標に変換する。 */
+    data class GpuView(val u: Float, val v: Float, val cosine: Float, val sine: Float)
+
+    fun gpuView(frame: SurfaceFrame, lat: Double, lon: Double, heading: Double, pixelsPerKm: Double): GpuView {
+        val distance = GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon)
+        val bearing = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon)
+        val offset = DialGeometry.project(distance, bearing, 0.0)
+        val units = SIZE / (2 * frame.radiusKm)
+        val angle = Math.toRadians(heading)
+        return GpuView(
+            (SIZE / 2 + offset.x * units).toFloat(), (SIZE / 2 - offset.y * units).toFloat(),
+            (kotlin.math.cos(angle) * units / pixelsPerKm).toFloat(), (kotlin.math.sin(angle) * units / pixelsPerKm).toFloat(),
+        )
+    }
+
+    /** Surface2D.txt の入力。0 は森林・陰影・水域、1 は輪郭優先の地図、2 は通常補間の地図。 */
+    class GpuInput(val meta: IntArray, val pixels: IntArray) {
+        val usesContour: Boolean get() = meta[6] == 1
+    }
+
+    fun gpuInput(
+        frame: SurfaceFrame,
+        level: SurfaceLevel,
+        online: OnlineSurface? = null,
+        shade: SurfaceShade? = null,
+        checkCancellation: () -> Unit = {},
+        image: (SurfaceTile) -> IntArray? = { null },
+        layers: (SurfaceTile) -> TileLayers? = { null },
+    ): GpuInput? {
+        val side = level.tilePixels
+        if (side !in 1..2048) return null
+        val grid = WorldGrid(frame, SIZE)
+        val bounds = tileBounds(grid, level)
+        val cols = bounds.x.count()
+        val rows = bounds.y.count()
+        // 転送する画素は 32 MiB まで。範囲が広いときは従来の描画に戻す。
+        if (cols.toLong() * rows > 8_388_608 / (side * side)) return null
+        val mode = when (online) {
+            null -> 0
+            OnlineSurface.GSI_PHOTO, OnlineSurface.GSI_HILLSHADE -> 2
+            else -> 1
+        }
+        val neutral = shade?.neutral ?: 128
+        val palette = SurfacePalette.DIAL
+        val meta = intArrayOf(
+            SIZE, side, cols, rows, grid.nodes, GRID, mode, neutral,
+            (shade?.strength ?: 0.0).toFloat().toBits(), palette.ground, palette.forest, palette.water,
+        ).copyOf(12 + grid.us.size * 2 + 1)
+        // 末尾は従来の輪郭強調と同じ倍率（256 が等倍）。
+        meta[meta.lastIndex] = (magnification(frame, level) * GAIN_ONE).roundToInt()
+        // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
+        val world = SurfaceTiles.tileCount(level.z) * side
+        for (i in grid.us.indices) {
+            meta[12 + i * 2] = (grid.us[i] * world - bounds.x.first.toDouble() * side).toFloat().toBits()
+            meta[13 + i * 2] = (grid.vs[i] * world - bounds.y.first.toDouble() * side).toFloat().toBits()
+        }
+        val pixels = IntArray(cols * rows * side * side)
+        var offset = 0
+        for (y in bounds.y) for (x in bounds.x) {
+            checkCancellation()
+            val tile = SurfaceTile(level.z, x, y)
+            if (online != null) {
+                image(tile)?.let {
+                    if (it.size != side * side) return null
+                    it.copyInto(pixels, offset)
+                }
+            } else {
+                layers(tile)?.let {
+                    val forest = it.forest
+                    val hill = it.hillshade
+                    if (listOfNotNull(forest, it.water, hill).any { mask -> mask.size != side * side }) return null
+                    val water = it.water?.let { raw -> waterMask(tile, side, raw, meta.last(), load = layers) }
+                    for (i in 0 until side * side) {
+                        val land = if (forest == null) 0 else
+                            (0xFF shl 24) or ((forest[i].toInt() and 255) shl 16) or
+                                (((hill?.get(i)?.toInt() ?: neutral) and 255) shl 8)
+                        pixels[offset + i] = land or ((water?.get(i)?.toInt() ?: 0) and 255)
+                    }
+                }
+            }
+            offset += side * side
+        }
+        return GpuInput(meta, pixels)
     }
 
     private class TileBounds(val x: IntRange, val y: IntRange)
