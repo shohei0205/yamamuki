@@ -82,6 +82,16 @@ class OnlineSurfaceClient(
     /** 取った結果。[tiles] はタイルごとの画像(タイルが無い場所は入らない)、[failed] は通信に失敗して取れなかった枚数。 */
     class Result(val tiles: Map<SurfaceTile, ByteArray>, val failed: Int)
 
+    /** 詳細画像を通信なしで作れる場合だけ返す。404 も取得済みとして扱う。 */
+    fun cachedDetail(surface: OnlineSurface, tiles: List<SurfaceTile>): Result? = synchronized(cache) {
+        val found = mutableMapOf<SurfaceTile, ByteArray>()
+        for (tile in tiles) {
+            val bytes = cache[surface.url(tile)] ?: return@synchronized null
+            if (bytes.isNotEmpty()) found[tile] = bytes
+        }
+        Result(found, 0)
+    }
+
     /** 広域画像用に手元のタイルだけを返す。通信もキャッシュの使用順の変更もしない。 */
     fun cachedTiles(surface: OnlineSurface, tiles: List<SurfaceTile>): Map<SurfaceTile, ByteArray> {
         val snapshot = synchronized(cache) { cache.toMap() }

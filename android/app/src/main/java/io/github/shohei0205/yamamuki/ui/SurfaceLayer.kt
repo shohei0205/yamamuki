@@ -70,7 +70,7 @@ class OnlineTiles(private val level: SurfaceLevel, private val tile: (SurfaceTil
 @Composable
 internal fun rememberMapDetail(base: SurfaceImage?, view: SurfaceRaster.Viewport?): SurfaceImage? {
     val tiles = base?.tiles ?: return base
-    var detail by remember(base) { mutableStateOf<MapDetail?>(null) }
+    var detail by remember(base) { mutableStateOf(base.screen) }
     LaunchedEffect(base, view) {
         if (view == null || detail?.view == view) return@LaunchedEffect
         if (detail != null) delay(ONLINE_RENDER_DELAY_MS)
@@ -192,7 +192,12 @@ class OnlineSurfaceRenderer(
     override suspend fun render(frame: SurfaceFrame): SurfaceImage? = mutex.withLock {
         val size = SurfaceRaster.SIZE
         val level = SurfaceRaster.chooseLevel(surface.levels, frame, size) ?: return@withLock null
-        val fetched = client.fetch(surface, SurfaceRaster.detailTiles(frame, level)) { previewRevision++ }
+        val keys = SurfaceRaster.detailTiles(frame, level)
+        // 手元にそろっていればすぐに描く。通信だけは操作が落ち着くまで待つ。
+        val fetched = client.cachedDetail(surface, keys) ?: run {
+            delay(ONLINE_RENDER_DELAY_MS - CACHE_DELAY_MS)
+            client.fetch(surface, keys) { previewRevision++ }
+        }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
@@ -271,7 +276,9 @@ fun rememberSurfaceImage(
     centerLon: Double?,
     rangeKm: Double,
     connected: Boolean,
+    screenView: (SurfaceFrame) -> SurfaceRaster.Viewport?,
 ): SurfaceLayers? {
+    val latestScreenView by rememberUpdatedState(screenView)
     // 地表の種類を変えたら、画像も捨てる。
     var image by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
     var preview by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
@@ -291,7 +298,7 @@ fun rememberSurfaceImage(
             val online = !substitute && renderer !is FileSurfaceRenderer
             val frame = SurfaceRaster.previewFrame(previous?.frame, v.lat, v.lon, v.rangeKm, online) ?: return@collect
             try {
-                val size = SurfaceRaster.previewSizeForMove(previous?.frame, frame)
+                val size = SurfaceRaster.previewSizeForMove(previous?.frame, frame, online)
                 val made = renderer.preview(frame, substitute, size)
                 if (made != null) preview = made
             } catch (e: CancellationException) {
@@ -332,11 +339,28 @@ fun rememberSurfaceImage(
         if (renderer == null || centerLat == null || centerLon == null) return@LaunchedEffect
         if (!retryRequested && !SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) return@LaunchedEffect
         // 詳細画像は拡縮や移動が落ち着いてから作る。
-        delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else ONLINE_RENDER_DELAY_MS)
+        delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else CACHE_DELAY_MS)
         try {
             val rendered = renderer.render(SurfaceFrame(centerLat, centerLon, SurfaceRaster.radiusKm(rangeKm)))
+            // 画面用の画像と端を補う画像を同時に切り替える。
+            val tiles = rendered?.tiles
+            // まだ何もない初回は、先にできた画像を表示して空白を短くする。
+            val target = if (tiles != null && (image != null || preview != null)) latestScreenView(rendered.frame) else null
+            val screen = if (tiles != null && target != null) {
+                try {
+                    tiles.draw(rendered.frame, target)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "地図の詳細を描けませんでした", e)
+                    null
+                }
+            } else null
             retryRequested = false
-            if (rendered != null) image = rendered else failed = true
+            if (rendered == null) failed = true
+            else image = if (screen == null) rendered else SurfaceImage(
+                rendered.bitmap, rendered.frame, tiles = tiles, screen = screen,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -348,6 +372,7 @@ fun rememberSurfaceImage(
 }
 
 private const val LOCAL_RENDER_DELAY_MS = 100L
+private const val CACHE_DELAY_MS = 50L
 private const val ONLINE_RENDER_DELAY_MS = 200L
 
 /** 通信に失敗したときに、作り直すまで待つ時間。 */

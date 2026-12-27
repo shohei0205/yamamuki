@@ -70,8 +70,8 @@ object SurfaceRaster {
     const val PREVIEW_SIZE = SIZE / 2
 
     // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
-    fun previewSizeForMove(previous: SurfaceFrame?, next: SurfaceFrame): Int {
-        if (previous == null) return PREVIEW_SIZE
+    fun previewSizeForMove(previous: SurfaceFrame?, next: SurfaceFrame, online: Boolean = false): Int {
+        if (online || previous == null) return PREVIEW_SIZE
         val drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
         return if (drift >= previous.radiusKm) PREVIEW_SIZE / 2 else PREVIEW_SIZE
     }

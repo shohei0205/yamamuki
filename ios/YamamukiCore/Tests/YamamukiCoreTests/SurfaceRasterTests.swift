@@ -218,6 +218,7 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(SurfaceRaster.previewSizeForMove(nil, next: frame), 640)
         XCTAssertEqual(SurfaceRaster.previewSizeForMove(frame, next: SurfaceFrame(centerLat: 0.2, centerLon: 0, radiusKm: 40)), 640)
         XCTAssertEqual(SurfaceRaster.previewSizeForMove(frame, next: SurfaceFrame(centerLat: 1, centerLon: 0, radiusKm: 40)), 320)
+        XCTAssertEqual(SurfaceRaster.previewSizeForMove(frame, next: SurfaceFrame(centerLat: 1, centerLon: 0, radiusKm: 40), online: true), 640)
         let source = (0..<65536).map { UInt32($0) }
         for size in [320, 640] {
             let lod = try XCTUnwrap(SurfaceRaster.PreviewLod(frame, surface: .gsiStd, size: size))

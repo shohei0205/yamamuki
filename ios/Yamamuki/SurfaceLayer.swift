@@ -177,9 +177,18 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
 
     func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
         let size = SurfaceRaster.size
-        guard let level = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size),
-              let fetched = try? await client.fetch(surface, tiles: SurfaceRaster.detailTiles(frame, level: level), onTile: onTile)
-        else { return nil }
+        guard let level = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size) else { return nil }
+        let keys = SurfaceRaster.detailTiles(frame, level: level)
+        let fetched: OnlineSurfaceClient.Result
+        // 手元にそろっていればすぐに描く。通信だけは操作が落ち着くまで待つ。
+        if let cached = await client.cachedDetail(surface, tiles: keys) {
+            fetched = cached
+        } else {
+            do {
+                try await Task.sleep(nanoseconds: 150_000_000)
+                fetched = try await client.fetch(surface, tiles: keys, onTile: onTile)
+            } catch { return nil }
+        }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
         guard !Task.isCancelled, let pixels = try? await SurfaceRaster.renderImageDetail(
@@ -272,7 +281,7 @@ final class SurfaceLayerModel: ObservableObject {
                 guard let frame = SurfaceRaster.previewFrame(force ? nil : self.preview?.frame,
                                                             lat: lat, lon: lon, rangeKm: view.rangeKm,
                                                             online: self.online) else { return }
-                let size = SurfaceRaster.previewSizeForMove(force ? nil : self.preview?.frame, next: frame)
+                let size = SurfaceRaster.previewSizeForMove(force ? nil : self.preview?.frame, next: frame, online: self.online)
                 if let made = await source.preview(frame, size: size), !Task.isCancelled {
                     self.preview = SurfaceLayerImage(image: Image(decorative: made.image, scale: 1), frame: frame, complete: made.complete)
                 }
@@ -339,7 +348,8 @@ final class SurfaceLayerModel: ObservableObject {
 
     /// 画面の状態が変わるたびに呼ぶ。作り直す必要があれば、少し待ってから作る。呼び出し元のタスクが取り消されたらやめる。
     /// - Parameter onlineClient: 通信して取る地図のタイルを取るもの。
-    func update(_ request: Request, onlineClient: OnlineSurfaceClient) async {
+    func update(_ request: Request, onlineClient: OnlineSurfaceClient,
+                screenView: (SurfaceFrame) -> SurfaceRaster.Viewport?) async {
         let key = [
             request.online?.id, request.file?.path, request.datasetId, request.version, request.hillshade ? "hillshade" : nil,
             request.terrain ? "terrain" : nil,
@@ -388,7 +398,7 @@ final class SurfaceLayerModel: ObservableObject {
             let retry = retryNeeded && connected
             guard retry || (substituted && connected) || SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: request.rangeKm)
             else { return }
-            var wait = request.online == nil ? Self.localRenderDelay : Self.onlineRenderDelay
+            var wait = request.online == nil ? Self.localRenderDelay : 0.05
             if retry, let lastAttempt { wait = max(wait, Self.retryDelay + lastAttempt.timeIntervalSinceNow) }
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             if Task.isCancelled { return }
@@ -405,7 +415,16 @@ final class SurfaceLayerModel: ObservableObject {
             // 作っている間に地表の種類が変わっていたら、古い画像は使わない。
             guard !Task.isCancelled, key == rendererKey else { return }
             if let rendered {
-                detail = SurfaceLayerImage(image: Image(decorative: rendered.image, scale: 1), frame: frame, complete: rendered.complete, tiles: rendered.tiles)
+                // 画面用の画像と端を補う画像を同時に切り替える。
+                var next = SurfaceLayerImage(image: Image(decorative: rendered.image, scale: 1), frame: frame,
+                                             complete: rendered.complete, tiles: rendered.tiles)
+                // まだ何もない初回は、先にできた画像を表示して空白を短くする。
+                if detail != nil || preview != nil, let tiles = rendered.tiles, let view = screenView(frame),
+                   let made = await tiles.draw(frame, view: view) {
+                    next.screen = MapDetail(image: Image(decorative: made, scale: 1), view: view)
+                }
+                guard !Task.isCancelled, key == rendererKey else { return }
+                detail = next
                 if substituted != substitute {
                     stopPreview()
                     preview = nil
@@ -440,20 +459,23 @@ struct SurfaceLayerDriver: View {
     }
 
     private var detailRequest: DetailRequest? {
-        guard let base = layer.image?.detail, let tiles = base.tiles, let center = model.location, let observer = model.observer,
-              !SurfaceRaster.needsRender(base.frame, centerLat: center.latitude, centerLon: center.longitude, rangeKm: model.rangeKm)
+        guard let base = layer.image?.detail, let tiles = base.tiles, let view = screenView(base.frame) else { return nil }
+        return DetailRequest(source: ObjectIdentifier(tiles), view: view)
+    }
+
+    private func screenView(_ frame: SurfaceFrame) -> SurfaceRaster.Viewport? {
+        guard let center = model.location, let observer = model.observer,
+              !SurfaceRaster.needsRender(frame, centerLat: center.latitude, centerLon: center.longitude, rangeKm: model.rangeKm)
         else { return nil }
         let scale = Double(displayScale)
         let originY = Double(size.height - originBottom) * scale
         let angle = model.displayHeading
         // 方位センサーの細かな揺れは描画済みの画像を回して追う。
-        guard let view = SurfaceRaster.screenViewport(base.frame,
+        return SurfaceRaster.screenViewport(frame,
             observer: MapCenter(observer.latitude, observer.longitude), center: MapCenter(center.latitude, center.longitude),
             heading: model.exploring ? angle : (angle / 4).rounded() * 4,
             width: Double(size.width) * scale, height: Double(size.height + bottomBleed) * scale,
             originY: originY, pixelsPerKm: (originY - Double(DialGeometry.chartTop) * scale) / model.rangeKm)
-        else { return nil }
-        return DetailRequest(source: ObjectIdentifier(tiles), view: view)
     }
 
     var body: some View {
@@ -461,7 +483,7 @@ struct SurfaceLayerDriver: View {
         Color.clear
             .allowsHitTesting(false)
             .onDisappear { layer.stopPreview() }
-            .task(id: request) { await layer.update(request, onlineClient: model.onlineSurfaceClient) }
+            .task(id: request) { await layer.update(request, onlineClient: model.onlineSurfaceClient, screenView: screenView) }
             .task(id: detail) { await layer.updateDetail(detail?.view) }
     }
 

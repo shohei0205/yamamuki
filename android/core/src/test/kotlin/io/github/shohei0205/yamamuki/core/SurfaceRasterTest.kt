@@ -217,6 +217,7 @@ class SurfaceRasterTest {
         assertEquals(640, SurfaceRaster.previewSizeForMove(null, frame))
         assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 0.2)))
         assertEquals(320, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0)))
+        assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0), online = true))
         val source = IntArray(256 * 256) { it }
         for (size in listOf(320, 640)) {
             val lod = SurfaceRaster.PreviewLod(frame, OnlineSurface.GSI_STD, size)

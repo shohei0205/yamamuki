@@ -108,6 +108,16 @@ public actor OnlineSurfaceClient {
         return URLSession(configuration: config)
     }
 
+    /// 詳細画像を通信なしで作れる場合だけ返す。404 も取得済みとして扱う。
+    public func cachedDetail(_ surface: OnlineSurface, tiles: [SurfaceTile]) -> Result? {
+        var found: [SurfaceTile: Data] = [:]
+        for tile in tiles {
+            guard let data = cached(surface.url(tile)) else { return nil }
+            if !data.isEmpty { found[tile] = data }
+        }
+        return Result(tiles: found, failed: 0)
+    }
+
     /// 広域画像用に手元のタイルだけを返す。通信もキャッシュの使用順の変更もしない。
     public func cachedTiles(_ surface: OnlineSurface, tiles: [SurfaceTile]) -> [SurfaceTile: Data] {
         var found: [SurfaceTile: Data] = [:]

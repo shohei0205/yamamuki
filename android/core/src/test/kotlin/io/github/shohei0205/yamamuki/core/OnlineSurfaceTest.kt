@@ -91,6 +91,8 @@ class OnlineSurfaceTest {
         val first = client.fetch(OnlineSurface.GSI_PALE, tiles) { updates++ }
         assertEquals(1, updates)
         assertEquals(first.tiles, client.cachedTiles(OnlineSurface.GSI_PALE, tiles))
+        assertEquals(null, client.cachedDetail(OnlineSurface.GSI_PALE, tiles))
+        assertEquals(first.tiles, client.cachedDetail(OnlineSurface.GSI_PALE, tiles.take(2))?.tiles)
         assertEquals(setOf(SurfaceTile(15, 0, 1)), first.tiles.keys)
         assertContentEquals(byteArrayOf(1, 2, 3), first.tiles.getValue(SurfaceTile(15, 0, 1)))
         // 404 はタイルが無いだけなので失敗に数えない。

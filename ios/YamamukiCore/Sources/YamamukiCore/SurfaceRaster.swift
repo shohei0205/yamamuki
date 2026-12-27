@@ -62,8 +62,8 @@ public enum SurfaceRaster {
     public static let previewSize = size / 2
 
     // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
-    public static func previewSizeForMove(_ previous: SurfaceFrame?, next: SurfaceFrame) -> Int {
-        guard let previous else { return previewSize }
+    public static func previewSizeForMove(_ previous: SurfaceFrame?, next: SurfaceFrame, online: Bool = false) -> Int {
+        guard !online, let previous else { return previewSize }
         let drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
         return drift >= previous.radiusKm ? previewSize / 2 : previewSize
     }

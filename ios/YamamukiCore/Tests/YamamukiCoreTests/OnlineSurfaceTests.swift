@@ -102,6 +102,10 @@ final class OnlineSurfaceTests: XCTestCase {
         let first = try await client.fetch(.gsiPale, tiles: tiles)
         let after = await client.cachedTiles(.gsiPale, tiles: tiles)
         XCTAssertEqual(after, first.tiles)
+        let missing = await client.cachedDetail(.gsiPale, tiles: tiles)
+        let complete = await client.cachedDetail(.gsiPale, tiles: Array(tiles.prefix(2)))
+        XCTAssertNil(missing)
+        XCTAssertEqual(complete?.tiles, first.tiles)
         XCTAssertEqual(Set(first.tiles.keys), [SurfaceTile(z: 15, x: 0, y: 1)])
         XCTAssertEqual(first.tiles[SurfaceTile(z: 15, x: 0, y: 1)], Data([1, 2, 3]))
         // 404 はタイルが無いだけなので失敗に数えない。
