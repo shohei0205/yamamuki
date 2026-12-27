@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import MetalKit
+import OSLog
 import SwiftUI
 import YamamukiCore
 
@@ -35,6 +36,7 @@ struct SurfaceMapView: UIViewRepresentable {
         context.coordinator.state = self
         view.isHidden = !active
         guard active else { return }
+        guard view.device != nil else { return context.coordinator.fail("MTLCreateSystemDefaultDevice") }
         if old?.active != true || old?.input !== input || old?.center.latitude != center.latitude || old?.center.longitude != center.longitude ||
             old?.rangeKm != rangeKm || old?.heading != heading || old?.bottom != bottom {
             view.setNeedsDisplay()
@@ -52,25 +54,41 @@ struct SurfaceMapView: UIViewRepresentable {
         private var ready = false
         private var failed = false
 
-        private func fail() {
+        private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "SurfaceGpuRenderer")
+
+        fileprivate func fail(_ reason: String) {
             guard !failed else { return }
             failed = true
+            logger.error("2D 地表の Metal 描画に失敗したため CPU に切り替えます。\(reason, privacy: .public)")
             DispatchQueue.main.async { [weak self] in self?.state?.onFailure() }
         }
 
-        private func prepare(_ device: MTLDevice) -> Bool {
-            guard let url = Bundle.main.url(forResource: "Surface2D", withExtension: "txt"),
-                  let source = try? String(contentsOf: url, encoding: .utf8),
-                  let library = try? device.makeLibrary(source: source, options: nil),
-                  let vertex = library.makeFunction(name: "surfaceVertex"),
-                  let fragment = library.makeFunction(name: "drawSurface") else { return false }
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-            descriptor.vertexFunction = vertex
-            descriptor.fragmentFunction = fragment
-            pipeline = try? device.makeRenderPipelineState(descriptor: descriptor)
-            queue = device.makeCommandQueue()
-            return pipeline != nil && queue != nil
+        private func prepare(_ device: MTLDevice) {
+            guard let url = Bundle.main.url(forResource: "Surface2D", withExtension: "txt") else {
+                return fail("Bundle.main.url(Surface2D.txt)")
+            }
+            var stage = "Surface2D.txt"
+            do {
+                let source = try String(contentsOf: url, encoding: .utf8)
+                stage = "makeLibrary(Surface2D.txt)"
+                let library = try device.makeLibrary(source: source, options: nil)
+                guard let vertex = library.makeFunction(name: "surfaceVertex") else {
+                    return fail("makeFunction(surfaceVertex)")
+                }
+                guard let fragment = library.makeFunction(name: "drawSurface") else {
+                    return fail("makeFunction(drawSurface)")
+                }
+                let descriptor = MTLRenderPipelineDescriptor()
+                descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+                descriptor.vertexFunction = vertex
+                descriptor.fragmentFunction = fragment
+                stage = "makeRenderPipelineState"
+                pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+                queue = device.makeCommandQueue()
+                if queue == nil { fail("makeCommandQueue") }
+            } catch {
+                fail("\(stage) \(error)")
+            }
         }
 
         private func upload(_ input: SurfaceRaster.GpuInput, device: MTLDevice, command: MTLCommandBuffer) -> Bool {
@@ -105,11 +123,13 @@ struct SurfaceMapView: UIViewRepresentable {
             let origin = size.height - state.bottom * scale
             let height = origin - CGFloat(DialGeometry.chartTop) * scale
             guard height > 0, size.width > 0 else { return }
-            guard let device = view.device, pipeline != nil || prepare(device), let pipeline,
-                  let command = queue?.makeCommandBuffer() else { return fail() }
+            guard let device = view.device else { return fail("MTKView.device") }
+            if pipeline == nil { prepare(device) }
+            guard !failed, let pipeline else { return }
+            guard let command = queue?.makeCommandBuffer() else { return fail("makeCommandBuffer") }
             guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
-            if uploaded !== state.input && !upload(state.input, device: device, command: command) { return fail() }
-            guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return fail() }
+            if uploaded !== state.input && !upload(state.input, device: device, command: command) { return fail("upload") }
+            guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return fail("makeRenderCommandEncoder") }
             let pos = SurfaceRaster.gpuView(state.frame, lat: state.center.latitude, lon: state.center.longitude,
                                             heading: state.heading, pixelsPerKm: Double(height) / state.rangeKm)
             let top = CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight) * scale
@@ -122,10 +142,10 @@ struct SurfaceMapView: UIViewRepresentable {
             encoder.endEncoding()
             command.present(drawable)
             command.addCompletedHandler { [weak self] buffer in
-                let success = buffer.status == .completed
+                let failure = buffer.status == .completed ? nil : (buffer.error?.localizedDescription ?? "MTLCommandBuffer")
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    if !success { return self.fail() }
+                    if let failure { return self.fail(failure) }
                     if !self.ready {
                         self.ready = true
                         self.state?.onReady()

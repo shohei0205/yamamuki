@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The yamamuki Authors
 // SPDX-License-Identifier: MIT
 
+#if os(macOS)
+import Metal
+#endif
 import XCTest
 @testable import YamamukiCore
 
@@ -836,3 +839,23 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try maxBlue(true), 120)
     }
 }
+
+#if os(macOS)
+extension SurfaceRasterTests {
+    // アプリのビルドだけでは、実行時にコンパイルするシェーダーのエラーを検出できない。
+    func testMetalSurfacePipeline() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("Metal デバイスを利用できない環境です")
+        }
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let source = try String(contentsOf: root.appendingPathComponent("shaders/Surface2D.txt"), encoding: .utf8)
+        let library = try device.makeLibrary(source: source, options: nil)
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        descriptor.vertexFunction = try XCTUnwrap(library.makeFunction(name: "surfaceVertex"))
+        descriptor.fragmentFunction = try XCTUnwrap(library.makeFunction(name: "drawSurface"))
+        _ = try device.makeRenderPipelineState(descriptor: descriptor)
+    }
+}
+#endif
