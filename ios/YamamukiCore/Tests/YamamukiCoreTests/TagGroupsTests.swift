@@ -48,6 +48,12 @@ final class TagGroupsTests: XCTestCase {
         XCTAssertFalse(peak(4).inTagGroups(selected))
     }
 
+    func testDisplayTagsKeepDataOrderWithoutBlanksAndDuplicates() {
+        XCTAssertEqual(peak(1, "日本百名山", "", "北海道百名山", "日本百名山").displayTags, ["日本百名山", "北海道百名山"])
+        XCTAssertEqual(peak(2).displayTags, [])
+        XCTAssertEqual(peak(3, "").displayTags, [])
+    }
+
     func testEmptySelectionShowsEveryPeak() {
         XCTAssertTrue(peak(1).inTagGroups([]))
         XCTAssertTrue(peak(2, "日本百名山").inTagGroups([]))

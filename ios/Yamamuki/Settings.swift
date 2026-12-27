@@ -14,6 +14,8 @@ struct Settings: Codable, Equatable {
     var hardwareAcceleration = true
     /// 眺望を描く最も遠い距離(km、`TerrainPanorama.distanceChoicesKm` のどれか)。短いほど早く作れる。
     var panoramaDistanceKm = TerrainPanorama.defaultDistanceKm
+    /// 眺望の空と山肌の色を、どの時間帯に合わせるか。
+    var panoramaTime = PanoramaTime.auto
     /// 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。
     var maxPeaks = 15
     /// 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。
@@ -88,6 +90,7 @@ struct Settings: Codable, Equatable {
         hardwareAcceleration = try c.decodeIfPresent(Bool.self, forKey: .hardwareAcceleration) ?? d.hardwareAcceleration
         let savedDistance = try c.decodeIfPresent(Int.self, forKey: .panoramaDistanceKm) ?? d.panoramaDistanceKm
         panoramaDistanceKm = TerrainPanorama.distanceChoicesKm.contains(savedDistance) ? savedDistance : d.panoramaDistanceKm
+        panoramaTime = (try? c.decodeIfPresent(PanoramaTime.self, forKey: .panoramaTime)) ?? d.panoramaTime
         // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
         let savedMaxPeaks = try c.decodeIfPresent(Int.self, forKey: .maxPeaks) ?? d.maxPeaks
         maxPeaks = min(max(savedMaxPeaks, Settings.maxPeaksRange.lowerBound), Settings.maxPeaksRange.upperBound)
@@ -168,6 +171,34 @@ enum ObserverStyle: String, Codable, CaseIterable {
         switch self {
         case .icon: return Strings.text("settings_observer_style_icon")
         case .point: return Strings.text("settings_observer_style_point")
+        }
+    }
+}
+
+/// 眺望の見た目の時間帯。設定画面ではこの順に並ぶ。
+enum PanoramaTime: String, Codable, CaseIterable {
+    /// 端末の時刻に合わせる。
+    case auto
+    case morning, day, evening, night
+
+    var label: String {
+        switch self {
+        case .auto: return Strings.text("settings_panorama_time_auto")
+        case .morning: return Strings.text("settings_panorama_time_morning")
+        case .day: return Strings.text("settings_panorama_time_day")
+        case .evening: return Strings.text("settings_panorama_time_evening")
+        case .night: return Strings.text("settings_panorama_time_night")
+        }
+    }
+
+    /// 端末の時刻が `hour` 時のときに使う時間帯。
+    func at(hour: Int) -> TimeOfDay {
+        switch self {
+        case .auto: return .at(hour: hour)
+        case .morning: return .morning
+        case .day: return .day
+        case .evening: return .evening
+        case .night: return .night
         }
     }
 }

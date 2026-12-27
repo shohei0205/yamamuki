@@ -63,7 +63,7 @@ class PanoramaCoverTest {
     @Test
     fun paletteMixesForestAndWater() {
         val p = PanoramaPalette(
-            listOf(0.0 to 0x808080), sea = 0x0000FF, haze = 0xFFFFFF, skyHorizon = 0xFF0000, skyZenith = 0xFFFFFF,
+            listOf(0.0 to 0x808080), sea = 0x0000FF, haze = 0xFFFFFF, skyHorizon = 0xFF0000,
             shadeStrength = 0.0, openStops = listOf(0.0 to 0x000000), forestStops = listOf(0.0 to 0xC8C8C8),
         )
         // 地表データが無ければ標高の段彩だけで塗る。
@@ -79,7 +79,7 @@ class PanoramaCoverTest {
     fun rendersWaterFromCover() {
         val flat = PanoramaGrid(listOf(ring), listOf(FloatArray(25) { 100f }))
         val p = PanoramaPalette(
-            listOf(0.0 to 0xFFFFFF), sea = 0x0000FF, haze = 0x0000FF, skyHorizon = 0x0000FF, skyZenith = 0x000000,
+            listOf(0.0 to 0xFFFFFF), sea = 0x0000FF, haze = 0x0000FF, skyHorizon = 0x0000FF,
             shadeStrength = 0.0, openStops = listOf(0.0 to 0xFFFFFF), forestStops = listOf(0.0 to 0xFFFFFF),
         )
         val view = PanoramaView(degPerPx = 0.5, topDeg = 1.0, bottomDeg = -30.0)
