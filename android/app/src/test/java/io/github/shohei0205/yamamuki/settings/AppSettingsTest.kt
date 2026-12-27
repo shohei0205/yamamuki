@@ -9,6 +9,7 @@ import android.content.Context
 import io.github.shohei0205.yamamuki.core.InstalledPeakData
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.PeakDataset
+import io.github.shohei0205.yamamuki.core.TimeOfDay
 import io.github.shohei0205.yamamuki.data.PeakDataStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +99,16 @@ class AppSettingsTest {
 
         AppSettings(context).update { it.copy(pinchMode = PinchMode.SEPARATE) }
         assertEquals(PinchMode.SEPARATE, AppSettings(context).settings.value.pinchMode)
+    }
+
+    @Test
+    fun panoramaTimeIsAutoUntilChosen() {
+        assertEquals(PanoramaTime.AUTO, AppSettings(context).settings.value.panoramaTime)
+
+        AppSettings(context).update { it.copy(panoramaTime = PanoramaTime.EVENING) }
+        assertEquals(PanoramaTime.EVENING, AppSettings(context).settings.value.panoramaTime)
+        assertEquals(TimeOfDay.NIGHT, PanoramaTime.AUTO.at(22))
+        assertEquals(TimeOfDay.MORNING, PanoramaTime.MORNING.at(22))
     }
 
     private fun prefs(name: String) = context.getSharedPreferences(name, Context.MODE_PRIVATE)

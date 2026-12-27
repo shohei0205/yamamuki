@@ -43,6 +43,12 @@ public enum TagGroups {
 }
 
 extension Mountain {
+    /// 詳細に出すタグ。データの並び順のまま、空のタグと重なりを除く。絞り込みの設定にはよらない。
+    public var displayTags: [String] {
+        var seen = Set<String>()
+        return tags.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     /// `groups` のどれかのタグを持つ山か。`groups` が空なら絞り込まないので、どの山も当てはまる。
     public func inTagGroups(_ groups: [String]) -> Bool {
         groups.isEmpty || tags.contains { groups.contains($0) }

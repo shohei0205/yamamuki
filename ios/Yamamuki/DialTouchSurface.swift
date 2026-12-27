@@ -13,8 +13,9 @@ struct DialTouchSurface: UIViewRepresentable {
     let fling: FlingRunner
     /// 一本指のドラッグの移動と二本指の回転を、離したあとも慣性で動かし続けてよいか。拡大・縮小はいつでも続ける。
     let canFling: () -> Bool
-    /// 横の動きだけを使う(3D)。縦に払ったり二本指で回したりしても慣性が付かないよう、縦と回転の速さを数えない。
-    var horizontalOnly = false
+    /// 3D で、縦にも動かせるか(拡大中だけ true を返す)。nil なら 2D。3D では、横は `canFling`、縦はこれが true のときだけ速さを数え、
+    /// 動かせない向きに慣性が付かないようにする。二本指の回転の速さは数えない。
+    var pansVertically: (() -> Bool)?
     /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか(`PinchLock`)。
     var separatesPinch: () -> Bool = { false }
     let onPan: (Double, Double, Double) -> Void
@@ -74,7 +75,9 @@ struct DialTouchSurface: UIViewRepresentable {
             let originBottom = callbacks?.originBottom ?? DialGeometry.originBottom
             if points.count == 1 && !multiTouch {
                 let p = points[0]
-                velocity.add(timeS: active[0].timestamp, x: Double(p.x), y: callbacks?.horizontalOnly == true ? 0 : Double(p.y))
+                let pansVertically = callbacks?.pansVertically
+                velocity.add(timeS: active[0].timestamp, x: pansVertically != nil && callbacks?.canFling() == false ? 0 : Double(p.x),
+                             y: pansVertically?() == false ? 0 : Double(p.y))
                 let distance = hypot(p.x - start.x, p.y - start.y)
                 guard dragging || distance > 8 else { return }
                 let old = dragging ? previous[0] : start
@@ -96,7 +99,7 @@ struct DialTouchSurface: UIViewRepresentable {
                 }
                 pinchCenter = midpoint(c, d)
                 if let callbacks, let time = touches.first?.timestamp {
-                    let rotates = !callbacks.horizontalOnly && callbacks.canFling()
+                    let rotates = callbacks.pansVertically == nil && callbacks.canFling()
                     pinch.add(timeS: time, zoom: step.zoom, rotationDeg: rotates ? step.rotationDeg : 0)
                 }
                 transform(step.zoom, step.rotationDeg, from: midpoint(a, b), to: pinchCenter)
@@ -119,7 +122,7 @@ struct DialTouchSurface: UIViewRepresentable {
                 let p = touch.location(in: self)
                 if hypot(p.x - start.x, p.y - start.y) <= 8 { callbacks?.onTap(p) }
             }
-            if dragging && !multiTouch, let touch = touches.first, let callbacks, callbacks.canFling() {
+            if dragging && !multiTouch, let touch = touches.first, let callbacks, callbacks.canFling() || callbacks.pansVertically?() == true {
                 callbacks.fling.start(velocity: velocity.at(timeS: touch.timestamp)) { [weak self] dx, dy in self?.pan(dx, dy) }
             }
             let count = active.count

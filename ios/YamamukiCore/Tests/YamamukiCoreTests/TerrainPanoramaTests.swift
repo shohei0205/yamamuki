@@ -35,16 +35,15 @@ final class TerrainPanoramaTests: XCTestCase {
         let image = TerrainPanorama.render(grid, eyeM: eye, view: view, palette: .view)
         let x = Int(view.x(0))
         let peakRow = Int(view.y(GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 1100, distanceKm: 10)).rounded())
-        let sky = { (y: Int) in PanoramaPalette.view.sky(view.topDeg - (Double(y) + 0.5) * view.degPerPx) }
         // 山頂の少し上は空、少し下は地面
-        XCTAssertEqual(image[(peakRow - 3) * view.width + x], sky(peakRow - 3))
-        XCTAssertNotEqual(image[(peakRow + 3) * view.width + x], sky(peakRow + 3))
+        XCTAssertEqual(image[(peakRow - 3) * view.width + x], TerrainPanorama.sky)
+        XCTAssertNotEqual(image[(peakRow + 3) * view.width + x], TerrainPanorama.sky)
         // 東には山が無いので、同じ高さは空
         let east = Int(view.x(90))
-        XCTAssertEqual(image[(peakRow + 3) * view.width + east], sky(peakRow + 3))
+        XCTAssertEqual(image[(peakRow + 3) * view.width + east], TerrainPanorama.sky)
         // 地平線の下は地面で埋まる
         let below = Int(view.y(-1))
-        XCTAssertNotEqual(image[below * view.width + east], sky(below))
+        XCTAssertNotEqual(image[below * view.width + east], TerrainPanorama.sky)
     }
 
     func testHidesPeaksBehindNearMountain() {
@@ -95,7 +94,7 @@ final class TerrainPanoramaTests: XCTestCase {
     func testFlatGroundHasOnlyTheSkylineLine() {
         // 標高 100 m の平地では、空との境の 2 画素だけに線を引き、その下に余分な線を引かない。
         let flat = singleRing(20, 401) { _, _ in 100 }
-        let white = PanoramaPalette([(0, 0xFFFFFF)], sea: 0xFFFFFF, haze: 0xFFFFFF, skyHorizon: 0x000000, skyZenith: 0x000000,
+        let white = PanoramaPalette([(0, 0xFFFFFF)], sea: 0xFFFFFF, haze: 0xFFFFFF, skyHorizon: 0x000000,
                                     shadeStrength: 0)
         let view = PanoramaView(degPerPx: 0.06, topDeg: 1, bottomDeg: -3)
         var image = [UInt32](repeating: 0, count: view.width * view.height)
@@ -111,7 +110,7 @@ final class TerrainPanoramaTests: XCTestCase {
     func testRidgeLineIsNotDrawnOnTheBottomRows() {
         // 空との境が画像の下端の近くに来るとき、下の 2 行には線を引かない(画面で下へ引き伸ばすため)。
         let flat = singleRing(20, 401) { _, _ in 100 }
-        let white = PanoramaPalette([(0, 0xFFFFFF)], sea: 0xFFFFFF, haze: 0xFFFFFF, skyHorizon: 0x000000, skyZenith: 0x000000,
+        let white = PanoramaPalette([(0, 0xFFFFFF)], sea: 0xFFFFFF, haze: 0xFFFFFF, skyHorizon: 0x000000,
                                     shadeStrength: 0)
         func column(_ rows: Int) -> [UInt32] {
             let view = PanoramaView(degPerPx: 0.06, topDeg: 1, bottomDeg: 1 - Double(rows) * 0.06)
@@ -236,12 +235,10 @@ final class TerrainPanoramaTests: XCTestCase {
 
     func testPaletteBlendsHazeAndSea() {
         let p = PanoramaPalette([(0, 0x000000), (1000, 0xC8C8C8)], sea: 0x0000FF, haze: 0xFFFFFF,
-                                skyHorizon: 0x000000, skyZenith: 0xFFFFFF, shadeStrength: 0)
+                                skyHorizon: 0x000000, shadeStrength: 0)
         XCTAssertEqual(p.ground(500, sea: false, shade: 1, haze: 0), 0xFF64_6464)
         XCTAssertEqual(p.ground(500, sea: false, shade: 1, haze: 1), 0xFFFF_FFFF)
         XCTAssertEqual(p.ground(500, sea: true, shade: 0.3, haze: 0), 0xFF00_00FF)
-        XCTAssertEqual(p.sky(-3), 0xFF00_0000)
-        XCTAssertEqual(p.sky(40), 0xFFFF_FFFF)
     }
 
     func testListsVisiblePeaksByPriority() {
@@ -432,6 +429,18 @@ final class TerrainPanoramaTests: XCTestCase {
         // 横画面は稜線を下げ、上に山名の札の余白をとる。
         XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 1000, verticalPxPerDeg: 20, skylineDeg: 2,
                                                skylineRatio: PanoramaScreen.landscapeSkylineRatio), 540, accuracy: 1e-9)
+    }
+
+    func testPicksNearestLabelWithinReach() {
+        // 4 だけ離れて縦に並ぶ札。
+        let boxes = [PanoramaLabels.Area(left: 100, top: 100, right: 180, bottom: 116),
+                     PanoramaLabels.Area(left: 100, top: 120, right: 180, bottom: 136)]
+        XCTAssertEqual(PanoramaLabels.nearest(boxes, x: 140, y: 110, reach: 12), 0)
+        // 先の札からも 12 以内だが、中に入っている後の札を選ぶ。
+        XCTAssertEqual(PanoramaLabels.nearest(boxes, x: 140, y: 121, reach: 12), 1)
+        XCTAssertEqual(PanoramaLabels.nearest(boxes, x: 140, y: 148, reach: 12), 1)
+        XCTAssertNil(PanoramaLabels.nearest(boxes, x: 140, y: 149, reach: 12))
+        XCTAssertNil(PanoramaLabels.nearest([], x: 140, y: 110, reach: 12))
     }
 
     func testStacksLabelsWithoutOverlap() {

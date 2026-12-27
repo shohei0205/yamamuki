@@ -20,11 +20,14 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
+    /// 拡大中に景色を上下にずらした角度(`PanoramaAim.tiltDeg`)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
+    @State private var panoramaTilt = 0.0
     /// 眺望の山名の札の、出し入れの途中の状態。
     @State private var panoramaLabels = PanoramaLabelState()
     /// 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
     @State private var landscapeFov: Double?
+    @State private var landscapeTilt = 0.0
     /// 横画面プレビューの下部中央のバーを出している。触れたら出し、指を離してしばらくしたら隠す(`touchPreview`)。
     @State private var previewBarShown = false
     @State private var previewBarTask: Task<Void, Never>?
@@ -57,6 +60,11 @@ struct DialView: View {
     @State private var buttonsBottomInset: CGFloat = 0
     /// 下部中央の 2D/3D の切り替えの高さ。出していなければ 0。
     @State private var viewModeHeight: CGFloat = 0
+    /// 今の時(0〜23、端末の時計)。眺望の時間帯を「自動」にしているときに使う。
+    @State private var currentHour = Calendar.current.component(.hour, from: Date())
+
+    /// 眺望の時間帯ごとの見た目。
+    private var panoramaTone: PanoramaTone { .of(model.settings.panoramaTime.at(hour: currentHour)) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -65,9 +73,9 @@ struct DialView: View {
                 SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer,
                     size: geometry.size, originBottom: originBottom, bottomBleed: geometry.safeAreaInsets.bottom)
                 PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh)
-                // ステータスバーの裏は、ヘッダーの空の上端と同じ色で塗り、空がつながって見えるようにする。
+                // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
                 VStack(spacing: 0) {
-                    headerSkyTop.frame(height: geometry.safeAreaInsets.top)
+                    (model.panorama ? Color(hex: panoramaTone.bandTop) : headerSkyTop).frame(height: geometry.safeAreaInsets.top)
                     Spacer()
                 }
                 .ignoresSafeArea()
@@ -75,13 +83,19 @@ struct DialView: View {
                 if model.panorama {
                     // 地形データを選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える地形と山名(眺望)を出す。
                     // ピンチで見える方位の幅を変える。手動モードでは、横にスワイプして向きを変える(地図を動かす手動位置モードは使わない)。
+                    // 拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
+                    let frame = panoramaFrame(geometry)
+                    let aim = frame.fit(panoramaAim(geometry))
                     PanoramaSceneView(
                         image: panorama.image,
+                        tone: panoramaTone,
                         detail: panorama.detail,
                         imageId: panorama.imageId,
                         visible: panorama.visible,
                         headingDeg: panoramaHeading,
-                        fovDeg: shownFov(geometry),
+                        fovDeg: aim.fovDeg,
+                        tiltDeg: aim.tiltDeg,
+                        zoom: frame.zoom(fovDeg: aim.fovDeg),
                         verticalScale: panoramaExaggeration,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
                         // 横画面プレビューでは、標高は左下の地点の札に出す。
@@ -90,18 +104,17 @@ struct DialView: View {
                         textScale: model.settings.textScale,
                         chrome: landscape ? previewChrome(geometry.safeAreaInsets)
                             : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.mapButtonsHeight),
-                        onSwipe: { dx in
-                            // 向きを変えるのは手動モードだけ。
-                            guard let heading = panoramaManualHeading else { return }
-                            panoramaManualHeading = PanoramaScreen.swipedHeading(
-                                heading, dxPx: dx, widthPx: Double(landscape ? fullSize(geometry).width : geometry.size.width),
-                                fovDeg: shownFov(geometry))
+                        onSwipe: { dx, dy in
+                            lookAt(panoramaFrame(geometry).swiped(panoramaAim(geometry), dxPx: dx, dyPx: dy, turns: panoramaManualHeading != nil))
                         },
-                        onZoom: {
-                            let fov = shownFov(geometry)
-                            let zoomed = PanoramaScreen.zoomedFov(fov, zoom: $0)
-                            if landscape { landscapeFov = zoomed } else { panoramaFov = zoomed }
-                            return zoomed != fov
+                        onZoom: { zoom, from, to in
+                            let before = panoramaAim(geometry)
+                            let next = panoramaFrame(geometry).pinched(
+                                before, zoom: zoom, fromX: Double(from.x), fromY: Double(from.y), toX: Double(to.x), toY: Double(to.y),
+                                turns: panoramaManualHeading != nil)
+                            if landscape { landscapeFov = next.fovDeg } else { panoramaFov = next.fovDeg }
+                            lookAt(next)
+                            return next.fovDeg != before.fovDeg
                         },
                         onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
@@ -225,7 +238,7 @@ struct DialView: View {
                             // どちらも設定の「更新を確認」と同じ流れにする(新しい版の大きさを見せて確認する。圏外なら通信せずに知らせる)。
                             if model.peakDataMissing {
                                 // 初回のダウンロードを「あとで」にしたときに、設定画面を探さなくても取得できるようにする。
-                                StatusLine(message: Strings.text("dial_peak_data_missing"), labeled: mapShown, mapShown: mapShown)
+                                StatusLine(message: Strings.text("dial_peak_data_missing"), labeled: mapShown || model.panorama, mapShown: mapShown)
                                 PeakDataLabel(text: Strings.text("dial_peak_data_download"), identifier: "peakDataDownloadLabel") {
                                     model.updatePeakData()
                                 }
@@ -421,6 +434,13 @@ struct DialView: View {
         .onAppear {
             model.start()
             autoCheckSurface()
+        }
+        // 1 分ごとと、アプリに戻ったときに確かめ直す。
+        .task(id: scenePhase) {
+            while scenePhase == .active, !Task.isCancelled {
+                currentHour = Calendar.current.component(.hour, from: Date())
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+            }
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
@@ -662,9 +682,30 @@ struct DialView: View {
             skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
-    /// 今の画面の向きでの、眺望の方位の幅(°)。
-    private func shownFov(_ geometry: GeometryProxy) -> Double {
-        (landscape ? landscapeFov : panoramaFov) ?? panoramaInitialFov(geometry)
+    /// スワイプとピンチで見る所を決めるための、画面の大きさと眺望の上下の範囲。眺望は画面下端の余白の裏まで描くので、その高さも入れる。
+    private func panoramaFrame(_ geometry: GeometryProxy) -> PanoramaFrame {
+        let image = panorama.image
+        let bleed = Double(geometry.safeAreaInsets.bottom)
+        let size = landscape ? fullSize(geometry) : CGSize(width: geometry.size.width, height: geometry.size.height + geometry.safeAreaInsets.bottom)
+        return PanoramaFrame(
+            widthPx: Double(size.width), heightPx: Double(size.height),
+            bottomInsetPx: bleed + Double(landscape ? Self.previewMargin + Self.previewOriginCenter : originBottom),
+            skylineDeg: image?.skylineDeg ?? .nan, highestDeg: image?.highestDeg ?? .nan, bottomDeg: image?.view.bottomDeg ?? .nan,
+            initialFovDeg: panoramaInitialFov(geometry),
+            skylineRatio: landscape ? PanoramaScreen.landscapeSkylineRatio : PanoramaScreen.skylineRatio,
+            verticalScale: panoramaExaggeration)
+    }
+
+    /// 今の画面の向きで、眺望で見ている所。
+    private func panoramaAim(_ geometry: GeometryProxy) -> PanoramaAim {
+        PanoramaAim(headingDeg: panoramaHeading, fovDeg: (landscape ? landscapeFov : panoramaFov) ?? panoramaInitialFov(geometry),
+                    tiltDeg: landscape ? landscapeTilt : panoramaTilt)
+    }
+
+    /// 眺望で見る所を変える。方位モードの向きは端末で決まるので、向きは手動モードのときだけ変える。
+    private func lookAt(_ aim: PanoramaAim) {
+        if panoramaManualHeading != nil { panoramaManualHeading = aim.headingDeg }
+        if landscape { landscapeTilt = aim.tiltDeg } else { panoramaTilt = aim.tiltDeg }
     }
 
     /// 横画面プレビューを出している。
@@ -836,6 +877,8 @@ struct DialView: View {
         // 札は出し入れに時間をかけるので、始めのコマから出ているよう、手前の 1 秒分を動画に入れずに描いておく。
         let labels = PanoramaLabelState()
         let lead = fps
+        // 書き出しの途中で時間帯をまたいでも色が変わらないよう、始めの時間帯のまま描く。
+        let tone = panoramaTone
         let began = Date()
         for i in -lead..<count {
             let heading = job.heading(at: Double(i) / Double(count))
@@ -846,10 +889,10 @@ struct DialView: View {
             }
             try await movie.append(ZStack {
                 PanoramaSceneView(
-                    image: image, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
+                    image: image, tone: tone, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
                     verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
                     textScale: model.settings.textScale, chrome: promoChrome,
-                    onSwipe: { _ in }, onZoom: { _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
+                    onSwipe: { _, _ in }, onZoom: { _, _, _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
                     fling: model.fling, canFling: { false }, interactive: false,
                     labelState: labels, labelTimeMs: Double(i) * 1000 / Double(fps))
                 HStack(alignment: .bottom) {
@@ -1488,28 +1531,41 @@ private struct MountainDetailView: View {
                 Spacer()
                 Button(Strings.text("common_close")) { dismiss() }
             }
-            DetailRow(label: Strings.text("detail_elevation"), value: elevationLabel(m.elevationM))
-            DetailRow(label: Strings.text("detail_coordinate"), value: coordinateLabel(latitude: m.latitude, longitude: m.longitude))
-            if let viewpoint {
-                // 選んだ山頂そのものは、山頂からの距離が 0 なので出さない。
-                if viewpoint.id != m.id {
-                    DetailRow(label: Strings.text("detail_distance_from_summit"), value: distanceText(nearby.distanceKm))
+            // シートは半分の高さなので、小さい画面や、タグが多いとき、文字を大きくしているときに備えてめくれるようにする。
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    MountainTagsView(tags: m.displayTags)
+                    details(m)
                 }
-                if let current {
-                    let fromCurrent = GeoMath.distanceKm(current.latitude, current.longitude, m.latitude, m.longitude)
-                    DetailRow(label: Strings.text("detail_distance"), value: distanceText(fromCurrent))
-                }
-            } else {
-                DetailRow(label: Strings.text("detail_distance"), value: distanceText(nearby.distanceKm))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // 最後までめくったとき、下端に付かないようにする。
+                .padding(.bottom, 24)
             }
-            // 選んだ山頂にいるときは、移る先が今の場所と同じなので出さない。
-            if let onGoToSummit, viewpoint?.id != m.id {
-                Button(Strings.text("detail_go_to_summit"), action: onGoToSummit)
-            }
-            Spacer()
         }
-        .padding(24)
+        .padding([.horizontal, .top], 24)
         .mediumDetent()
+    }
+
+    @ViewBuilder
+    private func details(_ m: Mountain) -> some View {
+        DetailRow(label: Strings.text("detail_elevation"), value: elevationLabel(m.elevationM))
+        DetailRow(label: Strings.text("detail_coordinate"), value: coordinateLabel(latitude: m.latitude, longitude: m.longitude))
+        if let viewpoint {
+            // 選んだ山頂そのものは、山頂からの距離が 0 なので出さない。
+            if viewpoint.id != m.id {
+                DetailRow(label: Strings.text("detail_distance_from_summit"), value: distanceText(nearby.distanceKm))
+            }
+            if let current {
+                let fromCurrent = GeoMath.distanceKm(current.latitude, current.longitude, m.latitude, m.longitude)
+                DetailRow(label: Strings.text("detail_distance"), value: distanceText(fromCurrent))
+            }
+        } else {
+            DetailRow(label: Strings.text("detail_distance"), value: distanceText(nearby.distanceKm))
+        }
+        // 選んだ山頂にいるときは、移る先が今の場所と同じなので出さない。
+        if let onGoToSummit, viewpoint?.id != m.id {
+            Button(Strings.text("detail_go_to_summit"), action: onGoToSummit)
+        }
     }
 }
 
@@ -1618,6 +1674,7 @@ private struct PeakGroupView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(nearby.mountain.name).font(.body)
+                        MountainTagsView(tags: nearby.mountain.displayTags)
                         Text(Strings.format("detail_group_item", elevationListLabel(nearby.mountain.elevationM), distanceText(nearby.distanceKm)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
