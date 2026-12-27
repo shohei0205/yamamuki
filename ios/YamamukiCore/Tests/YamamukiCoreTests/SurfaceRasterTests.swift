@@ -103,6 +103,28 @@ final class SurfaceRasterTests: XCTestCase {
     private let fujiLon = 138.7274
     private let z9Levels = (5...9).map { SurfaceLevel(z: $0, tilePixels: 512) }
 
+    func testWaterNeighborsLoadOnceAndMatchSingleTile() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
+        let shade = SurfaceShade(neutral: 128, strength: 1)
+        var seen = Set<SurfaceTile>()
+        func draw(_ level: SurfaceLevel) throws -> [UInt32] {
+            let side = level.tilePixels
+            return try SurfaceRaster.render(frame, level: level, palette: gray, shade: shade, size: 65) { key in
+                XCTAssertTrue(seen.insert(key).inserted)
+                func mask(_ a: Int, _ b: Int) -> [UInt8] {
+                    (0..<(side * side)).map { i in
+                        let x = key.x * side + i % side
+                        let y = key.y * side + i / side
+                        return UInt8(truncatingIfNeeded: x * a + y * b)
+                    }
+                }
+                return SurfaceRaster.TileLayers(forest: mask(19, 5), hillshade: mask(7, 17), water: mask(11, 13))
+            }
+        }
+        XCTAssertEqual(try draw(SurfaceLevel(z: 0, tilePixels: 256)), try draw(SurfaceLevel(z: 4, tilePixels: 16)))
+        XCTAssertGreaterThan(seen.count, 5)
+    }
+
     func testTileBoundariesDoNotChangePixels() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
         func draw(_ level: SurfaceLevel) throws -> [UInt32] {

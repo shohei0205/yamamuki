@@ -61,9 +61,8 @@ class FileSurfaceRenderer(private val file: File, private val datasetId: String,
             val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
             val level = SurfaceRaster.chooseLevel(source.levels, frame) ?: return@withContext null
             val size = SurfaceRaster.SIZE
-            val pixels = SurfaceRaster.render(
+            val pixels = SurfaceRaster.renderDetail(
                 frame, level, SurfacePalette.DIAL, source.shade.takeIf { hillshade }, size,
-                checkCancellation = { coroutineContext.ensureActive() },
             ) { tile -> source.tile(tile, level, hillshade) }
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
         }

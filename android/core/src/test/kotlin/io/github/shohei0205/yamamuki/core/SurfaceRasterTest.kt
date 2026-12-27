@@ -106,6 +106,43 @@ class SurfaceRasterTest {
     private val z9Levels = (5..9).map { SurfaceLevel(it, 512) }
 
     @Test
+    fun waterNeighborsLoadOnceAndParallelBandsMatchSingleTile() = kotlinx.coroutines.runBlocking {
+        val frame = SurfaceFrame(0.0, 0.0, 1500.0)
+        val shade = SurfaceShade(128, 1.0)
+        val seen = mutableSetOf<SurfaceTile>()
+        fun data(key: SurfaceTile, side: Int): SurfaceRaster.TileLayers {
+            assertTrue(seen.add(key), "同じタイルを再読込: $key")
+            fun mask(a: Int, b: Int) = ByteArray(side * side) { i ->
+                val x = key.x * side + i % side
+                val y = key.y * side + i / side
+                (x * a + y * b).toByte()
+            }
+            return SurfaceRaster.TileLayers(mask(19, 5), mask(7, 17), mask(11, 13))
+        }
+        val expected = SurfaceRaster.render(frame, SurfaceLevel(0, 256), gray, shade, 65) { data(it, 256) }
+        val split = SurfaceLevel(4, 16)
+        val actual = SurfaceRaster.renderDetail(frame, split, gray, shade, 65) { data(it, 16) }
+        kotlin.test.assertContentEquals(expected, actual)
+        assertTrue(seen.size > 5)
+    }
+
+    @Test
+    fun parallelDrawSharesMissingTilesAndPropagatesErrors() = kotlinx.coroutines.runBlocking {
+        val frame = SurfaceFrame(0.0, 0.0, 1500.0)
+        val level = SurfaceLevel(4, 16)
+        val seen = mutableSetOf<SurfaceTile>()
+        val pixels = SurfaceRaster.renderDetail(frame, level, gray, null, 65) {
+            assertTrue(seen.add(it))
+            null
+        }
+        assertTrue(pixels.all { it == 0 })
+        assertFailsWith<IllegalStateException> {
+            SurfaceRaster.renderDetail(frame, level, gray, null, 65) { error("読込失敗") }
+        }
+        Unit
+    }
+
+    @Test
     fun tileBoundariesDoNotChangePixels() {
         val frame = SurfaceFrame(0.0, 0.0, 1500.0)
         fun draw(level: SurfaceLevel): IntArray {

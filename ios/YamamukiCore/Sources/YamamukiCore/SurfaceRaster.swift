@@ -80,8 +80,6 @@ public enum SurfaceRaster {
     /// 濃さ 255 を、補間の重みを掛けた値で持つときの値(重みの合計は `weightOne` の 2 乗)。
     private static let full = 255 * weightOne * weightOne
 
-    private static let forestEdge = 0.5
-    private static let forestFloor = 0.0
     private static let maxSharpness = 8.0
 
     /// 傾きを整数で持つときの 1.0。
@@ -175,25 +173,24 @@ public enum SurfaceRaster {
         return min(max(scale, 1.0), maxSharpness)
     }
 
-    /// 補間した濃さ `value`(0〜`full`)の境目を `edge` にして、傾き `gain` で立ち上げた濃さ(0〜255)。`gain` が 1.0 なら補間のまま。
-    /// 立ち上がりの始まりは、境目から傾きの逆数の半分だけ下がったところ(ただし `floor`(0〜1 の割合)より下にはしない)で、
-    /// そこより薄い場所に色が付かない(水域が無い場所が青くならない)。
-    private static func steepen(_ value: Int, edge: Double, gain: Int, floor: Double) -> Int {
-        let unit = weightOne * weightOne
-        if gain == gainOne { return (value + unit / 2) / unit }
-        let half = 0.5 * Double(gainOne) / Double(gain)
-        let low = max(floor, edge - half)
-        let high = edge + half
-        let lowValue = Int(Double(full) * low)
-        let highValue = Int(Double(full) * high)
-        let x: Int
-        if highValue > lowValue {
-            x = (value - lowValue) * full / (highValue - lowValue)
-        } else {
-            x = value >= lowValue ? full : 0
+    // 森林と水域で共通の境目を画像ごとに一度だけ求め、濃さが飽和する画素は除算を省く。
+    private struct Contrast {
+        let low: Int
+        let high: Int
+
+        init(_ gain: Int) {
+            let half = 0.5 * Double(gainOne) / Double(gain)
+            low = Int(Double(full) * (0.5 - half))
+            high = Int(Double(full) * (0.5 + half))
         }
-        let clamped = min(max(x, 0), full)
-        return (clamped + unit / 2) / unit
+
+        func apply(_ value: Int) -> Int {
+            if value <= low { return 0 }
+            if value >= high { return 255 }
+            let scaled = low == 0 ? value : (value - low) * full / (high - low)
+            let unit = weightOne * weightOne
+            return (scaled + unit / 2) / unit
+        }
     }
 
     /// `frame` の画像を作るのに要る、ズーム `z` のタイル。
@@ -224,6 +221,7 @@ public enum SurfaceRaster {
         let painter = SurfaceCompositor.Painter(palette: palette, shade: shade)
         let gain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
         let blend = min(1.0, Double(gain) / Double(gainOne) - 1.0)
+        let contrast = Contrast(gain)
         let shadeBlend = shade == nil ? 0.0 : blend
         let unit = weightOne * weightOne
 
@@ -233,6 +231,14 @@ public enum SurfaceRaster {
         let vs = worldGrid.vs
 
         // タイルをまたいで、世界全体の画素の位置(列・行)から濃さを読む。データの無い場所は、すべて 0。
+        // 水域の補正には隣のタイルの補正前の値が必要。欠損も含め、同じタイルは一度だけ復号する。
+        var originals: [SurfaceTile: TileLayers?] = [:]
+        func original(_ key: SurfaceTile) throws -> TileLayers? {
+            if let known = originals[key] { return known }
+            let data = try tile(key)
+            originals[key] = .some(data)
+            return data
+        }
         var loaded: [Int: TileLayers?] = [:]
         var currentKey = -1
         var current: TileLayers?
@@ -269,7 +275,7 @@ public enum SurfaceRaster {
                     current = known
                 } else {
                     let keyTile = SurfaceTile(z: level.z, x: tx, y: ty)
-                    var layers = try tile(keyTile)
+                    var layers = try original(keyTile)
                     if let layers {
                         for (name, layer) in [("forest", layers.forest), ("hillshade", layers.hillshade), ("water", layers.water)] {
                             if let layer, layer.count != tilePixels * tilePixels {
@@ -278,7 +284,7 @@ public enum SurfaceRaster {
                         }
                     }
                     if let source = layers, let raw = source.water, gain > gainOne {
-                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain, load: tile)
+                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain, load: original)
                         layers = TileLayers(forest: source.forest, hillshade: source.hillshade, water: mask)
                     }
                     loaded[key] = .some(layers)
@@ -302,6 +308,27 @@ public enum SurfaceRaster {
             if cx == sampleX && cy == sampleY { return true }
             sampleX = -2
             guard cx >= 1, cy >= 1, cx + 1 < worldPixels, cy + 1 < worldPixels else { return false }
+            // 9 画素が同じタイルなら行ごとに続けて読み、タイル境界の判定を一度で済ませる。
+            let x = cx - left, y = cy - top
+            if let mask = current?.forest, x >= 1, y >= 1, x < tilePixels - 1, y < tilePixels - 1 {
+                let relief = current?.hillshade
+                var index = (y - 1) * tilePixels + x - 1
+                for row in 0..<3 {
+                    let k = row * 3
+                    forestSamples[k] = Int(mask[index])
+                    forestSamples[k + 1] = Int(mask[index + 1])
+                    forestSamples[k + 2] = Int(mask[index + 2])
+                    if let relief {
+                        samples[k] = Int(relief[index])
+                        samples[k + 1] = Int(relief[index + 1])
+                        samples[k + 2] = Int(relief[index + 2])
+                    }
+                    index += tilePixels
+                }
+                sampleX = cx
+                sampleY = cy
+                return true
+            }
             for k in 0..<9 {
                 let sx = cx + k % 3 - 1
                 let sy = cy + k / 3 - 1
@@ -316,6 +343,7 @@ public enum SurfaceRaster {
             return true
         }
 
+        var previousX = Int.min, previousY = Int.min
         for j in 0..<size {
             try checkCancellation()
             let b = j / grid
@@ -333,20 +361,25 @@ public enum SurfaceRaster {
                 let y0 = Int(floor(gy))
                 let wx = Int((gx - Double(x0)) * Double(weightOne))
                 let wy = Int((gy - Double(y0)) * Double(weightOne))
-                // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
-                let dx = x0 - left
-                let dy = y0 - top
-                if let layers = current, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
-                    let index = dy * tilePixels + dx
-                    store(0, layers, index)
-                    store(1, layers, index + 1)
-                    store(2, layers, index + tilePixels)
-                    store(3, layers, index + tilePixels + 1)
-                } else {
-                    try read(0, x0, y0)
-                    try read(1, x0 + 1, y0)
-                    try read(2, x0, y0 + 1)
-                    try read(3, x0 + 1, y0 + 1)
+                // 拡大時に同じ 4 画素を使う間は、重みだけを更新する。
+                if x0 != previousX || y0 != previousY {
+                    previousX = x0
+                    previousY = y0
+                    // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
+                    let dx = x0 - left
+                    let dy = y0 - top
+                    if let layers = current, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
+                        let index = dy * tilePixels + dx
+                        store(0, layers, index)
+                        store(1, layers, index + 1)
+                        store(2, layers, index + tilePixels)
+                        store(3, layers, index + tilePixels + 1)
+                    } else {
+                        try read(0, x0, y0)
+                        try read(1, x0 + 1, y0)
+                        try read(2, x0, y0 + 1)
+                        try read(3, x0 + 1, y0 + 1)
+                    }
                 }
                 let w00 = (weightOne - wx) * (weightOne - wy)
                 let w10 = wx * (weightOne - wy)
@@ -386,9 +419,9 @@ public enum SurfaceRaster {
                 }
                 out[j * size + i] = painter.paint(
                     ground: (groundValue + unit / 2) / unit,
-                    forest: steepen(min(forestValue, full), edge: forestEdge, gain: gain, floor: forestFloor),
+                    forest: contrast.apply(forestValue),
                     hillshade: shadeValue,
-                    water: steepen(waterValue, edge: 0.5, gain: gain, floor: 0)
+                    water: contrast.apply(waterValue)
                 )
             }
         }

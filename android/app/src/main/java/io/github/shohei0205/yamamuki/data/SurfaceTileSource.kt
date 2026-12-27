@@ -18,7 +18,7 @@ import java.io.File
  * 端末に置いた地表データの SQLite から、タイルの森林・水域の濃さを読む。
  * 森林・水域の画像(WebP か PNG)を復号して濃さにし、色にする処理は core の [SurfaceRaster.render] に任せる。
  * 陰影のレイヤーは、設定で陰影を表示にしているときだけ読む。
- * SQLite は読み取り専用で開く。呼び出しは 1 つのスレッドから順に行う。
+ * SQLite は読み取り専用で開く。同じデータベースへの呼び出しは並行させず、順に行う。
  *
  * @param datasetId SQLite の中の、地表のデータセットの ID(manifest の datasets の id)。
  */
