@@ -68,11 +68,13 @@ public enum SurfaceRaster {
         return drift >= previous.radiusKm ? previewSize / 2 : previewSize
     }
 
-    /// 広域画像に適した段から詳細の段まで、手元にあるタイルを区画ごとに選ぶ。
+    /// 広域画像も詳細と同じズームを優先し、足りない区画だけ近い親から最大 3 段まで探す。
     public struct PreviewLod {
         public let level: SurfaceLevel
         public let candidates: [SurfaceTile]
         private let depth: Int
+        private let frame: SurfaceFrame
+        private let size: Int
 
         private static func parent(_ tile: SurfaceTile, _ d: Int) -> SurfaceTile {
             SurfaceTile(z: tile.z - d, x: tile.x >> d, y: tile.y >> d)
@@ -80,43 +82,60 @@ public enum SurfaceRaster {
 
         public init?(_ frame: SurfaceFrame, surface: OnlineSurface, size: Int) {
             let inner = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon, radiusKm: frame.radiusKm / 2)
-            guard let detail = SurfaceRaster.chooseLevel(surface.levels, frame: inner),
-                  let wide = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size) else { return nil }
-            let depth = min(3, max(0, detail.z - wide.z))
-            self.depth = depth
-            // 詳細の区画のまま画素数を減らし、違う段のタイルも同じ格子で補間する。
-            level = SurfaceLevel(z: detail.z, tilePixels: detail.tilePixels >> depth)
+            guard let detail = SurfaceRaster.chooseLevel(surface.levels, frame: inner) else { return nil }
+            self.frame = frame
+            self.size = size
+            level = detail
+            depth = min(3, detail.z - surface.minZoom)
             var tiles = Set<SurfaceTile>()
-            for tile in SurfaceRaster.imageTiles(frame, level: level, size: size) {
+            for tile in SurfaceRaster.imageTiles(frame, level: detail, size: size) {
                 for d in 0...depth { tiles.insert(Self.parent(tile, d)) }
             }
             candidates = Array(tiles)
         }
 
-        public func pixels(_ tile: SurfaceTile, read: (SurfaceTile) -> [UInt32]?) -> [UInt32]? {
-            let side = level.tilePixels
-            for d in (0...depth).reversed() {
-                guard let source = read(Self.parent(tile, d)) else { continue }
-                if depth == 0 { return source }
-                let step = 1 << (depth - d)
-                let mask = (1 << d) - 1
-                let left = (tile.x & mask) * side * step + step / 2
-                let top = (tile.y & mask) * side * step + step / 2
-                var result = [UInt32](repeating: 0, count: side * side)
-                for i in result.indices {
-                    let row = (top + i / side * step) * OnlineSurface.tilePixels
-                    result[i] = source[row + left + i % side * step]
-                }
-                return result
+        func source(_ tile: SurfaceTile, read: (SurfaceTile) -> [UInt32]?) -> ImageTile? {
+            for d in 0...depth {
+                guard let pixels = read(Self.parent(tile, d)) else { continue }
+                return ImageTile(pixels: pixels, depth: d)
             }
             return nil
+        }
+
+        public func render(checkCancellation: () throws -> Void = {}, tile: (SurfaceTile) -> [UInt32]?) throws -> [UInt32] {
+            // 複数の区画を同じ親で補うときも、復号は 1 回だけにする。
+            var parents: [SurfaceTile: [UInt32]?] = [:]
+            return try SurfaceRaster.drawImageRows(WorldGrid(frame, size: size), level: level, size: size, rows: 0..<size,
+                                                   checkCancellation: checkCancellation) { key in
+                source(key) { candidate in
+                    if candidate.z == level.z { return tile(candidate) }
+                    if let known = parents[candidate] { return known }
+                    let pixels = tile(candidate)
+                    parents[candidate] = .some(pixels)
+                    return pixels
+                }
+            }
+        }
+    }
+
+    // 親タイルを区画ごとに拡大コピーせず、世界座標を親の段に移して直接読む。
+    struct ImageTile {
+        let pixels: [UInt32]
+        let depth: Int
+
+        func pixel(_ x: Int, _ y: Int, _ side: Int) -> UInt32 {
+            let col = (x >> depth) % side
+            let row = (y >> depth) % side
+            return pixels[row * side + col]
         }
     }
 
     // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
-    public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double) -> SurfaceFrame? {
+    public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double, online: Bool = false) -> SurfaceFrame? {
         let radius = radiusKm(rangeKm)
-        if let previous, previous.radiusKm <= 4 * radius,
+        // オンライン地図は拡大したら新しい縮尺のキャッシュを探す。
+        let maxRadius = online ? 2 * radius : 4 * radius
+        if let previous, previous.radiusKm <= maxRadius,
            GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm {
             return nil
         }
@@ -674,7 +693,9 @@ public enum SurfaceRaster {
                                    tile: (SurfaceTile) throws -> [UInt32]?) throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
         return try drawImageRows(WorldGrid(frame, size: size), level: level, size: size, rows: 0..<size,
-                                 checkCancellation: checkCancellation, tile: tile)
+                                 checkCancellation: checkCancellation) { key in
+            try tile(key).map { ImageTile(pixels: $0, depth: 0) }
+        }
     }
 
     // 辞書のロックは復号前に放し、同じタイルを使う帯だけが復号を待つ。
@@ -719,7 +740,7 @@ public enum SurfaceRaster {
                 group.addTask {
                     let pixels = try drawImageRows(world, level: level, size: width, rows: rows,
                                                    checkCancellation: { try Task.checkCancellation() }) {
-                        shared.pixels($0, decode: tile)
+                        shared.pixels($0, decode: tile).map { ImageTile(pixels: $0, depth: 0) }
                     }
                     return (rows.lowerBound * width, pixels)
                 }
@@ -734,7 +755,7 @@ public enum SurfaceRaster {
 
     private static func drawImageRows(_ worldGrid: WorldGrid, level: SurfaceLevel, size: Int, rows: Range<Int>,
                                       checkCancellation: () throws -> Void,
-                                      tile: (SurfaceTile) throws -> [UInt32]?) throws -> [UInt32] {
+                                      tile: (SurfaceTile) throws -> ImageTile?) throws -> [UInt32] {
         var out = [UInt32](repeating: 0, count: size * rows.count)
         let tilePixels = level.tilePixels
         let tilesPerSide = Int(SurfaceTiles.tileCount(level.z))
@@ -744,9 +765,9 @@ public enum SurfaceRaster {
         let vs = worldGrid.vs
         let unit = weightOne * weightOne
 
-        var loaded: [Int: [UInt32]?] = [:]
+        var loaded: [Int: ImageTile?] = [:]
         var currentKey = -1
-        var current: [UInt32]?
+        var current: ImageTile?
         // 4 画素ぶんの、透明度と、透明度を掛けた赤・緑・青。
         var alpha = [Int](repeating: 0, count: 4)
         var red = [Int](repeating: 0, count: 4)
@@ -773,17 +794,15 @@ public enum SurfaceRaster {
                 if let known = loaded[key] {
                     current = known
                 } else {
-                    let pixels = try tile(SurfaceTile(z: level.z, x: tx, y: ty))
-                    if let pixels, pixels.count != tilePixels * tilePixels {
+                    let source = try tile(SurfaceTile(z: level.z, x: tx, y: ty))
+                    if let pixels = source?.pixels, pixels.count != tilePixels * tilePixels {
                         throw SurfaceDataError("タイルの画素数 \(pixels.count) が \(tilePixels * tilePixels) ではありません")
                     }
-                    loaded[key] = .some(pixels)
-                    current = pixels
+                    loaded[key] = .some(source)
+                    current = source
                 }
             }
-            guard let pixels = current else { return store(k, 0) }
-            let index = (gy - top) * tilePixels + (gx - left)
-            store(k, pixels[index])
+            store(k, current?.pixel(gx, gy, tilePixels) ?? 0)
         }
 
         for j in rows {
@@ -805,7 +824,8 @@ public enum SurfaceRaster {
                 // 4 画素が先ほどのタイルに収まれば、タイルの位置を求め直さずに読む。
                 let dx = x0 - left
                 let dy = y0 - top
-                if let pixels = current, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
+                if let source = current, source.depth == 0, dx >= 0, dy >= 0, dx < tilePixels - 1, dy < tilePixels - 1 {
+                    let pixels = source.pixels
                     let index = dy * tilePixels + dx
                     store(0, pixels[index])
                     store(1, pixels[index + 1])

@@ -187,6 +187,32 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertNil(SurfaceRaster.previewFrame(south, lat: 35, lon: 139, rangeKm: 10))
     }
 
+    func testOnlinePreviewUsesDetailBeforeParentsAndReplacesMissingTiles() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 40)
+        let lod = try XCTUnwrap(SurfaceRaster.PreviewLod(frame, surface: .gsiStd, size: 64))
+        let fine = (0..<65536).map { UInt32(0xFF000000) | UInt32($0 & 255) * 0x010101 }
+        let coarse = [UInt32](repeating: 0xFF505050, count: 65536)
+        let expected = try SurfaceRaster.renderImage(frame, level: lod.level, size: 64) { _ in fine }
+        let partial = try lod.render { $0.z == lod.level.z ? nil : coarse }
+        XCTAssertTrue(partial.allSatisfy { $0 == 0xFF505050 })
+        var seen = Set<SurfaceTile>()
+        let mixed = try lod.render { tile in
+            XCTAssertTrue(seen.insert(tile).inserted)
+            if tile.z < lod.level.z {
+                XCTAssertEqual(lod.level.z - 1, tile.z)
+                return coarse
+            }
+            return tile.x < (1 << (tile.z - 1)) ? fine : nil
+        }
+        XCTAssertEqual(expected[10], mixed[10])
+        XCTAssertEqual(0xFF505050, mixed[55])
+        let filled = try lod.render { tile in
+            XCTAssertEqual(lod.level.z, tile.z)
+            return fine
+        }
+        XCTAssertEqual(expected, filled)
+    }
+
     func testPreviewLodUsesTheRightPartOfEachCachedLevel() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 40)
         XCTAssertEqual(SurfaceRaster.previewSizeForMove(nil, next: frame), 640)
@@ -195,17 +221,21 @@ final class SurfaceRasterTests: XCTestCase {
         let source = (0..<65536).map { UInt32($0) }
         for size in [320, 640] {
             let lod = try XCTUnwrap(SurfaceRaster.PreviewLod(frame, surface: .gsiStd, size: size))
-            let side = size == 320 ? 32 : 64
-            XCTAssertEqual(side, lod.level.tilePixels)
+            XCTAssertEqual(256, lod.level.tilePixels)
             let tile = SurfaceTiles.tileAt(0.001, -0.001, z: lod.level.z)
-            let parent = SurfaceTiles.tileAt(0.001, -0.001, z: try XCTUnwrap(lod.candidates.map(\.z).min()))
-            let coarse = try XCTUnwrap(lod.pixels(tile) { $0 == parent ? source : nil })
-            XCTAssertTrue(lod.candidates.contains(parent) && lod.candidates.contains(tile))
-            XCTAssertEqual(coarse.first, UInt32((256 - side) * 257))
-            XCTAssertEqual(coarse.last, 65535)
-            let fine = try XCTUnwrap(lod.pixels(tile) { $0 == tile ? source : nil })
-            XCTAssertEqual(fine.first, UInt32((128 / side) * 257))
-            XCTAssertNil(lod.pixels(tile) { _ in nil })
+            let x = tile.x * 256, y = tile.y * 256
+            for depth in 1...3 {
+                let parent = SurfaceTiles.tileAt(0.001, -0.001, z: tile.z - depth)
+                let coarse = try XCTUnwrap(lod.source(tile) { $0 == parent ? source : nil })
+                XCTAssertTrue(lod.candidates.contains(parent) && lod.candidates.contains(tile))
+                let side = 256 >> depth
+                XCTAssertEqual(UInt32((256 - side) * 257), coarse.pixel(x, y, 256))
+                XCTAssertEqual(65535, coarse.pixel(x + 255, y + 255, 256))
+            }
+            let fine = try XCTUnwrap(lod.source(tile) { $0 == tile ? source : nil })
+            XCTAssertEqual(0, fine.pixel(x, y, 256))
+            XCTAssertEqual(257, fine.pixel(x + 1, y + 1, 256))
+            XCTAssertNil(lod.source(tile) { _ in nil })
         }
     }
 
@@ -213,6 +243,10 @@ final class SurfaceRasterTests: XCTestCase {
         let frame = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 35, lon: 139, rangeKm: 10))
         XCTAssertEqual(frame.radiusKm, 2 * SurfaceRaster.radiusKm(10))
         XCTAssertNil(SurfaceRaster.previewFrame(frame, lat: 35.01, lon: 139, rangeKm: 10))
+        let wide = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 3 * SurfaceRaster.radiusKm(10))
+        XCTAssertNil(SurfaceRaster.previewFrame(wide, lat: 35, lon: 139, rangeKm: 10))
+        XCTAssertEqual(SurfaceRaster.previewFrame(wide, lat: 35, lon: 139, rangeKm: 10, online: true)?.radiusKm, frame.radiusKm)
+        XCTAssertNil(SurfaceRaster.previewFrame(frame, lat: 35.01, lon: 139, rangeKm: 10, online: true))
         XCTAssertNotNil(SurfaceRaster.previewFrame(frame, lat: 36, lon: 139, rangeKm: 10))
         XCTAssertNotNil(SurfaceRaster.previewFrame(frame, lat: 35, lon: 139, rangeKm: 1))
         XCTAssertNotNil(SurfaceRaster.previewFrame(frame, lat: 35, lon: 139, rangeKm: 100))
