@@ -1494,6 +1494,8 @@ private struct MountainDetailView: View {
                     details(m)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // 最後までめくったとき、下端に付かないようにする。
+                .padding(.bottom, 24)
             }
         }
         .padding([.horizontal, .top], 24)
