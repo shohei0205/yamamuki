@@ -1487,28 +1487,39 @@ private struct MountainDetailView: View {
                 Spacer()
                 Button(Strings.text("common_close")) { dismiss() }
             }
-            DetailRow(label: Strings.text("detail_elevation"), value: elevationLabel(m.elevationM))
-            DetailRow(label: Strings.text("detail_coordinate"), value: coordinateLabel(latitude: m.latitude, longitude: m.longitude))
-            if let viewpoint {
-                // 選んだ山頂そのものは、山頂からの距離が 0 なので出さない。
-                if viewpoint.id != m.id {
-                    DetailRow(label: Strings.text("detail_distance_from_summit"), value: distanceText(nearby.distanceKm))
+            // シートは半分の高さなので、小さい画面や、タグが多いとき、文字を大きくしているときに備えてめくれるようにする。
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    MountainTagsView(tags: m.displayTags)
+                    details(m)
                 }
-                if let current {
-                    let fromCurrent = GeoMath.distanceKm(current.latitude, current.longitude, m.latitude, m.longitude)
-                    DetailRow(label: Strings.text("detail_distance"), value: distanceText(fromCurrent))
-                }
-            } else {
-                DetailRow(label: Strings.text("detail_distance"), value: distanceText(nearby.distanceKm))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // 選んだ山頂にいるときは、移る先が今の場所と同じなので出さない。
-            if let onGoToSummit, viewpoint?.id != m.id {
-                Button(Strings.text("detail_go_to_summit"), action: onGoToSummit)
-            }
-            Spacer()
         }
-        .padding(24)
+        .padding([.horizontal, .top], 24)
         .mediumDetent()
+    }
+
+    @ViewBuilder
+    private func details(_ m: Mountain) -> some View {
+        DetailRow(label: Strings.text("detail_elevation"), value: elevationLabel(m.elevationM))
+        DetailRow(label: Strings.text("detail_coordinate"), value: coordinateLabel(latitude: m.latitude, longitude: m.longitude))
+        if let viewpoint {
+            // 選んだ山頂そのものは、山頂からの距離が 0 なので出さない。
+            if viewpoint.id != m.id {
+                DetailRow(label: Strings.text("detail_distance_from_summit"), value: distanceText(nearby.distanceKm))
+            }
+            if let current {
+                let fromCurrent = GeoMath.distanceKm(current.latitude, current.longitude, m.latitude, m.longitude)
+                DetailRow(label: Strings.text("detail_distance"), value: distanceText(fromCurrent))
+            }
+        } else {
+            DetailRow(label: Strings.text("detail_distance"), value: distanceText(nearby.distanceKm))
+        }
+        // 選んだ山頂にいるときは、移る先が今の場所と同じなので出さない。
+        if let onGoToSummit, viewpoint?.id != m.id {
+            Button(Strings.text("detail_go_to_summit"), action: onGoToSummit)
+        }
     }
 }
 
@@ -1617,6 +1628,7 @@ private struct PeakGroupView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(nearby.mountain.name).font(.body)
+                        MountainTagsView(tags: nearby.mountain.displayTags)
                         Text(Strings.format("detail_group_item", elevationListLabel(nearby.mountain.elevationM), distanceText(nearby.distanceKm)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
