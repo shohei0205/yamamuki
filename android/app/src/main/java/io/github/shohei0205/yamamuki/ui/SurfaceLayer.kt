@@ -5,6 +5,14 @@ package io.github.shohei0205.yamamuki.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.Shader
+import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,11 +63,69 @@ data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?, 
 
 private data class Viewport(val lat: Double, val lon: Double, val rangeKm: Double)
 
+// 頂点は元のタイルの位置に固定し、画像の四辺の 1 画素は補間のときだけ参照する。
+private class TileTexture(divisions: Int) {
+    val uv = FloatArray((divisions + 1) * (divisions + 1) * 2)
+    val indices = ShortArray(divisions * divisions * 6)
+
+    init {
+        val step = OnlineSurface.TILE_PIXELS.toFloat() / divisions
+        var i = 0
+        for (y in 0..divisions) for (x in 0..divisions) {
+            val a = y * (divisions + 1) + x
+            uv[2 * a] = 1 + x * step
+            uv[2 * a + 1] = 1 + y * step
+            if (x == divisions || y == divisions) continue
+            val c = a + divisions + 1
+            for (index in intArrayOf(a, a + 1, c, c + 1, c, a + 1)) indices[i++] = index.toShort()
+        }
+    }
+}
+
+private val tileTextures = listOf(1, 2, 4, 8).associateWith { TileTexture(it) }
+
 class MapTile(val bitmap: Bitmap, val mesh: SurfaceRaster.TileMesh) {
     val bounds = android.graphics.RectF().apply {
         val v = mesh.vertices
         set(v[0], v[1], v[0], v[1])
         for (i in 2 until v.size step 2) union(v[i], v[i + 1])
+    }
+
+    private val texture = tileTextures.getValue(mesh.divisions)
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    }
+
+    fun draw(canvas: Canvas) {
+        val vertices = mesh.vertices
+        val indices = texture.indices
+        if (Build.VERSION.SDK_INT >= 29 || !canvas.isHardwareAccelerated) {
+            canvas.drawVertices(Canvas.VertexMode.TRIANGLES, vertices.size, vertices, 0,
+                texture.uv, 0, null, 0, indices, 0, indices.size, paint)
+            return
+        }
+        // Android 9 以前のハードウェア Canvas では drawVertices を使えない。
+        val from = FloatArray(6)
+        val to = FloatArray(6)
+        val matrix = Matrix()
+        val triangle = Path()
+        for (start in indices.indices step 3) {
+            for (i in 0..2) {
+                val p = indices[start + i] * 2
+                texture.uv.copyInto(from, i * 2, p, p + 2)
+                vertices.copyInto(to, i * 2, p, p + 2)
+            }
+            if (!matrix.setPolyToPoly(from, 0, to, 0, 3)) continue
+            triangle.rewind()
+            triangle.moveTo(from[0], from[1])
+            triangle.lineTo(from[2], from[3])
+            triangle.lineTo(from[4], from[5])
+            triangle.close()
+            canvas.save()
+            canvas.concat(matrix)
+            canvas.drawPath(triangle, paint)
+            canvas.restore()
+        }
     }
 }
 
@@ -136,6 +202,29 @@ class FileSurfaceRenderer(
     }
 }
 
+// 表示済みの画像には書き込まない。元の 256 画素と、既に余白を付けた画像のどちらからもコピーできる。
+internal fun paddedTile(center: Bitmap, neighbors: List<Bitmap?>): Bitmap {
+    val side = OnlineSurface.TILE_PIXELS
+    val result = Bitmap.createBitmap(side + 2, side + 2, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(result)
+    val src = Rect()
+    val dst = Rect()
+    fun copy(from: Bitmap, sx: Int, sy: Int, x: Int, y: Int, width: Int, height: Int) {
+        val inset = (from.width - side) / 2
+        src.set(sx, sy, sx + width, sy + height)
+        src.offset(inset, inset)
+        dst.set(x, y, x + width, y + height)
+        canvas.drawBitmap(from, src, dst, null)
+    }
+    copy(center, 0, 0, 1, 1, side, side)
+    SurfaceRaster.tileBorders.forEachIndexed { i, edge ->
+        val neighbor = neighbors[i]
+        copy(neighbor ?: center, edge.sourceX(neighbor != null), edge.sourceY(neighbor != null),
+            edge.x, edge.y, edge.width, edge.height)
+    }
+    return result
+}
+
 /**
  * 地理院タイルを元の解像度で保持し、表示時に格子の頂点を地図の位置に合わせる。
  * 取ったタイルは [client] がメモリにだけ覚え、ファイルには保存しない。通信できなければ画像を作らない。
@@ -149,7 +238,7 @@ class OnlineSurfaceRenderer(
     override var previewRevision by mutableStateOf(0)
         private set
 
-    private class Decoded(val data: ByteArray, val bitmap: Bitmap)
+    private class Decoded(val data: ByteArray, var bitmap: Bitmap)
     private val decoded = SurfaceTileCache<Decoded>()
 
     // 表示中のタイルは容量制限でキャッシュから押し出されても再復号しない。
@@ -162,7 +251,8 @@ class OnlineSurfaceRenderer(
         val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return null
         if (bitmap.width != OnlineSurface.TILE_PIXELS || bitmap.height != OnlineSurface.TILE_PIXELS) return null
         val entry = Decoded(data, bitmap)
-        decoded.put(key, entry, data.size + bitmap.byteCount, coarse = false)
+        val paddedSide = OnlineSurface.TILE_PIXELS + 2
+        decoded.put(key, entry, data.size + paddedSide * paddedSide * 4, coarse = false)
         return entry
     }
 
@@ -173,21 +263,33 @@ class OnlineSurfaceRenderer(
             val cache = fetched?.tiles ?: client.cachedTiles(surface, keys)
             val next = mutableMapOf<SurfaceTile, Pair<Decoded, MapTile>>()
             var complete = fetched?.failed == 0
-            val tiles = keys.mapNotNull { key ->
+            // 先に全タイルを復号し、今回届いた画像を両側の補間に反映する。
+            val sources = mutableMapOf<SurfaceTile, Decoded>()
+            for (key in keys) {
                 coroutineContext.ensureActive()
                 val source = decode(key, cache[key])
-                if (source == null) {
-                    // 404 は画像のない区画。取得した画像を復号できないときは切り替えを保留する。
-                    if (key in cache) complete = false
-                    return@mapNotNull null
+                if (source != null) sources[key] = source
+                else if (key in cache) complete = false // 404 は画像なし。復号エラーのときだけ切り替えを保留する。
+            }
+            val tiles = sources.map { (key, source) ->
+                coroutineContext.ensureActive()
+                val old = placed[key]
+                val reusable = old?.second?.takeIf {
+                    old.first === source && SurfaceRaster.tileBorders.all { edge ->
+                        val adjacent = edge.neighbor(key)
+                        placed[adjacent]?.first === sources[adjacent]
+                    }
                 }
-                val old = if (frame == lastFrame) placed[key] else null
-                val entry = if (old != null && old.first === source) old else {
-                    val grid = old?.second?.mesh ?: SurfaceRaster.TileMesh(frame, key)
-                    source to MapTile(source.bitmap, grid)
+                val tile = if (reusable != null && frame == lastFrame) reusable else {
+                    val grid = old?.second?.mesh?.takeIf { frame == lastFrame } ?: SurfaceRaster.TileMesh(frame, key)
+                    // 復号時の画像と余白付き画像を二重にキャッシュしない。
+                    source.bitmap = reusable?.bitmap ?: paddedTile(
+                        source.bitmap, SurfaceRaster.tileBorders.map { sources[it.neighbor(key)]?.bitmap },
+                    )
+                    MapTile(source.bitmap, grid)
                 }
-                next[key] = entry
-                entry.second
+                next[key] = source to tile
+                tile
             }
             if (tiles.isEmpty() && fetched == null) return@withLock null
             placed = next

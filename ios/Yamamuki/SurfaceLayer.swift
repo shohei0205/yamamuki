@@ -128,6 +128,33 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     }
 }
 
+// 表示済みの画像を変更せず、同じ縮尺の隣から補間用の余白を作る。
+private func paddedTile(_ center: CGImage, neighbors: [CGImage?]) -> CGImage? {
+    let side = OnlineSurface.tilePixels
+    let size = side + 2
+    guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    context.interpolationQuality = .none
+    context.setBlendMode(.copy)
+    func copy(_ image: CGImage, sx: Int, sy: Int, x: Int, y: Int, width: Int, height: Int) {
+        let inset = (image.width - side) / 2
+        // タイルの座標は左上が原点。描画先の原点は左下にある。
+        context.saveGState()
+        context.clip(to: CGRect(x: x, y: size - y - height, width: width, height: height))
+        context.draw(image, in: CGRect(x: x - sx - inset, y: size - y + sy + inset - image.height,
+                                       width: image.width, height: image.height))
+        context.restoreGState()
+    }
+    copy(center, sx: 0, sy: 0, x: 1, y: 1, width: side, height: side)
+    for (i, edge) in SurfaceRaster.tileBorders.enumerated() {
+        let neighbor = neighbors[i]
+        copy(neighbor ?? center, sx: edge.sourceX(neighbor != nil), sy: edge.sourceY(neighbor != nil),
+             x: edge.x, y: edge.y, width: edge.width, height: edge.height)
+    }
+    return context.makeImage()
+}
+
 /// 地理院タイルを元の解像度で保持し、表示時に格子の頂点を地図の位置に合わせる。
 /// 取ったタイルは `client` がメモリにだけ覚え、ファイルには保存しない。通信できなければ画像を作らない。
 private actor OnlineSurfaceRenderer: SurfaceRenderer {
@@ -135,9 +162,11 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
     private let surface: OnlineSurface
 
     private let onTile: @Sendable () -> Void
-    private struct Decoded: Sendable {
+    private final class Decoded {
         let data: Data
-        let image: CGImage
+        var image: CGImage
+
+        init(data: Data, image: CGImage) { self.data = data; self.image = image }
     }
 
     private let decoded = SurfaceTileCache<Decoded>()
@@ -152,7 +181,8 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
               image.width == OnlineSurface.tilePixels, image.height == OnlineSurface.tilePixels else { return nil }
         let entry = Decoded(data: data, image: image)
-        decoded.put(key, value: entry, bytes: data.count + image.bytesPerRow * image.height, coarse: false)
+        let paddedSide = OnlineSurface.tilePixels + 2
+        decoded.put(key, value: entry, bytes: data.count + paddedSide * paddedSide * 4, coarse: false)
         return entry
     }
 
@@ -162,24 +192,44 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         else { cache = await client.cachedTiles(surface, tiles: keys) }
         var next: [SurfaceTile: (Decoded, MapTile)] = [:]
         var complete = fetched?.failed == 0
+        // 先に全タイルを復号し、今回届いた画像を両側の補間に反映する。
+        var sources: [SurfaceTile: Decoded] = [:]
+        for key in keys {
+            if Task.isCancelled { return nil }
+            if let source = decode(key, cache[key]) {
+                sources[key] = source
+            } else if cache[key] != nil {
+                complete = false // 404 は画像なし。復号エラーのときだけ切り替えを保留する。
+            }
+        }
         var tiles: [MapTile] = []
         for key in keys {
             if Task.isCancelled { return nil }
-            guard let source = decode(key, cache[key]) else {
-                // 404 は画像のない区画。取得した画像を復号できないときは切り替えを保留する。
-                if cache[key] != nil { complete = false }
-                continue
+            guard let source = sources[key] else { continue }
+            let old = placed[key]
+            let unchanged = old?.0 === source && SurfaceRaster.tileBorders.allSatisfy { edge in
+                let adjacent = edge.neighbor(key)
+                return placed[adjacent]?.0 === sources[adjacent]
             }
-            let old = frame == lastFrame ? placed[key] : nil
-            let entry: (Decoded, MapTile)
-            if let old, old.0.image === source.image {
-                entry = old
+            let tile: MapTile
+            if unchanged, frame == lastFrame, let old {
+                tile = old.1
             } else {
-                let mesh = old?.1.mesh ?? SurfaceRaster.TileMesh(frame, tile: key)
-                entry = (source, MapTile(image: source.image, mesh: mesh))
+                let image: CGImage
+                if unchanged, let old {
+                    image = old.1.image
+                } else {
+                    let neighbors = SurfaceRaster.tileBorders.map { sources[$0.neighbor(key)]?.image }
+                    guard let padded = paddedTile(source.image, neighbors: neighbors) else { return nil }
+                    image = padded
+                }
+                // 復号時の画像と余白付き画像を二重にキャッシュしない。
+                source.image = image
+                let mesh = frame == lastFrame ? old?.1.mesh : nil
+                tile = MapTile(image: image, mesh: mesh ?? SurfaceRaster.TileMesh(frame, tile: key))
             }
-            next[key] = entry
-            tiles.append(entry.1)
+            next[key] = (source, tile)
+            tiles.append(tile)
         }
         if tiles.isEmpty && fetched == nil { return nil }
         placed = next
