@@ -142,6 +142,18 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(seen.count, 4)
     }
 
+    func testOnlineBandsMatchSequentialImage() async throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
+        let level = SurfaceLevel(z: 4, tilePixels: 16)
+        let data: @Sendable (SurfaceTile) -> [UInt32]? = { key in
+            if key.x == 7 { return nil }
+            return (0..<256).map { UInt32($0) &* 0x1234567 ^ UInt32(key.y) }
+        }
+        let expected = try SurfaceRaster.renderImage(frame, level: level, size: 67, tile: data)
+        let actual = try await SurfaceRaster.renderImageDetail(frame, level: level, size: 67, tile: data)
+        XCTAssertEqual(expected, actual)
+    }
+
     func testTileBoundariesDoNotChangePixels() throws {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
         func draw(_ level: SurfaceLevel) throws -> [UInt32] {

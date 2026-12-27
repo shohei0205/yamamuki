@@ -497,11 +497,69 @@ public enum SurfaceRaster {
                                    checkCancellation: () throws -> Void = {},
                                    tile: (SurfaceTile) throws -> [UInt32]?) throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
-        var out = [UInt32](repeating: 0, count: size * size)
+        return try drawImageRows(WorldGrid(frame, size: size), level: level, size: size, rows: 0..<size,
+                                 checkCancellation: checkCancellation, tile: tile)
+    }
+
+    // 辞書のロックは復号前に放し、同じタイルを使う帯だけが復号を待つ。
+    private final class ImageTiles: @unchecked Sendable {
+        private final class Entry {
+            let lock = NSLock()
+            var decoded = false
+            var pixels: [UInt32]?
+        }
+
+        private let lock = NSLock()
+        private var entries: [SurfaceTile: Entry] = [:]
+
+        func pixels(_ key: SurfaceTile, decode: (SurfaceTile) -> [UInt32]?) -> [UInt32]? {
+            lock.lock()
+            let entry = entries[key] ?? Entry()
+            entries[key] = entry
+            lock.unlock()
+            entry.lock.lock()
+            defer { entry.lock.unlock() }
+            if !entry.decoded {
+                entry.pixels = decode(key)
+                entry.decoded = true
+            }
+            return entry.pixels
+        }
+    }
+
+    /// 方位盤の地図を横長の帯に分けて描く。異なるタイルは同時に復号できる。
+    public static func renderImageDetail(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size,
+                                         tile: @escaping @Sendable (SurfaceTile) -> [UInt32]?) async throws -> [UInt32] {
+        guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
+        let workers = min(size, 4, max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
+        let world = WorldGrid(frame, size: size)
+        let shared = ImageTiles()
+        return try await withThrowingTaskGroup(of: (Int, [UInt32]).self) { group in
+            for i in 0..<workers {
+                let rows = (size * i / workers)..<(size * (i + 1) / workers)
+                group.addTask {
+                    let pixels = try drawImageRows(world, level: level, size: size, rows: rows,
+                                                   checkCancellation: { try Task.checkCancellation() }) {
+                        shared.pixels($0, decode: tile)
+                    }
+                    return (rows.lowerBound * size, pixels)
+                }
+            }
+            var out = [UInt32](repeating: 0, count: size * size)
+            for try await (start, pixels) in group {
+                out.replaceSubrange(start..<(start + pixels.count), with: pixels)
+            }
+            return out
+        }
+    }
+
+    private static func drawImageRows(_ worldGrid: WorldGrid, level: SurfaceLevel, size: Int, rows: Range<Int>,
+                                      checkCancellation: () throws -> Void,
+                                      tile: (SurfaceTile) throws -> [UInt32]?) throws -> [UInt32] {
+        var out = [UInt32](repeating: 0, count: size * rows.count)
         let tilePixels = level.tilePixels
         let tilesPerSide = Int(SurfaceTiles.tileCount(level.z))
         let worldPixels = tilesPerSide * tilePixels
-        let worldGrid = WorldGrid(frame, size: size)
         let nodes = worldGrid.nodes
         let us = worldGrid.us
         let vs = worldGrid.vs
@@ -549,7 +607,7 @@ public enum SurfaceRaster {
             store(k, pixels[index])
         }
 
-        for j in 0..<size {
+        for j in rows {
             try checkCancellation()
             let b = j / grid
             let fy = (Double(j) + 0.5 - Double(b * grid)) / Double(grid)
@@ -587,7 +645,7 @@ public enum SurfaceRaster {
                 // 透明度は 0〜255 に重み(合計 weightOne の 2 乗)を掛けた値、色はさらに透明度を掛けた値。
                 let alphaSum = alpha[0] * w00 + alpha[1] * w10 + alpha[2] * w01 + alpha[3] * w11
                 if alphaSum == 0 {
-                    out[j * size + i] = 0
+                    out[(j - rows.lowerBound) * size + i] = 0
                     continue
                 }
                 func unpremultiply(_ c: [Int]) -> UInt32 {
@@ -595,7 +653,7 @@ public enum SurfaceRaster {
                     return UInt32(min(max((sum + alphaSum / 2) / alphaSum, 0), 255))
                 }
                 let outAlpha = UInt32((alphaSum + unit / 2) / unit)
-                out[j * size + i] = outAlpha << 24 | unpremultiply(red) << 16 | unpremultiply(green) << 8 | unpremultiply(blue)
+                out[(j - rows.lowerBound) * size + i] = outAlpha << 24 | unpremultiply(red) << 16 | unpremultiply(green) << 8 | unpremultiply(blue)
             }
         }
         return out

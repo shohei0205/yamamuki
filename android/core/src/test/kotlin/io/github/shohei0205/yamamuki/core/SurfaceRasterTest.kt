@@ -171,6 +171,23 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun onlineBandsShareDecodedAndMissingTiles() = kotlinx.coroutines.runBlocking<Unit> {
+        val frame = SurfaceFrame(0.0, 0.0, 1500.0)
+        val level = SurfaceLevel(4, 16)
+        fun data(key: SurfaceTile) = if (key.x == 7) null else IntArray(256) { (it * 0x1234567) xor key.y }
+        val expected = SurfaceRaster.renderImage(frame, level, 67, tile = ::data)
+        val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<SurfaceTile>()
+        val actual = SurfaceRaster.renderImageDetail(frame, level, 67) {
+            check(seen.add(it))
+            data(it)
+        }
+        kotlin.test.assertContentEquals(expected, actual)
+        assertFailsWith<IllegalStateException> {
+            SurfaceRaster.renderImageDetail(frame, level, 67) { error("復号失敗") }
+        }
+    }
+
+    @Test
     fun tileBoundariesDoNotChangePixels() {
         val frame = SurfaceFrame(0.0, 0.0, 1500.0)
         fun draw(level: SurfaceLevel): IntArray {

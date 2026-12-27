@@ -601,10 +601,47 @@ object SurfaceRaster {
     ): IntArray {
         require(size > 0) { "画像の一辺 $size が正の数ではありません" }
         val out = IntArray(size * size)
+        drawImageRows(WorldGrid(frame, size), level, size, out, 0, size, checkCancellation, tile)
+        return out
+    }
+
+    /** 方位盤の地図を横長の帯に分けて描く。異なるタイルの [tile] は同時に呼ぶことがある。 */
+    suspend fun renderImageDetail(
+        frame: SurfaceFrame,
+        level: SurfaceLevel,
+        size: Int = SIZE,
+        tile: (SurfaceTile) -> IntArray?,
+    ): IntArray {
+        require(size > 0) { "画像の一辺 $size が正の数ではありません" }
+        val workers = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, minOf(size, 4))
+        val grid = WorldGrid(frame, size)
+        val out = IntArray(size * size)
+        // 同じタイルを使う帯だけが復号を待つ。欠けたタイルも含め、復号は 1 枚につき 1 回。
+        val shared = HashMap<SurfaceTile, Lazy<IntArray?>>()
+        fun decode(key: SurfaceTile): IntArray? {
+            val entry = synchronized(shared) { shared.getOrPut(key) { lazy { tile(key) } } }
+            return entry.value
+        }
+        coroutineScope {
+            repeat(workers) { i ->
+                launch(Dispatchers.Default) {
+                    drawImageRows(
+                        grid, level, size, out, size * i / workers, size * (i + 1) / workers,
+                        { coroutineContext.ensureActive() }, ::decode,
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    private fun drawImageRows(
+        grid: WorldGrid, level: SurfaceLevel, size: Int, out: IntArray, start: Int, end: Int,
+        checkCancellation: () -> Unit, tile: (SurfaceTile) -> IntArray?,
+    ) {
         val tilePixels = level.tilePixels
         val tilesPerSide = SurfaceTiles.tileCount(level.z).toLong()
         val worldPixels = tilesPerSide * tilePixels
-        val grid = WorldGrid(frame, size)
         val nodes = grid.nodes
         val us = grid.us
         val vs = grid.vs
@@ -651,7 +688,7 @@ object SurfaceRaster {
             store(k, pixels[index])
         }
 
-        for (j in 0 until size) {
+        for (j in start until end) {
             checkCancellation()
             val b = j / GRID
             val fy = (j + 0.5 - b * GRID) / GRID
@@ -700,6 +737,5 @@ object SurfaceRaster {
                     unpremultiply(blue, w00, w10, w01, w11, aSum)
             }
         }
-        return out
     }
 }

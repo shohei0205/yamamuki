@@ -25,7 +25,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -88,9 +87,7 @@ class OnlineSurfaceRenderer(private val client: OnlineSurfaceClient, private val
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
-            val pixels = SurfaceRaster.renderImage(
-                frame, level, size, checkCancellation = { coroutineContext.ensureActive() },
-            ) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
+            val pixels = SurfaceRaster.renderImageDetail(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
         }
     }

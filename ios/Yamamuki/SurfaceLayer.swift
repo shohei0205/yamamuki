@@ -94,8 +94,8 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         else { return nil }
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if fetched.tiles.isEmpty && fetched.failed > 0 { return nil }
-        guard let pixels = try? SurfaceRaster.renderImage(
-            frame, level: level, size: size, checkCancellation: { try Task.checkCancellation() },
+        guard let pixels = try? await SurfaceRaster.renderImageDetail(
+            frame, level: level, size: size,
             tile: { fetched.tiles[$0].flatMap(decodeOnlineTile) }
         ), let image = makeImage(pixels, size: size) else { return nil }
         return RenderedSurface(image: image, complete: fetched.failed == 0)
