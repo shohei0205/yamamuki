@@ -34,6 +34,11 @@ private let flagPole = Color(hex: 0x333333)
 private let fanShade = Color(hex: 0xB08D57)
 let fanEdge = Color(hex: 0xF2A65A)
 let tapeInk = Color(hex: 0x2E3A40)
+/// 眺望の夜空の上に描く、方位目盛りと札の色。
+private let tapeInkDark = Color(hex: 0xF2F5FA)
+private let tapeSubtleDark = Color(hex: 0xC3CCDA)
+private let tapePanelDark = Color(hex: 0x16244A)
+private let northRedDark = Color(hex: 0xFF8A80)
 let tapeSubtle = Color(hex: 0x6B7178)
 /// 方位目盛りの 10° ごとと 5° ごとの線の長さ。
 private let tapeMajorTick: CGFloat = 14
@@ -933,8 +938,12 @@ struct DialCanvasView: View, Animatable {
 
 /// 画面上部の方位目盛り。向いている方位 `headingDeg` が中央に来る。上端は高さが決まっているので文字の倍率を掛けない。
 /// 画面の幅に方位 `spanDeg` 度を入れる(眺望ではピンチで変わる)。幅が 30° 以下のときは、1° ごとに線を引き、10° ごとに数字を出す。
-/// 方位盤と眺望(`PanoramaSceneView`)で使う。Android の drawTape と同じ。
-func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, spanDeg: Double = tapeSpanDeg) {
+/// 方位盤と眺望(`PanoramaSceneView`)で使う。暗い空(眺望の夜)の上では `dark` にして、帯を暗く、線と文字を明るくする。Android の drawTape と同じ。
+func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, spanDeg: Double = tapeSpanDeg, dark: Bool = false) {
+    let panel = dark ? tapePanelDark : .white
+    let ink = dark ? tapeInkDark : tapeInk
+    let subtle = dark ? tapeSubtleDark : tapeSubtle
+    let north = dark ? northRedDark : northRed
     let center = size.width / 2
     let half = spanDeg / 2
     let stepDeg = DialGeometry.tapeStepDeg(spanDeg)
@@ -947,7 +956,7 @@ func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, 
         layer.fill(
             band,
             with: .linearGradient(
-                Gradient(colors: [.white.opacity(0), .white.opacity(0.55), .white.opacity(0)]),
+                Gradient(colors: [panel.opacity(0), panel.opacity(0.55), panel.opacity(0)]),
                 startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: size.width, y: 0)
             )
         )
@@ -980,14 +989,14 @@ func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, 
         let length = major ? tapeMajorTick : tapeMinorTick
         ctx.stroke(
             line(CGPoint(x: x, y: tapeHeight - baseline), CGPoint(x: x, y: tapeHeight - baseline - length)),
-            with: .color(tapeInk.opacity(opacity)),
+            with: .color(ink.opacity(opacity)),
             style: StrokeStyle(lineWidth: major ? 2.5 : 1.5, lineCap: .round)
         )
         let label: MeasuredText
         if let cardinal = DialGeometry.cardinalLabel(tick.angleDeg) {
-            label = measuredText(ctx, cardinal, size: cardinal.count == 1 ? 20 : 14, color: cardinal == "N" ? northRed : tapeInk)
+            label = measuredText(ctx, cardinal, size: cardinal.count == 1 ? 20 : 14, color: cardinal == "N" ? north : ink)
         } else if tick.angleDeg % (fine ? 10 : 30) == 0 {
-            label = measuredText(ctx, String(tick.angleDeg), size: 11, color: tapeSubtle.opacity(opacity))
+            label = measuredText(ctx, String(tick.angleDeg), size: 11, color: subtle.opacity(opacity))
         } else {
             continue
         }
@@ -996,10 +1005,10 @@ func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, 
 }
 
 /// 目盛りの中央を指す赤い印と、その下の淡い白の札に「北東 45°　標高 312m」(標高 `altitudeM` は分かるときだけ)。
-/// 文字の大きさは `fontSize`、札の白の濃さは `panelOpacity`。方位盤と眺望で使う。
+/// 文字の大きさは `fontSize`、札の白の濃さは `panelOpacity`。暗い空の上では `dark` にして、札を暗く、文字を明るくする。方位盤と眺望で使う。
 func drawHeadingReadout(
     _ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, altitudeM: Double?, fontSize: CGFloat,
-    panelOpacity: Double
+    panelOpacity: Double, dark: Bool = false
 ) {
     let center = size.width / 2
     let caret: CGFloat = 5
@@ -1009,12 +1018,12 @@ func drawHeadingReadout(
             CGPoint(x: center + caret, y: tapeHeight),
             CGPoint(x: center - caret, y: tapeHeight),
         ]),
-        with: .color(northRed)
+        with: .color(dark ? northRedDark : northRed)
     )
     let parts = readoutParts(headingDeg: headingDeg, altitudeM: altitudeM)
     let font = Font.system(size: fontSize, weight: .bold)
-    let text = ctx.resolve(Text(parts.direction).font(font).foregroundColor(tapeInk)
-        + Text(parts.altitude).font(font).foregroundColor(tapeSubtle))
+    let text = ctx.resolve(Text(parts.direction).font(font).foregroundColor(dark ? tapeInkDark : tapeInk)
+        + Text(parts.altitude).font(font).foregroundColor(dark ? tapeSubtleDark : tapeSubtle))
     let textSize = text.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
     let padX: CGFloat = 12
     let padY: CGFloat = 3
@@ -1022,7 +1031,7 @@ func drawHeadingReadout(
                       width: textSize.width + padX * 2, height: textSize.height + padY * 2)
     let radius = pill.height / 2
     // 札は目盛りの帯と同じくらいの淡い白にして、帯より目立たせない。同心円と重なっても文字が読める程度の濃さは残す。
-    ctx.fill(Path(roundedRect: pill, cornerRadius: radius), with: .color(.white.opacity(panelOpacity)))
+    ctx.fill(Path(roundedRect: pill, cornerRadius: radius), with: .color((dark ? tapePanelDark : .white).opacity(panelOpacity)))
     ctx.draw(text, at: CGPoint(x: pill.minX + padX, y: pill.minY + padY), anchor: .topLeading)
 }
 

@@ -22,7 +22,7 @@ public struct PanoramaGpuInput: Sendable {
     /// 求められない標高の代わりの値(m)。
     public static let missingM: Float = -1.0e9
     /// `ints`・`floats` の、段の値より前に置く値の数。
-    public static let intHeader = 14
+    public static let intHeader = 13
     public static let floatHeader = 8
 
     public init(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil,
@@ -44,7 +44,7 @@ public struct PanoramaGpuInput: Sendable {
             Int32(width), Int32(height), Int32(rings.count), cover == nil ? 0 : 1,
             Int32(palette.stops.count), Int32(palette.openStops.count), Int32(palette.forestStops.count),
             Int32(bitPattern: palette.sea), Int32(bitPattern: palette.hazeColor),
-            Int32(bitPattern: palette.skyHorizon), Int32(bitPattern: palette.skyZenith),
+            Int32(bitPattern: palette.skyHorizon),
             Int32(layers.count), Int32(Self.intHeader + beforeTexture), Int32(Self.floatHeader + beforeTexture),
         ]
         var floats: [Double] = [
@@ -303,12 +303,12 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
         // 地図の色(0〜255)と透明度(0〜1)。透明なら次に広い画像で求め直し、どこにも無ければ透明度は 0。
         float4 textureAt(thread const Data& d, float e, float n) {
             float r = max(abs(e), abs(n));
-            int layers = d.I[11];
+            int layers = d.I[10];
             for (int k = 0; k < layers; k++) {
-                float halfKm = d.F[d.I[13] + k];
+                float halfKm = d.F[d.I[12] + k];
                 if (r > halfKm) continue;
-                int size = d.I[d.I[12] + 2 * k];
-                int offset = d.I[d.I[12] + 2 * k + 1];
+                int size = d.I[d.I[11] + 2 * k];
+                int offset = d.I[d.I[11] + 2 * k + 1];
                 float perKm = float(size) / (2.0 * halfKm);
                 float gx = (e + halfKm) * perKm - 0.5;
                 float gy = (halfKm - n) * perKm - 0.5;
@@ -380,12 +380,8 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             float eyeM = F[2];
             float maxKm = F[3];
             bool hasCover = I[3] != 0;
-            float3 skyHorizon = rgb(I[9]);
-            float3 skyZenith = rgb(I[10]);
-            for (int y = 0; y < height; y++) {
-                float deg = topDeg - (float(y) + 0.5) * degPerPx;
-                P[y * width + x] = pack(blend(skyHorizon, skyZenith, clamp(deg / 25.0, 0.0, 1.0)));
-            }
+            // 空は透明にする(TerrainPanorama.sky)。
+            for (int y = 0; y < height; y++) P[y * width + x] = 0u;
             float bearing = (F[7] + (float(x) + 0.5) * degPerPx) * M_PI_F / 180.0;
             float se = sin(bearing);
             float ce = cos(bearing);
@@ -434,7 +430,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                             float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
                             float shadeValue = shade(d, e, n);
                             float3 color = ground(d, ground0, sea, shadeValue, forest, water, reflection);
-                            if (d.I[11] > 0) {
+                            if (d.I[10] > 0) {
                                 float4 map = textureAt(d, e, n);
                                 if (map.a > 0.0) {
                                     float3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * d.F[6]));

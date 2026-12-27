@@ -83,7 +83,7 @@ final class PanoramaTextureTests: XCTestCase {
             let white = PanoramaTexture(layers: [layer(4, 4) { _, _ in 0xFFFFFFFF }], shadeStrength: 0, ridgeShade: ridgeShade)
             let out = TerrainPanorama.render(grid, eyeM: 103.6, view: view, palette: .view, texture: white)
             let top = try XCTUnwrap((0..<view.height).first {
-                out[$0 * view.width] != PanoramaPalette.view.sky(view.topDeg - (Double($0) + 0.5) * view.degPerPx)
+                out[$0 * view.width] != TerrainPanorama.sky
             })
             return Double(out[top * view.width] & 0xFF)
         }
@@ -115,9 +115,9 @@ final class PanoramaTextureTests: XCTestCase {
         let cover = PanoramaCover(rings: rings, forest: empty, water: empty)
         for (c, start) in [(nil, 1), (cover, 34)] as [(PanoramaCover?, Int32)] {
             let input = PanoramaGpuInput(grid: grid, eyeM: 0, view: PanoramaView(), palette: .view, cover: c, texture: texture)
-            XCTAssertEqual(input.ints[11], 2)
-            XCTAssertEqual(Array(input.ints[Int(input.ints[12])...]), [2, start, 3, start + 4])
-            XCTAssertEqual(Array(input.floats[Int(input.ints[13])...]), [1, 4])
+            XCTAssertEqual(input.ints[10], 2)
+            XCTAssertEqual(Array(input.ints[Int(input.ints[11])...]), [2, start, 3, start + 4])
+            XCTAssertEqual(Array(input.floats[Int(input.ints[12])...]), [1, 4])
             XCTAssertEqual(input.floats[5], 0.75)
             XCTAssertEqual(input.floats[6], 0.25)
         }

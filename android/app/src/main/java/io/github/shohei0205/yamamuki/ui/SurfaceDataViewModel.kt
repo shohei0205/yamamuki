@@ -28,6 +28,7 @@ import io.github.shohei0205.yamamuki.core.SurfaceSetSummary
 import io.github.shohei0205.yamamuki.core.SurfaceType
 import io.github.shohei0205.yamamuki.core.SurfaceTypeCheck
 import io.github.shohei0205.yamamuki.core.SurfaceTypes
+import io.github.shohei0205.yamamuki.settings.PanoramaTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -472,6 +473,11 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
     /** 3D の眺望を描く最も遠い距離(km)を変える。 */
     fun setPanoramaDistance(km: Int) {
         app.settings.update { it.copy(panoramaDistanceKm = km) }
+    }
+
+    /** 眺望の空と山肌の色を合わせる時間帯。眺望は作り直さない。 */
+    fun setPanoramaTime(time: PanoramaTime) {
+        app.settings.update { it.copy(panoramaTime = time) }
     }
 
     /**
