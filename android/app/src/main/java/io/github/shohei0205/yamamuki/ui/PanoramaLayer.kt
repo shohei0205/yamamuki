@@ -852,7 +852,8 @@ private fun panoramaScreen(
     verticalScale: Double,
     skylineRatio: Double,
 ): PanoramaScreen {
-    val pxPerDeg = PanoramaScreen.pxPerDeg(widthPx, fovDeg)
+    // 描画だけは、バネで一時的に広がったり狭まったりする幅をそのまま使う。
+    val pxPerDeg = widthPx / fovDeg
     val horizonY = baseHorizonY(image, heightPx, pxPerDeg, verticalScale, skylineRatio) + tiltDeg * pxPerDeg * verticalScale
     return PanoramaScreen(widthPx, headingDeg, pxPerDeg, horizonY, verticalScale)
 }

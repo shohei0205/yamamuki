@@ -16,6 +16,8 @@ struct DialTouchSurface: UIViewRepresentable {
     /// 3D で、縦にも動かせるか(拡大中だけ true を返す)。nil なら 2D。3D では、横は `canFling`、縦はこれが true のときだけ速さを数え、
     /// 動かせない向きに慣性が付かないようにする。二本指の回転の速さは数えない。
     var pansVertically: (() -> Bool)?
+    /// 2D の表示範囲。拡縮の限界付近で回転を見分けるために使う。
+    var mapRangeKm: Double?
     /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか(`PinchLock`)。
     var separatesPinch: () -> Bool = { false }
     let onPan: (Double, Double, Double) -> Void
@@ -56,7 +58,7 @@ struct DialTouchSurface: UIViewRepresentable {
                 dragging = false
                 multiTouch = false
                 stoppedFling = callbacks?.fling.isRunning == true
-                callbacks?.fling.stop()
+                callbacks?.fling.touchDown()
                 callbacks?.onTouch(true)
                 velocity = SwipeVelocity()
             }
@@ -94,8 +96,9 @@ struct DialTouchSurface: UIViewRepresentable {
                         y: Double((p.y + q.y) / 2 - bounds.height) + originBottom)
                 }
                 var step = PinchStep(zoom: zoom, rotationDeg: Heading.delta(0, angle))
-                if callbacks?.separatesPinch() == true {
-                    step = pinchLock.filter(zoom: step.zoom, rotationDeg: step.rotationDeg, span: Double(oldDistance))
+                if let callbacks, let range = callbacks.mapRangeKm, callbacks.canFling() {
+                    step = pinchLock.filter(zoom: step.zoom, rotationDeg: step.rotationDeg, span: Double(oldDistance),
+                                            rangeKm: range, separate: callbacks.separatesPinch())
                 }
                 pinchCenter = midpoint(c, d)
                 if let callbacks, let time = touches.first?.timestamp {
@@ -138,11 +141,13 @@ struct DialTouchSurface: UIViewRepresentable {
                     }
                 }
             }
+            if active.isEmpty { callbacks?.fling.finishGesture() }
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
             // 残った指を新しいドラッグやタップとして扱わない。
             multiTouch = true
+            callbacks?.fling.stop()
             pinch = PinchVelocity()
             active.removeAll { touches.contains($0) }
             if active.isEmpty { callbacks?.onTouch(false) }

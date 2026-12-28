@@ -3,6 +3,68 @@
 
 import Foundation
 
+/// 境界を越えて引いた距離。上下は画面上の距離、拡縮は倍率の自然対数で扱う。
+public struct EdgePull: Equatable {
+    public let distance: Double
+    public let anchor: PlanOffset?
+    public init(_ distance: Double = 0, anchor: PlanOffset? = nil) {
+        self.distance = distance
+        self.anchor = anchor
+    }
+
+    /// 指を戻すときは、境界の外に出た分を先に戻す。
+    public func move(_ delta: Double, range: ClosedRange<Double>) -> (Double, EdgePull) {
+        guard delta.isFinite, range.lowerBound < range.upperBound else { return (0, EdgePull()) }
+        let requested = distance + delta
+        let applied = min(max(requested, range.lowerBound), range.upperBound)
+        return (applied, EdgePull(requested - applied))
+    }
+
+    public func zoom(_ factor: Double, span: Double, panorama: Bool, midpoint: PlanOffset? = nil) -> (Double, EdgePull) {
+        guard factor > 0, factor.isFinite else { return (1, self) }
+        let near = panorama ? PanoramaScreen.minFovDeg : DialGeometry.minRangeKm
+        let far = panorama ? PanoramaScreen.maxFovDeg : DialGeometry.maxRangeKm
+        let (step, pull) = move(log(factor), range: log(span / far)...log(span / near))
+        // 限界に着いたときの指の中点を、戻り切るまで拡縮の中心にする。
+        return (exp(step), pull.distance == 0 ? pull : EdgePull(pull.distance, anchor: anchor ?? midpoint))
+    }
+
+    /// 引くほど重くし、表示上のずれを limit 以内に抑える。
+    public func offset(limit: Double) -> Double { limit > 0 ? distance / (1.5 + abs(distance) / limit) : 0 }
+    public var scale: Double { exp(offset(limit: 0.24)) }
+    public static let returnS = 0.45
+
+    /// 拡縮しても中点の下の地図が動かないよう、描画原点を補正する。
+    public func mapShift() -> PlanOffset {
+        guard let anchor else { return PlanOffset(x: 0, y: 0) }
+        return PlanOffset(x: anchor.x * (1 - scale), y: anchor.y * (1 - scale))
+    }
+
+    /// 境界に着いた速さを引き継ぎ、臨界減衰で戻す。
+    public func returning(seconds: Double, speed: Double) -> EdgePull {
+        guard seconds < Self.returnS else { return EdgePull() }
+        let v = speed * distance > 0 ? speed : 0
+        let t = 24 * seconds
+        return EdgePull((distance * (1 + t) + v * seconds) * exp(-t), anchor: anchor)
+    }
+}
+
+/// 二本指を置いてからの回転を追い、拡縮の限界では小さなねじれだけを無視する。
+public struct MapRotation {
+    private var totalDeg = 0.0
+    private var rotating = false
+
+    public init() {}
+
+    public mutating func step(_ angle: Double, pull: EdgePull) -> Double {
+        guard angle.isFinite else { return 0 }
+        totalDeg += angle
+        // 一度回し始めたら、限界に達したり逆向きに回したりしても止めない。
+        if abs(totalDeg) >= 3 { rotating = true }
+        return pull.distance == 0 || rotating ? angle : 0
+    }
+}
+
 /// ドラッグ中の指の位置から、離したときの速さを求める。位置は pt(Android は dp)、時刻は秒。
 public struct SwipeVelocity {
     /// 速さを求めるのに使う、直近の時間(秒)。長いと、加速しながら離したときに実際より遅くなる。

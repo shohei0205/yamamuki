@@ -882,7 +882,8 @@ struct PanoramaSceneView: View {
     }
 
     private func screen(_ size: CGSize) -> PanoramaScreen {
-        let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: Double(size.width), fovDeg: fovDeg)
+        // 描画だけは、バネで一時的に広がったり狭まったりする幅をそのまま使う。
+        let pxPerDeg = Double(size.width) / fovDeg
         let horizonY = baseHorizonY(size, pxPerDeg: pxPerDeg) + tiltDeg * pxPerDeg * verticalScale
         return PanoramaScreen(widthPx: Double(size.width), headingDeg: headingDeg, pxPerDeg: pxPerDeg, horizonY: horizonY,
                               verticalScale: verticalScale)

@@ -36,6 +36,34 @@ class PanoramaFrameTest {
     }
 
     @Test
+    fun pullMovesOnlyTheDisplayPastEachEdge() {
+        val start = PanoramaAim(10.0, 15.0)
+        for (sign in listOf(-1.0, 1.0)) {
+            val (dy, pull) = EdgePull().move(sign * 5000, summit.travel(start))
+            val edge = summit.swiped(start, 0.0, dy, false)
+            val shift = (summit.displayTilt(edge, pull) - edge.tiltDeg) * summit.screen(edge).pxPerDeg
+            assertTrue(shift * sign in (summit.heightPx * 0.14)..(summit.heightPx * 0.16))
+            val (back, rest) = pull.move(-sign * 5000, summit.travel(edge))
+            assertEquals(-dy, back, 1e-9)
+            assertEquals(0.0, rest.distance)
+        }
+        assertEquals(EdgePull(), EdgePull().move(50.0, summit.travel(start.copy(fovDeg = 60.0))).second)
+    }
+
+    @Test
+    fun pinchPastInitialZoomKeepsReturningTiltOnScreen() {
+        val before = PanoramaAim(0.0, 59.9)
+        val after = PanoramaAim(0.0, 60.1)
+        val pull = EdgePull(90.0)
+        fun offset(aim: PanoramaAim, remaining: EdgePull) =
+            summit.displayTilt(aim, remaining) * summit.screen(aim).pxPerDeg
+        assertEquals(offset(before, pull), offset(after, pull), 1e-9)
+        val middle = offset(after, pull.returning(0.1, 0.0))
+        assertTrue(middle > 0 && middle < offset(after, pull))
+        assertEquals(0.0, offset(after, pull.returning(0.5, 0.0)))
+    }
+
+    @Test
     fun swipeFollowsFinger() {
         val before = PanoramaAim(100.0, 20.0, -5.0)
         val after = summit.swiped(before, 30.0, -40.0, turns = true)

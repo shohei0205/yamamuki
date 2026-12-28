@@ -52,6 +52,30 @@ class PinchLockTest {
     }
 
     @Test
+    fun rotationNearEitherLimitIgnoresChangesInFingerSpacing() {
+        for (separate in listOf(false, true)) {
+            for (range in listOf(2.0, 2.01, 79.9, 80.0)) {
+                val lock = PinchLock()
+                val drift = if (range < 3) 1.01 else 0.99
+                assertEquals(none, lock.filter(drift, 0.5, 200.0, range, separate))
+                repeat(8) {
+                    assertEquals(PinchStep(1.0, 3.0), lock.filter(drift, 3.0, 200.0, range, separate))
+                }
+                val zoom = if (range < 3) 0.9 else 1.1
+                assertEquals(PinchStep(zoom, 1.0), lock.filter(zoom, 1.0, 200.0, range, separate))
+            }
+        }
+    }
+
+    @Test
+    fun deliberateZoomAndOrdinaryCombinedGesturesStillWork() {
+        val lock = PinchLock()
+        assertEquals(PinchStep(1.1, 0.0), lock.filter(1.1, 0.0, 200.0, 2.0, false))
+        lock.fingersChanged(1, 2)
+        assertEquals(PinchStep(1.01, -1.0), lock.filter(1.01, -1.0, 200.0, 20.0, false))
+    }
+
+    @Test
     fun brokenMovesAreIgnored() {
         val lock = PinchLock()
         assertEquals(none, lock.filter(0.0, 0.0, 200.0))

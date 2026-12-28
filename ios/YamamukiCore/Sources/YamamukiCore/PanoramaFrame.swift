@@ -90,6 +90,20 @@ public struct PanoramaFrame: Equatable, Sendable {
             horizonY: baseHorizonY(shown.fovDeg) + shown.tiltDeg * verticalPxPerDeg(shown.fovDeg), verticalScale: verticalScale)
     }
 
+    /// 今の位置から上下に動かせる距離。境界を越えた分は描画のときだけ加える。
+    public func travel(_ aim: PanoramaAim) -> ClosedRange<Double> {
+        let range = tiltRange(fovDeg: aim.fovDeg)
+        guard range.lowerBound < range.upperBound else { return 0...0 }
+        let y = fit(aim).tiltDeg
+        let scale = verticalPxPerDeg(aim.fovDeg)
+        return ((range.lowerBound - y) * scale)...((range.upperBound - y) * scale)
+    }
+
+    public func displayTilt(_ aim: PanoramaAim, pull: EdgePull) -> Double {
+        guard pull.distance != 0, widthPx > 0 else { return aim.tiltDeg }
+        return aim.tiltDeg + pull.offset(limit: heightPx * 0.16) / verticalPxPerDeg(aim.fovDeg)
+    }
+
     /// 一本指で (`dxPx`, `dyPx`) 画素動かしたあとに見る所。向きは `turns`(手動モード)のときだけ変える。
     public func swiped(_ aim: PanoramaAim, dxPx: Double, dyPx: Double, turns: Bool) -> PanoramaAim {
         guard widthPx > 0, dxPx.isFinite, dyPx.isFinite else { return aim }

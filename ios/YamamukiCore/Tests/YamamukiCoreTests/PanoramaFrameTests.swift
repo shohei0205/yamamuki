@@ -30,6 +30,34 @@ final class PanoramaFrameTests: XCTestCase {
         XCTAssertEqual(up.y(2), 870 * PanoramaScreen.skylineRatio, accuracy: 1e-9)
     }
 
+    func testPullMovesOnlyTheDisplayPastEachEdge() {
+        let start = PanoramaAim(headingDeg: 10, fovDeg: 15)
+        for sign in [-1.0, 1.0] {
+            let (dy, pull) = EdgePull().move(sign * 5000, range: summit.travel(start))
+            let edge = summit.swiped(start, dxPx: 0, dyPx: dy, turns: false)
+            let shift = (summit.displayTilt(edge, pull: pull) - edge.tiltDeg) * summit.screen(edge).pxPerDeg
+            XCTAssertTrue(((summit.heightPx * 0.14)...(summit.heightPx * 0.16)).contains(shift * sign))
+            let (back, rest) = pull.move(-sign * 5000, range: summit.travel(edge))
+            XCTAssertEqual(back, -dy, accuracy: 1e-9)
+            XCTAssertEqual(rest.distance, 0)
+        }
+        let normal = PanoramaAim(headingDeg: 10, fovDeg: 60)
+        XCTAssertEqual(EdgePull().move(50, range: summit.travel(normal)).1, EdgePull())
+    }
+
+    func testPinchPastInitialZoomKeepsReturningTiltOnScreen() {
+        let before = PanoramaAim(headingDeg: 0, fovDeg: 59.9)
+        let after = PanoramaAim(headingDeg: 0, fovDeg: 60.1)
+        let pull = EdgePull(90)
+        func offset(_ aim: PanoramaAim, _ remaining: EdgePull) -> Double {
+            summit.displayTilt(aim, pull: remaining) * summit.screen(aim).pxPerDeg
+        }
+        XCTAssertEqual(offset(before, pull), offset(after, pull), accuracy: 1e-9)
+        let middle = offset(after, pull.returning(seconds: 0.1, speed: 0))
+        XCTAssertTrue(middle > 0 && middle < offset(after, pull))
+        XCTAssertEqual(offset(after, pull.returning(seconds: 0.5, speed: 0)), 0)
+    }
+
     func testSwipeFollowsFinger() {
         let before = PanoramaAim(headingDeg: 100, fovDeg: 20, tiltDeg: -5)
         let after = summit.swiped(before, dxPx: 30, dyPx: -40, turns: true)
