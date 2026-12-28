@@ -150,7 +150,8 @@ struct DialCanvasView: View, Animatable {
         }
         .padding(.bottom, -bottomBleed)
         .overlay {
-            DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform) { point in
+            DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling,
+                             mapRangeKm: rangeKm, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform) { point in
                 if hitTargets.hitsObserver(point, slop: 8) {
                     onObserverTap()
                 } else if let peak = hitTargets.find(point, slop: 8) {

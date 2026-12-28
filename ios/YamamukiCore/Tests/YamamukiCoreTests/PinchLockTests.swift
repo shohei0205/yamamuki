@@ -46,6 +46,30 @@ final class PinchLockTests: XCTestCase {
         XCTAssertEqual(lock.filter(zoom: 1.1, rotationDeg: 10, span: 200), PinchStep(zoom: 1.1, rotationDeg: 10))
     }
 
+    func testRotationNearEitherLimitIgnoresChangesInFingerSpacing() {
+        for separate in [false, true] {
+            for range in [2.0, 2.01, 79.9, 80.0] {
+                var lock = PinchLock()
+                let drift = range < 3 ? 1.01 : 0.99
+                XCTAssertEqual(lock.filter(zoom: drift, rotationDeg: 0.5, span: 200, rangeKm: range, separate: separate), none)
+                for _ in 0..<8 {
+                    XCTAssertEqual(lock.filter(zoom: drift, rotationDeg: 3, span: 200, rangeKm: range, separate: separate),
+                                   PinchStep(zoom: 1, rotationDeg: 3))
+                }
+                let zoom = range < 3 ? 0.9 : 1.1
+                XCTAssertEqual(lock.filter(zoom: zoom, rotationDeg: 1, span: 200, rangeKm: range, separate: separate),
+                               PinchStep(zoom: zoom, rotationDeg: 1))
+            }
+        }
+    }
+
+    func testDeliberateZoomAndOrdinaryCombinedGesturesStillWork() {
+        var lock = PinchLock()
+        XCTAssertEqual(lock.filter(zoom: 1.1, rotationDeg: 0, span: 200, rangeKm: 2, separate: false), PinchStep(zoom: 1.1, rotationDeg: 0))
+        lock.fingersChanged(from: 1, to: 2)
+        XCTAssertEqual(lock.filter(zoom: 1.01, rotationDeg: -1, span: 200, rangeKm: 20, separate: false), PinchStep(zoom: 1.01, rotationDeg: -1))
+    }
+
     func testBrokenMovesAreIgnored() {
         var lock = PinchLock()
         XCTAssertEqual(lock.filter(zoom: 0, rotationDeg: 0, span: 200), none)

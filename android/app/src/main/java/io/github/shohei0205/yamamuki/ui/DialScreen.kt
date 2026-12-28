@@ -892,10 +892,11 @@ fun DialScreen(
                             val separate = exploring && viewModel.state.value.settings.pinchMode == PinchMode.SEPARATE
                             fun step(rotationDeg: Float): PinchStep {
                                 val zoom = event.calculateZoom().toDouble()
-                                if (!separate) return PinchStep(zoom, rotationDeg.toDouble())
+                                if (!exploring) return PinchStep(zoom, rotationDeg.toDouble())
                                 // calculateCentroidSize は中間点から指までの長さなので、2 倍が指の間隔になる。
                                 val span = event.calculateCentroidSize(useCurrent = false) * 2 / density.density
-                                return pinchLock.filter(zoom, rotationDeg.toDouble(), span.toDouble())
+                                return pinchLock.filter(zoom, rotationDeg.toDouble(), span.toDouble(),
+                                    rangeKm = viewModel.state.value.rangeKm, separate = separate)
                             }
                             if (count == 2 && event.changes.count { it.pressed && it.previousPressed } == 2) {
                                 val origin = Offset(size.width / 2f, size.height - currentOriginBottom.toPx())
