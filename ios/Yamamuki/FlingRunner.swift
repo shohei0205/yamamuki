@@ -8,25 +8,24 @@ import YamamukiCore
 /// フリックのあとの慣性(`Fling`)と、二本指の操作のあとの慣性(`PinchFling`)を、画面の描き直しに合わせて進める。
 /// メインスレッドで使う。
 final class FlingRunner: NSObject, ObservableObject {
-    private var link: CADisplayLink?
-    private var began: CFTimeInterval?
-    /// 描き直すたびに、始めてからの秒数を渡して呼ぶ。
-    private var frame: ((Double) -> Void)?
-
-    var isRunning: Bool { link != nil }
+    private let zoomClock = FrameClock()
+    private let panClock = FrameClock()
+    var isRunning: Bool { zoomClock.isRunning || panClock.isRunning }
 
     var mapRotation = MapRotation()
     @Published private(set) var zoomPull = EdgePull()
     @Published private(set) var tiltPull = EdgePull()
 
     func zoom(_ factor: Double, span: Double, panorama: Bool, midpoint: PlanOffset? = nil) -> Double {
-        if tiltPull.distance != 0 { tiltPull = EdgePull() }
+        // 二本指に移ったら、上下のバネだけを戻しながらピンチを受け付ける。
+        settleTilt()
         let (step, pull) = zoomPull.zoom(factor, span: span, panorama: panorama, midpoint: midpoint)
         if pull != zoomPull { zoomPull = pull }
         return step
     }
 
     func tilt(_ dy: Double, range: ClosedRange<Double>) -> Double {
+        settleZoom()
         let (step, pull) = tiltPull.move(dy, range: range)
         if pull != tiltPull { tiltPull = pull }
         return step
@@ -45,11 +44,6 @@ final class FlingRunner: NSObject, ObservableObject {
     }
 
     func start(_ fling: PinchFling?, step: @escaping (Double, Double) -> Bool) {
-        // 上下に引いたまま二本目の指を添え、ピンチせずに離したとき。
-        if tiltPull.distance != 0 {
-            start(velocity: PlanOffset(x: 0, y: 0)) { _, _ in }
-            return
-        }
         var lastZoom = 1.0, lastRotation = 0.0
         run(duration: fling?.durationS ?? 0, zoom: true) { time, returning in
             let zoom = fling?.zoom(at: time) ?? lastZoom
@@ -62,12 +56,29 @@ final class FlingRunner: NSObject, ObservableObject {
         }
     }
 
-    func stop() {
-        link?.invalidate()
-        link = nil
-        frame = nil
-        began = nil
+    /// 触れ直したときは伸びを残し、次の指の動きに引き継ぐ。
+    func touchDown() {
+        zoomClock.stop()
+        panClock.stop()
         mapRotation = MapRotation()
+    }
+
+    /// 動かさずに離したときも、残った伸びを戻す。
+    func finishGesture() {
+        settleTilt()
+        settleZoom()
+    }
+
+    private func settleTilt() {
+        if tiltPull.distance != 0 && !panClock.isRunning { run(duration: 0, zoom: false) { _, _ in (0, false) } }
+    }
+
+    private func settleZoom() {
+        if zoomPull.distance != 0 && !zoomClock.isRunning { run(duration: 0, zoom: true) { _, _ in (0, false) } }
+    }
+
+    func stop() {
+        touchDown()
         if zoomPull.distance != 0 { zoomPull = EdgePull() }
         if tiltPull.distance != 0 { tiltPull = EdgePull() }
     }
@@ -78,8 +89,10 @@ final class FlingRunner: NSObject, ObservableObject {
         guard duration > 0 || initial.distance != 0 else { return }
         var hit = initial.distance != 0 ? 0.0 : Double.infinity
         var speed = 0.0, previous = 0.0
-        frame = { [weak self] time in
-            guard let self, time > previous else { return }
+        let clock = zoom ? zoomClock : panClock
+        clock.start { [weak self, weak clock] time in
+            guard let self else { clock?.stop(); return }
+            guard time > previous else { return }
             let (delta, other) = step(time, hit.isFinite)
             if previous == 0 && hit == 0 { speed = delta / time }
             let pull = zoom ? self.zoomPull : self.tiltPull
@@ -92,9 +105,29 @@ final class FlingRunner: NSObject, ObservableObject {
             if hit.isFinite {
                 let next = initial.returning(seconds: time - hit, speed: speed)
                 if zoom { self.zoomPull = next } else { self.tiltPull = next }
-                if next.distance == 0 && !other { self.stop() }
-            } else if time >= duration { self.stop() }
+                if next.distance == 0 && !other { clock?.stop() }
+            } else if time >= duration { clock?.stop() }
         }
+    }
+}
+
+/// 拡縮と上下の移動を別々に止められるように、描画の時刻をそれぞれで測る。
+private final class FrameClock: NSObject {
+    private var link: CADisplayLink?
+    private var began: CFTimeInterval?
+    private var frame: ((Double) -> Void)?
+    var isRunning: Bool { link != nil }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        frame = nil
+        began = nil
+    }
+
+    func start(_ frame: @escaping (Double) -> Void) {
+        stop()
+        self.frame = frame
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link

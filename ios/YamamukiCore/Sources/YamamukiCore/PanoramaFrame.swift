@@ -100,7 +100,7 @@ public struct PanoramaFrame: Equatable, Sendable {
     }
 
     public func displayTilt(_ aim: PanoramaAim, pull: EdgePull) -> Double {
-        guard pull.distance != 0, widthPx > 0, zoom(fovDeg: aim.fovDeg) > 1 else { return aim.tiltDeg }
+        guard pull.distance != 0, widthPx > 0 else { return aim.tiltDeg }
         return aim.tiltDeg + pull.offset(limit: heightPx * 0.16) / verticalPxPerDeg(aim.fovDeg)
     }
 

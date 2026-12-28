@@ -58,7 +58,7 @@ struct DialTouchSurface: UIViewRepresentable {
                 dragging = false
                 multiTouch = false
                 stoppedFling = callbacks?.fling.isRunning == true
-                callbacks?.fling.stop()
+                callbacks?.fling.touchDown()
                 callbacks?.onTouch(true)
                 velocity = SwipeVelocity()
             }
@@ -141,6 +141,7 @@ struct DialTouchSurface: UIViewRepresentable {
                     }
                 }
             }
+            if active.isEmpty { callbacks?.fling.finishGesture() }
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

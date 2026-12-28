@@ -76,7 +76,7 @@ data class PanoramaFrame(
     }
 
     fun displayTilt(aim: PanoramaAim, pull: EdgePull): Double =
-        if (pull.distance == 0.0 || widthPx <= 0 || zoom(aim.fovDeg) <= 1) aim.tiltDeg
+        if (pull.distance == 0.0 || widthPx <= 0) aim.tiltDeg
         else aim.tiltDeg + pull.offset(heightPx * 0.16) / verticalPxPerDeg(aim.fovDeg)
 
     /** 一本指で ([dxPx], [dyPx]) 画素動かしたあとに見る所。向きは [turns](手動モード)のときだけ変える。 */

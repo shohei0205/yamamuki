@@ -45,6 +45,19 @@ final class PanoramaFrameTests: XCTestCase {
         XCTAssertEqual(EdgePull().move(50, range: summit.travel(normal)).1, EdgePull())
     }
 
+    func testPinchPastInitialZoomKeepsReturningTiltOnScreen() {
+        let before = PanoramaAim(headingDeg: 0, fovDeg: 59.9)
+        let after = PanoramaAim(headingDeg: 0, fovDeg: 60.1)
+        let pull = EdgePull(90)
+        func offset(_ aim: PanoramaAim, _ remaining: EdgePull) -> Double {
+            summit.displayTilt(aim, pull: remaining) * summit.screen(aim).pxPerDeg
+        }
+        XCTAssertEqual(offset(before, pull), offset(after, pull), accuracy: 1e-9)
+        let middle = offset(after, pull.returning(seconds: 0.1, speed: 0))
+        XCTAssertTrue(middle > 0 && middle < offset(after, pull))
+        XCTAssertEqual(offset(after, pull.returning(seconds: 0.5, speed: 0)), 0)
+    }
+
     func testSwipeFollowsFinger() {
         let before = PanoramaAim(headingDeg: 100, fovDeg: 20, tiltDeg: -5)
         let after = summit.swiped(before, dxPx: 30, dyPx: -40, turns: true)

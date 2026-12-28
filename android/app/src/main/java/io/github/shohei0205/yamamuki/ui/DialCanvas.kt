@@ -158,6 +158,7 @@ fun DialCanvas(
     headingDeg: Double,
     mountains: List<NearbyMountain>,
     rangeKm: Double,
+    zoomScale: Double = 1.0,
     mapShift: PlanOffset = PlanOffset(0.0, 0.0),
     modifier: Modifier = Modifier,
     onMountainTap: (NearbyMountain) -> Unit = {},
@@ -238,7 +239,8 @@ fun DialCanvas(
         val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
         val chartTop = DialGeometry.CHART_TOP_DP.dp.toPx()
         val origin = Offset(size.width / 2, size.height - originBottom.toPx())
-        val pxPerKm = ((origin.y - chartTop) / rangeKm).toFloat()
+        // バネで描画だけを伸縮させ、輪と帯の刻みは元の表示範囲で決める。
+        val pxPerKm = ((origin.y - chartTop) / rangeKm * zoomScale).toFloat()
         val offset = if (latitude != null && longitude != null && viewportLatitude != null && viewportLongitude != null)
             PanGeometry.observerOffset(MapCenter(latitude, longitude), MapCenter(viewportLatitude, viewportLongitude), headingDeg)
         else PlanOffset(0.0, 0.0)

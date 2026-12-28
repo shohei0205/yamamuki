@@ -19,7 +19,8 @@ import kotlin.math.ln
 
 /** フリックのあとの慣性([Fling])と、二本指の操作のあとの慣性([PinchFling])を、画面の描き直しに合わせて進める。 */
 class FlingRunner(private val scope: CoroutineScope) {
-    private var job: Job? = null
+    private var zoomJob: Job? = null
+    private var panJob: Job? = null
 
     /** 今の指が、慣性の動きを止めるために触れたものか。そのまま離しても、山名などのタップとみなさない。 */
     var stoppedByTouch = false
@@ -27,8 +28,8 @@ class FlingRunner(private val scope: CoroutineScope) {
 
     /** 指が触れた。慣性で動いていたら止める。 */
     fun touchDown() {
-        stoppedByTouch = job?.isActive == true
-        stop()
+        stoppedByTouch = zoomJob?.isActive == true || panJob?.isActive == true
+        pause()
     }
 
     var mapRotation = MapRotation()
@@ -39,22 +40,45 @@ class FlingRunner(private val scope: CoroutineScope) {
         private set
 
     fun zoom(factor: Double, span: Double, panorama: Boolean, midpoint: PlanOffset? = null): Double {
-        tiltPull = EdgePull()
+        // 二本指に移ったら、上下のバネだけを戻しながらピンチを受け付ける。
+        settleTilt()
         val (step, pull) = zoomPull.zoom(factor, span, panorama, midpoint)
         zoomPull = pull
         return step
     }
 
     fun tilt(dy: Double, range: ClosedFloatingPointRange<Double>): Double {
+        settleZoom()
         val (step, pull) = tiltPull.move(dy, range)
         tiltPull = pull
         return step
     }
 
-    fun stop() {
-        job?.cancel()
-        job = null
+    // 触れ直したときは伸びを残し、次の指の動きに引き継ぐ。
+    private fun pause() {
+        zoomJob?.cancel()
+        panJob?.cancel()
+        zoomJob = null
+        panJob = null
         mapRotation = MapRotation()
+    }
+
+    /** 動かさずに離したときも、残った伸びを戻す。 */
+    fun finishGesture() {
+        settleTilt()
+        settleZoom()
+    }
+
+    private fun settleTilt() {
+        if (tiltPull.distance != 0.0 && panJob?.isActive != true) run(0.0, false) { _, _ -> 0.0 to false }
+    }
+
+    private fun settleZoom() {
+        if (zoomPull.distance != 0.0 && zoomJob?.isActive != true) run(0.0, true) { _, _ -> 0.0 to false }
+    }
+
+    fun stop() {
+        pause()
         zoomPull = EdgePull()
         tiltPull = EdgePull()
     }
@@ -73,11 +97,6 @@ class FlingRunner(private val scope: CoroutineScope) {
     }
 
     fun start(fling: PinchFling?, step: (Double, Double) -> Unit) {
-        // 上下に引いたまま二本目の指を添え、ピンチせずに離したとき。
-        if (tiltPull.distance != 0.0) {
-            start(PlanOffset(0.0, 0.0)) { _, _ -> }
-            return
-        }
         var lastZoom = 1.0
         var lastRotation = 0.0
         run(fling?.durationS ?: 0.0, true) { time, returning ->
@@ -94,11 +113,11 @@ class FlingRunner(private val scope: CoroutineScope) {
 
     /** 境界でバネに切り替える。上下の端では横移動を、拡縮の端では回転を続ける。 */
     private fun run(duration: Double, zoom: Boolean, frame: (Double, Boolean) -> Pair<Double, Boolean>) {
-        job?.cancel()
+        (if (zoom) zoomJob else panJob)?.cancel()
         fun pull() = if (zoom) zoomPull else tiltPull
         var initial = pull()
         if (duration == 0.0 && initial.distance == 0.0) return
-        job = scope.launch {
+        val job = scope.launch {
             var hit = if (initial.distance != 0.0) 0.0 else Double.POSITIVE_INFINITY
             var speed = 0.0
             var previous = 0.0
@@ -121,5 +140,6 @@ class FlingRunner(private val scope: CoroutineScope) {
                 } else if (time >= duration) break
             }
         }
+        if (zoom) zoomJob = job else panJob = job
     }
 }

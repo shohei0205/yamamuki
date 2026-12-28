@@ -834,6 +834,7 @@ fun DialScreen(
                         if (cancelled) fling.stop()
                         if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, dy -> swipe(dx, dy) }
                         if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom, pinchCenter, pinchCenter) }
+                        if (!cancelled) fling.finishGesture()
                     }
                     return@pointerInput
                 }
@@ -925,6 +926,7 @@ fun DialScreen(
                     if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, rotation ->
                         transformMap(zoom, rotation, pinchCenter, pinchCenter)
                     }
+                    if (!cancelled) fling.finishGesture()
                 }
             },
     ) {
@@ -983,7 +985,8 @@ fun DialScreen(
             viewFanAlpha = viewFanAlpha,
             bottomBleed = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             mountains = state.mountains,
-            rangeKm = state.rangeKm / fling.zoomPull.scale,
+            rangeKm = state.rangeKm,
+            zoomScale = fling.zoomPull.scale,
             mapShift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0),
             modifier = Modifier.fillMaxSize(),
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.mountain.id },

@@ -111,7 +111,7 @@ struct DialCanvasView: View, Animatable {
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字(「ほか 3 山」、方位と標高の札)に、
     /// 半透明の白い下地(`mapPanelOpacity`)を敷く。
     var mapShown = false
-    let fling: FlingRunner
+    @ObservedObject var fling: FlingRunner
     /// 手動位置モードか。方位モードでは地図を動かしたり回したりできないので、その慣性も付けない(拡縮には付ける)。
     let canFling: () -> Bool
     /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか。
@@ -171,7 +171,8 @@ struct DialCanvasView: View, Animatable {
         let tapeHeight = CGFloat(DialGeometry.tapeHeight)
         let chartTop = CGFloat(DialGeometry.chartTop)
         let origin = CGPoint(x: size.width / 2, y: size.height - originBottom)
-        let pxPerKm = (origin.y - chartTop) / CGFloat(rangeKm)
+        // バネで描画だけを伸縮させ、輪と帯の刻みは元の表示範囲で決める。
+        let pxPerKm = (origin.y - chartTop) / CGFloat(rangeKm) * CGFloat(fling.zoomPull.scale)
         let shift = headingUp ? PlanOffset(x: 0, y: 0) : fling.zoomPull.mapShift()
         let mapOrigin = CGPoint(x: origin.x + CGFloat(shift.x), y: origin.y + CGFloat(shift.y))
         var observer = mapOrigin

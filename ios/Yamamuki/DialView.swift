@@ -144,7 +144,7 @@ struct DialView: View {
                     DialCanvasView(
                         headingDeg: model.displayHeading,
                         mountains: model.mountains,
-                        rangeKm: model.rangeKm / fling.zoomPull.scale,
+                        rangeKm: model.rangeKm,
                         summit: model.summit,
                         // 検索位置モードでは、選んだ山頂を専用の山頂アイコンで描き、山名は左上の札に出すので横には出さない。
                         searched: model.viewpoint != nil,
