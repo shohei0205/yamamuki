@@ -31,6 +31,9 @@ public enum OnlineSurface: String, CaseIterable, Codable, Sendable {
 
     public var id: String { rawValue }
 
+    /// 地の色が白か明るい灰色の地図か。眺望の地面に貼ると、上に重ねる白い文字が読みにくい。
+    public var whitish: Bool { self == .gsiPale || self == .gsiStd || self == .gsiHillshade }
+
     private var path: String {
         switch self {
         case .gsiPale: "pale"

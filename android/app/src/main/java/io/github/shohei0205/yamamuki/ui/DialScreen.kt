@@ -108,6 +108,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Path
@@ -242,7 +243,16 @@ private const val PREVIEW_BAR_MS = 4_000L
 private val PREVIEW_ORIGIN_CENTER = 30.dp
 
 /** 横画面プレビューの方位目盛りの幅が、画面の幅に占める割合。中央に置く。 */
-private const val PREVIEW_TAPE_SHARE = 2f / 3
+private const val PREVIEW_TAPE_SHARE = 0.5f
+
+/** 横画面プレビューの方位目盛りと、方位と標高の札を描く倍率。眺望を邪魔しないよう、縦画面より小さくする。 */
+private const val PREVIEW_TAPE_ZOOM = 0.7f
+
+/** 眺望の右下の出典に付ける影のぼかし。下地を敷かない白い文字を、明るい景色の上でも読めるようにする。 */
+private val ATTRIBUTION_SHADOW_BLUR = 2.5.dp
+
+/** 横画面プレビューの右下の出典の文字の大きさ。低い画面で眺望を広く見せるため、縦画面より小さくする。 */
+private val PreviewAttributionSize = TextStyle(fontSize = 8.sp, lineHeight = 10.sp)
 
 /** 横画面プレビューの左下の地点の稜線の頂と、その上の山名の札の間。 */
 private val PREVIEW_ORIGIN_GAP = 2.dp
@@ -265,7 +275,7 @@ private val PreviewRidgeTop = listOf(143.5f to 7.5f, 147.5f to 11f, 151.5f to 7.
 /** 左下の地点の飾り枠の帯の色。 */
 private val PreviewOriginPanel = Color(0xFF0E1822)
 
-/** 地図か眺望の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
+/** 地図の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
 private const val ATTRIBUTION_PANEL_ALPHA = 0.7f
 
 /** 切り替えを出さないときの、双眼鏡の左右の下の段のボタンの下端からの高さ(下の段の中心より少し下)。 */
@@ -697,18 +707,20 @@ fun DialScreen(
     val previewChrome = if (landscape) with(density) {
         val direction = LocalLayoutDirection.current
         val top = safeDrawing.getTop(this).toDp()
+        val readoutTop = top + PREVIEW_MARGIN + (DialGeometry.TAPE_HEIGHT_DP.dp + READOUT_GAP) * PREVIEW_TAPE_ZOOM
         PanoramaChrome(
             skyBand = false,
             tapeShare = PREVIEW_TAPE_SHARE,
-            readoutTop = top + PREVIEW_MARGIN + DialGeometry.TAPE_HEIGHT_DP.dp + 4.dp,
+            readoutTop = readoutTop,
             // 方位の札は、端末の設定の文字サイズでも大きくなる。
-            labelTop = top + PREVIEW_MARGIN + DialGeometry.TAPE_HEIGHT_DP.dp + 4.dp + 28.dp * ((15 * state.settings.textScale).sp.toDp() / 15.dp),
+            labelTop = readoutTop + 28.dp * ((15 * state.settings.textScale).sp.toDp() / 15.dp) * PREVIEW_TAPE_ZOOM,
             buttonsHeight = null,
             insetLeft = safeDrawing.getLeft(this, direction).toDp(),
             insetRight = safeDrawing.getRight(this, direction).toDp(),
             // 左下の地点が山名の札のふだんの下限より上に出る分だけ、下限を上げる。
             insetBottom = safeDrawing.getBottom(this).toDp() +
                 (previewOriginHeightPx.toDp() + PREVIEW_MARGIN + PREVIEW_ORIGIN_GAP - DialGeometry.ORIGIN_BOTTOM_DP.dp).coerceAtLeast(0.dp),
+            tapeZoom = PREVIEW_TAPE_ZOOM,
             skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
         )
     } else null
@@ -996,6 +1008,9 @@ fun DialScreen(
         if (!landscape) {
             AdBanner(Modifier.align(Alignment.TopCenter).padding(top = ((DialGeometry.HEADER_HEIGHT_DP - 50) / 2).dp))
         }
+        // 眺望では、景色を隠さないよう、出典に下地を敷かずに影付きの白い文字で出す。淡色地図・標準地図・陰影起伏図を貼っているあいだは、
+        // 地面が明るく読みにくいので、2D の地図の上と同じ、白い下地と黒い文字にする。
+        val attributionOnScenery = panorama && panoramaImage?.map?.whitish != true
         Column(
             Modifier
                 .align(Alignment.BottomEnd)
@@ -1009,9 +1024,8 @@ fun DialScreen(
                 )
                 .padding(ATTRIBUTION_MARGIN)
                 .onSizeChanged { attributionHeightPx = it.height }
-                // 眺望と地図の上では、景色の色によって読みにくいので、白い下地を敷く。
                 .then(
-                    if (panorama || mapShown) {
+                    if ((panorama || mapShown) && !attributionOnScenery) {
                         Modifier
                             .background(Color.White.copy(alpha = ATTRIBUTION_PANEL_ALPHA), RoundedCornerShape(4.dp))
                             .padding(horizontal = 4.dp)
@@ -1019,18 +1033,28 @@ fun DialScreen(
                 ),
             horizontalAlignment = Alignment.End,
         ) {
+            var attributionStyle = MaterialTheme.typography.labelSmall
+            if (landscape) attributionStyle = attributionStyle.merge(PreviewAttributionSize)
+            if (attributionOnScenery) {
+                val blur = with(LocalDensity.current) { ATTRIBUTION_SHADOW_BLUR.toPx() }
+                attributionStyle = attributionStyle.copy(
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    shadow = Shadow(color = Color.Black.copy(alpha = 0.9f), blurRadius = blur),
+                )
+            }
             // 地表を表示しているあいだは、地表データの出典も添える。
             if (panorama) {
                 // 地表データで地面を塗り分けているときは、ESA WorldCover の出典も出す(地表の出典に地理院タイルの加工も入っている)。
                 // 地面がすべて地図(地理院タイル)になったら、地表データの色は見えないので出さない。
                 val attribution = if (coverInstalled != null && panoramaImage?.mapOnly != true) R.string.surface_attribution else R.string.terrain_attribution
-                Text(stringResource(attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+                Text(stringResource(attribution), style = attributionStyle, textAlign = TextAlign.End)
             } else if (dialOnlineSurface != null && surfaceImage?.substitute != true) {
                 Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             } else if (surfaceInstalled != null) {
                 Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             }
-            Text(stringResource(state.settings.peakDataset.attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+            Text(stringResource(state.settings.peakDataset.attribution), style = attributionStyle, textAlign = TextAlign.End)
         }
 
         if (previewChrome != null) {

@@ -43,7 +43,7 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -62,6 +62,7 @@ import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
+import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.PanoramaDetail
 import io.github.shohei0205.yamamuki.core.PanoramaFocus
@@ -121,7 +122,7 @@ import kotlin.math.roundToInt
  * [highestDeg] は最も高い稜線を見上げる角度で、拡大中に見上げられる範囲を決めるのに使う(地形が無ければ NaN)。
  * [footColor] は画像のいちばん下の行の平均の色([TerrainPanorama.footColor])で、画像より下の足もとを塗るのに使う。
  * [preview] は、本番の眺望ができるまで先に見せる粗い下書きか。[mapOnly] は、地面をすべて通信して取った地図([PanoramaMap])で
- * 描けたか(地表データの色が見えないので、出典も地図だけにする)。[cover] と [texture] は地面の塗り分けと貼った地図で、
+ * 描けたか(地表データの色が見えないので、出典も地図だけにする)。[map] は貼った地図の種類(貼っていなければ null)。[cover] と [texture] は地面の塗り分けと貼った地図で、
  * 拡大したときに細かく描き直す([PanoramaBuilder.renderDetail])のに使う。
  */
 class PanoramaImage(
@@ -138,6 +139,7 @@ class PanoramaImage(
     val texture: PanoramaTexture?,
     val preview: Boolean = false,
     val mapOnly: Boolean = false,
+    val map: OnlineSurface? = null,
 )
 
 /** 拡大したときに、画面に見えている範囲([view])だけを細かく描き直した画像。360° の画像([PanoramaImage])に重ね、同じ幅ずつに分けて持つ。 */
@@ -302,7 +304,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val pixels = draw(grid, eyeM, view, cover, texture, gpu) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
         if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
         PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), skyline.maxOrNull() ?: Double.NaN, TerrainPanorama.footColor(pixels, view),
-            cover, texture, preview, mapOnly = loadedMap?.complete == true)
+            cover, texture, preview, mapOnly = loadedMap?.complete == true, map = loadedMap?.surface)
     }
 
     /**
@@ -475,6 +477,7 @@ private val LABEL_LEADER = 10.dp
  * 方位と標高の札の上端([readoutTop]。方位目盛りはそのすぐ上)、山名の札を置ける上端([labelTop])、
  * 画面の下端から左右の下の丸いボタンの列の上端までの高さ([buttonsHeight]。横画面プレビューには無いので null)、
  * 画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
+ * [tapeZoom] は方位目盛りと、方位と標高の札を描く倍率。縦画面では 1 のまま使い、横画面プレビューでは小さくする。
  * [skylineRatio] は稜線の目安を置く高さ([PanoramaScreen.horizonY])。
  * [insetBottom] は、画面下端の余白(ナビゲーションバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
  */
@@ -487,6 +490,7 @@ data class PanoramaChrome(
     val insetLeft: Dp = 0.dp,
     val insetRight: Dp = 0.dp,
     val insetBottom: Dp = 0.dp,
+    val tapeZoom: Float = 1f,
     val skylineRatio: Double = PanoramaScreen.SKYLINE_RATIO,
 ) {
     companion object {
@@ -502,7 +506,7 @@ data class PanoramaChrome(
 }
 
 /** 方位目盛りの下端から、方位と標高の札までの間([drawReadout] が空ける)。 */
-private val READOUT_GAP = 4.dp
+internal val READOUT_GAP = 4.dp
 
 /**
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
@@ -872,8 +876,16 @@ private fun DrawScope.drawHeadingTape(
     dark: Boolean,
 ) {
     val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
+    val zoom = chrome.tapeZoom
     val side = size.width * (1 - chrome.tapeShare) / 2
-    inset(left = side, top = (chrome.readoutTop - READOUT_GAP).toPx() - tapeHeight, right = side, bottom = 0f) {
+    val tapeWidth = size.width * chrome.tapeShare
+    val top = chrome.readoutTop.toPx() - (READOUT_GAP.toPx() + tapeHeight) * zoom
+    withTransform({
+        translate(left = side, top = top)
+        scale(zoom, zoom, pivot = Offset.Zero)
+        // 縮めたあとに目盛りの幅になるよう、描く範囲を倍率の分だけ広げておく。
+        inset(left = 0f, top = 0f, right = size.width - tapeWidth / zoom, bottom = 0f)
+    }) {
         drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg * chrome.tapeShare, dark)
         drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts, dark = dark)
     }

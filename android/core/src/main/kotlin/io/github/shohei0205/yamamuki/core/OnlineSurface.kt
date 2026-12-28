@@ -41,6 +41,9 @@ enum class OnlineSurface(val id: String, private val path: String, private val e
     /** 読めるズームの段。 */
     val levels: List<SurfaceLevel> get() = (minZoom..maxZoom).map { SurfaceLevel(it, TILE_PIXELS) }
 
+    /** 地の色が白か明るい灰色の地図か。眺望の地面に貼ると、上に重ねる白い文字が読みにくい。 */
+    val whitish: Boolean get() = this == GSI_PALE || this == GSI_STD || this == GSI_HILLSHADE
+
     /** [tile] の画像の URL。 */
     fun url(tile: SurfaceTile): String = "$BASE_URL/$path/${tile.z}/${tile.x}/${tile.y}.$extension"
 
