@@ -84,6 +84,30 @@ class HeadingTest {
         }
     }
 
+    /** 背面を [back] の方位へ向け、上へ [pitch]、右の辺が上がる向きへ [roll] 傾けた端末の回転行列。 */
+    private fun rotation(back: Double, pitch: Double, roll: Double): FloatArray {
+        val b = Math.toRadians(back)
+        val p = Math.toRadians(pitch)
+        val q = Math.toRadians(roll)
+        val forward = listOf(sin(b) * cos(p), cos(b) * cos(p), sin(p))
+        val right = listOf(cos(b), -sin(b), 0.0)
+        val up = listOf(-sin(b) * sin(p), -cos(b) * sin(p), cos(p))
+        return (0..2).flatMap {
+            listOf(cos(q) * right[it] + sin(q) * up[it], -sin(q) * right[it] + cos(q) * up[it], -forward[it])
+        }.map { it.toFloat() }.toFloatArray()
+    }
+
+    @Test
+    fun azimuthDoesNotFlipWhenLookingUp() {
+        // 縦に持って見上げる。45° を超えても方位が裏返らない。
+        for (pitch in 0..85) {
+            for ((roll, tolerance) in listOf(0.0 to 1e-4, 5.0 to 5.1)) {
+                val angle = Heading.azimuthFromRotationMatrix(rotation(120.0, pitch.toDouble(), roll))!!
+                assertEquals(0.0, Heading.delta(120.0, angle), tolerance, "上 ${pitch}° 左右 ${roll}°")
+            }
+        }
+    }
+
     @Test
     fun azimuthBlendsFromTopToBackAcrossNorth() {
         // 上端が北から西へ 5° ずれた状態から、背面を北に向けて起こす。
@@ -105,9 +129,9 @@ class HeadingTest {
 
     @Test
     fun azimuthFaceDownAndDegenerate() {
-        // 水平に持って画面を下に向け、背面が真上なので上端の北を使う。
-        assertEquals(0.0, Heading.azimuthFromRotationMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f))!!, 1e-6)
-        // Y と Z の水平成分が打ち消し合う退化ケースは方位なし
+        // 画面を真下に向け、上端は北。立てた端末を南へ見上げていった先の姿勢なので、上端の逆の南になる。
+        assertEquals(180.0, Heading.azimuthFromRotationMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f))!!, 1e-6)
+        // 上下を逆さに持って 45° 見下ろすと、上端と背面の水平成分が打ち消し合うので方位なし
         val a = cos(Math.toRadians(45.0)).toFloat()
         assertNull(Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, a, a, 0f, -a, a)))
     }

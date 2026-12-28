@@ -36,12 +36,14 @@ object Heading {
     fun azimuthFromRotationMatrix(r: FloatArray, screenRotationDeg: Int = 0): Double? {
         require(r.size >= 9)
         // 画面の上に当たる軸の列と符号
-        val (column, sign) = when (screenRotationDeg) {
+        val (column, screenSign) = when (screenRotationDeg) {
             90 -> 0 to 1
             180 -> 1 to -1
             270 -> 0 to -1
             else -> 1 to 1
         }
+        // 背面を水平より上へ向けると、上端は手前に倒れて背面と逆の方位を指す。符号を反転し、見上げても方位が裏返らないようにする。
+        val sign = if (r[8] < 0) -screenSign else screenSign
         // 縦画面のまま端末を横にすると画面の上端は横を向く。画面の左右軸が水平から
         // 45° 以上起きたら背面だけを使い、そこまでは両端で変化が緩やかな曲線で切り替える。
         val sideColumn = 1 - column
