@@ -116,7 +116,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive,
               CMMotionManager.availableAttitudeReferenceFrames().contains(frame) else { return }
         motion.startDeviceMotionUpdates(using: frame, to: .main) { [weak self] data, _ in
-            guard let self, let data else { return }
+            guard let self else { return }
+            guard let data else {
+                // 途中でエラーになったら heading に戻す。戻さないと、方位が最後の値で止まる。
+                usesMotionHeading = false
+                return
+            }
             // メインの OperationQueue で受け取るので、画面の向きをそのまま読める。
             MainActor.assumeIsolated { self.onMotion(data) }
         }
