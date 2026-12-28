@@ -270,13 +270,14 @@ struct DialCanvasView: View, Animatable {
             ctx.rotate(by: .degrees(-imageHeading(layer, location)))
             ctx.translateBy(x: rect.midX, y: rect.midY)
             ctx.scaleBy(x: pxPerKm, y: pxPerKm)
+            // CGContext には上の変換が反映されないため、表示範囲はここで地図座標（km）で取得する。
+            let visible = ctx.clipBoundingRect
+            let scale = Double(pxPerKm * ctx.environment.displayScale)
+            // 隣り合う辺の頂点をそろえ、拡縮中もタイルの間に隙間を作らない。
+            let step = tiles.lazy.map { $0.mesh.drawingStep(pixelsPerKm: scale) }.min() ?? 1
             ctx.withCGContext { canvas in
                 canvas.setShouldAntialias(false)
                 canvas.interpolationQuality = .low
-                let visible = canvas.boundingBoxOfClipPath
-                // 隣り合う辺の頂点をそろえ、拡縮中もタイルの間に隙間を作らない。
-                let scale = Double(hypot(canvas.ctm.a, canvas.ctm.b))
-                let step = tiles.lazy.map { $0.mesh.drawingStep(pixelsPerKm: scale) }.min() ?? 1
                 for tile in tiles { drawTile(tile, step: step, on: canvas, visible: visible) }
             }
             return
