@@ -102,7 +102,7 @@ final class MainScreenUITests: XCTestCase {
     /// 横画面プレビューを撮影し、写真に保存できたと出るのを確かめる。初めてのときは、写真への追加を許可する。
     private func capturePreview() {
         app.buttons["画面を撮影"].tap()
-        let saved = app.staticTexts["写真に保存しました"]
+        let saved = app.staticTexts["位置情報付きで写真に保存しました"]
         if !saved.waitForExistence(timeout: 3) {
             let alert = springboard.alerts.firstMatch
             if alert.exists { alert.buttons.element(boundBy: alert.buttons.count - 1).tap() }

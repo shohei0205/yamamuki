@@ -42,7 +42,7 @@
     <string name="panorama_to_landscape">横画面で表示</string>
     <string name="panorama_to_portrait">縦画面に戻る</string>
     <string name="panorama_capture">画面を撮影</string>
-    <string name="panorama_capture_saved">写真に保存しました</string>
+    <string name="panorama_capture_saved">位置情報付きで写真に保存しました</string>
     <string name="panorama_capture_failed">写真に保存できませんでした</string>
     <string name="panorama_capture_denied">端末の設定で写真への保存を許可してください</string>
     <string name="panorama_refresh">眺望を更新</string>

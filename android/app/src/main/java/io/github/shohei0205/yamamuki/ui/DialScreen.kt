@@ -1151,7 +1151,8 @@ fun DialScreen(
             PanoramaPreviewOverlay(
                 bar = previewBar,
                 capturing = capturing,
-                captureEnabled = panoramaImage != null && !capture.busy,
+                // 粗い下書きは、本番を作っているあいだは撮らせない。作るのをやめて下書きが残ったときは撮れる。
+                captureEnabled = panoramaImage != null && !capture.busy && !(panoramaProgress != null && panoramaImage?.preview == true),
                 onCapture = capturePanorama,
                 manual = panoramaManualHeading != null,
                 onToggleMode = togglePanoramaMode,
@@ -1159,7 +1160,7 @@ fun DialScreen(
                 statusTop = previewChrome.labelTop,
                 status = {
                     StatusLine(
-                        message = capture.message?.takeIf { !capturing }?.let { stringResource(it) },
+                        message = capture.message?.let { stringResource(it) },
                         // 触れた所の外に出るので、読み上げでも知らせる。
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         labeled = true,
@@ -1736,7 +1737,7 @@ private fun PanoramaOrigin(
 /**
  * 横画面プレビューで眺望の上に重ねる部品。上部の札の下([statusTop])に案内([status])、左下に眺望の地点([origin])、
  * 下部中央に、縦画面へ戻るアイコン・撮影のアイコン([onCapture])・方位モードと手動モードの切り替えのバーを置く。
- * 撮るコマ([capturing])ではバーを出さない。
+ * 撮るコマ([capturing])ではバーと案内を出さない。
  *
  * バーは、景色と見比べているときに邪魔にならないよう隠しておき、画面のどこかに触れたら下から出す。触れているあいだは出したままにし、
  * 指を離してしばらくしたら([PREVIEW_BAR_MS])画面の下の外へ隠す。触れて出す操作に気づきにくいので、TalkBack では隠さない。
@@ -1762,7 +1763,7 @@ private fun PanoramaPreviewOverlay(
         delay(barMs)
         bar.shown = false
     }
-    Column(
+    if (!capturing) Column(
         Modifier.fillMaxWidth().padding(top = statusTop, start = 80.dp, end = 80.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) { status() }

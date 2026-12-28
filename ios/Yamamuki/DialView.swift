@@ -37,7 +37,7 @@ struct DialView: View {
     /// 横画面プレビューの下部中央のバーを出している。触れたら出し、指を離してしばらくしたら隠す(`touchPreview`)。
     @State private var previewBarShown = false
     @State private var previewBarTask: Task<Void, Never>?
-    /// 横画面プレビューを写し取るあいだ。バーと保存の案内を外す。
+    /// 横画面プレビューを写し取るあいだ。バーと上部の案内を外す。
     @State private var capturing = false
     /// 撮影か保存の途中。二重に撮らないよう、ボタンを効かなくする。
     @State private var captureBusy = false
@@ -846,7 +846,7 @@ struct DialView: View {
     /// 方位モードと手動モードの切り替えのバー、右下に出典を置く。バーは触れたときだけ出す(`touchPreview`)。Android と同じ。
     @ViewBuilder private func previewOverlay(_ geometry: GeometryProxy) -> some View {
         VStack {
-            StatusLine(message: capturing ? nil : captureMessage, labeled: true, mapShown: false)
+            StatusLine(message: captureMessage, labeled: true, mapShown: false)
             StatusLine(message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil, labeled: true, mapShown: false)
             if let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
                 ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
@@ -857,6 +857,8 @@ struct DialView: View {
         }
         .padding(.top, previewLabelTop(zoom: Self.previewTapeZoom))
         .padding(.horizontal, 80)
+        // 案内は、撮る画像に入れない。
+        .opacity(capturing ? 0 : 1)
         ZStack(alignment: .bottom) {
             Color.clear.allowsHitTesting(false)
             // 地点の札と出典が重ならないよう、バーの左右に分けて収める。
@@ -894,8 +896,9 @@ struct DialView: View {
     }
 
     /// 横画面プレビューのバーの中央に置く、撮影のアイコン。眺望がまだ無いときと、保存の途中は押せない。
+    /// 粗い下書きも、本番を作っているあいだは撮らせない。作るのをやめて下書きが残ったときは撮れる。
     private var captureButton: some View {
-        let enabled = panorama.image != nil && !captureBusy
+        let enabled = panorama.image != nil && !captureBusy && !(panorama.progress != nil && panorama.image?.preview == true)
         return Button {
             capturePanorama()
             touchPreview(down: false)
