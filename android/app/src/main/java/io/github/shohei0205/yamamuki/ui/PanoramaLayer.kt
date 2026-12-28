@@ -43,7 +43,7 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -475,6 +475,7 @@ private val LABEL_LEADER = 10.dp
  * 方位と標高の札の上端([readoutTop]。方位目盛りはそのすぐ上)、山名の札を置ける上端([labelTop])、
  * 画面の下端から左右の下の丸いボタンの列の上端までの高さ([buttonsHeight]。横画面プレビューには無いので null)、
  * 画面の左右の端からの、カメラの切り欠きなどの幅([insetLeft]・[insetRight])。
+ * [tapeZoom] は方位目盛りと、方位と標高の札を描く倍率。縦画面では 1 のまま使い、横画面プレビューでは小さくする。
  * [skylineRatio] は稜線の目安を置く高さ([PanoramaScreen.horizonY])。
  * [insetBottom] は、画面下端の余白(ナビゲーションバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
  */
@@ -487,6 +488,7 @@ data class PanoramaChrome(
     val insetLeft: Dp = 0.dp,
     val insetRight: Dp = 0.dp,
     val insetBottom: Dp = 0.dp,
+    val tapeZoom: Float = 1f,
     val skylineRatio: Double = PanoramaScreen.SKYLINE_RATIO,
 ) {
     companion object {
@@ -502,7 +504,7 @@ data class PanoramaChrome(
 }
 
 /** 方位目盛りの下端から、方位と標高の札までの間([drawReadout] が空ける)。 */
-private val READOUT_GAP = 4.dp
+internal val READOUT_GAP = 4.dp
 
 /**
  * 眺望の画像を、端末の向き [headingDeg] が画面の中央に来るように描き、見えている山に山名の札を付ける。
@@ -872,8 +874,16 @@ private fun DrawScope.drawHeadingTape(
     dark: Boolean,
 ) {
     val tapeHeight = DialGeometry.TAPE_HEIGHT_DP.dp.toPx()
+    val zoom = chrome.tapeZoom
     val side = size.width * (1 - chrome.tapeShare) / 2
-    inset(left = side, top = (chrome.readoutTop - READOUT_GAP).toPx() - tapeHeight, right = side, bottom = 0f) {
+    val tapeWidth = size.width * chrome.tapeShare
+    val top = chrome.readoutTop.toPx() - (READOUT_GAP.toPx() + tapeHeight) * zoom
+    withTransform({
+        translate(left = side, top = top)
+        scale(zoom, zoom, pivot = Offset.Zero)
+        // 縮めたあとに目盛りの幅になるよう、描く範囲を倍率の分だけ広げておく。
+        inset(left = 0f, top = 0f, right = size.width - tapeWidth / zoom, bottom = 0f)
+    }) {
         drawTape(headingDeg, tapeHeight, textMeasurer, spanDeg * chrome.tapeShare, dark)
         drawReadout(headingDeg, altitudeM, tapeHeight, textMeasurer, styles, texts, dark = dark)
     }

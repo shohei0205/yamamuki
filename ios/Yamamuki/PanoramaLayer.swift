@@ -668,7 +668,7 @@ struct PanoramaChrome {
     let buttonsHeight: CGFloat?
     /// 画面下端の余白(ホームバーなど)や下部の部品の分だけ、山名の札の下限を上げる高さ。
     var insetBottom: CGFloat = 0
-    /// 方位目盛りと、方位と標高の札を描く倍率。画面では 1 のまま使い、動画に書き出すとき(`PanoramaExport`)だけ小さくする。
+    /// 方位目盛りと、方位と標高の札を描く倍率。縦画面では 1 のまま使い、横画面プレビューと動画の書き出し(`PanoramaExport`)では小さくする。
     var tapeZoom: CGFloat = 1
     /// 稜線の目安を置く高さ(`PanoramaScreen.horizonY`)。
     var skylineRatio = PanoramaScreen.skylineRatio

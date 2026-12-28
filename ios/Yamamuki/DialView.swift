@@ -740,23 +740,31 @@ struct DialView: View {
     /// ピンチするまでの方位の幅を決めるときに、眺望の画像の下端を合わせる高さ(左下の地点の札の中ほど)。
     private static let previewOriginCenter: CGFloat = 30
     /// 方位目盛りの幅が、画面の幅に占める割合。中央に置く。
-    private static let previewTapeShare: CGFloat = 2 / 3
+    private static let previewTapeShare: CGFloat = 0.5
+    /// 方位目盛りと、方位と標高の札を描く倍率。眺望を邪魔しないよう、縦画面より小さくする。
+    private static let previewTapeZoom: CGFloat = 0.7
     /// 左下の地点の札の、文字の高さの合計(文字サイズが標準のとき)。文字を大きくした分だけ、山名の札の下限を上げる。
     private static let previewOriginTextHeight: CGFloat = 41
     /// 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。
     private static let previewOriginOverhang: CGFloat = 4
+    /// 右下の出典の文字の大きさ。端末の設定の文字サイズに合わせて変わる。
+    @ScaledMetric(relativeTo: .caption2) private var previewAttributionSize: CGFloat = 8
 
-    /// 方位と標高の札の上端。方位目盛りはそのすぐ上に置く。
-    private static let previewReadoutTop = previewMargin + CGFloat(DialGeometry.tapeHeight) + PanoramaChrome.readoutGap
+    /// 方位と標高の札の上端。方位目盛りはそのすぐ上に置く。`zoom` は目盛りと札を描く倍率。
+    private static func previewReadoutTop(zoom: CGFloat) -> CGFloat {
+        previewMargin + (CGFloat(DialGeometry.tapeHeight) + PanoramaChrome.readoutGap) * zoom
+    }
 
-    private var previewLabelTop: CGFloat { Self.previewReadoutTop + 28 * CGFloat(model.settings.textScale) }
+    private func previewLabelTop(zoom: CGFloat) -> CGFloat {
+        Self.previewReadoutTop(zoom: zoom) + 28 * CGFloat(model.settings.textScale) * zoom
+    }
 
-    private func previewChrome(_ insets: EdgeInsets) -> PanoramaChrome {
+    private func previewChrome(_ insets: EdgeInsets, zoom: CGFloat = previewTapeZoom) -> PanoramaChrome {
         PanoramaChrome(
-            skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop, labelTop: insets.top + previewLabelTop,
-            buttonsHeight: nil,
+            skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop(zoom: zoom),
+            labelTop: insets.top + previewLabelTop(zoom: zoom), buttonsHeight: nil,
             insetBottom: insets.bottom + Self.previewOriginOverhang + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
-            skylineRatio: PanoramaScreen.landscapeSkylineRatio)
+            tapeZoom: zoom, skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
     /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻るアイコンと方位モードと
@@ -771,7 +779,7 @@ struct DialView: View {
             }
             Spacer()
         }
-        .padding(.top, previewLabelTop)
+        .padding(.top, previewLabelTop(zoom: Self.previewTapeZoom))
         .padding(.horizontal, 80)
         ZStack(alignment: .bottom) {
             Color.clear.allowsHitTesting(false)
@@ -796,7 +804,7 @@ struct DialView: View {
                 }
                 .frame(width: viewModeIconWidth * 2 + 6, height: viewModeBarHeight)
                 .animation(.easeInOut(duration: 0.35), value: previewBarVisible)
-                attributionText
+                previewAttribution
                     // 出典の上から触れても、バーを出せるようにする。
                     .allowsHitTesting(false)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -824,16 +832,9 @@ struct DialView: View {
             .fixedSize()
     }
 
-    /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面より小さく描く。
+    /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面よりさらに小さく描く。
     /// 文字や線は動画の解像度で描くので、小さくてもぼやけない。空いた分だけ、山名の札を上まで置ける。
-    private var promoChrome: PanoramaChrome {
-        let zoom: CGFloat = 0.55
-        let base = previewChrome(EdgeInsets())
-        return PanoramaChrome(
-            skyBand: false, tapeShare: 0.5, readoutTop: Self.previewMargin + (base.readoutTop - Self.previewMargin) * zoom,
-            labelTop: Self.previewMargin + (base.labelTop - Self.previewMargin) * zoom, buttonsHeight: nil,
-            insetBottom: base.insetBottom, tapeZoom: zoom, skylineRatio: base.skylineRatio)
-    }
+    private var promoChrome: PanoramaChrome { previewChrome(EdgeInsets(), zoom: 0.55) }
 
     /// 山頂から見た横画面プレビューを、1 コマずつ描いて動画に書き出す(`PanoramaExport`)。バーは描かない。
     @available(iOS 16, *)
@@ -938,6 +939,24 @@ struct DialView: View {
 
     /// 右下の出典。眺望と地図の上では、景色の色によって読みにくいので、白い下地を敷く。
     private var attributionText: some View {
+        attributionLines
+            .font(.caption2)
+            .foregroundStyle(.black)
+            .padding(.horizontal, model.panorama || mapShown ? 4 : 0)
+            .background(RoundedRectangle(cornerRadius: 4)
+                .fill(Color.white.opacity(model.panorama || mapShown ? attributionPanelOpacity : 0)))
+    }
+
+    /// 横画面プレビューの出典。眺望を邪魔しないよう、下地を敷かずに小さい白い文字で出し、明るい景色の上でも読めるよう影を付ける。
+    private var previewAttribution: some View {
+        attributionLines
+            .font(.system(size: previewAttributionSize, weight: .medium))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.8), radius: 1)
+            .shadow(color: .black.opacity(0.5), radius: 2)
+    }
+
+    private var attributionLines: some View {
         VStack(alignment: .trailing, spacing: 0) {
             // 地表を表示しているあいだは、地表データの出典も添える。
             if surfaceLayer.online {
@@ -949,12 +968,7 @@ struct DialView: View {
             }
             Text(model.dataset.attribution)
         }
-        .font(.caption2)
         .multilineTextAlignment(.trailing)
-        .foregroundStyle(.black)
-        .padding(.horizontal, model.panorama || mapShown ? 4 : 0)
-        .background(RoundedRectangle(cornerRadius: 4)
-            .fill(Color.white.opacity(model.panorama || mapShown ? attributionPanelOpacity : 0)))
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。
