@@ -35,6 +35,80 @@ class SubstitutingSurfaceRendererTest {
         runBlocking { SubstitutingSurfaceRenderer(Fixed(map), Fixed(offline)) { connected }.render(frame) }
 
     @Test
+    fun keepsOnlyCompleteGpuImageAtRest() = runBlocking {
+        val fallback = image()
+        val renderer = Fixed(fallback)
+        val input = SurfaceRaster.GpuInput(IntArray(12), IntArray(1))
+        val moving = SurfaceImage(null, frame, gpu = input)
+        val finished = renderer.finish(frame, moving, false)
+        assertSame(moving, finished)
+        assertSame(input, finished?.gpu)
+        assertNull(finished?.bitmap)
+        assertNull(finished?.tiles)
+        assertSame(fallback, renderer.finish(frame, moving, true))
+        assertSame(fallback, renderer.finish(frame.copy(radiusKm = 12.0), moving, false))
+        assertSame(fallback, renderer.finish(frame, SurfaceImage(null, frame, complete = false, gpu = input), false))
+        assertSame(fallback, renderer.finish(frame, SurfaceImage(null, frame, substitute = true, gpu = input), false))
+        assertSame(fallback, renderer.finish(frame, image(), false))
+        assertSame(fallback, renderer.finish(frame, null, false))
+    }
+
+    @Test
+    fun ignoresMotionFromAnotherZoom() {
+        val old = SurfaceImage(null, frame, zoom = 13)
+        val next = SurfaceImage(null, frame.copy(radiusKm = 5.0), zoom = 14)
+        val view = Viewport(frame.centerLat, frame.centerLon, 4.0)
+        assertSame(old, displaySurface(old, next, next.frame, view))
+        assertSame(next, displaySurface(next, old, old.frame, view))
+    }
+
+    @Test
+    fun finishedImageWinsEvenWhenMotionCompletesLater() {
+        val final = image()
+        val moving = image()
+        val view = Viewport(frame.centerLat, frame.centerLon, 4.0)
+        assertSame(final, displaySurface(final, null, frame, view))
+        assertSame(final, displaySurface(final, moving, frame, view))
+        assertSame(moving, displaySurface(final, moving, frame, view, settled = false))
+        assertSame(moving, displaySurface(final, moving, frame.copy(centerLon = 137.61), view.copy(lon = 137.61)))
+        assertSame(final, displaySurface(final, null, frame.copy(centerLon = 137.61), view.copy(lon = 137.61)))
+    }
+
+    @Test
+    fun rapidZoomKeepsTheGpuMapInsteadOfStretchingTheLastCpuImage() {
+        val old = SurfaceImage(null, frame.copy(radiusKm = 90.5))
+        val moving = SurfaceImage(null, frame.copy(radiusKm = 64.0))
+        val view = Viewport(frame.centerLat, frame.centerLon, 4.0)
+        val target = frame.copy(radiusKm = 8.0)
+        assertSame(moving, displaySurface(old, moving, target, view, settled = false))
+        assertSame(moving, displaySurface(old, moving, target, view))
+        assertSame(moving, displaySurface(null, moving, target, view, settled = false))
+        assertSame(old, displaySurface(old, moving, target, view.copy(lat = 39.0), settled = false))
+        val finished = SurfaceImage(null, target)
+        assertSame(finished, displaySurface(finished, moving, target, view))
+    }
+
+    @Test
+    fun staleGpuImageDoesNotHideTheLastMapOrPreview() {
+        val final = image()
+        val moving = image()
+        val distant = frame.copy(centerLon = 140.0)
+        val view = Viewport(distant.centerLat, distant.centerLon, 4.0)
+        assertSame(final, displaySurface(final, moving, distant, view))
+        assertNull(displaySurface(null, moving, distant, view))
+    }
+
+    @Test
+    fun keepsOverlappingDetailUntilBetterTilesArrive() {
+        val moving = image()
+        val target = frame.copy(centerLat = 36.56)
+        val view = Viewport(target.centerLat, target.centerLon, 4.0)
+        assertSame(moving, displaySurface(null, moving, target, view))
+        val closer = SurfaceImage(null, frame.copy(centerLat = 36.55))
+        assertSame(closer, displaySurface(closer, moving, target, view))
+    }
+
+    @Test
     @Config(sdk = [35], application = android.app.Application::class)
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun adjacentTilesInterpolateAcrossTheSharedEdge() {
@@ -73,7 +147,7 @@ class SubstitutingSurfaceRendererTest {
         val tiles = listOf(MapTile(bitmap, mesh))
         val base = SurfaceImage(null, frame, tiles = tiles)
         val preview = image(complete = false)
-        val layers = SurfaceLayers(base, preview)
+        val layers = SurfaceLayers(base, preview, null, base, null)
         assertNull(layers.detail?.bitmap)
         assertSame(tiles, layers.detail?.tiles)
         val direct = requireNotNull(layers.detail?.tiles).single()

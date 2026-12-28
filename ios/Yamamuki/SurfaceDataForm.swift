@@ -78,6 +78,15 @@ struct SurfaceDataForm: View {
     /// 開発用のアプリの「個別のデータ」を開いている。この画面を開いているあいだだけ覚える。
     @State private var datasetsExpanded = false
 
+    private var accelerationDescription: String? {
+        switch (Features.surfaceGpu, surface.panoramaOffered) {
+        case (true, true): return Strings.text("settings_hardware_acceleration_map_description")
+        case (true, false): return Strings.text("settings_hardware_acceleration_map_only_description")
+        case (false, true): return Strings.text("settings_hardware_acceleration_description")
+        case (false, false): return nil
+        }
+    }
+
     /// 使うオフラインデータ。
     private var choice: SurfaceChoice { SurfaceChoice.of(settings, surface: surface) }
 
@@ -235,13 +244,15 @@ struct SurfaceDataForm: View {
                         Text(Strings.text("settings_show_hillshade_description")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                if surface.panoramaOffered {
+                if let description = accelerationDescription {
                     Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(Strings.text("settings_hardware_acceleration"))
-                            Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
+                            Text(description).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                }
+                if surface.panoramaOffered {
                     Choice(
                         title: Strings.text("settings_panorama_distance"),
                         options: TerrainPanorama.distanceChoicesKm,

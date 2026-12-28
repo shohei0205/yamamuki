@@ -106,6 +106,8 @@ struct DialCanvasView: View, Animatable {
     var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
     var surface: SurfaceLayers?
+    var onSurfaceGpuFailure: () -> Void = {}
+    @State private var gpuReady = false
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
     var surfaceShown = false
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字(「ほか 3 山」、方位と標高の札)に、
@@ -146,6 +148,15 @@ struct DialCanvasView: View, Animatable {
                 draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed))
             } symbols: {
                 ForEach(PeakIconSymbol.all, id: \.id) { $0 }
+            }
+        }
+        .background {
+            if let detail = surface?.motion, let input = detail.gpu, let center = viewportLocation ?? observerLocation {
+                SurfaceMapView(active: surface?.detail?.gpu != nil, input: input, frame: detail.frame, center: center, rangeKm: rangeKm, heading: imageHeading(detail, center),
+                               bottom: originBottom + bottomBleed, onFailure: onSurfaceGpuFailure, onReady: { gpuReady = true })
+                    .allowsHitTesting(false)
+                    .id(detail.zoom)
+                    .onDisappear { gpuReady = false }
             }
         }
         .padding(.bottom, -bottomBleed)
@@ -287,11 +298,21 @@ struct DialCanvasView: View, Animatable {
         let rect = surface.detail.map(bounds)
         var background = ctx
         // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
-        if let rect, surface.detail?.image != nil, surface.detail?.complete == true {
+        if let rect, surface.detail?.complete == true, surface.detail?.gpu == nil || gpuReady {
             background.clip(to: Path(rect), options: .inverse)
         }
+        // 縮小で GPU の描画範囲からはみ出した部分には、広域画像より先に前の完成画像を使う。
+        var rotation = angle
+        if surface.detail?.gpu != nil, let layer = surface.fallback, layer.complete, let image = layer.image,
+           layer.frame.radiusKm < (surface.preview?.frame.radiusKm ?? .infinity) * 2 {
+            rotation = imageHeading(layer, location)
+            background.rotate(by: .degrees(angle - rotation))
+            let area = bounds(layer)
+            background.draw(image, in: area)
+            background.clip(to: Path(area), options: .inverse)
+        }
         if let preview = surface.preview, let image = preview.image {
-            background.rotate(by: .degrees(angle - imageHeading(preview, location)))
+            background.rotate(by: .degrees(rotation - imageHeading(preview, location)))
             background.draw(image, in: bounds(preview))
         }
         guard let detail = surface.detail, let rect else { return }

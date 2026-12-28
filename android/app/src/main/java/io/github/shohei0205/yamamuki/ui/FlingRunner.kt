@@ -8,6 +8,7 @@ import io.github.shohei0205.yamamuki.core.Fling
 import io.github.shohei0205.yamamuki.core.PinchFling
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -31,11 +32,11 @@ class FlingRunner(private val scope: CoroutineScope) {
     }
 
     /** 指を離したときの速さ [velocity](dp/秒)で動かし始め、描き直すたびに [step] へ前からの動き(dp)を渡す。 */
-    fun start(velocity: PlanOffset, step: (dx: Double, dy: Double) -> Unit) {
+    fun start(velocity: PlanOffset, releasedAt: Double? = null, step: (dx: Double, dy: Double) -> Unit) {
         stop()
         val fling = Fling.of(velocity) ?: return
         var last = PlanOffset(0.0, 0.0)
-        run(fling.durationS) { elapsed ->
+        run(fling.durationS, releasedAt) { elapsed ->
             val offset = fling.offsetAt(elapsed)
             step(offset.x - last.x, offset.y - last.y)
             last = offset
@@ -65,12 +66,13 @@ class FlingRunner(private val scope: CoroutineScope) {
     }
 
     /** 描き直すたびに、始めてからの秒数を [frame] へ渡す。[durationS] 秒たったら終わる。 */
-    private fun run(durationS: Double, frame: (Double) -> Unit) {
-        job = scope.launch {
-            val began = withFrameNanos { it }
+    private fun run(durationS: Double, releasedAt: Double? = null, frame: (Double) -> Unit) {
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // 2D のドラッグでは指を離した時刻を使い、最初の描画機会から動かす。
+            val began = releasedAt?.let { (it * 1_000_000_000).toLong() } ?: withFrameNanos { it }
             do {
                 val elapsed = withFrameNanos { (it - began) / 1_000_000_000.0 }
-                frame(elapsed)
+                if (elapsed > 0) frame(elapsed)
             } while (elapsed < durationS)
         }
     }

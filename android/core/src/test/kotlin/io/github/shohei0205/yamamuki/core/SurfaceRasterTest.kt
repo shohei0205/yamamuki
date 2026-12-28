@@ -41,6 +41,57 @@ class SurfaceRasterTest {
     }
 
     @Test
+    fun zoomKeepsTheCenterAndPreparesOneWiderLevel() {
+        val frame = SurfaceFrame(35.0, 139.0, 8.0)
+        assertTrue(SurfaceRaster.canReuseMotion(frame, 35.0, 139.0, 40.0, zooming = true))
+        assertFalse(SurfaceRaster.canReuseMotion(frame, 36.0, 139.0, 40.0, zooming = true))
+        val radius = SurfaceRaster.motionRadiusKm(frame, 40.0)
+        assertTrue(radius > SurfaceRaster.radiusKm(40.0))
+        assertFalse(SurfaceRaster.needsRender(frame.copy(radiusKm = radius), 35.0, 139.0, 40.0, prefetch = true))
+        assertEquals(SurfaceRaster.radiusKm(2.0), SurfaceRaster.motionRadiusKm(frame, 2.0))
+    }
+
+    @Test
+    fun rapidZoomDoesNotCoverFinerPreviewWithOldFinalImage() {
+        val old = SurfaceFrame(35.0, 139.0, 128.0)
+        val preview = SurfaceFrame(35.0, 139.0, 40.0)
+        assertTrue(SurfaceRaster.finerPreview(old, preview, 640, 35.0, 139.0, 10.0))
+        assertFalse(SurfaceRaster.finerPreview(old, preview, 320, 35.0, 139.0, 10.0))
+        assertFalse(SurfaceRaster.finerPreview(old, preview, 640, 36.0, 139.0, 10.0))
+    }
+
+    @Test
+    fun detailGridIgnoresGpsNoiseAndKeepsTheViewportCovered() {
+        val center = SurfaceRaster.detailFrame(35.0, 139.0, 1.1)
+        assertEquals(center, SurfaceRaster.detailFrame(35.0001, 138.9999, 1.1))
+        assertFalse(SurfaceRaster.needsRender(center, 35.0001, 138.9999, 1.1))
+        assertTrue(SurfaceRaster.needsRender(center, 35.02, 139.0, 1.1))
+        assertEquals(35.00025, SurfaceRaster.detailFrame(35.0002, 139.0, 1.1).centerLat)
+        assertTrue(center.radiusKm < SurfaceRaster.detailFrame(35.0, 139.0, 2.0).radiusKm)
+    }
+
+    @Test
+    fun nextTilesStartBeforeTheOldMapLeavesTheScreen() {
+        val frame = SurfaceFrame(35.0, 139.0, 2.0)
+        assertFalse(SurfaceRaster.needsRender(frame, 35.006, 139.0, 1.0))
+        assertTrue(SurfaceRaster.needsRender(frame, 35.006, 139.0, 1.0, prefetch = true))
+        assertTrue(SurfaceRaster.canReuseMotion(frame, 35.01, 139.0, 1.0))
+        assertFalse(SurfaceRaster.canReuseMotion(frame, 35.02, 139.0, 1.0))
+    }
+
+    @Test
+    fun zoomKeepsThePreviousImageWhilePreparingTheNextLevel() {
+        val frame = SurfaceFrame(35.0, 139.0, 8.0)
+        assertTrue(SurfaceRaster.needsRender(frame, 35.0, 139.0, 2.0, prefetch = true))
+        assertFalse(SurfaceRaster.needsRender(frame, 35.0, 139.0, 2.0))
+        for (range in listOf(1.5, 8.0)) {
+            assertTrue(SurfaceRaster.needsRender(frame, 35.0, 139.0, range))
+            assertTrue(SurfaceRaster.canReuseMotion(frame, 35.0, 139.0, range))
+        }
+        assertFalse(SurfaceRaster.canReuseMotion(frame, 35.0, 139.0, 16.0))
+    }
+
+    @Test
     fun waterCorrectionChangesGraduallyAtTheBank() {
         fun mask(peak: Int, bank: Int): Int {
             val raw = ByteArray(9)
@@ -72,6 +123,21 @@ class SurfaceRasterTest {
         assertTrue((whole[2].toInt() and 255) < 40)
         assertTrue((whole[3].toInt() and 255) > 200)
         assertTrue((whole[5].toInt() and 255) > 128)
+    }
+
+
+    @Test
+    fun gpuViewFollowsPanRotationAndZoom() {
+        val frame = SurfaceFrame(0.0, 0.0, 10.0)
+        val north = SurfaceRaster.gpuView(frame, 0.0, 0.0, 0.0, 64.0)
+        assertEquals(640f, north.u)
+        assertEquals(640f, north.v)
+        assertEquals(1f, north.cosine)
+        val east = SurfaceRaster.gpuView(frame, 0.0, 0.01, 90.0, 128.0)
+        assertEquals(711.17f, east.u, 0.2f)
+        assertEquals(640f, east.v)
+        assertEquals(0f, east.cosine, 0.00001f)
+        assertEquals(0.5f, east.sine)
     }
 
     @Test
@@ -477,6 +543,63 @@ class SurfaceRasterTest {
         assertFailsWith<IllegalStateException> {
             SurfaceRaster.renderImageDetail(frame, level, 67) { error("復号失敗") }
         }
+    }
+
+    @Test
+    fun onlyOfflineEsaUsesSurfaceGpu() {
+        val esa = listOf(SurfaceDataset.ESA_WORLDCOVER_Z9, SurfaceDataset.ESA_WORLDCOVER_Z10,
+            SurfaceDataset.ESA_WORLDCOVER_Z11, SurfaceDataset.ESA_WORLDCOVER_Z12)
+        for (dataset in esa) {
+            assertTrue(SurfaceRaster.supportsGpu(dataset, null))
+            for (online in OnlineSurface.entries) assertFalse(SurfaceRaster.supportsGpu(dataset, online))
+        }
+        assertFalse(SurfaceRaster.supportsGpu(SurfaceDataset.GSI_TERRAIN_Z10, null))
+        assertFalse(SurfaceRaster.supportsGpu(requireNotNull(SurfaceDataset.of("other-surface")), null))
+    }
+
+    @Test
+    fun gpuUsesTheSameTilesAndLocalCoordinates() {
+        val frame = SurfaceFrame(0.0, 0.0, 1.0)
+        val level = SurfaceLevel(12, 16)
+        val seen = mutableListOf<SurfaceTile>()
+        val input = requireNotNull(SurfaceRaster.gpuInput(frame, level, layers = {
+            seen.add(it)
+            if (seen.size == 1) SurfaceRaster.TileLayers(ByteArray(256) { 64 }, null, null) else null
+        }))
+        assertEquals(SurfaceRaster.imageTiles(frame, level), seen)
+        val order = SurfaceRaster.detailTiles(frame, level)
+        assertEquals(seen.toSet(), order.toSet())
+        assertEquals(seen.size, order.size)
+        assertEquals(SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, level.z), order.first())
+        assertEquals(4, seen.size)
+        assertEquals(0xff408000.toInt(), input.pixels[255])
+        assertEquals(0, input.pixels[256])
+        val center = 12 + input.meta[4] * input.meta[4] / 2 * 2
+        assertEquals(16f, Float.fromBits(input.meta[center]))
+        assertEquals(16f, Float.fromBits(input.meta[center + 1]))
+    }
+
+    @Test
+    fun gpuUsesTheSameMaskMagnificationAsCpu() {
+        val level = SurfaceLevel(12, 256)
+        val radius = SurfaceTiles.metersPerPixel(level, 36.0) * SurfaceRaster.SIZE / 2000.0
+        for ((scale, expected) in listOf(0.8 to 256, 1.0 to 256, 2.8125 to 720, 12.0 to 2048)) {
+            val input = requireNotNull(SurfaceRaster.gpuInput(SurfaceFrame(36.0, 138.0, radius / scale), level))
+            val nodes = input.meta[4]
+            assertEquals(12 + 2 * nodes * nodes, input.meta.size)
+            assertEquals(expected, input.meta[6])
+        }
+    }
+
+    @Test
+    fun gpuPacksMasksAndLimitsMemoryBeforeLoading() {
+        val frame = SurfaceFrame(0.0, 0.0, 1.0)
+        val input = requireNotNull(SurfaceRaster.gpuInput(frame, SurfaceLevel(12, 16), shade = SurfaceShade(100, 0.5)) {
+            SurfaceRaster.TileLayers(ByteArray(256) { -2 }, null, ByteArray(256) { 7 })
+        })
+        assertEquals(100, input.meta[7])
+        assertTrue(input.pixels.all { it == 0xfffe6407.toInt() })
+        assertNull(SurfaceRaster.gpuInput(frame, SurfaceLevel(21, 512)) { error("転送量の上限を超えた") })
     }
 
     @Test

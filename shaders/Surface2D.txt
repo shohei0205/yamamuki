@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 The yamamuki Authors
+// SPDX-License-Identifier: MIT
+// Metal と OpenGL ES で数式を共有する。GL 側では読み込み時に #version を先頭に付ける。
+#ifdef __METAL_VERSION__
+#include <metal_stdlib>
+using namespace metal;
+#define vec2 float2
+#define vec3 float3
+#define vec4 float4
+#define ivec2 int2
+#define META device const uint *meta,
+#define DATA texture2d<float> tiles,
+#define BITS(x) as_type<float>(x)
+#define PARAM meta,
+#define INPUT tiles,
+#else
+precision highp float;
+precision highp int;
+layout(std430,binding=0) readonly buffer Parameters {uint meta[];};
+uniform highp sampler2D tiles;
+uniform vec4 placement;
+uniform vec4 transform;
+uniform float screenHeight;
+layout(location=0) out vec4 color;
+#define META
+#define DATA
+#define BITS(x) uintBitsToFloat(x)
+#define PARAM
+#define INPUT
+#endif
+
+// meta は画像の一辺、タイルの一辺・列数・行数、格子の点数・間隔、水域の拡大倍率（256 が等倍）、陰影の基準・強さ、配色、格子点の順。
+vec2 node(META int i) { return vec2(BITS(meta[12+2*i]),BITS(meta[13+2*i])); }
+vec4 unpackColor(uint c) {
+    return vec4(float((c>>16)&255u),float((c>>8)&255u),float(c&255u),float(c>>24))/255.;
+}
+vec4 readPixel(DATA ivec2 pos,int side,int cols,int rows) {
+    if (pos.x<0 || pos.y<0 || pos.x>=cols*side || pos.y>=rows*side) return vec4(0.);
+#ifdef __METAL_VERSION__
+    vec4 c=tiles.read(uint2(pos));
+#else
+    vec4 c=texelFetch(tiles,pos,0).bgra;
+#endif
+    return c;
+}
+// 中心からの距離に応じた 2 次 B スプラインの重み。隣の区画と傾きまでそろえる。
+vec3 forestWeights(float t) {
+    float a=.5*(1.-t)*(1.-t), c=.5*t*t;
+    return vec3(a,1.-a-c,c);
+}
+
+vec2 maskCoverage(DATA ivec2 center,vec2 offset,int side,int cols,int rows,float mag,float value,bool shadeOn) {
+    float sharp=clamp((value-.5)*mag+.5,0.,1.);
+    if (center.x<1 || center.y<1 || center.x+1>=cols*side || center.y+1>=rows*side) return vec2(sharp,0.);
+    vec4 s[9];
+    // テクスチャ内では隣のタイルの画素も連続している。
+    for (int k=0;k<9;k++) s[k]=readPixel(INPUT center+ivec2(k%3-1,k/3-1),side,cols,rows);
+    for (int k=0;k<9;k++) if (s[k].a<1.) return vec2(sharp,0.);
+    // 森林と同じ 9 画素の陰影から、構造テンソルの方向成分を求める。
+    float dir=0.;
+    if (shadeOn) {
+        vec4 down=vec4(s[0].g-s[4].g,s[1].g-s[5].g,s[3].g-s[7].g,s[4].g-s[8].g);
+        vec4 up=vec4(s[1].g-s[3].g,s[2].g-s[4].g,s[4].g-s[6].g,s[5].g-s[7].g);
+        vec2 t=offset+.5;
+        vec4 weights=vec4(1.-t.x,t.x,1.-t.x,t.x)*vec4(1.-t.y,1.-t.y,t.y,t.y);
+        float ed=dot(down*down,weights), eu=dot(up*up,weights);
+        dir=(eu-ed)/(eu+ed+64./65025.);
+    }
+    vec3 wx=forestWeights(offset.x+.5), wy=forestWeights(offset.y+.5);
+    vec3 forestRows=vec3(dot(wx,vec3(s[0].r,s[1].r,s[2].r)),
+                   dot(wx,vec3(s[3].r,s[4].r,s[5].r)),
+                   dot(wx,vec3(s[6].r,s[7].r,s[8].r)));
+    float forest=mix(value,dot(forestRows,wy),min(mag-1.,1.));
+    sharp=clamp((forest-.5)*mag+.5,0.,1.);
+    return vec2(sharp,dir);
+}
+
+// 画面の画素中心から、北が上の格子へ逆変換する。格子の単位は出力解像度と独立。
+#ifdef __METAL_VERSION__
+vertex float4 surfaceVertex(uint id [[vertex_id]]) {
+    return float4(id==1u ? 3. : -1.,id==2u ? 3. : -1.,0.,1.);
+}
+fragment float4 drawSurface(float4 position [[position]],device const uint *meta [[buffer(0)]],
+                            constant float4 *viewData [[buffer(1)]],texture2d<float> tiles [[texture(0)]]) {
+    vec4 placement=viewData[0], transform=viewData[1];
+    vec2 fragPoint=position.xy;
+#else
+void main() {
+    vec2 fragPoint=vec2(gl_FragCoord.x,screenHeight-gl_FragCoord.y);
+#endif
+    vec2 v=fragPoint-placement.xy;
+    vec2 gridPos=placement.zw+vec2(transform.x*v.x-transform.y*v.y,transform.y*v.x+transform.x*v.y);
+    if (fragPoint.y<transform.z || gridPos.x<0. || gridPos.y<0. || gridPos.x>=float(meta[0]) || gridPos.y>=float(meta[0])) {
+#ifdef __METAL_VERSION__
+        return float4(0.);
+#else
+        color=vec4(0.);
+        return;
+#endif
+    }
+    int side=int(meta[1]),cols=int(meta[2]),rows=int(meta[3]),nodes=int(meta[4]);
+    vec2 uv=gridPos/float(meta[5]);
+    vec2 f=fract(uv);
+    int j=int(uv.y)*nodes+int(uv.x);
+    vec2 a=node(PARAM j), b=node(PARAM j+1), c=node(PARAM j+nodes), d=node(PARAM j+nodes+1);
+    vec2 q=mix(mix(a,b,f.x),mix(c,d,f.x),f.y)-.5;
+    float footprint=max(length(mix(b-a,d-c,f.y)),length(mix(c-a,d-b,f.x)))/float(meta[5]);
+    footprint=max(footprint*length(transform.xy),1e-6);
+    vec4 base;
+    if (footprint>=1.) {
+        // 縮小率だけで段を選ぶ。移動中も同じ補間を使う。
+        vec2 texCoord=(q+.5)/vec2(float(cols*side),float(rows*side));
+        float lod=log2(footprint);
+#ifdef __METAL_VERSION__
+        constexpr sampler linearSampler(coord::normalized,address::clamp_to_edge,filter::linear,mip_filter::linear);
+        base=tiles.sample(linearSampler,texCoord,level(lod));
+#else
+        base=textureLod(tiles,texCoord,lod).bgra;
+#endif
+    } else {
+        ivec2 anchor=ivec2(floor(q));
+        vec2 delta=fract(q);
+        vec4 p00=readPixel(INPUT anchor,side,cols,rows);
+        vec4 p10=readPixel(INPUT anchor+ivec2(1,0),side,cols,rows);
+        vec4 p01=readPixel(INPUT anchor+ivec2(0,1),side,cols,rows);
+        vec4 p11=readPixel(INPUT anchor+ivec2(1,1),side,cols,rows);
+        base=mix(mix(p00,p10,delta.x),mix(p01,p11,delta.x),delta.y);
+        float mag=min(8.,1./footprint);
+        if (mag>1.) {
+            ivec2 center=ivec2(floor(q+.5));
+            float value=base.r/max(base.a,1e-8);
+            vec2 coverage=maskCoverage(INPUT center,q-vec2(center),side,cols,rows,mag,value,BITS(meta[8])>0.);
+            // 方向の確かさと拡大率に応じて、通常補間から三角形補間に近づける。
+            float weight=coverage.y>0. ? min(delta.x*(1.-delta.y),(1.-delta.x)*delta.y)
+                                       : min((1.-delta.x)*(1.-delta.y),delta.x*delta.y);
+            base.g+=(p00.g+p11.g-p10.g-p01.g)*weight*coverage.y*min(mag-1.,1.);
+            base.r=coverage.x*base.a;
+        }
+    }
+    // 各画素の境界値は CPU でそろえた。補間後に濃さを強調する。
+    float waterGain=float(meta[6])/256.;
+    base.b=clamp((base.b-.5)*waterGain+.5,0.,1.);
+    float neutral=float(meta[7])/255.;
+    float gain=1.+BITS(meta[8])*(base.g/max(base.a,1e-8)-neutral)/neutral;
+    vec3 ground=mix(unpackColor(meta[9]).rgb,unpackColor(meta[10]).rgb,base.r/max(base.a,1e-8));
+    vec3 land=clamp(ground*gain,vec3(0.),vec3(1.))*base.a;
+    base=mix(vec4(land,base.a),vec4(unpackColor(meta[11]).rgb,1.),base.b);
+    // 画面への合成には透明度を掛けた色を渡す。
+    base.rgb=clamp(base.rgb,vec3(0.),vec3(base.a));
+#ifdef __METAL_VERSION__
+    return base;
+#else
+    color=base;
+#endif
+}

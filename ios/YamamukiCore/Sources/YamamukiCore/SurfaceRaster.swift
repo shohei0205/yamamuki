@@ -50,6 +50,13 @@ public enum SurfaceRaster {
         return radius
     }
 
+    // 縮小でタイルの範囲が足りなくなるときはもう 1 段外まで用意する。
+    public static func motionRadiusKm(_ previous: SurfaceFrame?, _ rangeKm: Double) -> Double {
+        let radius = radiusKm(rangeKm)
+        guard let previous, previous.radiusKm < radius else { return radius }
+        return radius * radiusStep
+    }
+
     // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
     // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
     public static func detailFrame(_ lat: Double, _ lon: Double, _ rangeKm: Double) -> SurfaceFrame {
@@ -74,6 +81,20 @@ public enum SurfaceRaster {
         guard needsRender(current, centerLat: lat, centerLon: lon, rangeKm: rangeKm, prefetch: true) else { return nil }
         let next = detailFrame(lat, lon, rangeKm)
         return next == current ? nil : next
+    }
+
+    // 画面の端がはみ出しても、中心を含む詳細画像は次の描画が終わるまで使える。
+    public static func canReuseMotion(_ frame: SurfaceFrame, _ lat: Double, _ lon: Double, _ rangeKm: Double, zooming: Bool = false) -> Bool {
+        // 拡縮に追いつくまでは、元タイルの縮尺だけで描画済みの画像を捨てない。
+        (zooming || (frame.radiusKm >= rangeKm * reach / 2 && frame.radiusKm <= radiusKm(rangeKm) * tooWide * 2)) &&
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) < frame.radiusKm
+    }
+
+    // 画素が覆う距離を比べる。画面全体を覆えない広域画像では詳細画像を外さない。
+    public static func finerPreview(_ old: SurfaceFrame, _ preview: SurfaceFrame, _ pixels: Int,
+                                    _ lat: Double, _ lon: Double, _ rangeKm: Double) -> Bool {
+        preview.radiusKm * Double(size) < old.radiusKm * Double(pixels) &&
+            GeoMath.distanceKm(preview.centerLat, preview.centerLon, lat, lon) + rangeKm * reach <= preview.radiusKm
     }
 
     public static let previewSize = size / 2
@@ -399,7 +420,7 @@ public enum SurfaceRaster {
         let tilePixels = level.tilePixels
         let painter = SurfaceCompositor.Painter(palette: palette, shade: shade)
         let waterGain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
-        // 水域の輪郭は詳細画像とそろえ、森林と陰影は画面上の拡大率で補間する。
+        // 水域の輪郭は GPU とそろえ、森林と陰影は画面上の拡大率で補間する。
         let gain: Int
         if let view, sharpen {
             let scale = SurfaceTiles.metersPerPixel(level, lat: frame.centerLat) * view.pixelsPerKm / 1000
@@ -712,6 +733,86 @@ public enum SurfaceRaster {
         let center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z)
         func distance(_ tile: SurfaceTile) -> Int { abs(tile.x - center.x) + abs(tile.y - center.y) }
         return imageTiles(frame, level: level).sorted { distance($0) < distance($1) }
+    }
+
+    /// 画面の原点からの画素差を、北を上とした格子の座標に変換する。
+    public struct GpuView: Equatable, Sendable {
+        public let u, v, cosine, sine: Float
+    }
+
+    public static func gpuView(_ frame: SurfaceFrame, lat: Double, lon: Double, heading: Double, pixelsPerKm: Double) -> GpuView {
+        let distance = GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon)
+        let bearing = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon)
+        let offset = DialGeometry.project(distanceKm: distance, bearingDeg: bearing, headingDeg: 0)
+        let units = Double(size) / (2 * frame.radiusKm)
+        let angle = heading * .pi / 180
+        return GpuView(u: Float(Double(size / 2) + offset.x * units), v: Float(Double(size / 2) - offset.y * units),
+                       cosine: Float(cos(angle) * units / pixelsPerKm), sine: Float(sin(angle) * units / pixelsPerKm))
+    }
+
+    // オンライン地図は種類を問わず、元のタイルをそのまま描く。
+    public static func supportsGpu(_ dataset: SurfaceDataset, online: OnlineSurface?) -> Bool {
+        guard online == nil else { return false }
+        switch dataset {
+        case .esaWorldcoverZ9, .esaWorldcoverZ10, .esaWorldcoverZ11, .esaWorldcoverZ12: return true
+        default: return false
+        }
+    }
+
+    /// Surface2D.txt に渡す地表の格子と森林・陰影・水域の画素。
+    public final class GpuInput: Sendable {
+        init(meta: [UInt32], pixels: [UInt32]) { self.meta = meta; self.pixels = pixels }
+        public let meta: [UInt32]
+        public let pixels: [UInt32]
+    }
+
+    public static func gpuInput(
+        _ frame: SurfaceFrame, level: SurfaceLevel, shade: SurfaceShade? = nil,
+        layers: (SurfaceTile) -> TileLayers? = { _ in nil }
+    ) -> GpuInput? {
+        let side = level.tilePixels
+        guard (1...2048).contains(side) else { return nil }
+        let points = WorldGrid(frame, size: size)
+        let (xs, ys) = tileBounds(points, level: level)
+        // 転送する画素は 32 MiB まで。範囲が広いときは従来の描画に戻す。
+        guard xs.count * ys.count <= 8_388_608 / (side * side) else { return nil }
+        // 水域の輪郭を強調する倍率（256 が等倍）。
+        let gain = Int((magnification(frame, level: level) * Double(gainOne)).rounded())
+        let neutral = shade?.neutral ?? 128
+        let palette = SurfacePalette.dial
+        var meta = [size, side, xs.count, ys.count, points.nodes, grid, gain, neutral].map { UInt32($0) }
+        meta.append(Float(shade?.strength ?? 0).bitPattern)
+        meta += [UInt32(palette.ground), UInt32(palette.forest), UInt32(palette.water)]
+        // 世界座標のまま Float にすると拡大時に精度が足りないので、左上タイルを原点にする。
+        let world = SurfaceTiles.tileCount(level.z) * Double(side)
+        for i in points.us.indices {
+            meta.append(Float(points.us[i] * world - Double(xs.lowerBound * side)).bitPattern)
+            meta.append(Float(points.vs[i] * world - Double(ys.lowerBound * side)).bitPattern)
+        }
+        var pixels = [UInt32](repeating: 0, count: xs.count * ys.count * side * side)
+        var offset = 0
+        for y in ys {
+            for x in xs {
+                if Task.isCancelled { return nil }
+                let tile = SurfaceTile(z: level.z, x: x, y: y)
+                if let data = layers(tile) {
+                    for mask in [data.forest, data.hillshade, data.water] {
+                        if let mask, mask.count != side * side { return nil }
+                    }
+                    let water = data.water.map { waterMask(tile, side: side, raw: $0, gain: gain, load: layers) }
+                    for i in 0..<(side * side) {
+                        var land: UInt32 = 0
+                        if let forest = data.forest {
+                            let hill = data.hillshade?[i] ?? UInt8(neutral)
+                            land = 0xff000000 | (UInt32(forest[i]) << 16) | (UInt32(hill) << 8)
+                        }
+                        pixels[offset + i] = land | UInt32(water?[i] ?? 0)
+                    }
+                }
+                offset += side * side
+            }
+        }
+        return GpuInput(meta: meta, pixels: pixels)
     }
 
     private static func tileBounds(_ worldGrid: WorldGrid, level: SurfaceLevel) -> (ClosedRange<Int>, ClosedRange<Int>) {
