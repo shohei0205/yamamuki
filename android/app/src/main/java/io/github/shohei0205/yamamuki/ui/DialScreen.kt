@@ -760,18 +760,24 @@ fun DialScreen(
                     }
                     // 縦に動かせるのは拡大中だけ。
                     fun zoomedIn() = currentPanoramaFrame.zoom(aim().fovDeg) > 1
-                    fun swipe(dx: Double, dy: Double) =
-                        lookAt(currentPanoramaFrame.swiped(aim(), dx, dy, turns = panoramaManualHeading != null))
-                    // 指の中点(dp)にあった景色が中点に残るように拡大・縮小する。方位の幅が変わったかを返す(限界に当たっていれば false)。
-                    fun zoomBy(zoom: Double, from: Offset, to: Offset): Boolean {
+                    fun swipe(dx: Double, dy: Double) {
                         val before = aim()
+                        val step = fling.tilt(dy, currentPanoramaFrame.travel(before))
+                        lookAt(currentPanoramaFrame.swiped(before, dx, step, turns = panoramaManualHeading != null))
+                    }
+                    // 指の中点(dp)にあった景色が中点に残るように拡大・縮小する。
+                    fun zoomBy(zoom: Double, from: Offset, to: Offset) {
+                        val before = aim()
+                        val factor = fling.zoom(zoom, before.fovDeg, true)
+                        val locked = fling.zoomPull.distance != 0.0
+                        if (locked && factor == 1.0) return
+                        val target = if (locked) from else to
                         val next = currentPanoramaFrame.pinched(
-                            before, zoom, from.x.toDouble(), from.y.toDouble(), to.x.toDouble(), to.y.toDouble(),
+                            before, factor, from.x.toDouble(), from.y.toDouble(), target.x.toDouble(), target.y.toDouble(),
                             turns = panoramaManualHeading != null,
                         )
                         if (landscape) landscapeFov = next.fovDeg else panoramaFov = next.fovDeg
                         lookAt(next)
-                        return next.fovDeg != before.fovDeg
                     }
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
@@ -825,12 +831,22 @@ fun DialScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        if (cancelled) fling.stop()
                         if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, dy -> swipe(dx, dy) }
                         if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom, pinchCenter, pinchCenter) }
                     }
                     return@pointerInput
                 }
                 fun chartHeight() = size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx()
+                fun transformMap(factor: Double, rotation: Double, from: PlanOffset, to: PlanOffset) {
+                    val zoom = fling.zoom(factor, viewModel.state.value.rangeKm, false, from).toFloat()
+                    if (fling.zoomPull.distance != 0.0) {
+                        // 限界までの拡縮だけ反映し、中点のずれや回転は地図に伝えない。
+                        if (zoom != 1f) viewModel.onTransform(zoom, 0f, from, from, chartHeight())
+                    } else {
+                        viewModel.onTransform(zoom, rotation.toFloat(), from, to, chartHeight())
+                    }
+                }
                 fun pan(dx: Float, dy: Float) = viewModel.onPan(dx, dy, chartHeight(), currentHeading)
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
@@ -889,11 +905,11 @@ fun DialScreen(
                                 pinchCenter = PlanOffset(current.x.toDouble(), current.y.toDouble())
                                 // 方位モードでは地図を回せないので、回転の慣性は付けない。
                                 pinch.add(releasedAt, step.zoom, if (exploring) step.rotationDeg else 0.0)
-                                viewModel.onTransform(step.zoom.toFloat(), step.rotationDeg.toFloat(),
-                                    PlanOffset(previous.x.toDouble(), previous.y.toDouble()), pinchCenter, chartHeight())
+                                transformMap(step.zoom, step.rotationDeg,
+                                    PlanOffset(previous.x.toDouble(), previous.y.toDouble()), pinchCenter)
                             } else {
                                 val zoom = step(0f).zoom.toFloat()
-                                if (zoom != 1f) viewModel.onZoom(zoom)
+                                if (zoom != 1f) viewModel.onZoom(fling.zoom(zoom.toDouble(), viewModel.state.value.rangeKm, false, pinchCenter).toFloat())
                             }
                             event.changes.forEach { it.consume() }
                         } else if (multiTouch || dragging) {
@@ -905,10 +921,9 @@ fun DialScreen(
                     if (dragging && !multiTouch && !cancelled && viewModel.state.value.exploring) {
                         fling.start(velocity.at(releasedAt)) { dx, dy -> pan((dx * density.density).toFloat(), (dy * density.density).toFloat()) }
                     }
+                    if (cancelled) fling.stop()
                     if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, rotation ->
-                        val rangeKm = viewModel.state.value.rangeKm
-                        viewModel.onTransform(zoom.toFloat(), rotation.toFloat(), pinchCenter, pinchCenter, chartHeight())
-                        viewModel.state.value.rangeKm != rangeKm
+                        transformMap(zoom, rotation, pinchCenter, pinchCenter)
                     }
                 }
             },
@@ -944,8 +959,8 @@ fun DialScreen(
             image = panoramaImage,
             tone = panoramaTone,
             headingDeg = panoramaHeading,
-            fovDeg = panoramaAim.fovDeg,
-            tiltDeg = panoramaAim.tiltDeg,
+            fovDeg = panoramaAim.fovDeg / fling.zoomPull.scale,
+            tiltDeg = panoramaFrame.displayTilt(panoramaAim, fling.tiltPull),
             zoom = panoramaFrame.zoom(panoramaAim.fovDeg),
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
@@ -968,7 +983,8 @@ fun DialScreen(
             viewFanAlpha = viewFanAlpha,
             bottomBleed = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             mountains = state.mountains,
-            rangeKm = state.rangeKm,
+            rangeKm = state.rangeKm / fling.zoomPull.scale,
+            mapShift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0),
             modifier = Modifier.fillMaxSize(),
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.mountain.id },
             onGroupTap = { peaks -> if (!fling.stoppedByTouch) groupIds = peaks.map { it.mountain.id } },

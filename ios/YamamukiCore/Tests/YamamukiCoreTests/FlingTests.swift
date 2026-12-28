@@ -6,6 +6,46 @@ import XCTest
 
 /// Android の FlingTest と同じ確認。
 final class FlingTests: XCTestCase {
+    func testZoomPullAtBothLimits() {
+        for panorama in [false, true] {
+            let near = panorama ? 15.0 : 2.0
+            let far = panorama ? 120.0 : 80.0
+            for (edge, factor) in [(near, 2.0), (far, 0.5)] {
+                let (step, pull) = EdgePull().zoom(factor * factor, span: edge * factor, panorama: panorama)
+                XCTAssertEqual(step, factor, accuracy: 1e-9)
+                XCTAssertTrue(factor > 1 ? (1.17...1.18).contains(pull.scale) : (0.85...0.86).contains(pull.scale))
+                let (reverse, rest) = pull.zoom(1 / (factor * factor), span: edge, panorama: panorama)
+                XCTAssertEqual(reverse, 1 / factor, accuracy: 1e-9)
+                XCTAssertEqual(rest.scale, 1)
+                XCTAssertEqual(pull.returning(seconds: 0.45, speed: 0).scale, 1)
+            }
+        }
+    }
+
+    func testMapKeepsFirstMidpointWhileStretchedAndReturning() {
+        let anchor = PlanOffset(x: 80, y: -260)
+        for (span, factor) in [(2.0, 1.2), (80.0, 0.8)] {
+            let (_, first) = EdgePull().zoom(factor, span: span, panorama: false, midpoint: anchor)
+            let (step, more) = first.zoom(factor, span: span, panorama: false, midpoint: PlanOffset(x: 90, y: -280))
+            XCTAssertEqual(step, 1)
+            for pull in [first, more, more.returning(seconds: 0.08, speed: 0)] {
+                let shift = pull.mapShift()
+                XCTAssertEqual(anchor.x, anchor.x * pull.scale + shift.x, accuracy: 1e-9)
+                XCTAssertEqual(anchor.y, anchor.y * pull.scale + shift.y, accuracy: 1e-9)
+            }
+            XCTAssertEqual(more.returning(seconds: 0.5, speed: 0), EdgePull())
+            XCTAssertEqual(more.zoom(1 / (factor * factor * factor), span: span, panorama: false).1, EdgePull())
+        }
+    }
+
+    func testSpringCarriesMomentumThenSettles() {
+        let pull = EdgePull(-3)
+        XCTAssertLessThan(pull.returning(seconds: 0.04, speed: -800).distance, -3)
+        XCTAssertTrue((-1.0...0.0).contains(pull.returning(seconds: 0.3, speed: -800).distance))
+        XCTAssertEqual(pull.returning(seconds: 0.45, speed: -800).distance, 0)
+        XCTAssertTrue((-3.0...0.0).contains(pull.returning(seconds: 0.1, speed: 0).distance))
+    }
+
     func testVelocityUsesOnlyTheLastMoments() {
         var v = SwipeVelocity()
         // 初めの 0.2 秒はゆっくり、最後の 0.1 秒は 1 秒あたり横 1,000・縦 -500 で動かす。

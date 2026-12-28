@@ -9,6 +9,12 @@ import YamamukiCore
 /// 方位盤の画面。位置情報の許可、現在地、方位をつないで [DialCanvasView] に渡す。
 struct DialView: View {
     @ObservedObject var model: DialModel
+    @ObservedObject private var fling: FlingRunner
+
+    init(model: DialModel) {
+        self.model = model
+        self.fling = model.fling
+    }
 
     @Environment(\.scenePhase) private var scenePhase
     /// 背景に貼る地表の画像。
@@ -92,8 +98,8 @@ struct DialView: View {
                         imageId: panorama.imageId,
                         visible: panorama.visible,
                         headingDeg: panoramaHeading,
-                        fovDeg: aim.fovDeg,
-                        tiltDeg: aim.tiltDeg,
+                        fovDeg: aim.fovDeg / fling.zoomPull.scale,
+                        tiltDeg: frame.displayTilt(aim, pull: fling.tiltPull),
                         zoom: frame.zoom(fovDeg: aim.fovDeg),
                         verticalScale: panoramaExaggeration,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
@@ -104,12 +110,19 @@ struct DialView: View {
                         chrome: landscape ? previewChrome(geometry.safeAreaInsets)
                             : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.mapButtonsHeight),
                         onSwipe: { dx, dy in
-                            lookAt(panoramaFrame(geometry).swiped(panoramaAim(geometry), dxPx: dx, dyPx: dy, turns: panoramaManualHeading != nil))
+                            let before = panoramaAim(geometry)
+                            let step = fling.tilt(dy, range: frame.travel(before))
+                            lookAt(frame.swiped(before, dxPx: dx, dyPx: step, turns: panoramaManualHeading != nil))
                         },
                         onZoom: { zoom, from, to in
                             let before = panoramaAim(geometry)
-                            let next = panoramaFrame(geometry).pinched(
-                                before, zoom: zoom, fromX: Double(from.x), fromY: Double(from.y), toX: Double(to.x), toY: Double(to.y),
+                            let factor = fling.zoom(zoom, span: before.fovDeg, panorama: true)
+                            let locked = fling.zoomPull.distance != 0
+                            if locked && factor == 1 { return false }
+                            let target = locked ? from : to
+                            let next = frame.pinched(
+                                before, zoom: factor, fromX: Double(from.x), fromY: Double(from.y),
+                                toX: Double(target.x), toY: Double(target.y),
                                 turns: panoramaManualHeading != nil)
                             if landscape { landscapeFov = next.fovDeg } else { panoramaFov = next.fovDeg }
                             lookAt(next)
@@ -131,7 +144,7 @@ struct DialView: View {
                     DialCanvasView(
                         headingDeg: model.displayHeading,
                         mountains: model.mountains,
-                        rangeKm: model.rangeKm,
+                        rangeKm: model.rangeKm / fling.zoomPull.scale,
                         summit: model.summit,
                         // 検索位置モードでは、選んだ山頂を専用の山頂アイコンで描き、山名は左上の札に出すので横には出さない。
                         searched: model.viewpoint != nil,
@@ -161,7 +174,11 @@ struct DialView: View {
                         onPan: { model.onPan(dx: $0, dy: $1, chartHeight: $2) },
                         onTransform: {
                             let rangeKm = model.rangeKm
-                            model.onTransform(zoom: $0, rotation: $1, previous: $2, midpoint: $3, chartHeight: $4)
+                            let zoom = fling.zoom($0, span: rangeKm, panorama: false, midpoint: $2)
+                            // 限界までの拡縮だけ反映し、中点のずれや回転は地図に伝えない。
+                            let locked = fling.zoomPull.distance != 0
+                            if locked && zoom == 1 { return false }
+                            model.onTransform(zoom: zoom, rotation: locked ? 0 : $1, previous: $2, midpoint: locked ? $2 : $3, chartHeight: $4)
                             return model.rangeKm != rangeKm
                         },
                         onMountainTap: {

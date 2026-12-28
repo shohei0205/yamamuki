@@ -10,6 +10,48 @@ import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
+/** 境界を越えて引いた距離。上下は画面上の距離、拡縮は倍率の自然対数で扱う。 */
+data class EdgePull(val distance: Double = 0.0, private val anchor: PlanOffset? = null) {
+    /** 指を戻すときは、境界の外に出た分を先に戻す。 */
+    fun move(delta: Double, range: ClosedFloatingPointRange<Double>): Pair<Double, EdgePull> {
+        if (!delta.isFinite() || range.start == range.endInclusive) return 0.0 to EdgePull()
+        val requested = distance + delta
+        val applied = requested.coerceIn(range)
+        return applied to EdgePull(requested - applied)
+    }
+
+    fun zoom(factor: Double, span: Double, panorama: Boolean, midpoint: PlanOffset? = null): Pair<Double, EdgePull> {
+        if (factor <= 0 || !factor.isFinite()) return 1.0 to this
+        val near = if (panorama) PanoramaScreen.MIN_FOV_DEG else DialGeometry.MIN_RANGE_KM
+        val far = if (panorama) PanoramaScreen.MAX_FOV_DEG else DialGeometry.MAX_RANGE_KM
+        val (step, pull) = move(ln(factor), ln(span / far)..ln(span / near))
+        // 限界に着いたときの指の中点を、戻り切るまで拡縮の中心にする。
+        return exp(step) to if (pull.distance == 0.0) pull else pull.copy(anchor = anchor ?: midpoint)
+    }
+
+    /** 引くほど重くし、表示上のずれを limit 以内に抑える。 */
+    fun offset(limit: Double) = if (limit > 0) distance / (1.5 + abs(distance) / limit) else 0.0
+    val scale: Double get() = exp(offset(0.24))
+
+    /** 拡縮しても中点の下の地図が動かないよう、描画原点を補正する。 */
+    fun mapShift(): PlanOffset {
+        val point = anchor ?: return PlanOffset(0.0, 0.0)
+        return PlanOffset(point.x * (1 - scale), point.y * (1 - scale))
+    }
+
+    /** 境界に着いた速さを引き継ぎ、臨界減衰で戻す。 */
+    fun returning(seconds: Double, speed: Double): EdgePull {
+        if (seconds >= RETURN_S) return EdgePull()
+        val v = if (speed * distance > 0) speed else 0.0
+        val t = 24 * seconds
+        return copy(distance = (distance * (1 + t) + v * seconds) * exp(-t))
+    }
+
+    companion object {
+        const val RETURN_S = 0.45
+    }
+}
+
 /** ドラッグ中の指の位置から、離したときの速さを求める。位置は dp(iOS は pt)、時刻は秒。 */
 class SwipeVelocity {
     private class Sample(val time: Double, val x: Double, val y: Double)

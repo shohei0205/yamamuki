@@ -10,6 +10,8 @@
 |---|---|
 | <img src="docs/images/heading-up-kamikochi.png" width="270" alt="上高地から北へ向けた方位盤。槍ヶ岳・中岳・北穂高岳・奥穂高岳などが並ぶ"> | <img src="docs/images/manual-okuhotaka.png" width="270" alt="奥穂高岳の山頂を中心にした地図。槍ヶ岳・常念岳・焼岳などが周りに並ぶ"> |
 
+2D の方位盤と 3D の眺望では、拡大・縮小の限界を超えて指を動かすと、表示が少し伸び縮みし、指を離すと元に戻る。伸び縮みしている間は、指が少しずれても地図を移動・回転させない。3D を拡大して上下に動かしたときも、端で同じように跳ね返る。
+
 ## 構成
 
 - `android/` Android 版の Gradle プロジェクト。Android Studio ではこのフォルダを開く。

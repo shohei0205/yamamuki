@@ -66,6 +66,19 @@ data class PanoramaFrame(
         )
     }
 
+    /** 今の位置から上下に動かせる距離。境界を越えた分は描画のときだけ加える。 */
+    fun travel(aim: PanoramaAim): ClosedFloatingPointRange<Double> {
+        val range = tiltRange(aim.fovDeg)
+        if (range.start == range.endInclusive) return 0.0..0.0
+        val y = aim.tiltDeg.coerceIn(range)
+        val scale = verticalPxPerDeg(aim.fovDeg)
+        return (range.start - y) * scale..(range.endInclusive - y) * scale
+    }
+
+    fun displayTilt(aim: PanoramaAim, pull: EdgePull): Double =
+        if (pull.distance == 0.0 || widthPx <= 0 || zoom(aim.fovDeg) <= 1) aim.tiltDeg
+        else aim.tiltDeg + pull.offset(heightPx * 0.16) / verticalPxPerDeg(aim.fovDeg)
+
     /** 一本指で ([dxPx], [dyPx]) 画素動かしたあとに見る所。向きは [turns](手動モード)のときだけ変える。 */
     fun swiped(aim: PanoramaAim, dxPx: Double, dyPx: Double, turns: Boolean): PanoramaAim {
         if (widthPx <= 0 || !dxPx.isFinite() || !dyPx.isFinite()) return aim

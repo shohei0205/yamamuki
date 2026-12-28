@@ -13,6 +13,49 @@ import kotlin.test.assertTrue
 /** iOS の FlingTests と同じ確認。 */
 class FlingTest {
     @Test
+    fun zoomPullAtBothLimits() {
+        for (panorama in listOf(false, true)) {
+            val near = if (panorama) 15.0 else 2.0
+            val far = if (panorama) 120.0 else 80.0
+            for ((edge, factor) in listOf(near to 2.0, far to 0.5)) {
+                val (step, pull) = EdgePull().zoom(factor * factor, edge * factor, panorama)
+                assertEquals(factor, step, 1e-9)
+                assertTrue(if (factor > 1) pull.scale in 1.17..1.18 else pull.scale in 0.85..0.86)
+                val (reverse, rest) = pull.zoom(1 / (factor * factor), edge, panorama)
+                assertEquals(1 / factor, reverse, 1e-9)
+                assertEquals(1.0, rest.scale)
+                assertEquals(1.0, pull.returning(0.45, 0.0).scale)
+            }
+        }
+    }
+
+    @Test
+    fun mapKeepsFirstMidpointWhileStretchedAndReturning() {
+        val anchor = PlanOffset(80.0, -260.0)
+        for ((span, factor) in listOf(2.0 to 1.2, 80.0 to 0.8)) {
+            val (_, first) = EdgePull().zoom(factor, span, false, anchor)
+            val (step, more) = first.zoom(factor, span, false, PlanOffset(90.0, -280.0))
+            assertEquals(1.0, step)
+            for (pull in listOf(first, more, more.returning(0.08, 0.0))) {
+                val shift = pull.mapShift()
+                assertEquals(anchor.x, anchor.x * pull.scale + shift.x, 1e-9)
+                assertEquals(anchor.y, anchor.y * pull.scale + shift.y, 1e-9)
+            }
+            assertEquals(EdgePull(), more.returning(0.5, 0.0))
+            assertEquals(EdgePull(), more.zoom(1 / (factor * factor * factor), span, false).second)
+        }
+    }
+
+    @Test
+    fun springCarriesMomentumThenSettles() {
+        val pull = EdgePull(-3.0)
+        assertTrue(pull.returning(0.04, -800.0).distance < -3.0)
+        assertTrue(pull.returning(0.3, -800.0).distance in -1.0..0.0)
+        assertEquals(0.0, pull.returning(0.45, -800.0).distance)
+        assertTrue(pull.returning(0.1, 0.0).distance in -3.0..0.0)
+    }
+
+    @Test
     fun velocityUsesOnlyTheLastMoments() {
         val v = SwipeVelocity()
         // 初めの 0.2 秒はゆっくり、最後の 0.1 秒は 1 秒あたり横 1,000・縦 -500 で動かす。

@@ -158,6 +158,7 @@ fun DialCanvas(
     headingDeg: Double,
     mountains: List<NearbyMountain>,
     rangeKm: Double,
+    mapShift: PlanOffset = PlanOffset(0.0, 0.0),
     modifier: Modifier = Modifier,
     onMountainTap: (NearbyMountain) -> Unit = {},
     /** 重なる山をまとめた代表の山をタップしたとき。代表の山を先頭に、まとめた山を優先順に並べて渡す。 */
@@ -241,12 +242,13 @@ fun DialCanvas(
         val offset = if (latitude != null && longitude != null && viewportLatitude != null && viewportLongitude != null)
             PanGeometry.observerOffset(MapCenter(latitude, longitude), MapCenter(viewportLatitude, viewportLongitude), headingDeg)
         else PlanOffset(0.0, 0.0)
-        val observer = origin + Offset((offset.x * pxPerKm).toFloat(), (-offset.y * pxPerKm).toFloat())
+        val mapOrigin = origin + Offset(mapShift.x.toFloat(), mapShift.y.toFloat())
+        val observer = mapOrigin + Offset((offset.x * pxPerKm).toFloat(), (-offset.y * pxPerKm).toFloat())
         val observerRotation = Heading.delta(headingDeg, compassHeadingDeg).toFloat()
         // 距離の帯と視野の扇は、画面下端の余白まで描く。
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
-                drawSurface(surface, origin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
+                drawSurface(surface, mapOrigin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
                     MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude))
             }
             if (pxPerKm > 0f && !surfaceShown) drawGroundBands(observer, pxPerKm, rangeKm)

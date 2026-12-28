@@ -143,6 +143,7 @@ struct DialTouchSurface: UIViewRepresentable {
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
             // 残った指を新しいドラッグやタップとして扱わない。
             multiTouch = true
+            callbacks?.fling.stop()
             pinch = PinchVelocity()
             active.removeAll { touches.contains($0) }
             if active.isEmpty { callbacks?.onTouch(false) }

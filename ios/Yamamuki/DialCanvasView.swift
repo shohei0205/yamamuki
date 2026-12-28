@@ -171,7 +171,9 @@ struct DialCanvasView: View, Animatable {
         let chartTop = CGFloat(DialGeometry.chartTop)
         let origin = CGPoint(x: size.width / 2, y: size.height - originBottom)
         let pxPerKm = (origin.y - chartTop) / CGFloat(rangeKm)
-        var observer = origin
+        let shift = headingUp ? PlanOffset(x: 0, y: 0) : fling.zoomPull.mapShift()
+        let mapOrigin = CGPoint(x: origin.x + CGFloat(shift.x), y: origin.y + CGFloat(shift.y))
+        var observer = mapOrigin
         if let here = observerLocation, let viewport = viewportLocation {
             let offset = PanGeometry.observerOffset(MapCenter(here.latitude, here.longitude),
                 viewport: MapCenter(viewport.latitude, viewport.longitude), heading: headingDeg)
@@ -183,7 +185,7 @@ struct DialCanvasView: View, Animatable {
         let groundTop = headerHeight + tapeHeight
         groundContext.clip(to: Path(CGRect(x: 0, y: groundTop, width: size.width, height: max(0, size.height + bottomBleed - groundTop))))
         if pxPerKm > 0, let surface, let center = viewportLocation ?? observerLocation {
-            drawSurface(groundContext, surface: surface, origin: origin, pxPerKm: pxPerKm, location: center)
+            drawSurface(groundContext, surface: surface, origin: mapOrigin, pxPerKm: pxPerKm, location: center)
         }
         if pxPerKm > 0, !surfaceShown {
             drawGroundBands(groundContext, observer: observer, pxPerKm: pxPerKm)
