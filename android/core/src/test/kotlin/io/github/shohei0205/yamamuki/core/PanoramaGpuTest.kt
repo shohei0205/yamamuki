@@ -22,6 +22,12 @@ class PanoramaGpuTest {
         val palette = PanoramaPalette.VIEW
         val input = PanoramaGpuInput(grid, 1234.5, view, palette, cover)
 
+        val detail = PanoramaView(0.25, 9.0, -5.0, 355.0, 30.0)
+        val updated = PanoramaGpuInput(input, detail)
+        val fresh = PanoramaGpuInput(grid, 1234.5, detail, palette, cover)
+        assertContentEquals(fresh.ints, updated.ints)
+        assertContentEquals(fresh.floats, updated.floats)
+        assertTrue(input.heights === updated.heights && input.cover === updated.cover)
         assertEquals(360, input.width)
         assertEquals(20, input.height)
         val ih = PanoramaGpuInput.INT_HEADER

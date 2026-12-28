@@ -21,24 +21,27 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
     }
 
     /** 視点から東へ [eastKm]・北へ [northKm] の地点の森林の割合(0〜1)。格子の外は NaN。 */
-    fun forestAt(eastKm: Double, northKm: Double): Double = valueAt(forest, eastKm, northKm)
+    fun forestAt(eastKm: Double, northKm: Double): Double = withCover(eastKm, northKm) { f, _ -> f }
 
     /**
      * 視点から東へ [eastKm]・北へ [northKm] の地点を水面として塗る割合(0〜1)。格子の外は 0。
      * データの水域の濃さは、川のように細いものほど薄いので、[WATER_LOW] から [WATER_HIGH] の間で 0 から 1 に立ち上げる。
      */
     fun waterAt(eastKm: Double, northKm: Double): Double {
-        val v = valueAt(water, eastKm, northKm)
+        return withCover(eastKm, northKm) { _, w -> w }
+    }
+
+    private fun waterRatio(v: Double): Double {
         if (v.isNaN()) return 0.0
         val t = ((v - WATER_LOW) / (WATER_HIGH - WATER_LOW)).coerceIn(0.0, 1.0)
         return t * t * (3 - 2 * t)
     }
 
     /** その地点を含む最も細かい段の、周りの 4 点から直線で求めた濃さ(0〜1)。格子の外は NaN。 */
-    private fun valueAt(layers: List<ByteArray>, eastKm: Double, northKm: Double): Double {
+    internal inline fun <T> withCover(eastKm: Double, northKm: Double, use: (Double, Double) -> T): T {
         val r = max(abs(eastKm), abs(northKm))
         val k = rings.indexOfFirst { r <= it.halfKm }
-        if (k < 0) return Double.NaN
+        if (k < 0) return use(Double.NaN, 0.0)
         val ring = rings[k]
         val n = ring.samples
         val gx = (eastKm + ring.halfKm) / ring.stepKm
@@ -47,8 +50,12 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
         val b = floor(gy).toInt().coerceIn(0, n - 2)
         val fx = (gx - a).coerceIn(0.0, 1.0)
         val fy = (gy - b).coerceIn(0.0, 1.0)
-        val v = layers[k]
         val i = b * n + a
+        // 森林と水域は同じ 4 点の重みを使う。画素ごとに結果の組を作らずに渡す。
+        return use(valueAt(forest[k], i, n, fx, fy), waterRatio(valueAt(water[k], i, n, fx, fy)))
+    }
+
+    private fun valueAt(v: ByteArray, i: Int, n: Int, fx: Double, fy: Double): Double {
         fun at(index: Int) = (v[index].toInt() and 0xFF) / 255.0
         return (at(i) * (1 - fx) + at(i + 1) * fx) * (1 - fy) + (at(i + n) * (1 - fx) + at(i + n + 1) * fx) * fy
     }

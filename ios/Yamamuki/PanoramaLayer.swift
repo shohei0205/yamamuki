@@ -11,6 +11,7 @@ import YamamukiCore
 /// 視点から見た 360° の眺望の画像。端末の GPU が一度に扱える幅を超えないよう、横に `PanoramaBuilder.chunkWidth` 画素ずつに分けて持つ。
 /// 山が見えるかを確かめるため、作るのに使った格子(`grid`)と目の高さ(`eyeM`)、視点の位置も残す。
 struct PanoramaImage {
+    let tileOwner = UUID()
     let chunks: [CGImage]
     let view: PanoramaView
     let grid: PanoramaGrid
@@ -37,6 +38,7 @@ struct PanoramaImage {
 /// 拡大したときに、画面に見えている範囲(`view`)だけを細かく描き直した画像。360° の画像(`PanoramaImage`)に重ねる。
 struct PanoramaDetailImage {
     let image: CGImage
+    let data: Data
     let view: PanoramaView
 }
 
@@ -47,19 +49,39 @@ struct PanoramaDetailImage {
 actor PanoramaBuilder {
     private let file: URL
     private let datasetId: String
-    private let surfaceFile: URL?
-    private let surfaceDatasetId: String?
+    private let coverReader: CoverReader?
     private var source: TerrainTileSource?
-    private var surfaceSource: SurfaceTileSource?
     /// 地形タイルの補間の準備(三角形分割など)。下書きと本番・並行に計算する処理・段のあいだで共有し、
     /// 作り終えたら `finish()` で捨てる(眺望を出しているあいだ、メモリに残さない)。
     private var meshes: TerrainSurfaceCache?
+    // 下書きと本番は別々に呼ばれる。下書きを描く間に本番の最も近い段を先に計算する。
+    private typealias RingData = (points: [Double], heights: [Float])
+    private var pending: (lat: Double, lon: Double, ring: PanoramaRing, task: Task<RingData?, Never>)?
     /// 眺望を GPU で描く準備。最初に GPU で描くときに作る。使えない・描けなかったら、それからは CPU で描く。
     private var gpuRenderer: PanoramaGpuRenderer?
     private var gpuUnavailable = false
-    /// 段ごとに、前にその場で計算した標高と地表の濃さ。近くで作り直すときに、外側の粗い段を写して使い回す
+    private weak var gpuGrid: PanoramaGrid?
+    private var gpuInput: PanoramaGpuInput?
+    /// 同じ地点では全段、近くで作り直すときには外側の粗い段だけ、前にその場で求めた標高と地表の濃さを使う
     /// (`PanoramaRingShift`)。写したものは入れない(写すたびにぼやけるため)。Android と同じ。
     private var ringSources: [PanoramaRing: RingSource] = [:]
+    private struct Tile {
+        let view: PanoramaView
+        let pixels: [UInt32]
+        let first: Int
+    }
+    private var tiles: [Tile] = []
+    private var tileOwner: UUID?
+    private var tileGpu = false
+
+    private func saveTile(_ tile: Tile) {
+        guard tile.pixels.count <= PanoramaDetail.tilePixels else { return }
+        var size = tiles.reduce(tile.pixels.count) { $0 + $1.pixels.count }
+        while tiles.count >= 64 || size > PanoramaDetail.tilePixels { size -= tiles.removeLast().pixels.count }
+        tiles.insert(tile, at: 0)
+    }
+
+    private var lastPreview: (key: PanoramaPreviewKey, image: PanoramaImage)?
 
     /// 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。
     private struct RingSource {
@@ -79,8 +101,11 @@ actor PanoramaBuilder {
     init(file: URL, datasetId: String, surfaceFile: URL? = nil, surfaceDatasetId: String? = nil) {
         self.file = file
         self.datasetId = datasetId
-        self.surfaceFile = surfaceFile
-        self.surfaceDatasetId = surfaceDatasetId
+        if let surfaceFile, let surfaceDatasetId {
+            coverReader = CoverReader(file: surfaceFile, datasetId: surfaceDatasetId)
+        } else {
+            coverReader = nil
+        }
     }
 
     /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
@@ -104,6 +129,54 @@ actor PanoramaBuilder {
         }
     }
 
+    private static func sampleRing(
+        lat: Double, lon: Double, ring: PanoramaRing, level: TerrainLevel, store: TerrainControlStore,
+        meshes: TerrainSurfaceCache, workers: Int, stop: StopFlag, rowDone: @Sendable () -> Void
+    ) -> RingData? {
+        let n = ring.samples
+        var points = [Double](repeating: 0, count: n * n * 2)
+        var out = [Float](repeating: .nan, count: n * n)
+        // 最初は離れた行を担当し、同じタイルの準備を待つ時間を減らす。以降は空いた処理に配る。
+        let nextBlock = ProgressCounter()
+        let blockRows = workers == 1 ? n : 16
+        let blocks = (n + blockRows - 1) / blockRows
+        let perWorker = (blocks + workers - 1) / workers
+        points.withUnsafeMutableBufferPointer { pointBuffer in
+            out.withUnsafeMutableBufferPointer { buffer in
+                let points = pointBuffer
+                let out = buffer
+                DispatchQueue.concurrentPerform(iterations: workers) { _ in
+                    let elevation = TerrainElevation(store: store, level: level, shared: meshes)
+                    while !stop.isSet {
+                        let index = nextBlock.increment() - 1
+                        if index >= perWorker * workers { break }
+                        let from = (index % workers * perWorker + index / workers) * blockRows
+                        if from >= n { continue }
+                        let until = min(n, from + blockRows)
+                        TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring, into: points, fromRow: from, untilRow: until)
+                        for b in from..<until {
+                            // 取り消されたか、ほかのスレッドがタイルを読めなかったら、残りの行を計算しない。
+                            if stop.isSet { return }
+                            for a in 0..<n {
+                                let i = b * n + a
+                                do {
+                                    if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
+                                } catch {
+                                    // 壊れたタイルは読み直しても読めないので、最初のエラーで打ち切って失敗にする(Android と同じ)。
+                                    Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
+                                    stop.set()
+                                    return
+                                }
+                            }
+                            rowDone()
+                        }
+                    }
+                }
+            }
+        }
+        return stop.isSet ? nil : (points, out)
+    }
+
     private func buildNow(
         lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, distanceKm: Int, map: PanoramaMap?, stop: StopFlag,
         progress: @escaping @Sendable (Double) -> Void
@@ -111,8 +184,22 @@ actor PanoramaBuilder {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
         // 下書きから作り始めるときは、前の場所の準備を捨てて作り直す。
-        if preview || meshes == nil { meshes = TerrainSurfaceCache() }
+        if preview || meshes == nil {
+            pending?.task.cancel()
+            pending = nil
+            meshes = TerrainSurfaceCache()
+        }
+        gpuInput = nil
         guard let meshes else { return nil }
+        let key = PanoramaPreviewKey(lat: lat, lon: lon, groundM: groundM, distanceKm: distanceKm, gpu: gpu)
+        if preview {
+            if map == nil, let cached = lastPreview, cached.key == key, !stop.isSet {
+                progress(1)
+                return cached.image
+            }
+            lastPreview = nil
+        }
+        tiles.removeAll()
         let full = TerrainPanorama.ringsFor(distanceKm: distanceKm)
         let rings = preview ? TerrainPanorama.previewRingsFor(full) : full
         var levels: [TerrainLevel] = []
@@ -125,17 +212,56 @@ actor PanoramaBuilder {
         let totalRows = Double(rings.reduce(0) { $0 + $1.samples })
         let counter = ProgressCounter()
         var heights: [[Float]] = []
-        // 段ごとの点の緯度経度。地表データの濃さを読むときにも使う。
-        var ringPoints: [[Double]] = []
-        // 段ごとの、前の計算から写したときの写し方(写さずに計算した段は nil)。
-        var shifts: [PanoramaRingShift?] = []
+        // 段ができたら、次の段の標高と並行して地表を読む。地表の読み込み同士は直列にする。
+        var covers: [Task<CoverSample?, Never>] = []
+        defer { for task in covers { task.cancel() } }
+        func startCover(_ ring: PanoramaRing, _ points: [Double], _ shift: PanoramaRingShift?) {
+            guard let coverReader else { return }
+            let from = ringSources[ring]
+            covers.append(Task.detached(priority: .userInitiated) {
+                await coverReader.read(lat: lat, ring: ring, points: points, shift: shift, from: from, stop: stop)
+            })
+        }
+        // 同じ地点は足もとを調整する前の格子をそのまま使う。視点の高さは毎回反映する。
+        func exact(_ ring: PanoramaRing) -> RingSource? {
+            guard let from = ringSources[ring], from.lat == lat, from.lon == lon else { return nil }
+            return from
+        }
+        let cached = rings.map { exact($0) }
+        let shifts = rings.enumerated().map { k, ring -> PanoramaRingShift? in
+            guard cached[k] == nil, let from = ringSources[ring] else { return nil }
+            return PanoramaRingShift.of(ring, fromLat: from.lat, fromLon: from.lon, toLat: lat, toLon: lon)
+        }
+        // 下書きは同じタイルを待つ行が多いので、段ごとに分担する。地表とキャッシュは内側から順に処理する。
+        var drafts: [Int: Task<RingData?, Never>] = [:]
+        if preview && rings.count <= workers {
+            for (k, ring) in rings.enumerated() where cached[k] == nil && shifts[k] == nil {
+                let level = levels[k]
+                drafts[k] = Task.detached(priority: .userInitiated) {
+                    Self.sampleRing(lat: lat, lon: lon, ring: ring, level: level, store: store,
+                                    meshes: meshes, workers: 1, stop: stop) {
+                        progress(0.8 * Double(counter.increment()) / totalRows)
+                    }
+                }
+            }
+        }
+        defer { for task in drafts.values { task.cancel() } }
         for (k, ring) in rings.enumerated() {
             if stop.isSet { return nil }
             let n = ring.samples
-            var points = [Double](repeating: 0, count: n * n * 2)
+            if let from = cached[k] {
+                heights.append(from.heights)
+                if let forest = from.forest, let water = from.water {
+                    covers.append(Task { (forest, water, false) })
+                } else if coverReader != nil {
+                    startCover(ring, TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring), nil)
+                }
+                progress(0.8 * Double(counter.add(n)) / totalRows)
+                continue
+            }
+            let points: [Double]
             // 外側の粗い段は、前に近くで計算していれば写して使い回し、前の格子の外になる点だけ計算する。
-            if let from = ringSources[ring],
-               let shift = PanoramaRingShift.of(ring, fromLat: from.lat, fromLon: from.lon, toLat: lat, toLon: lon) {
+            if let from = ringSources[ring], let shift = shifts[k] {
                 points = TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring)
                 var out = shift.heights(from.heights)
                 let elevation = TerrainElevation(store: store, level: levels[k], shared: meshes)
@@ -150,69 +276,83 @@ actor PanoramaBuilder {
                 }
                 progress(0.8 * Double(counter.add(n)) / totalRows)
                 heights.append(out)
-                ringPoints.append(points)
-                shifts.append(shift)
+                startCover(ring, points, shift)
                 continue
             }
-            var out = [Float](repeating: .nan, count: n * n)
-            let rowsPerWorker = (n + workers - 1) / workers
-            let level = levels[k]
-            points.withUnsafeMutableBufferPointer { pointBuffer in
-                out.withUnsafeMutableBufferPointer { buffer in
-                    let points = pointBuffer
-                    let out = buffer
-                    DispatchQueue.concurrentPerform(iterations: workers) { worker in
-                        let from = worker * rowsPerWorker
-                        let until = min(n, (worker + 1) * rowsPerWorker)
-                        if from >= until { return }
-                        // 点の緯度経度も、受け持つ行の分だけ並行に計算する。
-                        TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring, into: points, fromRow: from, untilRow: until)
-                        // TerrainElevation は 1 つずつしか計算しないので、並行に計算する分だけ作る(制御点と補間の準備は共有する)。
-                        let elevation = TerrainElevation(store: store, level: level, shared: meshes)
-                        var b = from
-                        while b < until {
-                            // 取り消されたか、ほかのスレッドがタイルを読めなかったら、残りの行を計算しない。
-                            if stop.isSet { return }
-                            for a in 0..<n {
-                                let i = b * n + a
-                                do {
-                                    if let h = try elevation.elevationM(lat: points[i * 2], lon: points[i * 2 + 1]) { out[i] = Float(h) }
-                                } catch {
-                                    // 壊れたタイルは読み直しても読めないので、最初のエラーで打ち切って失敗にする(Android と同じ)。
-                                    Self.logger.error("地形のタイルを読めません: \(String(describing: error), privacy: .public)")
-                                    stop.set()
-                                    return
-                                }
-                            }
-                            progress(0.8 * Double(counter.increment()) / totalRows)
-                            b += 1
-                        }
-                    }
+            let result: RingData?
+            if let draft = drafts[k] {
+                result = await draft.value
+            } else if k == 0, let ready = pending, ready.lat == lat, ready.lon == lon, ready.ring == ring {
+                pending = nil
+                result = await withTaskCancellationHandler {
+                    await ready.task.value
+                } onCancel: {
+                    ready.task.cancel()
+                }
+                progress(0.8 * Double(counter.add(n)) / totalRows)
+            } else {
+                result = Self.sampleRing(lat: lat, lon: lon, ring: ring, level: levels[k], store: store,
+                                         meshes: meshes, workers: workers, stop: stop) {
+                    progress(0.8 * Double(counter.increment()) / totalRows)
                 }
             }
-            if stop.isSet { return nil }
-            if ring.stepKm >= PanoramaRingShift.minStepKm { ringSources[ring] = RingSource(lat: lat, lon: lon, heights: out) }
+            guard let (coordinates, out) = result, !stop.isSet else { return nil }
+            points = coordinates
+            ringSources[ring] = RingSource(lat: lat, lon: lon, heights: out)
             heights.append(out)
-            ringPoints.append(points)
-            shifts.append(nil)
+            startCover(ring, points, nil)
         }
         if stop.isSet { return nil }
         let measured = PanoramaGrid(rings: rings, heights: heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(measured) else { return nil }
-        let cover = readCover(lat: lat, lon: lon, rings: rings, ringPoints: ringPoints, shifts: shifts)
-        if stop.isSet { return nil }
-        let loadedMap = await map?.loaded()
-        if stop.isSet { return nil }
         let eyeM = TerrainPanorama.eyeAltitude(groundM ?? measured.heightAt(0, 0))
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         let grid = PanoramaFoot.lowered(measured, eyeM: eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
-        let skyline = TerrainPanorama.skylineAngles(grid, eyeM: eyeM)
+        // 方位を分担し、結果は北から時計回りの順に戻す。
+        var sections = [[Double]](repeating: [], count: workers)
+        sections.withUnsafeMutableBufferPointer { buffer in
+            let parts = buffer
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                parts[worker] = TerrainPanorama.skylineAngles(grid, eyeM: eyeM, fromDeg: 360 * worker / workers,
+                                                             untilDeg: 360 * (worker + 1) / workers)
+            }
+        }
+        let skyline = sections.flatMap { $0 }
         if stop.isSet { return nil }
         // 山頂から見下ろす足もとの斜面や、下げた地面の縁が切れないよう、画像の下端を広げる。
         let view = TerrainPanorama.fitView(skyline, base: preview ? TerrainPanorama.previewView : PanoramaView(),
                                            lowestDeg: TerrainPanorama.footBottomDeg(measured: measured, lowered: grid, eyeM: eyeM))
+        var samples: [CoverSample] = []
+        for (k, task) in covers.enumerated() {
+            guard let sample = await task.value, !stop.isSet else { break }
+            samples.append(sample)
+            let ring = rings[k]
+            if sample.fresh, var from = ringSources[ring], from.lat == lat, from.lon == lon {
+                from.forest = sample.forest
+                from.water = sample.water
+                ringSources[ring] = from
+            }
+        }
+        if stop.isSet { return nil }
+        let cover = samples.count == rings.count
+            ? PanoramaCover(rings: rings, forest: samples.map { $0.forest }, water: samples.map { $0.water }) : nil
+        let loadedMap = await map?.loaded()
+        if stop.isSet { return nil }
+        if preview, let ring = full.first, exact(ring) == nil, let level = TerrainPanorama.ringLevel(source.levels, ring: ring, lat: lat) {
+            // 下書きの描画と重なる最初の段は、CPU で描くときは 1 つの処理に任せる。
+            let task = Task.detached(priority: .userInitiated) {
+                let cancelled = StopFlag()
+                return await withTaskCancellationHandler {
+                    Self.sampleRing(lat: lat, lon: lon, ring: ring, level: level, store: store,
+                                    meshes: meshes, workers: gpu ? min(2, workers) : 1, stop: cancelled, rowDone: {})
+                } onCancel: {
+                    cancelled.set()
+                }
+            }
+            pending = (lat, lon, ring, task)
+        }
         let width = view.width
         let height = view.height
         guard var pixels = draw(grid: grid, eyeM: eyeM, view: view, cover: cover, texture: loadedMap?.texture, gpu: gpu, stop: stop,
@@ -229,23 +369,90 @@ actor PanoramaBuilder {
             guard let image = Self.makeImage(part, width: w, height: height) else { return nil }
             chunks.append(image)
         }
-        return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
+        let image = PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
                              skylineDeg: TerrainPanorama.skylineDeg(skyline), highestDeg: skyline.max() ?? .nan, footColor: TerrainPanorama.footColor(pixels, view: view),
                              cover: cover, texture: loadedMap?.texture, preview: preview,
                              mapOnly: loadedMap?.complete == true, map: loadedMap?.surface)
+        // 移動に合わせて補間した格子や、地表を読み込めなかった画像は次回作り直す。
+        if preview, map == nil, coverReader == nil || cover != nil, !gpu || gpuInput != nil,
+           rings.allSatisfy({ exact($0) != nil }) {
+            lastPreview = (key, image)
+        }
+        return image
     }
 
     /// 眺望 `panorama` のうち `view` の範囲だけを、眺望を作ったときの格子から細かく描き直す(`PanoramaDetail`)。
     /// 取り消されたら nil。
-    func renderDetail(_ panorama: PanoramaImage, view: PanoramaView, gpu: Bool) async -> PanoramaDetailImage? {
+    func renderDetail(_ panorama: PanoramaImage, view: PanoramaView, gpu: Bool, previous: PanoramaDetailImage? = nil) async -> PanoramaDetailImage? {
         let stop = StopFlag()
         return await withTaskCancellationHandler {
-            guard var pixels = draw(grid: panorama.grid, eyeM: panorama.eyeM, view: view, cover: panorama.cover, texture: panorama.texture,
-                                    gpu: gpu, stop: stop) else { return nil }
-            if panorama.texture != nil {
-                TerrainPanorama.fadeFoot(&pixels, view: view, base: panorama.view, foot: panorama.footColor)
+            if tileOwner != panorama.tileOwner || tileGpu != gpu {
+                tiles.removeAll()
+                tileOwner = panorama.tileOwner
+                tileGpu = gpu
             }
-            return Self.makeImage(pixels, width: view.width, height: view.height).map { PanoramaDetailImage(image: $0, view: view) }
+            let change = previous.flatMap { PanoramaDetail.update(old: $0.view, next: view, gpu: gpu) }
+            func render(_ target: PanoramaView) -> ([UInt32], Int)? {
+                if previous == nil || change != nil || !gpu {
+                    for tile in tiles {
+                        guard let (x, y) = PanoramaDetail.tileOffset(tile.view, target: target) else { continue }
+                        if tile.view.width == target.width { return (tile.pixels, tile.first + y) }
+                        var part: [UInt32] = []
+                        part.reserveCapacity(target.width * target.height)
+                        for row in 0..<target.height {
+                            if stop.isSet { return nil }
+                            let start = (tile.first + y + row) * tile.view.width + x
+                            part.append(contentsOf: tile.pixels[start..<(start + target.width)])
+                        }
+                        return (part, 0)
+                    }
+                }
+                let (area, firstRow) = PanoramaDetail.padded(target, base: panorama.view)
+                guard var part = draw(grid: panorama.grid, eyeM: panorama.eyeM, view: area, cover: panorama.cover, texture: panorama.texture,
+                                      gpu: gpu, stop: stop, rememberRays: true) else { return nil }
+                if panorama.texture != nil {
+                    TerrainPanorama.fadeFoot(&part, view: area, base: panorama.view, foot: panorama.footColor)
+                }
+                if stop.isSet { return nil }
+                saveTile(Tile(view: target, pixels: part, first: firstRow))
+                return (part, firstRow)
+            }
+            // CGImage と同じデータを参照し、重なる部分はそのまま写す。
+            let data: Data
+            if let previous, let update = change {
+                var joined = Data(count: view.width * view.height * 4)
+                joined.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
+                    previous.data.withUnsafeBytes { (old: UnsafeRawBufferPointer) in
+                        for y in 0..<update.copyHeight {
+                            let dest = ((update.newY + y) * view.width + update.newX) * 4
+                            let src = ((update.oldY + y) * previous.view.width + update.oldX) * 4
+                            out.baseAddress!.advanced(by: dest).copyMemory(from: old.baseAddress!.advanced(by: src),
+                                                                        byteCount: update.copyWidth * 4)
+                        }
+                    }
+                }
+                for strip in update.strips {
+                    let target = strip.view
+                    guard let (part, firstRow) = render(target) else { return nil }
+                    joined.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
+                        part.withUnsafeBytes { pixels in
+                            for y in 0..<target.height {
+                                let dest = ((strip.y + y) * view.width + strip.x) * 4
+                                let src = (firstRow + y) * target.width * 4
+                                out.baseAddress!.advanced(by: dest).copyMemory(from: pixels.baseAddress!.advanced(by: src),
+                                                                            byteCount: target.width * 4)
+                            }
+                        }
+                    }
+                }
+                data = joined
+            } else {
+                guard let (part, firstRow) = render(view) else { return nil }
+                data = part.withUnsafeBufferPointer {
+                    Data(bytes: $0.baseAddress!.advanced(by: firstRow * view.width), count: view.width * view.height * 4)
+                }
+            }
+            return Self.makeImage(data, width: view.width, height: view.height).map { PanoramaDetailImage(image: $0, data: data, view: view) }
         } onCancel: {
             stop.set()
         }
@@ -254,7 +461,7 @@ actor PanoramaBuilder {
     /// `view` の範囲の画像(0xAARRGGBB)を描く。`gpu` なら GPU で描き、使えなければ CPU で並行に描く。取り消されたら nil。
     private func draw(
         grid: PanoramaGrid, eyeM: Double, view: PanoramaView, cover: PanoramaCover?, texture: PanoramaTexture?, gpu: Bool, stop: StopFlag,
-        progress: @escaping @Sendable (Double) -> Void = { _ in }
+        rememberRays: Bool = false, progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) -> [UInt32]? {
         if stop.isSet { return nil }
         let width = view.width
@@ -263,10 +470,18 @@ actor PanoramaBuilder {
         let started = Date()
         var onGpu = false
         if gpu, let renderer = gpuRendererIfAvailable() {
-            let input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover, texture: texture)
+            let input: PanoramaGpuInput
+            if gpuGrid === grid, let gpuInput {
+                input = gpuInput.changingView(view)
+            } else {
+                input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover, texture: texture)
+            }
+            gpuGrid = grid
+            gpuInput = input
             onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0) }
             if !onGpu {
                 Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
+                gpuInput = nil
                 gpuUnavailable = true
             }
         }
@@ -274,17 +489,21 @@ actor PanoramaBuilder {
             progress(1)
         } else {
             let workers = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers)
-            let columnsPerWorker = (width + workers - 1) / workers
+            // 山や空の割合で列ごとの負荷が違うので、描き終えた処理から次の範囲を引き取る。
+            let batch = 96
+            let next = ProgressCounter()
             let rendered = ProgressCounter()
             pixels.withUnsafeMutableBufferPointer { buffer in
                 let out = buffer
-                DispatchQueue.concurrentPerform(iterations: workers) { worker in
-                    let from = worker * columnsPerWorker
-                    let until = min(width, (worker + 1) * columnsPerWorker)
-                    if stop.isSet || from >= until { return }
-                    TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                        fromX: from, untilX: until, cover: cover, texture: texture)
-                    progress(0.8 + 0.2 * Double(rendered.increment()) / Double(workers))
+                DispatchQueue.concurrentPerform(iterations: workers) { _ in
+                    while !stop.isSet {
+                        let from = next.add(batch) - batch
+                        if from >= width { break }
+                        let until = min(width, from + batch)
+                        TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
+                            fromX: from, untilX: until, cover: cover, texture: texture, rememberRays: rememberRays)
+                        progress(0.8 + 0.2 * Double(rendered.add(until - from)) / Double(width))
+                    }
                 }
             }
         }
@@ -310,27 +529,37 @@ actor PanoramaBuilder {
 
     /// 作り終えた(本番まで作った・途中でやめた)ら呼ぶ。補間の準備を捨てる。
     func finish() {
+        pending?.task.cancel()
+        pending = nil
         meshes = nil
     }
 
-    /// 格子の点の森林と水域の濃さ。地表データが無い、開けない、使える段が無いときは nil(標高だけで塗る)。
-    /// `ringPoints` は段ごとの点の緯度経度(`TerrainPanorama.ringPoints`)。読むタイルは段ごとに数枚なので、1 つのスレッドで順に読む。
-    private func readCover(lat: Double, lon: Double, rings: [PanoramaRing], ringPoints: [[Double]], shifts: [PanoramaRingShift?]) -> PanoramaCover? {
-        guard let surfaceFile, let surfaceDatasetId else { return nil }
-        if surfaceSource == nil { surfaceSource = SurfaceTileSource(file: surfaceFile, datasetId: surfaceDatasetId) }
-        guard let surfaceSource else { return nil }
-        var forest: [[UInt8]] = []
-        var water: [[UInt8]] = []
-        for (k, ring) in rings.enumerated() {
+    private typealias CoverSample = (forest: [UInt8], water: [UInt8], fresh: Bool)
+
+    /// SQLite の接続をこのアクターだけで使う。
+    private actor CoverReader {
+        let file: URL
+        let datasetId: String
+        var source: SurfaceTileSource?
+
+        init(file: URL, datasetId: String) {
+            self.file = file
+            self.datasetId = datasetId
+        }
+
+        func read(lat: Double, ring: PanoramaRing, points: [Double], shift: PanoramaRingShift?, from: RingSource?,
+                  stop: StopFlag) -> CoverSample? {
+            if Task.isCancelled || stop.isSet { return nil }
+            if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
+            guard let surfaceSource = source else { return nil }
             guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
             func read(_ points: [Double]) -> (forest: [UInt8], water: [UInt8]) {
                 PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
             }
             // 標高を前の計算から写した段は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
-            if let shift = shifts[k], let from = ringSources[ring], let oldForest = from.forest, let oldWater = from.water {
+            if let shift, let from, let oldForest = from.forest, let oldWater = from.water {
                 var f = shift.bytes(oldForest)
                 var w = shift.bytes(oldWater)
-                let points = ringPoints[k]
                 var sub: [Double] = []
                 sub.reserveCapacity(shift.missing.count * 2)
                 for i in shift.missing {
@@ -342,26 +571,19 @@ actor PanoramaBuilder {
                     f[i] = fetched.forest[j]
                     w[i] = fetched.water[j]
                 }
-                forest.append(f)
-                water.append(w)
-            } else {
-                let sampled = read(ringPoints[k])
-                // その場で計算した段なら、次に写すもととして覚える。
-                if shifts[k] == nil, var from = ringSources[ring], from.lat == lat, from.lon == lon {
-                    from.forest = sampled.forest
-                    from.water = sampled.water
-                    ringSources[ring] = from
-                }
-                forest.append(sampled.forest)
-                water.append(sampled.water)
+                return (f, w, false)
             }
+            let sampled = read(points)
+            return (sampled.forest, sampled.water, shift == nil)
         }
-        return PanoramaCover(rings: rings, forest: forest, water: water)
     }
 
     /// 0xAARRGGBB の画素を CGImage にする。空は透明(`TerrainPanorama.sky`)、ほかは不透明なので、色に透明度を掛け直さなくてよい。
     private static func makeImage(_ pixels: [UInt32], width: Int, height: Int) -> CGImage? {
-        let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) }
+        makeImage(pixels.withUnsafeBufferPointer { Data(buffer: $0) }, width: width, height: height)
+    }
+
+    private static func makeImage(_ data: Data, width: Int, height: Int) -> CGImage? {
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         // 0xAARRGGBB を下位のバイトから並べると、青・緑・赤・透明度の順になる。
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -410,12 +632,14 @@ private final class ProgressCounter: @unchecked Sendable {
 final class PanoramaModel: ObservableObject {
     /// 眺望の画像。作るまでは nil(作り直している間は前の画像を残す)。
     @Published private(set) var image: PanoramaImage? {
-        didSet { detail = nil }
+        didSet { clearDetail() }
     }
     /// 拡大しているときに、`image` に重ねる細かい画像。拡大していなければ nil。
     @Published private(set) var detail: PanoramaDetailImage?
     /// 細かく描き直したい範囲。描いているあいだに拡大をやめたら nil になり、できた画像を使わない。
-    private var detailView: PanoramaView?
+    private var detailRequest: (view: PanoramaView, gpu: Bool)?
+    private var detailTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
     /// 作っている途中の進み具合(0〜1)。作っていなければ nil。
     @Published private(set) var progress: Double?
     /// この場所の地形データが無く、眺望を作れなかった。
@@ -609,17 +833,41 @@ final class PanoramaModel: ObservableObject {
         }
     }
 
-    /// 拡大して見えている範囲 `view` を細かく描き直して `detail` に入れる。nil なら `detail` を捨てる。
-    func updateDetail(_ view: PanoramaView?, gpu: Bool) async {
-        detailView = view
+    private func clearDetail() {
+        detailRequest = nil
+        detailTask?.cancel()
+        detailTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        if detail != nil { detail = nil }
+    }
+
+    /// 描画中は取り消さず、完了するたびに最新の範囲だけを読み直す。
+    func updateDetail(_ view: PanoramaView?, gpu: Bool) {
         guard let view, let image, let builder else {
-            if detail != nil { detail = nil }
+            clearDetail()
             return
         }
-        if detail?.view == view { return }
-        let id = imageId
-        guard let built = await builder.renderDetail(image, view: view, gpu: gpu) else { return }
-        if id == imageId, detailView != nil { detail = built }
+        detailRequest = (view, gpu)
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        guard detailTask == nil, detail?.view != view else { return }
+        detailTask = Task {
+            // 取り消した場合は clearDetail がすでに片付けている。次の眺望の処理には触れない。
+            defer { if !Task.isCancelled { detailTask = nil } }
+            while !Task.isCancelled, let request = detailRequest, request.view != detail?.view {
+                let old = detail?.view
+                guard let built = await builder.renderDetail(image, view: request.view, gpu: request.gpu, previous: detail),
+                      !Task.isCancelled else { return }
+                detail = built
+                guard let old, detailRequest?.view == request.view,
+                      let ahead = PanoramaDetail.ahead(image.view, old: old, current: request.view) else { continue }
+                prefetchTask = Task {
+                    do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+                    _ = await builder.renderDetail(image, view: ahead, gpu: request.gpu)
+                }
+            }
+        }
     }
 
     #if PROMO_EXPORT
@@ -737,7 +985,7 @@ struct PanoramaSceneView: View {
     /// ピンチの、直前からの倍率と、二本指の中点の前と今の位置(この View の左上が原点)。方位の幅が変わったかを返す(限界に当たっていれば false)。
     let onZoom: (Double, CGPoint, CGPoint) -> Bool
     /// 拡大して見えている範囲を細かく描き直す。拡大していなければ nil で呼ぶ。
-    let onDetail: (PanoramaView?) async -> Void
+    let onDetail: (PanoramaView?) -> Void
     let onMountainTap: (Mountain) -> Void
     /// 最初の指が触れたとき(true)と、すべての指が離れたとき(false)に呼ぶ。
     var onTouch: (Bool) -> Void = { _ in }
@@ -763,9 +1011,6 @@ struct PanoramaSceneView: View {
         let imageId: Int
         let view: PanoramaView?
     }
-
-    /// ピンチやスワイプが落ち着くまで、細かく描き直すのを待つ時間(ナノ秒)。Android と同じ。
-    private static let detailDelay: UInt64 = 120_000_000
 
     /// 山名の文字・線と、その縁取りの色。夜は、明るい文字を紺で縁取る。
     private var labelText: Color { tone.dark ? Color(hex: 0xF2F5FA) : Color(hex: 0x2E3A40) }
@@ -824,13 +1069,9 @@ struct PanoramaSceneView: View {
                     }
                 }
             }
-            .task(id: DetailKey(imageId: imageId, view: detailView(size))) {
-                let view = detailView(size)
-                if view != nil {
-                    do { try await Task.sleep(nanoseconds: Self.detailDelay) } catch { return }
-                }
-                await onDetail(view)
-            }
+            .onAppear { onDetail(detailView(size)) }
+            .onChange(of: DetailKey(imageId: imageId, view: detailView(size))) { onDetail($0.view) }
+            .onDisappear { onDetail(nil) }
         }
     }
 

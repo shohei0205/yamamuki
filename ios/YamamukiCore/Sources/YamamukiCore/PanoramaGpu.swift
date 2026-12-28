@@ -10,10 +10,10 @@ import Metal
 /// 単精度にし、求められない標高(NaN)は `missingM` にする(GPU での NaN の扱いに頼らないため)。
 /// 並びは Android の PanoramaGpuInput と同じ(説明はそちらを参照)。
 public struct PanoramaGpuInput: Sendable {
-    public let width: Int
-    public let height: Int
-    public let ints: [Int32]
-    public let floats: [Float]
+    public private(set) var width: Int
+    public private(set) var height: Int
+    public private(set) var ints: [Int32]
+    public private(set) var floats: [Float]
     public let heights: [Float]
     public let cover: [UInt32]
     /// 地面に貼る地図。`cover` と同じバッファに続けて入れる。
@@ -24,6 +24,21 @@ public struct PanoramaGpuInput: Sendable {
     /// `ints`・`floats` の、段の値より前に置く値の数。
     public static let intHeader = 13
     public static let floatHeader = 8
+
+    fileprivate let scene = UUID()
+
+    /// 同じ眺望で範囲だけを変える。標高・地表・地図の配列を作り直さない。
+    public func changingView(_ view: PanoramaView) -> Self {
+        var next = self
+        next.width = view.width
+        next.height = view.height
+        next.ints[0] = Int32(view.width)
+        next.ints[1] = Int32(view.height)
+        next.floats[0] = Float(view.topDeg)
+        next.floats[1] = Float(view.degPerPx)
+        next.floats[7] = Float(view.leftDeg)
+        return next
+    }
 
     public init(grid: PanoramaGrid, eyeM: Double, view: PanoramaView, palette: PanoramaPalette, cover: PanoramaCover? = nil,
                 texture: PanoramaTexture? = nil) {
@@ -93,6 +108,9 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
+    private let lock = NSLock()
+    private var uploaded: (scene: UUID, heights: MTLBuffer, cover: MTLBuffer)?
+    private var output: MTLBuffer?
 
     private init(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLComputePipelineState) {
         self.device = device
@@ -125,17 +143,25 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
 
     /// `input` の眺望を `out`(幅 × 高さ、0xAARRGGBB)に描く。描けたら true。並行に呼んでもよい。
     public func render(_ input: PanoramaGpuInput, into out: UnsafeMutableBufferPointer<UInt32>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         precondition(out.count == input.width * input.height, "画像の大きさが合わない")
         func buffer<T>(_ values: [T]) -> MTLBuffer? {
             values.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         }
-        guard let ints = buffer(input.ints), let floats = buffer(input.floats), let heights = buffer(input.heights),
-              let cover = coverBuffer(input),
-              let pixels = device.makeBuffer(length: out.count * 4, options: .storageModeShared),
+        if uploaded?.scene != input.scene {
+            uploaded = nil
+            guard let heights = buffer(input.heights), let cover = coverBuffer(input) else { return false }
+            uploaded = (input.scene, heights, cover)
+        }
+        if (output?.length ?? 0) < out.count * 4 {
+            output = device.makeBuffer(length: out.count * 4, options: .storageModeShared)
+        }
+        guard let ints = buffer(input.ints), let floats = buffer(input.floats), let uploaded, let pixels = output,
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder()
         else { return false }
         encoder.setComputePipelineState(pipeline)
-        for (i, b) in [ints, floats, heights, cover, pixels].enumerated() { encoder.setBuffer(b, offset: 0, index: i) }
+        for (i, b) in [ints, floats, uploaded.heights, uploaded.cover, pixels].enumerated() { encoder.setBuffer(b, offset: 0, index: i) }
         let perGroup = min(64, pipeline.maxTotalThreadsPerThreadgroup)
         encoder.dispatchThreadgroups(
             MTLSize(width: (input.width + perGroup - 1) / perGroup, height: 1, depth: 1),

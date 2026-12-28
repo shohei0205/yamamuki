@@ -20,22 +20,42 @@ import kotlin.math.sin
  * - [cover]: [heights] と同じ並びの地表。下位 8 ビットが森林、次の 8 ビットが水域の濃さ(0〜255)。地表が無ければ 0 を 1 つ。
  * - [texture]: 地面に貼る地図。シェーダーから使えるバッファの数が少ない端末があるので、[cover] と同じバッファに続けて入れる。
  */
-class PanoramaGpuInput(
-    grid: PanoramaGrid,
-    eyeM: Double,
-    view: PanoramaView,
-    palette: PanoramaPalette,
-    cover: PanoramaCover? = null,
-    val texture: PanoramaTexture? = null,
-) {
-    val width = view.width
-    val height = view.height
+class PanoramaGpuInput {
+    val width: Int
+    val height: Int
     val ints: IntArray
     val floats: FloatArray
     val heights: FloatArray
     val cover: IntArray
+    val texture: PanoramaTexture?
 
-    init {
+    /** 同じ眺望で範囲だけを変える。標高・地表・地図の配列を作り直さない。 */
+    constructor(source: PanoramaGpuInput, view: PanoramaView) {
+        width = view.width
+        height = view.height
+        ints = source.ints.copyOf()
+        ints[0] = width
+        ints[1] = height
+        floats = source.floats.copyOf()
+        floats[0] = view.topDeg.toFloat()
+        floats[1] = view.degPerPx.toFloat()
+        floats[7] = view.leftDeg.toFloat()
+        heights = source.heights
+        cover = source.cover
+        texture = source.texture
+    }
+
+    constructor(
+        grid: PanoramaGrid,
+        eyeM: Double,
+        view: PanoramaView,
+        palette: PanoramaPalette,
+        cover: PanoramaCover? = null,
+        texture: PanoramaTexture? = null,
+    ) {
+        width = view.width
+        height = view.height
+        this.texture = texture
         require(cover == null || cover.rings == grid.rings) { "格子と地表の段が合わない" }
         val rings = grid.rings
         val stopLists = listOf(palette.stops, palette.openStops, palette.forestStops)

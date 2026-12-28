@@ -17,6 +17,20 @@ class PanoramaCoverTest {
     )
 
     @Test
+    fun sharedWeightsKeepForestAndWaterSeparate() {
+        val cover = PanoramaCover(listOf(ring), listOf(ByteArray(25) { ((it % 5) * 50).toByte() }),
+            listOf(ByteArray(25) { ((it / 5) * 30).toByte() }))
+        cover.withCover(0.5, -0.55) { forest, water ->
+            assertEquals(125.0 / 255, forest, 1e-12)
+            assertEquals(0.5, water, 1e-12)
+        }
+        cover.withCover(2.1, 0.0) { forest, water ->
+            assertTrue(forest.isNaN())
+            assertEquals(0.0, water)
+        }
+    }
+
+    @Test
     fun samplesTilePixels() {
         // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
         val level = SurfaceLevel(2, 4)

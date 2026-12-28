@@ -66,9 +66,12 @@ object GeoMath {
      */
     fun elevationAngleDeg(observerAltitudeM: Double, targetElevationM: Double, distanceKm: Double): Double {
         val distanceM = distanceKm * 1000.0
-        val drop = distanceM * distanceM / (2 * EARTH_RADIUS_KM * 1000.0) * (1 - REFRACTION_COEFFICIENT)
-        return Math.toDegrees(atan2(targetElevationM - observerAltitudeM - drop, distanceM))
+        return Math.toDegrees(atan2(targetElevationM - observerAltitudeM - dropM(distanceM), distanceM))
     }
+
+    /** 地球の丸みと光の屈折による見かけの標高の下がり幅(m)。 */
+    internal fun dropM(distanceM: Double): Double =
+        distanceM * distanceM / (2 * EARTH_RADIUS_KM * 1000.0) * (1 - REFRACTION_COEFFICIENT)
 }
 
 /** 緯度経度の矩形。日付変更線をまたぐ範囲は扱わない。 */

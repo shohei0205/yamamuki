@@ -31,6 +31,8 @@ class PanoramaGpuRenderer : AutoCloseable {
     private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
     private val buffers = IntArray(5)
+    private var uploaded: FloatArray? = null
+    private var pixelBytes = 0
 
     /** 準備できたら true、できなかった・描画に失敗したら false。まだ準備していなければ null。専用のスレッドだけが読み書きする。 */
     private var ready: Boolean? = null
@@ -127,15 +129,22 @@ class PanoramaGpuRenderer : AutoCloseable {
         GLES31.glUseProgram(program)
         upload(PanoramaGpuShader.BINDING_INTS, input.ints.size * 4) { it.asIntBuffer().put(input.ints) }
         upload(PanoramaGpuShader.BINDING_FLOATS, input.floats.size * 4) { it.asFloatBuffer().put(input.floats) }
-        upload(PanoramaGpuShader.BINDING_HEIGHTS, input.heights.size * 4) { it.asFloatBuffer().put(input.heights) }
-        upload(PanoramaGpuShader.BINDING_COVER, input.coverAndTextureSize * 4) { data ->
-            val ints = data.asIntBuffer().put(input.cover)
-            input.texture?.layers?.forEach { ints.put(it.pixels) }
+        // 標高の配列は眺望ごとに作り、同じ眺望の範囲を変えたときだけ共有する。
+        if (uploaded !== input.heights) {
+            upload(PanoramaGpuShader.BINDING_HEIGHTS, input.heights.size * 4) { it.asFloatBuffer().put(input.heights) }
+            upload(PanoramaGpuShader.BINDING_COVER, input.coverAndTextureSize * 4) { data ->
+                val ints = data.asIntBuffer().put(input.cover)
+                input.texture?.layers?.forEach { ints.put(it.pixels) }
+            }
+            uploaded = input.heights
         }
         val size = out.size * 4
         val pixels = buffers[PanoramaGpuShader.BINDING_PIXELS]
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, pixels)
-        GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, size, null, GLES31.GL_DYNAMIC_READ)
+        if (pixelBytes < size) {
+            GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, size, null, GLES31.GL_DYNAMIC_READ)
+            pixelBytes = size
+        }
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, PanoramaGpuShader.BINDING_PIXELS, pixels)
         GLES31.glDispatchCompute((input.width + PanoramaGpuShader.LOCAL_SIZE - 1) / PanoramaGpuShader.LOCAL_SIZE, 1, 1)
         GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
@@ -175,6 +184,8 @@ class PanoramaGpuRenderer : AutoCloseable {
         }
         program = 0
         buffers.fill(0)
+        uploaded = null
+        pixelBytes = 0
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
         if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)

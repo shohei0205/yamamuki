@@ -129,7 +129,7 @@ struct DialView: View {
                             lookAt(next)
                             return next.fovDeg != before.fovDeg
                         },
-                        onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
+                        onDetail: { panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id

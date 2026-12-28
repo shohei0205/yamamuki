@@ -16,6 +16,13 @@ final class PanoramaGpuTests: XCTestCase {
                                   water: [[UInt8](repeating: 1, count: 9), [UInt8](repeating: 2, count: 25)])
         let view = PanoramaView(degPerPx: 1, topDeg: 10, bottomDeg: -10)
         let input = PanoramaGpuInput(grid: grid, eyeM: 1234.5, view: view, palette: .view, cover: cover)
+        let detail = PanoramaView(degPerPx: 0.25, topDeg: 9, bottomDeg: -5, leftDeg: 355, spanDeg: 30)
+        let updated = input.changingView(detail)
+        let fresh = PanoramaGpuInput(grid: grid, eyeM: 1234.5, view: detail, palette: .view, cover: cover)
+        XCTAssertEqual(updated.ints, fresh.ints)
+        XCTAssertEqual(updated.floats, fresh.floats)
+        XCTAssertEqual(updated.heights, fresh.heights)
+        XCTAssertEqual(updated.cover, fresh.cover)
         XCTAssertEqual(input.width, 360)
         XCTAssertEqual(input.height, 20)
         let ih = PanoramaGpuInput.intHeader

@@ -8,9 +8,93 @@ import XCTest
 final class PanoramaDetailTests: XCTestCase {
     private let base = PanoramaView()
 
+    func testTilesAndLookAheadRespectPixelAlignment() throws {
+        func view(_ left: Double, _ top: Double = 4, _ step: Double = 0.125) -> PanoramaView {
+            PanoramaView(degPerPx: step, topDeg: top, bottomDeg: top - 8, leftDeg: left, spanDeg: 8)
+        }
+        let a = view(356)
+        let target = PanoramaView(degPerPx: 0.125, topDeg: 3, bottomDeg: 0, leftDeg: 0, spanDeg: 2)
+        let offset = try XCTUnwrap(PanoramaDetail.tileOffset(a, target: target))
+        XCTAssertEqual(offset.0, 32)
+        XCTAssertEqual(offset.1, 8)
+        XCTAssertNil(PanoramaDetail.tileOffset(a, target: view(356.01)))
+        XCTAssertNil(PanoramaDetail.tileOffset(a, target: view(356, 4, 0.25)))
+        let side = try XCTUnwrap(PanoramaDetail.ahead(base, old: a, current: view(358)))
+        XCTAssertEqual(side.leftDeg, 6)
+        XCTAssertEqual(side.width, 16)
+        let up = view(356, 5)
+        let strip = try XCTUnwrap(PanoramaDetail.ahead(base, old: a, current: up))
+        XCTAssertEqual(strip.topDeg, 6)
+        XCTAssertEqual(strip.height, 8)
+        XCTAssertNil(PanoramaDetail.ahead(up, old: a, current: up))
+        XCTAssertNil(PanoramaDetail.ahead(base, old: a, current: view(358, 5)))
+    }
+
     /// iPhone SE(750×1334 画素)で、方位の幅 `fov` 度を入れたときの画面。
     private func screen(_ fov: Double, heading: Double = 100, width: Double = 750) -> PanoramaScreen {
         PanoramaScreen(widthPx: width, headingDeg: heading, pxPerDeg: PanoramaScreen.pxPerDeg(widthPx: width, fovDeg: fov), horizonY: 700)
+    }
+
+    func testStripAcrossNorth() throws {
+        let old = PanoramaView(degPerPx: 0.5, leftDeg: 358, spanDeg: 20)
+        let next = PanoramaView(degPerPx: 0.5, leftDeg: 2, spanDeg: 20)
+        let right = try XCTUnwrap(PanoramaDetail.update(old: old, next: next))
+        XCTAssertEqual(right.strips[0].view.width, 8)
+        XCTAssertEqual(right.strips[0].view.leftDeg, 18)
+        XCTAssertEqual([right.strips[0].x, right.oldX, right.newX], [32, 8, 0])
+        let left = try XCTUnwrap(PanoramaDetail.update(old: next, next: old))
+        XCTAssertEqual(left.strips[0].view.leftDeg, 358)
+        XCTAssertEqual([left.strips[0].x, left.oldX, left.newX], [0, 0, 8])
+        XCTAssertNil(PanoramaDetail.update(old: old, next: old))
+        XCTAssertNil(PanoramaDetail.update(old: old, next: PanoramaView(degPerPx: 0.5, leftDeg: 2.1, spanDeg: 20)))
+        XCTAssertNil(PanoramaDetail.update(old: old, next: PanoramaView(degPerPx: 0.5, leftDeg: 18, spanDeg: 20)))
+        XCTAssertNil(PanoramaDetail.update(old: old, next: PanoramaView(degPerPx: 0.5, topDeg: 21.1, leftDeg: 2, spanDeg: 20)))
+        XCTAssertNil(PanoramaDetail.update(old: old, next: PanoramaView(degPerPx: 0.25, leftDeg: 2, spanDeg: 20)))
+    }
+
+    func testGpuOnlyRedrawsWholeImageWhenBothAxesNeedStrips() {
+        let old = PanoramaView(degPerPx: 0.125, topDeg: 5, bottomDeg: -5, leftDeg: 30, spanDeg: 20)
+        let up = PanoramaView(degPerPx: 0.125, topDeg: 6, bottomDeg: -4, leftDeg: 30, spanDeg: 20)
+        let diagonal = PanoramaView(degPerPx: 0.125, topDeg: 6, bottomDeg: -4, leftDeg: 31, spanDeg: 20)
+        XCTAssertNil(PanoramaDetail.update(old: old, next: diagonal, gpu: true))
+        XCTAssertNil(PanoramaDetail.update(old: diagonal, next: old, gpu: true))
+        XCTAssertEqual(PanoramaDetail.update(old: old, next: diagonal, gpu: false)?.strips.count, 2)
+        XCTAssertNotNil(PanoramaDetail.update(old: old, next: up, gpu: true))
+        XCTAssertNotNil(PanoramaDetail.update(old: up, next: diagonal, gpu: true))
+    }
+
+    func testVerticalStripHandlesClippedEdges() throws {
+        func view(_ top: Double, _ bottom: Double, left: Double = 30) -> PanoramaView {
+            PanoramaView(degPerPx: 0.125, topDeg: top, bottomDeg: bottom, leftDeg: left, spanDeg: 20)
+        }
+        let old = view(5, -5)
+        let up = view(6, -3)
+        let top = try XCTUnwrap(PanoramaDetail.update(old: old, next: up))
+        XCTAssertEqual([top.strips[0].y, top.strips[0].view.height, top.oldY, top.newY, top.copyHeight], [0, 8, 0, 8, 64])
+        let bottom = try XCTUnwrap(PanoramaDetail.update(old: up, next: old))
+        XCTAssertEqual([bottom.strips[0].y, bottom.strips[0].view.height, bottom.oldY, bottom.newY, bottom.copyHeight], [64, 16, 8, 0, 64])
+        XCTAssertEqual(PanoramaDetail.padded(bottom.strips[0].view, base: old).firstRow, 2)
+        XCTAssertEqual(PanoramaDetail.padded(bottom.strips[0].view, base: old).view.height, 18)
+        XCTAssertNil(PanoramaDetail.update(old: old, next: view(6.01, -3)))
+        XCTAssertNil(PanoramaDetail.update(old: old, next: view(6, 5)))
+        let expanded = try XCTUnwrap(PanoramaDetail.update(old: old, next: view(6, -6)))
+        XCTAssertEqual(expanded.strips.count, 2)
+        let diagonal = try XCTUnwrap(PanoramaDetail.update(old: old, next: view(6, -3, left: 31)))
+        XCTAssertEqual([diagonal.oldX, diagonal.oldY, diagonal.newX, diagonal.newY], [8, 0, 0, 8])
+        XCTAssertEqual([diagonal.copyWidth, diagonal.copyHeight], [152, 64])
+        XCTAssertEqual(diagonal.strips.map { [$0.x, $0.y, $0.view.width, $0.view.height] },
+                       [[152, 0, 8, 72], [0, 0, 152, 8]])
+    }
+
+    func testVerticalPanKeepsColumnsWhenHeadingDrifts() throws {
+        let first = PanoramaScreen(widthPx: 1600, headingDeg: 90, pxPerDeg: 1600.0 / 15, horizonY: 1152)
+        let moved = PanoramaScreen(widthPx: 1600, headingDeg: 93, pxPerDeg: 1600.0 / 15, horizonY: 1472)
+        let old = try XCTUnwrap(PanoramaDetail.view(base: base, screen: first, heightPx: 2560))
+        let next = try XCTUnwrap(PanoramaDetail.view(base: base, screen: moved, heightPx: 2560, current: old))
+        let strip = try XCTUnwrap(PanoramaDetail.update(old: old, next: next))
+        XCTAssertEqual(old.leftDeg, next.leftDeg)
+        XCTAssertEqual(strip.strips[0].view.height, 200)
+        XCTAssertEqual(strip.strips[0].view.width, old.width)
     }
 
     func testDrawsOnlyWhenMagnified() {

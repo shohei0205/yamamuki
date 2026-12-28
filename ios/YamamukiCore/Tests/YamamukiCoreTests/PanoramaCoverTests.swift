@@ -12,6 +12,18 @@ final class PanoramaCoverTests: XCTestCase {
         PanoramaCover(rings: [ring], forest: [[UInt8](repeating: forest, count: 25)], water: [[UInt8](repeating: water, count: 25)])
     }
 
+    func testSharedWeightsKeepForestAndWaterSeparate() {
+        let forest = (0..<25).map { UInt8(($0 % 5) * 50) }
+        let water = (0..<25).map { UInt8(($0 / 5) * 30) }
+        let cover = PanoramaCover(rings: [ring], forest: [forest], water: [water])
+        let inside = cover.valuesAt(0.5, -0.55)
+        XCTAssertEqual(inside.forest, 125.0 / 255, accuracy: 1e-12)
+        XCTAssertEqual(inside.water, 0.5, accuracy: 1e-12)
+        let outside = cover.valuesAt(2.1, 0)
+        XCTAssertTrue(outside.forest.isNaN)
+        XCTAssertEqual(outside.water, 0)
+    }
+
     func testSamplesTilePixels() {
         // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
         let level = SurfaceLevel(z: 2, tilePixels: 4)
