@@ -747,7 +747,7 @@ struct DialView: View {
     private static let previewOriginTextHeight: CGFloat = 41
     /// 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。
     private static let previewOriginOverhang: CGFloat = 4
-    /// 右下の出典の文字の大きさ。端末の設定の文字サイズに合わせて変わる。
+    /// 横画面プレビューの右下の出典の文字の大きさ。端末の設定の文字サイズに合わせて変わる。
     @ScaledMetric(relativeTo: .caption2) private var previewAttributionSize: CGFloat = 8
 
     /// 方位と標高の札の上端。方位目盛りはそのすぐ上に置く。`zoom` は目盛りと札を描く倍率。
@@ -804,7 +804,7 @@ struct DialView: View {
                 }
                 .frame(width: viewModeIconWidth * 2 + 6, height: viewModeBarHeight)
                 .animation(.easeInOut(duration: 0.35), value: previewBarVisible)
-                previewAttribution
+                panoramaAttribution(.system(size: previewAttributionSize, weight: .medium))
                     // 出典の上から触れても、バーを出せるようにする。
                     .allowsHitTesting(false)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -937,20 +937,25 @@ struct DialView: View {
             .id("\(image.latitude),\(image.longitude),\(viewpoint?.id ?? "")")
     }
 
-    /// 右下の出典。眺望と地図の上では、景色の色によって読みにくいので、白い下地を敷く。
-    private var attributionText: some View {
-        attributionLines
-            .font(.caption2)
-            .foregroundStyle(.black)
-            .padding(.horizontal, model.panorama || mapShown ? 4 : 0)
-            .background(RoundedRectangle(cornerRadius: 4)
-                .fill(Color.white.opacity(model.panorama || mapShown ? attributionPanelOpacity : 0)))
+    /// 縦画面の右下の出典。地図の上では読みにくいので、白い下地を敷く。
+    @ViewBuilder private var attributionText: some View {
+        if model.panorama {
+            panoramaAttribution(.caption2.weight(.medium))
+        } else {
+            attributionLines
+                .font(.caption2)
+                .foregroundStyle(.black)
+                .padding(.horizontal, mapShown ? 4 : 0)
+                .background(RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.white.opacity(mapShown ? attributionPanelOpacity : 0)))
+        }
     }
 
-    /// 横画面プレビューの出典。眺望を邪魔しないよう、下地を敷かずに小さい白い文字で出し、明るい景色の上でも読めるよう影を付ける。
-    private var previewAttribution: some View {
+    /// 眺望の出典。景色を隠さないよう、下地を敷かずに白い文字で出し、明るい景色の上でも読めるよう影を付ける。
+    /// 横画面プレビューでは、縦画面より小さい文字(`previewAttributionSize`)にする。
+    private func panoramaAttribution(_ font: Font) -> some View {
         attributionLines
-            .font(.system(size: previewAttributionSize, weight: .medium))
+            .font(font)
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.8), radius: 1)
             .shadow(color: .black.opacity(0.5), radius: 2)

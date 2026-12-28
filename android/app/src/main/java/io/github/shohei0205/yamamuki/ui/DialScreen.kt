@@ -248,14 +248,15 @@ private const val PREVIEW_TAPE_SHARE = 0.5f
 /** 横画面プレビューの方位目盛りと、方位と標高の札を描く倍率。眺望を邪魔しないよう、縦画面より小さくする。 */
 private const val PREVIEW_TAPE_ZOOM = 0.7f
 
-/** 横画面プレビューの右下の出典。眺望を邪魔しないよう、下地を敷かずに小さい白い文字で出し、明るい景色の上でも読めるよう影を付ける。 */
-private val PreviewAttributionStyle = TextStyle(
+/** 眺望の右下の出典。景色を隠さないよう、下地を敷かずに白い文字で出し、明るい景色の上でも読めるよう影を付ける。 */
+private val PanoramaAttributionStyle = TextStyle(
     color = Color.White,
-    fontSize = 8.sp,
-    lineHeight = 10.sp,
     fontWeight = FontWeight.Medium,
     shadow = Shadow(color = Color.Black.copy(alpha = 0.9f), blurRadius = 6f),
 )
+
+/** 横画面プレビューの右下の出典。低い画面で眺望を広く見せるため、縦画面より小さくする。 */
+private val PreviewAttributionStyle = PanoramaAttributionStyle.copy(fontSize = 8.sp, lineHeight = 10.sp)
 
 /** 横画面プレビューの左下の地点の稜線の頂と、その上の山名の札の間。 */
 private val PREVIEW_ORIGIN_GAP = 2.dp
@@ -278,7 +279,7 @@ private val PreviewRidgeTop = listOf(143.5f to 7.5f, 147.5f to 11f, 151.5f to 7.
 /** 左下の地点の飾り枠の帯の色。 */
 private val PreviewOriginPanel = Color(0xFF0E1822)
 
-/** 地図か眺望の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
+/** 地図の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
 private const val ATTRIBUTION_PANEL_ALPHA = 0.7f
 
 /** 切り替えを出さないときの、双眼鏡の左右の下の段のボタンの下端からの高さ(下の段の中心より少し下)。 */
@@ -1023,9 +1024,9 @@ fun DialScreen(
                 )
                 .padding(ATTRIBUTION_MARGIN)
                 .onSizeChanged { attributionHeightPx = it.height }
-                // 眺望と地図の上では、景色の色によって読みにくいので、白い下地を敷く。横画面プレビューでは敷かず、文字に影を付ける。
+                // 地図の上では読みにくいので、白い下地を敷く。眺望では敷かず、文字に影を付ける([PanoramaAttributionStyle])。
                 .then(
-                    if ((panorama || mapShown) && !landscape) {
+                    if (mapShown && !panorama) {
                         Modifier
                             .background(Color.White.copy(alpha = ATTRIBUTION_PANEL_ALPHA), RoundedCornerShape(4.dp))
                             .padding(horizontal = 4.dp)
@@ -1033,7 +1034,11 @@ fun DialScreen(
                 ),
             horizontalAlignment = Alignment.End,
         ) {
-            val attributionStyle = if (landscape) PreviewAttributionStyle else MaterialTheme.typography.labelSmall
+            val attributionStyle = when {
+                landscape -> PreviewAttributionStyle
+                panorama -> MaterialTheme.typography.labelSmall.merge(PanoramaAttributionStyle)
+                else -> MaterialTheme.typography.labelSmall
+            }
             // 地表を表示しているあいだは、地表データの出典も添える。
             if (panorama) {
                 // 地表データで地面を塗り分けているときは、ESA WorldCover の出典も出す(地表の出典に地理院タイルの加工も入っている)。
