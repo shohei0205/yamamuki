@@ -148,8 +148,6 @@ import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
 import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.GeoMath
-import io.github.shohei0205.yamamuki.core.MapCenter
-import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceKind
 import io.github.shohei0205.yamamuki.settings.AppSettings
@@ -932,30 +930,15 @@ fun DialScreen(
                 else -> offline
             }
         }
-        val baseImage = rememberSurfaceImage(
+        val surfaceImage = rememberSurfaceImage(
             renderer = surfaceRenderer,
+            onlineSurface = dialOnlineSurface,
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
             rangeKm = state.rangeKm,
             // 端末に置いた地表データは通信しない。
             connected = dialOnlineSurface == null || mapReachable,
         )
-        val center = state.location
-        val mapView = if (baseImage?.tiles != null && center != null && location != null &&
-            !SurfaceRaster.needsRender(baseImage.frame, center.latitude, center.longitude, state.rangeKm)
-        ) {
-            val scale = density.density.toDouble()
-            val originY = (canvasHeight - originBottomDp) * scale
-            val angle = heading ?: 0.0
-            // 方位センサーの細かな揺れは描画済みの画像を回して追う。
-            SurfaceRaster.screenViewport(
-                baseImage.frame, MapCenter(location.latitude, location.longitude), MapCenter(center.latitude, center.longitude),
-                if (state.exploring) angle else kotlin.math.round(angle / 4) * 4,
-                canvasWidth * scale, canvasHeight * scale + WindowInsets.safeDrawing.getBottom(density),
-                originY, (originY - DialGeometry.CHART_TOP_DP * scale) / state.rangeKm,
-            )
-        } else null
-        val surfaceImage = rememberMapDetail(baseImage, mapView)
         // 地図(地理院タイル)を背景に描いているあいだは、地図の上で読みにくい文字に半透明の白い下地を敷く。
         val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
         if (panorama) PanoramaScene(

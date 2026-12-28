@@ -101,6 +101,154 @@ class SurfaceRasterTest {
         }
     }
 
+    @Test
+    fun missingTileUsesNearestParentAndPreservesExistingLayers() {
+        val tile = SurfaceTile(4, 5, 6)
+        val level = SurfaceLevel(4, 3)
+        val levels = listOf(1, 3, 2, 4).map { SurfaceLevel(it, 8) }
+        val seen = mutableListOf<SurfaceTile>()
+        val parent = SurfaceRaster.TileLayers(null, null, ByteArray(64) { it.toByte() })
+        val result = SurfaceRaster.tileWithParents(tile, level, levels) { key, _ ->
+            seen.add(key)
+            parent.takeIf { key.z <= 2 }
+        }
+        assertEquals(listOf(tile, SurfaceTile(3, 2, 3), SurfaceTile(2, 1, 1)), seen)
+        assertEquals(9, result?.water?.size)
+        assertEquals(39, result?.water?.get(4)?.toInt())
+        assertNull(result?.forest)
+        val land = SurfaceRaster.TileLayers(ByteArray(9), null, null)
+        assertTrue(land === SurfaceRaster.tileWithParents(tile, level, levels) { key, _ ->
+            if (key == tile) land else parent
+        })
+        assertNull(SurfaceRaster.tileWithParents(tile, level, levels) { _, _ -> null })
+    }
+
+    @Test
+    fun bosoOffshoreUsesLowerLeftPartOfZoomSeven() {
+        val level = SurfaceLevel(10, 384)
+        val parent = ByteArray(512 * 512)
+        for (y in 255..320) parent.fill(255.toByte(), y * 512, y * 512 + 65)
+        val result = SurfaceRaster.tileWithParents(SurfaceTile(10, 912, 404), level, (5..9).map { SurfaceLevel(it, 512) }) { key, _ ->
+            if (key == SurfaceTile(7, 114, 50)) SurfaceRaster.TileLayers(null, null, parent) else null
+        }
+        val water = requireNotNull(result?.water)
+        assertEquals(384 * 384, water.size)
+        assertTrue(water.all { it == 255.toByte() })
+    }
+
+    @Test
+    fun parallelDetailReusesCachedTilesAcrossBandsAndFrames() = kotlinx.coroutines.runBlocking {
+        val frame = SurfaceFrame(0.0, 0.0, 1500.0)
+        val level = SurfaceLevel(4, 16)
+        val cache = SurfaceTileCache<IntArray>()
+        fun data(key: SurfaceTile) = IntArray(256) { 0xff000000.toInt() or (key.x shl 8) or key.y }
+        val expected = SurfaceRaster.renderImage(frame, level, 67, tile = ::data)
+        val first = SurfaceRaster.renderImageDetail(frame, level, 67) { key ->
+            data(key).also { cache.put(key, it, it.size * 4, coarse = false) }
+        }
+        val second = SurfaceRaster.renderImageDetail(frame, level, 67) { key ->
+            checkNotNull(cache.get(key, coarse = true))
+        }
+        kotlin.test.assertContentEquals(expected, first)
+        kotlin.test.assertContentEquals(expected, second)
+    }
+
+    @Test
+    fun detailCannotEvictCoarseTilesAndZoomReusesPixels() {
+        val cache = SurfaceTileCache<String>(wideBytes = 4, detailBytes = 3)
+        val a = SurfaceTile(5, 0, 0)
+        val b = SurfaceTile(6, 1, 1)
+        val c = SurfaceTile(7, 2, 2)
+        val d = SurfaceTile(7, 3, 2)
+        cache.put(a, "a", 2, true)
+        cache.put(b, "b", 2, false)
+        assertEquals("b", cache.get(b, true))
+        cache.put(c, "c", 3, false)
+        cache.put(d, "d", 3, false)
+        assertFalse(cache.contains(c))
+        assertTrue(cache.contains(b))
+        assertEquals("a", cache.get(a, false))
+        cache.put(c, "c", 2, true)
+        assertFalse(cache.contains(b))
+        assertTrue(cache.contains(a) && cache.contains(d))
+        cache.put(b, "large", 5, true)
+        assertFalse(cache.contains(b))
+        assertTrue(cache.contains(c))
+    }
+
+    @Test
+    fun previewLooksAheadWithoutLosingTheCurrentView() {
+        val old = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 10.0))
+        val north = requireNotNull(SurfaceRaster.previewFrame(old, 35.5, 139.0, 10.0))
+        assertTrue(north.centerLat > 35.5)
+        assertNull(SurfaceRaster.previewFrame(north, 35.5, 139.0, 10.0))
+        val south = requireNotNull(SurfaceRaster.previewFrame(north, 35.0, 139.0, 10.0))
+        assertTrue(south.centerLat < 35.0)
+        assertNull(SurfaceRaster.previewFrame(south, 35.0, 139.0, 10.0))
+    }
+
+    @Test
+    fun onlinePreviewLeavesMissingTilesEmptyUntilTheSameZoomArrives() {
+        val frame = SurfaceFrame(0.0, 0.0, 40.0)
+        val fine = IntArray(65536) { grayOf(it and 255) }
+        for (surface in OnlineSurface.entries) {
+            val level = requireNotNull(SurfaceRaster.chooseLevel(surface.levels, frame))
+            val expected = SurfaceRaster.renderImage(frame, level, 64) { fine }
+            val seen = mutableSetOf<SurfaceTile>()
+            val mixed = SurfaceRaster.renderImage(frame, level, 64) {
+                assertTrue(seen.add(it))
+                assertEquals(level.z, it.z)
+                if (it.x < (1 shl (it.z - 1))) fine else null
+            }
+            assertEquals(expected[10], mixed[10])
+            assertEquals(0, mixed[55])
+            val filled = SurfaceRaster.renderImage(frame, level, 64) { assertEquals(level.z, it.z); fine }
+            kotlin.test.assertContentEquals(expected, filled)
+        }
+    }
+
+    @Test
+    fun onlineZoomChangesOnlyAfterAllRequestsFinish() {
+        assertTrue(SurfaceRaster.canShowTiles(null, 12, false))
+        assertTrue(SurfaceRaster.canShowTiles(12, 12, false))
+        for (target in listOf(9, 11, 13, 15)) {
+            assertFalse(SurfaceRaster.canShowTiles(12, target, false))
+            assertTrue(SurfaceRaster.canShowTiles(12, target, true))
+        }
+    }
+
+    @Test
+    fun previewSizeAndTileSelectionStayWithinOneLevel() {
+        val frame = SurfaceFrame(0.0, 0.0, 40.0)
+        assertEquals(640, SurfaceRaster.previewSizeForMove(null, frame))
+        assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 0.2)))
+        assertEquals(320, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0)))
+        assertEquals(640, SurfaceRaster.previewSizeForMove(frame, frame.copy(centerLat = 1.0), online = true))
+        for (surface in OnlineSurface.entries) {
+            val level = requireNotNull(SurfaceRaster.chooseLevel(surface.levels, frame))
+            val tiles = SurfaceRaster.detailTiles(frame, level)
+            assertEquals(256, level.tilePixels)
+            assertTrue(tiles.isNotEmpty() && tiles.all { it.z == level.z })
+            val tile = SurfaceTiles.tileAt(0.001, -0.001, level.z)
+            assertTrue(tile in tiles)
+            for (depth in 1..3) assertFalse(SurfaceTiles.tileAt(0.001, -0.001, tile.z - depth) in tiles)
+        }
+    }
+
+    @Test
+    fun previewSurvivesSmallPansAndRefreshesOnLargeChanges() {
+        val frame = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 10.0))
+        assertEquals(2 * SurfaceRaster.radiusKm(10.0), frame.radiusKm)
+        assertNull(SurfaceRaster.previewFrame(frame, 35.01, 139.0, 10.0))
+        val wide = frame.copy(radiusKm = 3 * SurfaceRaster.radiusKm(10.0))
+        assertNull(SurfaceRaster.previewFrame(wide, 35.0, 139.0, 10.0))
+        assertEquals(frame, SurfaceRaster.previewFrame(wide, 35.0, 139.0, 10.0, online = true))
+        assertNull(SurfaceRaster.previewFrame(frame, 35.01, 139.0, 10.0, online = true))
+        assertTrue(SurfaceRaster.previewFrame(frame, 36.0, 139.0, 10.0) != null)
+        assertTrue(SurfaceRaster.previewFrame(frame, 35.0, 139.0, 1.0) != null)
+        assertTrue(SurfaceRaster.previewFrame(frame, 35.0, 139.0, 100.0) != null)
+    }
+
     private val fujiLat = 35.3606
     private val fujiLon = 138.7274
     private val z9Levels = (5..9).map { SurfaceLevel(it, 512) }
@@ -188,6 +336,76 @@ class SurfaceRasterTest {
         val large = checkNotNull(view(3840.0, 2160.0))
         assertTrue(large.width * large.height < 4_010_000)
         assertTrue(large.pixelsPerKm < 900)
+    }
+
+    @Test
+    fun bordersCoverExactlyTheOuterPixelAndUseTheFacingEdge() {
+        val key = SurfaceTile(12, 100, 200)
+        val covered = mutableSetOf<Pair<Int, Int>>()
+        assertEquals(8, SurfaceRaster.tileBorders.size)
+        for (edge in SurfaceRaster.tileBorders) {
+            val neighbor = edge.neighbor(key)
+            assertEquals(key.z, neighbor.z)
+            for (y in 0 until edge.height) for (x in 0 until edge.width) {
+                val u = edge.x + x - 1
+                val v = edge.y + y - 1
+                assertTrue(u !in 0..255 || v !in 0..255)
+                assertTrue(covered.add(u to v))
+                assertEquals(u, (neighbor.x - key.x) * 256 + edge.sourceX(true) + x)
+                assertEquals(v, (neighbor.y - key.y) * 256 + edge.sourceY(true) + y)
+                assertEquals(u.coerceIn(0, 255), edge.sourceX(false) + x)
+                assertEquals(v.coerceIn(0, 255), edge.sourceY(false) + y)
+            }
+        }
+        assertEquals(258 * 258 - 256 * 256, covered.size)
+    }
+
+    @Test
+    fun tileDrawingStepChangesWithScreenScale() {
+        val frame = SurfaceFrame(35.69, 139.85, 50.0)
+        for (z in 10..13) {
+            val tile = SurfaceTiles.tileAt(35.69, 139.85, z)
+            val mesh = SurfaceRaster.TileMesh(frame, tile)
+            val width = mesh.vertices[2 * mesh.divisions] - mesh.vertices[0]
+            val step = mesh.drawingStep(300.0 / width)
+            assertEquals(mesh.divisions, step, "z=$z")
+            assertEquals(if (z == 10) 4 else mesh.divisions, mesh.drawingStep(700.0 / width), "z=$z")
+            assertEquals(mesh.divisions, mesh.drawingStep(1.0))
+            assertEquals(1, mesh.drawingStep(100000.0))
+        }
+    }
+
+    @Test
+    fun tileMeshesShareEdgesAndKeepTheMapOrigin() {
+        val frame = SurfaceFrame(0.0, 0.0, 2.0)
+        for (z in 7..18) {
+            val half = 1 shl (z - 1)
+            val a = SurfaceRaster.TileMesh(frame, SurfaceTile(z, half - 1, half))
+            val b = SurfaceRaster.TileMesh(frame, SurfaceTile(z, half, half))
+            val n = a.divisions
+            for (y in 0..n) {
+                val i = y * (n + 1) * 2
+                assertEquals(a.vertices[i + 2 * n], b.vertices[i])
+                assertEquals(a.vertices[i + 2 * n + 1], b.vertices[i + 1])
+            }
+            assertEquals(0f, b.vertices[0], 0.00001f)
+            assertEquals(0f, b.vertices[1], 0.00001f)
+            assertTrue(b.vertices[2] > 0 && b.vertices[2 * (n + 1) + 1] > 0)
+        }
+    }
+
+    @Test
+    fun screenLeavesMissingTilesTransparentOverPreview() = kotlinx.coroutines.runBlocking<Unit> {
+        val frame = SurfaceFrame(0.0, 0.0, 40.0)
+        val level = SurfaceLevel(10, 256)
+        val view = SurfaceRaster.Viewport(80, 60, 40.0, 30.0, 2.0, 0.0)
+        val tile = IntArray(256 * 256) { -1 }
+        val pixels = SurfaceRaster.renderImageDetail(frame, level, view = view) {
+            if (it.x < 512) tile else null
+        }
+        assertEquals(80 * 60, pixels.size)
+        assertEquals(-1, pixels[30 * 80 + 10])
+        assertEquals(0, pixels[30 * 80 + 70])
     }
 
     @Test

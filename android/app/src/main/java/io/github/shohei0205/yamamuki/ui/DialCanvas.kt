@@ -35,12 +35,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import io.github.shohei0205.yamamuki.core.GeoMath
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
@@ -54,6 +55,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -194,7 +196,7 @@ fun DialCanvas(
     /** 画面下端の余白(ジェスチャーバーなど)の高さ。視野の扇の外側の暗さだけを、ここまで描き足す。 */
     bottomBleed: Dp = 0.dp,
     /** 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは null。 */
-    surface: SurfaceImage? = null,
+    surface: SurfaceLayers? = null,
     /** 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。 */
     surfaceShown: Boolean = false,
     /**
@@ -306,6 +308,9 @@ fun DialCanvas(
     }
 }
 
+private fun SurfaceImage.imageHeading(observer: MapCenter, viewport: MapCenter, heading: Double) =
+    PanGeometry.imageHeading(observer, viewport, MapCenter(frame.centerLat, frame.centerLon), heading)
+
 /**
  * 地表の画像を地面に貼る。画像は北が上なので、表示の中心([origin]。画面の基準の位置 [viewport])が画像の
  * どこにあたるかを、画像の中心からの距離と方位で求めて原点に合わせ、地図の向きの分だけ回す。
@@ -314,42 +319,81 @@ fun DialCanvas(
  * 回す量は、画像の中心と現在地([observer])での真北の向きの違いを直したもの([PanGeometry.imageHeading])。
  */
 private fun DrawScope.drawSurface(
-    surface: SurfaceImage,
+    surface: SurfaceLayers,
     origin: Offset,
     pxPerKm: Float,
     headingDeg: Double,
     observer: MapCenter,
     viewport: MapCenter,
 ) {
-    val frame = surface.frame
-    val imageHeading = PanGeometry.imageHeading(observer, viewport, MapCenter(frame.centerLat, frame.centerLon), headingDeg)
-    val distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude)
-    val bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude)
-    val o = DialGeometry.project(distanceKm, bearingDeg, imageHeading)
-    val center = Offset(origin.x - (o.x * pxPerKm).toFloat(), origin.y + (o.y * pxPerKm).toFloat())
-    val half = (frame.radiusKm * pxPerKm).toFloat()
-    fun DrawScope.drawBase() = rotate(-imageHeading.toFloat(), pivot = center) {
-        drawImage(
-            surface.bitmap,
-            dstOffset = IntOffset((center.x - half).roundToInt(), (center.y - half).roundToInt()),
-            dstSize = IntSize((half * 2).roundToInt(), (half * 2).roundToInt()),
-            filterQuality = FilterQuality.Medium,
-        )
+    fun bounds(layer: SurfaceImage): IntRect {
+        val frame = layer.frame
+        val distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude)
+        val bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude)
+        val o = DialGeometry.project(distanceKm, bearingDeg, 0.0)
+        val half = (frame.radiusKm * pxPerKm).toFloat()
+        val left = (origin.x - o.x * pxPerKm - half).roundToInt()
+        val top = (origin.y + o.y * pxPerKm - half).roundToInt()
+        val side = (2 * half).roundToInt().coerceAtLeast(1)
+        return IntRect(left, top, left + side, top + side)
     }
-    val detail = surface.detail ?: return drawBase()
-    val view = detail.view
-    val ratio = pxPerKm / view.pixelsPerKm
-    val left = (center.x - view.originX * ratio).roundToInt()
-    val top = (center.y - view.originY * ratio).roundToInt()
-    val width = (view.width * ratio).roundToInt().coerceAtLeast(1)
-    val height = (view.height * ratio).roundToInt().coerceAtLeast(1)
-    val rotation = Heading.delta(imageHeading, view.heading).toFloat()
-    rotate(rotation, pivot = center) {
-        // 半透明の地図を二重に重ねず、詳細画像からはみ出した範囲だけ広域画像で埋める。
-        clipRect(left.toFloat(), top.toFloat(), (left + width).toFloat(), (top + height).toFloat(), ClipOp.Difference) {
-            rotate(-rotation, pivot = center) { drawBase() }
+
+    fun DrawScope.paint(layer: SurfaceImage, rect: IntRect) {
+        drawImage(layer.bitmap ?: return, dstOffset = rect.topLeft, dstSize = rect.size, filterQuality = FilterQuality.Medium)
+    }
+
+    val detail = surface.detail
+    val map = detail ?: surface.preview
+    if (map?.tiles != null) {
+        val frame = map.frame
+        val offset = DialGeometry.project(
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude),
+            GeoMath.bearingDeg(frame.centerLat, frame.centerLon, viewport.latitude, viewport.longitude), 0.0,
+        )
+        rotate(-map.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            drawIntoCanvas {
+                val canvas = it.nativeCanvas
+                canvas.save()
+                try {
+                    canvas.translate(origin.x - offset.x.toFloat() * pxPerKm, origin.y + offset.y.toFloat() * pxPerKm)
+                    canvas.scale(pxPerKm, pxPerKm)
+                    // 三角形ごとに描く場合だけ、全タイルで共通の間隔に間引く。
+                    val step = if (android.os.Build.VERSION.SDK_INT < 29 && canvas.isHardwareAccelerated) {
+                        map.tiles.minOfOrNull { tile -> tile.mesh.drawingStep(pxPerKm.toDouble()) } ?: 1
+                    } else 1
+                    for (tile in map.tiles) {
+                        @Suppress("DEPRECATION")
+                        if (canvas.quickReject(tile.bounds, android.graphics.Canvas.EdgeType.AA)) continue
+                        tile.draw(canvas, step)
+                    }
+                } finally {
+                    canvas.restore()
+                }
+            }
         }
-        drawImage(detail.bitmap, dstOffset = IntOffset(left, top), dstSize = IntSize(width, height), filterQuality = FilterQuality.Low)
+        return
+    }
+    val angle = detail?.imageHeading(observer, viewport, headingDeg) ?: headingDeg
+    rotate(-angle.toFloat(), pivot = origin) {
+        val rect = detail?.let(::bounds)
+        val preview = surface.preview
+        if (preview != null) {
+            fun DrawScope.paintBackground() {
+                rotate((angle - preview.imageHeading(observer, viewport, headingDeg)).toFloat(), pivot = origin) {
+                    paint(preview, bounds(preview))
+                }
+            }
+            // 森林や水域の半透明の色を二重に重ねない。
+            if (rect != null && detail.bitmap != null && detail.complete) {
+                clipRect(rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(), ClipOp.Difference) {
+                    paintBackground()
+                }
+            } else {
+                paintBackground()
+            }
+        }
+        if (detail == null || rect == null) return@rotate
+        paint(detail, rect)
     }
 }
 

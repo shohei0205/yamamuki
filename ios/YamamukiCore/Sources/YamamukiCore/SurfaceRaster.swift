@@ -20,7 +20,7 @@ public struct SurfaceFrame: Hashable, Sendable {
 /// 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
 ///
 /// タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
-/// そこで、表示している場所を中心にした北が上の画像を作っておき、方位盤ではそれを回して貼る。オンライン地図では表示範囲の詳細も別に描く。
+/// そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。オンライン地図では表示範囲を画面の解像度に合わせて描き直す。
 /// 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す(`needsRender`)。
 public enum SurfaceRaster {
     /// 画像の一辺の画素数。
@@ -57,6 +57,118 @@ public enum SurfaceRaster {
         let drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
         if drift + rangeKm * reach > frame.radiusKm { return true }
         return frame.radiusKm > radiusKm(rangeKm) * tooWide
+    }
+
+    public static let previewSize = size / 2
+
+    // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。
+    public static func previewSizeForMove(_ previous: SurfaceFrame?, next: SurfaceFrame, online: Bool = false) -> Int {
+        guard !online, let previous else { return previewSize }
+        let drift = GeoMath.distanceKm(previous.centerLat, previous.centerLon, next.centerLat, next.centerLon)
+        return drift >= previous.radiusKm ? previewSize / 2 : previewSize
+    }
+
+    // 初回と同じズームでの移動は届いた分から表示する。別のズームは全区画の取得が終わるまで待つ。
+    public static func canShowTiles(current: Int?, next: Int, complete: Bool) -> Bool {
+        current == nil || current == next || complete
+    }
+
+    // 同じズームの隣接タイルから、補間に使う四辺と四隅を 1 画素ずつ取る。
+    // 座標は元画像の左上から数える。隣が未取得なら自分の端を延ばす。
+    public struct TileBorder: Sendable {
+        let dx: Int
+        let dy: Int
+        private var side: Int { OnlineSurface.tilePixels }
+        public func neighbor(_ tile: SurfaceTile) -> SurfaceTile {
+            SurfaceTile(z: tile.z, x: tile.x + dx, y: tile.y + dy)
+        }
+        public var x: Int { dx < 0 ? 0 : (dx > 0 ? side + 1 : 1) }
+        public var y: Int { dy < 0 ? 0 : (dy > 0 ? side + 1 : 1) }
+        public var width: Int { dx == 0 ? side : 1 }
+        public var height: Int { dy == 0 ? side : 1 }
+        public func sourceX(_ adjacent: Bool) -> Int { (adjacent ? -dx : dx) > 0 ? side - 1 : 0 }
+        public func sourceY(_ adjacent: Bool) -> Int { (adjacent ? -dy : dy) > 0 ? side - 1 : 0 }
+    }
+
+    public static let tileBorders: [TileBorder] = (-1...1).flatMap { y in
+        (-1...1).filter { x in x != 0 || y != 0 }.map { x in TileBorder(dx: x, dy: y) }
+    }
+
+    /// 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。
+    public struct TileMesh: Sendable {
+        public let divisions: Int
+        public let vertices: [PlanOffset]
+
+        public init(_ frame: SurfaceFrame, tile: SurfaceTile) {
+            divisions = 1 << min(3, max(0, 13 - tile.z))
+            let count = SurfaceTiles.tileCount(tile.z) * Double(divisions)
+            var points: [PlanOffset] = []
+            for y in 0...divisions {
+                let lat = SurfaceTiles.latitude(Double(tile.y * divisions + y) / count)
+                for x in 0...divisions {
+                    let lon = SurfaceTiles.longitude(Double(tile.x * divisions + x) / count)
+                    let p = DialGeometry.project(
+                        distanceKm: GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon),
+                        bearingDeg: GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon), headingDeg: 0)
+                    points.append(PlanOffset(x: p.x, y: -p.y))
+                }
+            }
+            vertices = points
+            errorsKm = Self.coarseningErrors(points, divisions)
+        }
+
+        private let errorsKm: [Double]
+
+        // 格子を半分にすると、消える頂点は水平・垂直・右上から左下への辺の中点になる。
+        // 各段の最大のずれを足し、元の格子からのずれの上限を求める。
+        private static func coarseningErrors(_ points: [PlanOffset], _ n: Int) -> [Double] {
+            var errors: [Double] = []
+            var h = 1
+            while h < n {
+                var worst = 0.0
+                for y in stride(from: 0, through: n, by: h) {
+                    for x in stride(from: 0, through: n, by: h) {
+                        let dx = x & h
+                        let dy = y & h
+                        if dx == 0 && dy == 0 { continue }
+                        let i = y * (n + 1) + x
+                        let offset = dy * (n + 1) - dx
+                        let a = points[i - offset], b = points[i + offset], p = points[i]
+                        worst = max(worst, hypot(p.x - (a.x + b.x) / 2, p.y - (a.y + b.y) / 2))
+                    }
+                }
+                errors.append((errors.last ?? 0) + worst)
+                h *= 2
+            }
+            return errors
+        }
+
+        public func drawingStep(pixelsPerKm: Double) -> Int {
+            var step = 1
+            for error in errorsKm {
+                if error * pixelsPerKm > 0.5 { break }
+                step *= 2
+            }
+            return step
+        }
+    }
+
+    // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
+    public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double, online: Bool = false) -> SurfaceFrame? {
+        let radius = radiusKm(rangeKm)
+        // オンライン地図は拡大したら新しい縮尺のキャッシュを探す。
+        let maxRadius = online ? 2 * radius : 4 * radius
+        if let previous, previous.radiusKm <= maxRadius,
+           GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm {
+            return nil
+        }
+        // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
+        if let previous, previous.radiusKm == 2 * radius {
+            let bearing = GeoMath.bearingDeg(lat, lon, previous.centerLat, previous.centerLon) + 180
+            let ahead = GeoMath.destination(lat, lon, distanceKm: radius / 2, bearingDeg: bearing)
+            return SurfaceFrame(centerLat: ahead.lat, centerLon: ahead.lon, radiusKm: 2 * radius)
+        }
+        return SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: 2 * radius)
     }
 
     /// `frame` の画像の 1 画素の長さ(m)。
@@ -166,6 +278,52 @@ public enum SurfaceRaster {
         let down = energy(s[0] - s[4], s[1] - s[5], s[3] - s[7], s[4] - s[8])
         let up = energy(s[1] - s[3], s[2] - s[4], s[4] - s[6], s[5] - s[7])
         return (up - down) / (up + down + 64)
+    }
+
+    /// 区画全体が欠けたときだけ、最も近い親の該当部分を元の画素数に拡大する。
+    public static func tileWithParents(
+        _ tile: SurfaceTile, level: SurfaceLevel, levels: [SurfaceLevel],
+        read: (SurfaceTile, SurfaceLevel) -> TileLayers?
+    ) -> TileLayers? {
+        if let exact = read(tile, level) { return exact }
+        for parent in levels.filter({ $0.z < tile.z }).sorted(by: { $0.z > $1.z }) {
+            let shift = tile.z - parent.z
+            let key = SurfaceTile(z: parent.z, x: tile.x >> shift, y: tile.y >> shift)
+            guard let layers = read(key, parent) else { continue }
+            let parts = 1 << shift
+            let side = level.tilePixels
+            let width = parent.tilePixels
+            // 親子でタイルの一辺が異なる場合も、画素の中心を親の座標に合わせる。
+            func axis(_ index: Int) -> [Double] {
+                (0..<side).map { i in
+                    let offset = Double(index % parts) + (Double(i) + 0.5) / Double(side)
+                    return min(max(offset * Double(width) / Double(parts) - 0.5, 0), Double(width - 1))
+                }
+            }
+            let xs = axis(tile.x)
+            let ys = axis(tile.y)
+            func expand(_ mask: [UInt8]?) -> [UInt8]? {
+                guard let mask else { return nil }
+                var out = [UInt8](repeating: 0, count: side * side)
+                for y in ys.indices {
+                    let top = Int(ys[y])
+                    let bottom = min(top + 1, width - 1)
+                    let fy = ys[y] - Double(top)
+                    func column(_ x: Int) -> Double {
+                        Double(mask[top * width + x]) * (1 - fy) + Double(mask[bottom * width + x]) * fy
+                    }
+                    for x in xs.indices {
+                        let left = Int(xs[x])
+                        let fx = xs[x] - Double(left)
+                        let value = column(left) * (1 - fx) + column(min(left + 1, width - 1)) * fx
+                        out[y * side + x] = UInt8(value.rounded())
+                    }
+                }
+                return out
+            }
+            return TileLayers(forest: expand(layers.forest), hillshade: expand(layers.hillshade), water: expand(layers.water))
+        }
+        return nil
     }
 
     /// 元の画素が画像の何画素に拡大されるか(1 以上)。1 画素より細かい段が無くて拡大するときだけ、1 より大きくなる。
@@ -519,7 +677,18 @@ public enum SurfaceRaster {
     /// (補間で読む隣の画素の分を含む)を、北西から行ごとに並べる。
     public static func imageTiles(_ frame: SurfaceFrame, level: SurfaceLevel, size: Int = SurfaceRaster.size,
                                   view: Viewport? = nil) -> [SurfaceTile] {
-        let worldGrid = WorldGrid(frame, size: size, view: view)
+        let (xs, ys) = tileBounds(WorldGrid(frame, size: size, view: view), level: level)
+        return ys.flatMap { y in xs.map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+    }
+
+    /// 2D 地図は、中央に近いタイルから取る。
+    public static func detailTiles(_ frame: SurfaceFrame, level: SurfaceLevel) -> [SurfaceTile] {
+        let center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z)
+        func distance(_ tile: SurfaceTile) -> Int { abs(tile.x - center.x) + abs(tile.y - center.y) }
+        return imageTiles(frame, level: level).sorted { distance($0) < distance($1) }
+    }
+
+    private static func tileBounds(_ worldGrid: WorldGrid, level: SurfaceLevel) -> (ClosedRange<Int>, ClosedRange<Int>) {
         let tilesPerSide = Int(SurfaceTiles.tileCount(level.z))
         let worldPixels = Double(tilesPerSide * level.tilePixels)
         // 画像の縁は格子の点の外周にある。格子の点のあいだは直線で求めるので、外周の点の最小と最大で足りる。
@@ -532,7 +701,7 @@ public enum SurfaceRaster {
         }
         let x0 = tileIndex(minU, -1), x1 = tileIndex(maxU, 1)
         let y0 = tileIndex(minV, -1), y1 = tileIndex(maxV, 1)
-        return (y0...y1).flatMap { y in (x0...x1).map { x in SurfaceTile(z: level.z, x: x, y: y) } }
+        return (x0...x1, y0...y1)
     }
 
     /// `frame` の画像を、地図の画像のタイル(`OnlineSurface`)から作る。左上から行ごとに並べた一辺 `size` の画像で、
