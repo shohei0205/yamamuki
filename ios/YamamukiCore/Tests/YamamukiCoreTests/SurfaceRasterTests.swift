@@ -5,6 +5,17 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testCpuPreparesDetailBeforeTheEdgeAndReusesIt() {
+        let start = SurfaceRaster.detailFrame(35, 139, 4)
+        XCTAssertEqual(start, SurfaceRaster.cpuDetailFrame(nil, 35, 139, 4))
+        XCTAssertNil(SurfaceRaster.cpuDetailFrame(start, 35.001, 139, 4))
+        XCTAssertFalse(SurfaceRaster.needsRender(start, centerLat: 35.02, centerLon: 139, rangeKm: 4))
+        let next = SurfaceRaster.detailFrame(35.02, 139, 4)
+        XCTAssertEqual(next, SurfaceRaster.cpuDetailFrame(start, 35.02, 139, 4))
+        XCTAssertNil(SurfaceRaster.cpuDetailFrame(next, 35.02, 139, 4))
+        XCTAssertEqual(SurfaceRaster.detailFrame(35.02, 139, 1), SurfaceRaster.cpuDetailFrame(next, 35.02, 139, 1))
+    }
+
     func testForestSplineMeetsWithTheSameSlopeAcrossPixels() {
         let left = [10, 32, 160, 2, 40, 245, 90, 100, 220]
         let right = [32, 160, 180, 40, 245, 30, 100, 220, 90]
@@ -379,6 +390,27 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(80 * 60, pixels.count)
         XCTAssertEqual(0xFFFFFFFF, pixels[30 * 80 + 10])
         XCTAssertEqual(0, pixels[30 * 80 + 70])
+    }
+
+    func testSurfaceViewportUsesScreenScaleAndRotatesTheCrop() throws {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 64)
+        let level = SurfaceLevel(z: 9, tilePixels: 32)
+        func data(_ key: SurfaceTile) -> SurfaceRaster.TileLayers? {
+            let forest = (0..<1024).map { UInt8(truncatingIfNeeded: $0 + key.x + key.y) }
+            return SurfaceRaster.TileLayers(forest: forest, hillshade: nil, water: nil)
+        }
+        let full = try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil, size: 128, tile: data)
+        for angle in [0.0, 90.0] {
+            let view = SurfaceRaster.Viewport(width: 55, height: 79, originX: 32, originY: 64, pixelsPerKm: 1, heading: angle)
+            let actual = try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil, view: view, tile: data)
+            var expected = [UInt32]()
+            for y in 0..<79 {
+                for x in 0..<55 {
+                    expected.append(angle == 0 ? full[y * 128 + x + 32] : full[(32 + x) * 128 + 127 - y])
+                }
+            }
+            XCTAssertEqual(expected, actual)
+        }
     }
 
     func testViewportMatchesCropAndRotation() async throws {

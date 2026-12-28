@@ -57,7 +57,7 @@ class SurfaceImage(
     val zoom: Int? = null,
 )
 
-data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?) {
+data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?, val source: SurfaceRenderer? = null) {
     val substitute get() = detail?.substitute == true
 }
 
@@ -164,7 +164,10 @@ class FileSurfaceRenderer(
     override suspend fun render(frame: SurfaceFrame) = make(frame, SurfaceRaster.SIZE)
     override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int) = make(frame, size)
 
-    private suspend fun make(frame: SurfaceFrame, size: Int): SurfaceImage? = mutex.withLock {
+    internal suspend fun screen(frame: SurfaceFrame, view: SurfaceRaster.Viewport): ImageBitmap? =
+        make(frame, SurfaceRaster.SIZE, view)?.bitmap
+
+    private suspend fun make(frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = null): SurfaceImage? = mutex.withLock {
         withContext(Dispatchers.Default) {
             val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
             val preview = size != SurfaceRaster.SIZE
@@ -183,7 +186,9 @@ class FileSurfaceRenderer(
                     null
                 }
             }
-            val pixels = if (preview) {
+            val pixels = if (view != null) {
+                SurfaceRaster.renderViewport(frame, level, SurfacePalette.DIAL, shade, view, ::load)
+            } else if (preview) {
                 SurfaceRaster.render(
                     frame, level, SurfacePalette.DIAL, shade, size, sharpen = false,
                     checkCancellation = { coroutineContext.ensureActive() }, tile = ::load,
@@ -192,7 +197,7 @@ class FileSurfaceRenderer(
                 SurfaceRaster.renderDetail(frame, level, SurfacePalette.DIAL, shade, size, ::load)
             }
             coroutineContext.ensureActive()
-            SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
+            SurfaceImage(Bitmap.createBitmap(pixels, view?.width ?: size, view?.height ?: size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
         }
     }
 
@@ -452,7 +457,26 @@ fun rememberSurfaceImage(
     LaunchedEffect(renderer, connected, image) {
         if (connected && image?.substitute == true) retry++
     }
-    LaunchedEffect(renderer, centerLat, centerLon, rangeKm, retry) {
+    if (renderer is FileSurfaceRenderer) {
+        // 移動中も 1 枚ずつ仕上げる。描画中に届いた要求は最新の位置だけ残す。
+        LaunchedEffect(renderer) {
+            snapshotFlow { view to retry }.conflate().collect { (v, attempt) ->
+                if (v == null) return@collect
+                val frame = SurfaceRaster.cpuDetailFrame(image?.frame, v.lat, v.lon, v.rangeKm) ?: return@collect
+                try {
+                    val made = renderer.render(frame)
+                    handled = attempt
+                    failed = made == null
+                    if (made != null) image = made
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed = true
+                    Log.w(TAG, "地表の詳細画像を作れませんでした", e)
+                }
+            }
+        }
+    } else LaunchedEffect(renderer, centerLat, centerLon, rangeKm, retry) {
         if (renderer == null || centerLat == null || centerLon == null) return@LaunchedEffect
         val frame = SurfaceFrame(centerLat, centerLon, SurfaceRaster.radiusKm(rangeKm))
         val changed = image?.zoom != null && image?.zoom != zoom(frame)
@@ -460,7 +484,7 @@ fun rememberSurfaceImage(
             return@LaunchedEffect
         }
         // 詳細画像は拡縮や移動が落ち着いてから作る。
-        delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else CACHE_DELAY_MS)
+        delay(CACHE_DELAY_MS)
         try {
             val rendered = renderer.render(frame)
             handled = retry
@@ -484,7 +508,28 @@ fun rememberSurfaceImage(
         !SurfaceRaster.needsRender(background.frame, centerLat, centerLon, rangeKm)
     ) return SurfaceLayers(background, null)
     if (image?.tiles != null) return SurfaceLayers(image, null)
-    return if (image == null && background == null) null else SurfaceLayers(image, background)
+    return if (image == null && background == null) null else SurfaceLayers(image, background, renderer)
+}
+
+internal class ScreenSurface(val view: SurfaceRaster.Viewport, val bitmap: ImageBitmap)
+
+@Composable
+internal fun rememberScreenSurface(
+    renderer: FileSurfaceRenderer, frame: SurfaceFrame, view: SurfaceRaster.Viewport?,
+): ScreenSurface? {
+    var screen by remember(renderer, frame) { mutableStateOf<ScreenSurface?>(null) }
+    LaunchedEffect(renderer, frame, view) {
+        if (view == null || screen?.view == view) return@LaunchedEffect
+        delay(LOCAL_RENDER_DELAY_MS)
+        try {
+            renderer.screen(frame, view)?.let { screen = ScreenSurface(view, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "地表の画面用画像を作れませんでした", e)
+        }
+    }
+    return screen
 }
 
 private const val LOCAL_RENDER_DELAY_MS = 100L

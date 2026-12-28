@@ -50,13 +50,30 @@ public enum SurfaceRaster {
         return radius
     }
 
+    // 作成する画像の中心だけを緯度・経度 0.00025 度刻みにする。表示位置は丸めない。
+    // 移動の履歴にかかわらず同じ画像を選び、格子内の GPS の揺れでは作り直さない。
+    public static func detailFrame(_ lat: Double, _ lon: Double, _ rangeKm: Double) -> SurfaceFrame {
+        func snap(_ value: Double) -> Double { floor(value * 4000 + 0.5) / 4000 }
+        return SurfaceFrame(centerLat: snap(lat), centerLon: snap(lon), radiusKm: radiusKm(rangeKm))
+    }
+
     /// 画像を作り直すか。まだ無いとき、画面が画像からはみ出すとき、画像が粗すぎるときに作り直す。
     /// `centerLat`・`centerLon` は画面の基準の位置(ヘディングアップでは現在地、手動位置モードでは動かした先)。
-    public static func needsRender(_ frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double) -> Bool {
+    public static func needsRender(_ frame: SurfaceFrame?, centerLat: Double, centerLon: Double, rangeKm: Double, prefetch: Bool = false) -> Bool {
         guard let frame else { return true }
         let drift = GeoMath.distanceKm(frame.centerLat, frame.centerLon, centerLat, centerLon)
-        if drift + rangeKm * reach > frame.radiusKm { return true }
-        return frame.radiusKm > radiusKm(rangeKm) * tooWide
+        // 先読みでは余白を使い切る前に次の範囲の準備を始める。
+        if drift + rangeKm * reach * (prefetch ? 1.25 : 1) > frame.radiusKm { return true }
+        // 拡大中は次の解像度の準備を、通常の作り直しより 1 段早める。
+        let limit = prefetch ? 1.5 : tooWide
+        return frame.radiusKm > radiusKm(rangeKm) * limit
+    }
+
+    // CPU でも余白がなくなる前に次の詳細画像を準備し、同じ範囲は二度描かない。
+    public static func cpuDetailFrame(_ current: SurfaceFrame?, _ lat: Double, _ lon: Double, _ rangeKm: Double) -> SurfaceFrame? {
+        guard needsRender(current, centerLat: lat, centerLon: lon, rangeKm: rangeKm, prefetch: true) else { return nil }
+        let next = detailFrame(lat, lon, rangeKm)
+        return next == current ? nil : next
     }
 
     public static let previewSize = size / 2
@@ -370,22 +387,31 @@ public enum SurfaceRaster {
     /// - Parameter sharpen: false なら森林・水域・陰影に通常のバイリニア補間を使う。
     /// - Throws: タイルの画素数が `tilePixels` の 2 乗と合わないとき。
     public static func render(_ frame: SurfaceFrame, level: SurfaceLevel, palette: SurfacePalette, shade: SurfaceShade?,
-                              size: Int = SurfaceRaster.size, sharpen: Bool = true,
+                              size: Int = SurfaceRaster.size, sharpen: Bool = true, view: Viewport? = nil,
                               checkCancellation: () throws -> Void = {},
                               tile: (SurfaceTile) throws -> TileLayers?) throws -> [UInt32] {
         guard size > 0 else { throw SurfaceDataError("画像の一辺 \(size) が正の数ではありません") }
-        var out = [UInt32](repeating: 0, count: size * size)
+        let width = view?.width ?? size
+        let height = view?.height ?? size
+        var out = [UInt32](repeating: 0, count: width * height)
         let tileCount = SurfaceTiles.tileCount(level.z)
         let last = Int(tileCount) - 1
         let tilePixels = level.tilePixels
         let painter = SurfaceCompositor.Painter(palette: palette, shade: shade)
-        let gain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
+        let waterGain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
+        // 水域の輪郭は詳細画像とそろえ、森林と陰影は画面上の拡大率で補間する。
+        let gain: Int
+        if let view, sharpen {
+            let scale = SurfaceTiles.metersPerPixel(level, lat: frame.centerLat) * view.pixelsPerKm / 1000
+            gain = Int((min(max(scale, 1), maxSharpness) * Double(gainOne)).rounded())
+        } else { gain = waterGain }
+        let waterContrast = Contrast(waterGain)
         let blend = min(1.0, Double(gain) / Double(gainOne) - 1.0)
         let contrast = Contrast(gain)
         let shadeBlend = shade == nil ? 0.0 : blend
         let unit = weightOne * weightOne
 
-        let worldGrid = WorldGrid(frame, size: size)
+        let worldGrid = WorldGrid(frame, size: size, view: view)
         let nodes = worldGrid.nodes
         let us = worldGrid.us
         let vs = worldGrid.vs
@@ -454,8 +480,8 @@ public enum SurfaceRaster {
                             }
                         }
                     }
-                    if let source = layers, let raw = source.water, gain > gainOne {
-                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain,
+                    if let source = layers, let raw = source.water, waterGain > gainOne {
+                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: waterGain,
                                                  columns: local(xs, tx), rows: local(ys, ty), load: original)
                         layers = TileLayers(forest: source.forest, hillshade: source.hillshade, water: mask)
                     }
@@ -516,11 +542,11 @@ public enum SurfaceRaster {
         }
 
         var previousX = Int.min, previousY = Int.min
-        for j in 0..<size {
+        for j in 0..<height {
             try checkCancellation()
             let b = j / grid
             let fy = (Double(j) + 0.5 - Double(b * grid)) / Double(grid)
-            for i in 0..<size {
+            for i in 0..<width {
                 let a = i / grid
                 let fx = (Double(i) + 0.5 - Double(a * grid)) / Double(grid)
                 let n = b * nodes + a
@@ -561,7 +587,7 @@ public enum SurfaceRaster {
                 var forestValue = forest[0] * w00 + forest[1] * w10 + forest[2] * w01 + forest[3] * w11
                 let waterValue = water[0] * w00 + water[1] * w10 + water[2] * w01 + water[3] * w11
                 if groundValue == 0 && waterValue == 0 {
-                    out[j * size + i] = 0
+                    out[j * width + i] = 0
                     continue
                 }
                 var shadeValue = painter.neutral
@@ -589,11 +615,11 @@ public enum SurfaceRaster {
                         shadeValue = (h + correction + unit / 2) / unit
                     }
                 }
-                out[j * size + i] = painter.paint(
+                out[j * width + i] = painter.paint(
                     ground: (groundValue + unit / 2) / unit,
                     forest: contrast.apply(forestValue),
                     hillshade: shadeValue,
-                    water: contrast.apply(waterValue)
+                    water: waterContrast.apply(waterValue)
                 )
             }
         }
