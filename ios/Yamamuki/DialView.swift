@@ -175,10 +175,11 @@ struct DialView: View {
                         onTransform: {
                             let rangeKm = model.rangeKm
                             let zoom = fling.zoom($0, span: rangeKm, panorama: false, midpoint: $2)
-                            // 限界までの拡縮だけ反映し、中点のずれや回転は地図に伝えない。
-                            let locked = fling.zoomPull.distance != 0
-                            if locked && zoom == 1 { return false }
-                            model.onTransform(zoom: zoom, rotation: locked ? 0 : $1, previous: $2, midpoint: locked ? $2 : $3, chartHeight: $4)
+                            let angle = fling.mapRotation.step($1, pull: fling.zoomPull)
+                            // バネが伸びている間は、拡縮の中心を動かさずにその周りで回す。
+                            let anchor = fling.zoomPull.anchor
+                            if anchor != nil && zoom == 1 && angle == 0 { return false }
+                            model.onTransform(zoom: zoom, rotation: angle, previous: anchor ?? $2, midpoint: anchor ?? $3, chartHeight: $4)
                             return model.rangeKm != rangeKm
                         },
                         onMountainTap: {

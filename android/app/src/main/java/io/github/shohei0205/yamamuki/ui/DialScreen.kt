@@ -840,12 +840,11 @@ fun DialScreen(
                 fun chartHeight() = size.height - (DialGeometry.CHART_TOP_DP.dp + currentOriginBottom).toPx()
                 fun transformMap(factor: Double, rotation: Double, from: PlanOffset, to: PlanOffset) {
                     val zoom = fling.zoom(factor, viewModel.state.value.rangeKm, false, from).toFloat()
-                    if (fling.zoomPull.distance != 0.0) {
-                        // 限界までの拡縮だけ反映し、中点のずれや回転は地図に伝えない。
-                        if (zoom != 1f) viewModel.onTransform(zoom, 0f, from, from, chartHeight())
-                    } else {
-                        viewModel.onTransform(zoom, rotation.toFloat(), from, to, chartHeight())
-                    }
+                    val angle = fling.mapRotation.step(rotation, fling.zoomPull).toFloat()
+                    // バネが伸びている間は、拡縮の中心を動かさずにその周りで回す。
+                    val anchor = fling.zoomPull.anchor
+                    if (anchor != null && zoom == 1f && angle == 0f) return
+                    viewModel.onTransform(zoom, angle, anchor ?: from, anchor ?: to, chartHeight())
                 }
                 fun pan(dx: Float, dy: Float) = viewModel.onPan(dx, dy, chartHeight(), currentHeading)
                 awaitEachGesture {

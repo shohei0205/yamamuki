@@ -6,7 +6,7 @@ import Foundation
 /// 境界を越えて引いた距離。上下は画面上の距離、拡縮は倍率の自然対数で扱う。
 public struct EdgePull: Equatable {
     public let distance: Double
-    private let anchor: PlanOffset?
+    public let anchor: PlanOffset?
     public init(_ distance: Double = 0, anchor: PlanOffset? = nil) {
         self.distance = distance
         self.anchor = anchor
@@ -46,6 +46,22 @@ public struct EdgePull: Equatable {
         let v = speed * distance > 0 ? speed : 0
         let t = 24 * seconds
         return EdgePull((distance * (1 + t) + v * seconds) * exp(-t), anchor: anchor)
+    }
+}
+
+/// 二本指を置いてからの回転を追い、拡縮の限界では小さなねじれだけを無視する。
+public struct MapRotation {
+    private var totalDeg = 0.0
+    private var rotating = false
+
+    public init() {}
+
+    public mutating func step(_ angle: Double, pull: EdgePull) -> Double {
+        guard angle.isFinite else { return 0 }
+        totalDeg += angle
+        // 一度回し始めたら、限界に達したり逆向きに回したりしても止めない。
+        if abs(totalDeg) >= 3 { rotating = true }
+        return pull.distance == 0 || rotating ? angle : 0
     }
 }
 

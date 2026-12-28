@@ -47,6 +47,37 @@ class FlingTest {
     }
 
     @Test
+    fun rotationContinuesThroughZoomLimitAndReturn() {
+        for ((range, factor) in listOf(72.0 to 0.8, 2.2 to 1.2)) {
+            val rotation = MapRotation()
+            val center = PlanOffset(20.0, -150.0)
+            repeat(4) { assertEquals(1.0, rotation.step(1.0, EdgePull())) }
+            val (zoom, pull) = EdgePull().zoom(factor, range, false, center)
+            assertEquals(if (range > 10) 80.0 else 2.0, range / zoom, 1e-9)
+            assertEquals(0.5, rotation.step(0.5, pull))
+            val (stopped, more) = pull.zoom(factor, range / zoom, false, PlanOffset(32.0, -130.0))
+            assertEquals(1.0, stopped, 1e-9)
+            assertEquals(center, more.anchor)
+            assertEquals(-5.0, rotation.step(-5.0, more))
+            val returning = more.returning(0.08, 0.0)
+            assertEquals(center, returning.anchor)
+            assertEquals(-0.5, rotation.step(-0.5, returning))
+        }
+    }
+
+    @Test
+    fun ignoresSmallTwistsUntilRotationStartsAtLimit() {
+        val rotation = MapRotation()
+        val pull = EdgePull(0.1)
+        repeat(5) {
+            assertEquals(0.0, rotation.step(0.5, pull))
+            assertEquals(0.0, rotation.step(-0.5, pull))
+        }
+        assertEquals(-3.0, rotation.step(-3.0, pull))
+        assertEquals(0.25, rotation.step(0.25, pull))
+    }
+
+    @Test
     fun springCarriesMomentumThenSettles() {
         val pull = EdgePull(-3.0)
         assertTrue(pull.returning(0.04, -800.0).distance < -3.0)

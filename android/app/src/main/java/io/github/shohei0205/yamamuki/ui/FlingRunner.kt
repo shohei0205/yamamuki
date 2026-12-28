@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import io.github.shohei0205.yamamuki.core.EdgePull
 import io.github.shohei0205.yamamuki.core.Fling
+import io.github.shohei0205.yamamuki.core.MapRotation
 import io.github.shohei0205.yamamuki.core.PinchFling
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +31,8 @@ class FlingRunner(private val scope: CoroutineScope) {
         stop()
     }
 
+    var mapRotation = MapRotation()
+        private set
     var zoomPull by mutableStateOf(EdgePull())
         private set
     var tiltPull by mutableStateOf(EdgePull())
@@ -51,6 +54,7 @@ class FlingRunner(private val scope: CoroutineScope) {
     fun stop() {
         job?.cancel()
         job = null
+        mapRotation = MapRotation()
         zoomPull = EdgePull()
         tiltPull = EdgePull()
     }
@@ -83,13 +87,12 @@ class FlingRunner(private val scope: CoroutineScope) {
             val angle = rotation - lastRotation
             lastZoom = zoom
             lastRotation = rotation
-            // 拡縮の限界では指のわずかなねじれで地図を回さない。
-            if (!returning) step(factor, angle)
-            ln(factor) to false
+            if (!returning || angle != 0.0) step(if (returning) 1.0 else factor, angle)
+            ln(factor) to (angle != 0.0)
         }
     }
 
-    /** 境界でバネに切り替える。上下の端では横移動を続ける。 */
+    /** 境界でバネに切り替える。上下の端では横移動を、拡縮の端では回転を続ける。 */
     private fun run(duration: Double, zoom: Boolean, frame: (Double, Boolean) -> Pair<Double, Boolean>) {
         job?.cancel()
         fun pull() = if (zoom) zoomPull else tiltPull

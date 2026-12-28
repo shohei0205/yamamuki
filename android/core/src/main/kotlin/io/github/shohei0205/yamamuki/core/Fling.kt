@@ -11,7 +11,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** 境界を越えて引いた距離。上下は画面上の距離、拡縮は倍率の自然対数で扱う。 */
-data class EdgePull(val distance: Double = 0.0, private val anchor: PlanOffset? = null) {
+data class EdgePull(val distance: Double = 0.0, val anchor: PlanOffset? = null) {
     /** 指を戻すときは、境界の外に出た分を先に戻す。 */
     fun move(delta: Double, range: ClosedFloatingPointRange<Double>): Pair<Double, EdgePull> {
         if (!delta.isFinite() || range.start == range.endInclusive) return 0.0 to EdgePull()
@@ -49,6 +49,20 @@ data class EdgePull(val distance: Double = 0.0, private val anchor: PlanOffset? 
 
     companion object {
         const val RETURN_S = 0.45
+    }
+}
+
+/** 二本指を置いてからの回転を追い、拡縮の限界では小さなねじれだけを無視する。 */
+class MapRotation {
+    private var totalDeg = 0.0
+    private var rotating = false
+
+    fun step(angle: Double, pull: EdgePull): Double {
+        if (!angle.isFinite()) return 0.0
+        totalDeg += angle
+        // 一度回し始めたら、限界に達したり逆向きに回したりしても止めない。
+        if (abs(totalDeg) >= 3.0) rotating = true
+        return if (pull.distance == 0.0 || rotating) angle else 0.0
     }
 }
 

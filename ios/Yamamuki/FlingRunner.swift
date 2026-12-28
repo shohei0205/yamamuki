@@ -15,6 +15,7 @@ final class FlingRunner: NSObject, ObservableObject {
 
     var isRunning: Bool { link != nil }
 
+    var mapRotation = MapRotation()
     @Published private(set) var zoomPull = EdgePull()
     @Published private(set) var tiltPull = EdgePull()
 
@@ -56,9 +57,8 @@ final class FlingRunner: NSObject, ObservableObject {
             let factor = zoom / lastZoom, angle = rotation - lastRotation
             lastZoom = zoom
             lastRotation = rotation
-            // 拡縮の限界では指のわずかなねじれで地図を回さない。
-            if !returning { _ = step(factor, angle) }
-            return (log(factor), false)
+            if !returning || angle != 0 { _ = step(returning ? 1 : factor, angle) }
+            return (log(factor), angle != 0)
         }
     }
 
@@ -67,11 +67,12 @@ final class FlingRunner: NSObject, ObservableObject {
         link = nil
         frame = nil
         began = nil
+        mapRotation = MapRotation()
         if zoomPull.distance != 0 { zoomPull = EdgePull() }
         if tiltPull.distance != 0 { tiltPull = EdgePull() }
     }
 
-    /// 境界でバネに切り替える。上下の端では横移動を続ける。
+    /// 境界でバネに切り替える。上下の端では横移動を、拡縮の端では回転を続ける。
     private func run(duration: Double, zoom: Bool, step: @escaping (Double, Bool) -> (Double, Bool)) {
         var initial = zoom ? zoomPull : tiltPull
         guard duration > 0 || initial.distance != 0 else { return }

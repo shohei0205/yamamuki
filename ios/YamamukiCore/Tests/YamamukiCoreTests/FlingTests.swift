@@ -38,6 +38,35 @@ final class FlingTests: XCTestCase {
         }
     }
 
+    func testRotationContinuesThroughZoomLimitAndReturn() {
+        for (range, factor) in [(72.0, 0.8), (2.2, 1.2)] {
+            var rotation = MapRotation()
+            let center = PlanOffset(x: 20, y: -150)
+            for _ in 0..<4 { XCTAssertEqual(rotation.step(1, pull: EdgePull()), 1) }
+            let (zoom, pull) = EdgePull().zoom(factor, span: range, panorama: false, midpoint: center)
+            XCTAssertEqual(range / zoom, range > 10 ? 80 : 2, accuracy: 1e-9)
+            XCTAssertEqual(rotation.step(0.5, pull: pull), 0.5)
+            let (stopped, more) = pull.zoom(factor, span: range / zoom, panorama: false, midpoint: PlanOffset(x: 32, y: -130))
+            XCTAssertEqual(stopped, 1, accuracy: 1e-9)
+            XCTAssertEqual(more.anchor, center)
+            XCTAssertEqual(rotation.step(-5, pull: more), -5)
+            let returning = more.returning(seconds: 0.08, speed: 0)
+            XCTAssertEqual(returning.anchor, center)
+            XCTAssertEqual(rotation.step(-0.5, pull: returning), -0.5)
+        }
+    }
+
+    func testIgnoresSmallTwistsUntilRotationStartsAtLimit() {
+        var rotation = MapRotation()
+        let pull = EdgePull(0.1)
+        for _ in 0..<5 {
+            XCTAssertEqual(rotation.step(0.5, pull: pull), 0)
+            XCTAssertEqual(rotation.step(-0.5, pull: pull), 0)
+        }
+        XCTAssertEqual(rotation.step(-3, pull: pull), -3)
+        XCTAssertEqual(rotation.step(0.25, pull: pull), 0.25)
+    }
+
     func testSpringCarriesMomentumThenSettles() {
         let pull = EdgePull(-3)
         XCTAssertLessThan(pull.returning(seconds: 0.04, speed: -800).distance, -3)
