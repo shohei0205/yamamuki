@@ -5,9 +5,236 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testForestSplineMeetsWithTheSameSlopeAcrossPixels() {
+        let left = [10, 32, 160, 2, 40, 245, 90, 100, 220]
+        let right = [32, 160, 180, 40, 245, 30, 100, 220, 90]
+        let step = 1e-6
+        for y in [0.0, 0.25, 0.5, 1.0] {
+            let at = SurfaceRaster.forestSpline(left, 1, y)
+            XCTAssertEqual(at, SurfaceRaster.forestSpline(right, 0, y), accuracy: 1e-9)
+            let before = (at - SurfaceRaster.forestSpline(left, 1 - step, y)) / step
+            let after = (SurfaceRaster.forestSpline(right, step, y) - at) / step
+            XCTAssertEqual(before, after, accuracy: 0.001)
+        }
+        var clearing = [Int](repeating: 255, count: 9)
+        XCTAssertEqual(SurfaceRaster.forestSpline(clearing, 0.31, 0.58), 255, accuracy: 1e-9)
+        clearing[4] = 0
+        XCTAssertLessThan(SurfaceRaster.forestSpline(clearing, 0.5, 0.5), 127.5)
+    }
+
+    func testWaterCorrectionChangesGraduallyAtTheBank() {
+        func mask(_ peak: Int, _ bank: Int) -> Int {
+            let raw: [UInt8] = [0, 0, 0, UInt8(peak), 110, UInt8(bank), 0, 0, 0]
+            let tile = SurfaceTile(z: 10, x: 909, y: 403)
+            let result = SurfaceRaster.waterMask(tile, side: 3, raw: raw, gain: 2048) { _ in nil }
+            return Int(result[4])
+        }
+        for peak in 161...255 {
+            XCTAssertLessThanOrEqual(abs(mask(peak, 160) - mask(peak - 1, 160)), 3)
+        }
+        XCTAssertLessThanOrEqual(abs(mask(210, 110) - mask(210, 111)), 2)
+    }
+
+    func testWaterBoundaryKeepsTheBankBetweenParallelChannelsAcrossTiles() {
+        // 本流と細い水路の間に、水域の濃さが 1/3 残る中州を置く。
+        let row: [UInt8] = [255, 255, 85, 187, 0, 50]
+        let tile = SurfaceTile(z: 10, x: 909, y: 403)
+        func mask(_ start: Int, _ side: Int) -> [UInt8] {
+            func data(_ x: Int) -> [UInt8] {
+                (0..<(side * side)).map { i in
+                    let k = x + i % side
+                    return row.indices.contains(k) ? row[k] : 0
+                }
+            }
+            return SurfaceRaster.waterMask(tile, side: side, raw: data(start), gain: 2048) {
+                SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: data(start + ($0.x - tile.x) * side))
+            }
+        }
+        let whole = mask(0, 6)
+        let split = Array(mask(0, 3).prefix(3)) + Array(mask(3, 3).prefix(3))
+        XCTAssertEqual(Array(whole.prefix(6)), split)
+        XCTAssertLessThan(whole[2], 40)
+        XCTAssertGreaterThan(whole[3], 200)
+        XCTAssertGreaterThan(whole[5], 128)
+    }
+
+    func testShadeDirectionUsesOuterSamplesForThinRidges() {
+        // 左上の 2×2 だけでは、どちらの対角線も明暗差がゼロになる。
+        let ridge = [180, 60, 60, 60, 180, 60, 60, 60, 180]
+        let other = [60, 60, 180, 60, 180, 60, 180, 60, 60]
+        let peak = [60, 60, 60, 60, 180, 60, 60, 60, 60]
+        let direction = SurfaceRaster.shadeDirection(ridge, 0.25, 0.25)
+        XCTAssertGreaterThan(direction, 0.95)
+        XCTAssertEqual(-direction, SurfaceRaster.shadeDirection(other, 0.75, 0.25))
+        XCTAssertEqual(0, SurfaceRaster.shadeDirection(peak, 0.5, 0.5))
+        XCTAssertEqual(0, SurfaceRaster.shadeDirection([Int](repeating: 128, count: 9), 0.5, 0.5))
+        // 接する区画の中心をまたいでも、共有する列が同じなら方向も同じ。
+        let next = [60, 60, 30, 180, 60, 0, 60, 180, 200]
+        XCTAssertEqual(SurfaceRaster.shadeDirection(ridge, 1, 0.25), SurfaceRaster.shadeDirection(next, 0, 0.25))
+    }
+
+    func testShadeFollowsEitherDiagonalAcrossFourTiles() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 0.1)
+        let level = SurfaceLevel(z: 12, tilePixels: 16)
+        let palette = SurfacePalette(ground: 0x808080, forest: 0xFFFFFF, water: 0x0000FF)
+        func draw(_ corners: [Int], _ detail: Bool) throws -> [Int] {
+            let image = try SurfaceRaster.render(frame, level: level, palette: palette,
+                shade: SurfaceShade(neutral: 128, strength: 1), size: 32, sharpen: detail) { tile in
+                let index = (tile.y - 2047) * 2 + tile.x - 2047
+                return SurfaceRaster.TileLayers(forest: [UInt8](repeating: 0, count: 256),
+                    hillshade: [UInt8](repeating: UInt8(corners[index]), count: 256), water: nil)
+            }
+            return image.map { Int($0 & 255) }
+        }
+        // 赤道と本初子午線の交点で、異なる 4 枚から補間する。
+        for corners in [[180, 60, 180, 180], [60, 180, 180, 180]] {
+            let preview = try draw(corners, false)
+            let detail = try draw(corners, true)
+            XCTAssertTrue((149...151).contains(preview[16 * 32 + 16]))
+            XCTAssertTrue((175...180).contains(detail[16 * 32 + 16]))
+            XCTAssertTrue(detail.allSatisfy { (60...180).contains($0) })
+        }
+        for corners in [[80, 120, 140, 180], [40, 200, 200, 40]] {
+            XCTAssertEqual(try draw(corners, false), try draw(corners, true))
+        }
+    }
+
     private let fujiLat = 35.3606
     private let fujiLon = 138.7274
     private let z9Levels = (5...9).map { SurfaceLevel(z: $0, tilePixels: 512) }
+
+    func testWaterNeighborsLoadOnceAndMatchSingleTile() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
+        let shade = SurfaceShade(neutral: 128, strength: 1)
+        var seen = Set<SurfaceTile>()
+        func draw(_ level: SurfaceLevel) throws -> [UInt32] {
+            let side = level.tilePixels
+            return try SurfaceRaster.render(frame, level: level, palette: gray, shade: shade, size: 65) { key in
+                XCTAssertTrue(seen.insert(key).inserted)
+                func mask(_ a: Int, _ b: Int) -> [UInt8] {
+                    (0..<(side * side)).map { i in
+                        let x = key.x * side + i % side
+                        let y = key.y * side + i / side
+                        return UInt8(truncatingIfNeeded: x * a + y * b)
+                    }
+                }
+                return SurfaceRaster.TileLayers(forest: mask(19, 5), hillshade: mask(7, 17), water: mask(11, 13))
+            }
+        }
+        XCTAssertEqual(try draw(SurfaceLevel(z: 0, tilePixels: 256)), try draw(SurfaceLevel(z: 4, tilePixels: 16)))
+        XCTAssertGreaterThan(seen.count, 5)
+    }
+
+    func testWaterOutsideTheImageDoesNotLoadMoreNeighbors() throws {
+        // 原点は 4 枚の境界。各タイルの外周にも水があるが、画面から遠い側の補正は不要。
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 300)
+        var seen = Set<SurfaceTile>()
+        func draw(_ level: SurfaceLevel) throws -> [UInt32] {
+            try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil, size: 65) { key in
+                XCTAssertTrue(seen.insert(key).inserted)
+                let water = [UInt8](repeating: 40, count: level.tilePixels * level.tilePixels)
+                return SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: water)
+            }
+        }
+        let expected = try draw(SurfaceLevel(z: 0, tilePixels: 256))
+        seen.removeAll()
+        XCTAssertEqual(expected, try draw(SurfaceLevel(z: 4, tilePixels: 16)))
+        XCTAssertEqual(seen.count, 4)
+    }
+
+    func testScreenViewportKeepsMapOriginAndLimitsLargeImages() throws {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 4)
+        let observer = MapCenter(35, 139)
+        let center = MapCenter(35.005, 139.003)
+        func view(_ width: Double, _ height: Double) -> SurfaceRaster.Viewport? {
+            SurfaceRaster.screenViewport(frame, observer: observer, center: center, heading: 37,
+                width: width, height: height, originY: 2023, pixelsPerKm: 900)
+        }
+        XCTAssertNil(view(0, 0))
+        let v = try XCTUnwrap(view(1080, 2243))
+        XCTAssertEqual(v.width, 1254)
+        XCTAssertEqual(v.height, 2417)
+        XCTAssertEqual(v.pixelsPerKm, 900)
+        let offset = PanGeometry.observerOffset(observer, viewport: center, heading: 37)
+        XCTAssertEqual(v.originX, 627 + offset.x * 900, accuracy: 1e-6)
+        XCTAssertEqual(v.originY, 2110 - offset.y * 900, accuracy: 1e-6)
+        let large = try XCTUnwrap(view(3840, 2160))
+        XCTAssertLessThan(large.width * large.height, 4_010_000)
+        XCTAssertLessThan(large.pixelsPerKm, 900)
+    }
+
+    func testViewportMatchesCropAndRotation() async throws {
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 64)
+        let level = SurfaceLevel(z: 10, tilePixels: 32)
+        let data: @Sendable (SurfaceTile) -> [UInt32]? = { key in
+            (0..<1024).map { index in
+                let gray = UInt32((index + key.x + key.y) & 255)
+                return 0xFF000000 | gray * 0x010101
+            }
+        }
+        let full = try SurfaceRaster.renderImage(frame, level: level, size: 128, tile: data)
+        for angle in [0.0, 90.0] {
+            let view = SurfaceRaster.Viewport(width: 55, height: 79, originX: 32, originY: 64, pixelsPerKm: 1, heading: angle)
+            let keys = Set(SurfaceRaster.imageTiles(frame, level: level, view: view))
+            let actual = try await SurfaceRaster.renderImageDetail(frame, level: level, view: view) {
+                keys.contains($0) ? data($0) : nil
+            }
+            var expected = [UInt32]()
+            for y in 0..<79 {
+                for x in 0..<55 {
+                    expected.append(angle == 0 ? full[y * 128 + x + 32] : full[(32 + x) * 128 + 127 - y])
+                }
+            }
+            XCTAssertEqual(expected, actual)
+        }
+    }
+
+    func testOnlineBandsMatchSequentialImage() async throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
+        let level = SurfaceLevel(z: 4, tilePixels: 16)
+        let data: @Sendable (SurfaceTile) -> [UInt32]? = { key in
+            if key.x == 7 { return nil }
+            return (0..<256).map { UInt32($0) &* 0x1234567 ^ UInt32(key.y) }
+        }
+        let expected = try SurfaceRaster.renderImage(frame, level: level, size: 67, tile: data)
+        let actual = try await SurfaceRaster.renderImageDetail(frame, level: level, size: 67, tile: data)
+        XCTAssertEqual(expected, actual)
+    }
+
+    func testTileBoundariesDoNotChangePixels() throws {
+        let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1500)
+        func draw(_ level: SurfaceLevel) throws -> [UInt32] {
+            let side = level.tilePixels
+            return try SurfaceRaster.renderImage(frame, level: level, size: 64) { tile in
+                (0..<(side * side)).map { i -> UInt32 in
+                    let x = tile.x * side + i % side
+                    let y = tile.y * side + i / side
+                    return 0x80330000 | (UInt32(x) << 8) | UInt32(y)
+                }
+            }
+        }
+        XCTAssertEqual(try draw(SurfaceLevel(z: 0, tilePixels: 256)), try draw(SurfaceLevel(z: 4, tilePixels: 16)))
+    }
+
+    func testBothRenderersStopBetweenRows() {
+        let frame = SurfaceFrame(centerLat: fujiLat, centerLon: fujiLon, radiusKm: 20)
+        let level = SurfaceLevel(z: 9, tilePixels: 16)
+        var rows = 0
+        func check() throws {
+            rows += 1
+            if rows == 2 { throw CancellationError() }
+        }
+        XCTAssertThrowsError(try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil,
+                                                      size: 32, checkCancellation: check) { _ in nil }) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertEqual(rows, 2)
+        rows = 0
+        XCTAssertThrowsError(try SurfaceRaster.renderImage(frame, level: level, size: 32, checkCancellation: check) { _ in nil }) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertEqual(rows, 2)
+    }
 
     func testDestinationIsTheInverseOfDistanceAndBearing() {
         for (distance, bearing) in [(0.5, 0.0), (20.0, 90.0), (80.0, 217.0), (250.0, 315.0)] {

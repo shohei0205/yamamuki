@@ -259,6 +259,18 @@ struct DialCanvasView: View, Animatable {
         let half = CGFloat(frame.radiusKm) * pxPerKm
         var ctx = ctx
         ctx.translateBy(x: origin.x - CGFloat(o.x) * pxPerKm, y: origin.y + CGFloat(o.y) * pxPerKm)
+        if let detail = surface.detail {
+            let view = detail.view
+            let ratio = pxPerKm / CGFloat(view.pixelsPerKm)
+            let rect = CGRect(x: -CGFloat(view.originX) * ratio, y: -CGFloat(view.originY) * ratio,
+                width: CGFloat(view.width) * ratio, height: CGFloat(view.height) * ratio)
+            let rotation = Heading.delta(imageHeading, view.heading)
+            ctx.rotate(by: .degrees(rotation))
+            ctx.draw(detail.image, in: rect)
+            // 半透明の地図を二重に重ねず、詳細画像からはみ出した範囲だけ広域画像で埋める。
+            ctx.clip(to: Path(rect), options: .inverse)
+            ctx.rotate(by: .degrees(-rotation))
+        }
         ctx.rotate(by: .degrees(-imageHeading))
         ctx.draw(surface.image, in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
     }

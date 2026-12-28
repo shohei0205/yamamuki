@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
+import io.github.shohei0205.yamamuki.core.SurfaceLevel
+import io.github.shohei0205.yamamuki.core.SurfaceTile
 import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
@@ -25,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,7 +37,39 @@ import java.io.File
  * 方位盤の背景に貼る地表の画像と、その範囲。[complete] が false なら、通信に失敗して取れなかったタイルがあり、
  * その場所は透明になっている(しばらくしてから作り直す)。[substitute] は、圏外で地図を描けず、代わりに地表データで作った画像。
  */
-class SurfaceImage(val bitmap: ImageBitmap, val frame: SurfaceFrame, val complete: Boolean = true, val substitute: Boolean = false)
+class SurfaceImage(
+    val bitmap: ImageBitmap, val frame: SurfaceFrame, val complete: Boolean = true, val substitute: Boolean = false,
+    val tiles: OnlineTiles? = null, val detail: MapDetail? = null,
+)
+
+class MapDetail(val bitmap: ImageBitmap, val view: SurfaceRaster.Viewport)
+
+// 広域画像を作ったときのタイルを参照する。詳細画像のために通信したりズームを変えたりしない。
+class OnlineTiles(private val level: SurfaceLevel, private val data: Map<SurfaceTile, ByteArray>) {
+    suspend fun draw(frame: SurfaceFrame, view: SurfaceRaster.Viewport): MapDetail = withContext(Dispatchers.Default) {
+        val pixels = SurfaceRaster.renderImageDetail(frame, level, view = view) { data[it]?.let(::decodeOnlineTile) }
+        coroutineContext.ensureActive()
+        MapDetail(Bitmap.createBitmap(pixels, view.width, view.height, Bitmap.Config.ARGB_8888).asImageBitmap(), view)
+    }
+}
+
+@Composable
+internal fun rememberMapDetail(base: SurfaceImage?, view: SurfaceRaster.Viewport?): SurfaceImage? {
+    val tiles = base?.tiles ?: return base
+    var detail by remember(base) { mutableStateOf<MapDetail?>(null) }
+    LaunchedEffect(base, view) {
+        if (view == null || detail?.view == view) return@LaunchedEffect
+        if (detail != null) delay(ONLINE_RENDER_DELAY_MS)
+        try {
+            detail = tiles.draw(base.frame, view)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "地図の詳細を描けませんでした", e)
+        }
+    }
+    return remember(base, detail) { SurfaceImage(base.bitmap, base.frame, tiles = tiles, detail = detail) }
+}
 
 /**
  * 方位盤に貼る地表の画像を作るもの。地表データ([FileSurfaceRenderer])と、通信して取る地図([OnlineSurfaceRenderer])がある。
@@ -60,7 +95,9 @@ class FileSurfaceRenderer(private val file: File, private val datasetId: String,
             val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
             val level = SurfaceRaster.chooseLevel(source.levels, frame) ?: return@withContext null
             val size = SurfaceRaster.SIZE
-            val pixels = SurfaceRaster.render(frame, level, SurfacePalette.DIAL, source.shade.takeIf { hillshade }, size) { tile -> source.tile(tile, level, hillshade) }
+            val pixels = SurfaceRaster.renderDetail(
+                frame, level, SurfacePalette.DIAL, source.shade.takeIf { hillshade }, size,
+            ) { tile -> source.tile(tile, level, hillshade) }
             SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
         }
     }
@@ -85,8 +122,11 @@ class OnlineSurfaceRenderer(private val client: OnlineSurfaceClient, private val
         // 1 枚も取れなかった(圏外など)ときは、前の画像を残す。
         if (fetched.tiles.isEmpty() && fetched.failed > 0) return@withLock null
         withContext(Dispatchers.Default) {
-            val pixels = SurfaceRaster.renderImage(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
-            SurfaceImage(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame, complete = fetched.failed == 0)
+            val pixels = SurfaceRaster.renderImageDetail(frame, level, size) { tile -> fetched.tiles[tile]?.let(::decodeOnlineTile) }
+            SurfaceImage(
+                Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame,
+                complete = fetched.failed == 0, tiles = if (fetched.failed == 0) OnlineTiles(level, fetched.tiles) else null,
+            )
         }
     }
 }
@@ -178,7 +218,7 @@ fun rememberSurfaceImage(
         if (renderer == null || centerLat == null || centerLon == null) return@LaunchedEffect
         if (!retryRequested && !SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) return@LaunchedEffect
         // 拡縮や移動の途中では作らず、落ち着いてから作る。
-        delay(RENDER_DELAY_MS)
+        delay(if (renderer is FileSurfaceRenderer) LOCAL_RENDER_DELAY_MS else ONLINE_RENDER_DELAY_MS)
         try {
             val rendered = renderer.render(SurfaceFrame(centerLat, centerLon, SurfaceRaster.radiusKm(rangeKm)))
             retryRequested = false
@@ -192,7 +232,8 @@ fun rememberSurfaceImage(
     return image
 }
 
-private const val RENDER_DELAY_MS = 200L
+private const val LOCAL_RENDER_DELAY_MS = 100L
+private const val ONLINE_RENDER_DELAY_MS = 200L
 
 /** 通信に失敗したときに、作り直すまで待つ時間。 */
 private const val RETRY_DELAY_MS = 10_000L
