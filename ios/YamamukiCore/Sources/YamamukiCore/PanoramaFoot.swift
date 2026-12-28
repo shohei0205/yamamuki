@@ -26,7 +26,7 @@ public struct PanoramaFoot: Sendable {
     private static let minDirections = 4
     private static let fallbackRatio = 0.2
 
-    /// 海岸の陸が、下げたせいで海(0 m 以下)の色にならないように残す標高(m)。
+    /// 標高が正の地点で、足もとを下げるときに残す高さ(m)。
     private static let minLandM = 0.1
 
     /// 下げる範囲の端(km)。
@@ -35,7 +35,7 @@ public struct PanoramaFoot: Sendable {
     public let eyeM: Double
     public let targetM: Double?
 
-    /// 視点から `distanceKm` km の地点の標高 `heightM` m を、下げたあとの標高。陸(0 m より上)は海の高さまでは下げない。
+    /// 視点から `distanceKm` km の地点の標高 `heightM` m を、下げたあとの標高。もとの標高が正なら 0 m までは下げない。
     public func lower(_ heightM: Double, distanceKm: Double) -> Double {
         let t = min(max((distanceKm * 1000 - Self.radiusM) / Self.radiusM, 0), 1)
         let rise = min(max((heightM - eyeM - Self.keepStartM) / (Self.keepFullM - Self.keepStartM), 0), 1)

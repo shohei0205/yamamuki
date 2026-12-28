@@ -271,9 +271,9 @@ vec4 textureAt(float e, float n) {
 }
 
 // かすませる前の地面の色。
-vec3 ground(float h, bool sea, float shadeValue, float forest, float water, float reflection) {
+vec3 ground(float h, float shadeValue, float forest, float water, float reflection) {
     vec3 waterColor = blend(rgb(I[7]), rgb(I[9]), clamp(reflection, 0.0, 1.0));
-    if (sea) return waterColor;
+    if (water >= 1.0) return waterColor;
     int rings = I[2];
     int nStops = I[4];
     int nOpen = I[5];
@@ -347,8 +347,7 @@ void main() {
                     float e = rowKm * se;
                     float n = rowKm * ce;
                     float rowRaw = heightAt(e, n);
-                    bool sea = missing(rowRaw) || rowRaw <= 0.0;
-                    float ground0 = sea ? 0.0 : rowRaw;
+                    float ground0 = missing(rowRaw) ? 0.0 : max(0.0, rowRaw);
                     float forest = hasCover ? coverAt(e, n, 0u) : -1.0;
                     float water = 0.0;
                     if (hasCover) {
@@ -359,12 +358,12 @@ void main() {
                         }
                     }
                     float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
-                    float shadeValue = shade(e, n);
-                    vec3 color = ground(ground0, sea, shadeValue, forest, water, reflection);
+                    float shadeValue = missing(rowRaw) ? 1.0 : shade(e, n);
+                    vec3 color = ground(ground0, shadeValue, forest, water, reflection);
                     if (I[10] > 0) {
                         vec4 map = textureAt(e, n);
                         if (map.a > 0.0) {
-                            vec3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * F[6]));
+                            vec3 lit = roundc(map.rgb * (1.0 + (shadeValue - 1.0) * F[6]));
                             color = blend(color, lit, map.a);
                         }
                     }

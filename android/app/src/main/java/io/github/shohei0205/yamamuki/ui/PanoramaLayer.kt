@@ -294,7 +294,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         ensureActive()
         val loadedMap = map?.invoke()
         val texture = loadedMap?.texture
-        val eyeM = TerrainPanorama.eyeAltitude(groundM ?: measured.heightAt(0.0, 0.0))
+        val eyeM = TerrainPanorama.eyeAltitude(groundM, measured.heightAt(0.0, 0.0))
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         val grid = PanoramaFoot.lowered(measured, eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。

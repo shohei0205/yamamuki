@@ -56,8 +56,20 @@ class PanoramaCoverTest {
         assertEquals(0.0, c.waterAt(3.0, 0.0), 1e-9)
         // 水域の濃さは、薄い所(川の細い筋)を塗らず、濃い所を塗り切る。
         assertEquals(0.0, cover(0, 25).waterAt(0.0, 0.0), 1e-9)
-        assertEquals(0.5, cover(0, 77).waterAt(0.0, 0.0), 0.02)
+        assertEquals(0.55, cover(0, 77).waterAt(0.0, 0.0), 0.01)
         assertEquals(1.0, cover(0, 130).waterAt(0.0, 0.0), 1e-9)
+    }
+
+    @Test
+    fun narrowRiverKeepsItsCenterWithoutTintingTheBanks() {
+        // 中央の列だけ水域の濃さが 0.4。岸へ向かって左右対称に薄くなる。
+        val water = ByteArray(25) { if (it % 5 == 2) 102 else 0 }
+        val river = PanoramaCover(listOf(ring), listOf(ByteArray(25)), listOf(water))
+        assertEquals(1.0, river.waterAt(0.0, 0.0))
+        for (sign in listOf(-1.0, 1.0)) {
+            assertEquals(0.5, river.waterAt(sign * 0.25, 0.0), 1e-9)
+            assertEquals(0.0, river.waterAt(sign * 0.35, 0.0))
+        }
     }
 
     @Test
@@ -77,20 +89,29 @@ class PanoramaCoverTest {
 
     @Test
     fun rendersWaterFromCover() {
-        val flat = PanoramaGrid(listOf(ring), listOf(FloatArray(25) { 100f }))
         val p = PanoramaPalette(
             listOf(0.0 to 0xFFFFFF), sea = 0x0000FF, haze = 0x0000FF, skyHorizon = 0x0000FF,
             shadeStrength = 0.0, openStops = listOf(0.0 to 0xFFFFFF), forestStops = listOf(0.0 to 0xFFFFFF),
         )
         val view = PanoramaView(degPerPx = 0.5, topDeg = 1.0, bottomDeg = -30.0)
-        val eyeM = TerrainPanorama.eyeAltitude(100.0)
-        val bottom = { c: PanoramaCover? ->
+        fun bottom(c: PanoramaCover?, elevation: Float = 100f): Int {
+            val flat = PanoramaGrid(listOf(ring), listOf(FloatArray(25) { elevation }))
+            val eyeM = TerrainPanorama.eyeAltitude(null, elevation.toDouble())
             val image = IntArray(view.width * view.height)
             TerrainPanorama.render(flat, eyeM, view, p, image, 0, 1, c)
-            image[(view.height - 1) * view.width] and 0xFFFFFF
+            return image[(view.height - 1) * view.width] and 0xFFFFFF
         }
         assertEquals(0xFFFFFF, bottom(null))
         assertEquals(0xFFFFFF, bottom(cover(0, 0)))
         assertEquals(0x0000FF, bottom(cover(0, 255)))
+        for (h in listOf(0f, -2.8f, -3.85f)) {
+            assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(null, h.toDouble()))
+            assertEquals(0xFFFFFF, bottom(cover(0, 0), h))
+            assertEquals(0x0000FF, bottom(cover(0, 255), h))
+            assertEquals(0xFFFFFF, bottom(null, h))
+        }
+        assertEquals(0xFFFFFF, bottom(null, Float.NaN))
+        assertEquals(0xFFFFFF, bottom(cover(0, 0), Float.NaN))
+        assertEquals(0x0000FF, bottom(cover(0, 255), Float.NaN))
     }
 }
