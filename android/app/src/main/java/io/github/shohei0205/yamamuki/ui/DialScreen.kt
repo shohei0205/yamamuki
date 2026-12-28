@@ -37,7 +37,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.em
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -111,6 +113,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -151,6 +154,8 @@ import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.GeoMath
 import io.github.shohei0205.yamamuki.core.SurfaceDataset
 import io.github.shohei0205.yamamuki.core.SurfaceKind
+import io.github.shohei0205.yamamuki.data.PanoramaPhotoInfo
+import io.github.shohei0205.yamamuki.data.PanoramaPhotoStore
 import io.github.shohei0205.yamamuki.settings.AppSettings
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.PanGeometry
@@ -181,7 +186,9 @@ import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.HeadingTurn
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -238,6 +245,9 @@ private val PREVIEW_BAR_SIDE = VIEW_MODE_ICONS_WIDTH / 2 + 8.dp
 
 /** 横画面プレビューの下部中央のバーを、最後に指を離してから隠すまでの時間。 */
 private const val PREVIEW_BAR_MS = 4_000L
+
+/** 横画面プレビューで撮影した画像を、保存できたかの案内を出しておく時間。 */
+private const val CAPTURE_MESSAGE_MS = 2_500L
 
 /** 横画面プレビューで、ピンチするまでの方位の幅を決めるときに、眺望の画像の下端を合わせる高さ(左下の地点の札の中ほど)。 */
 private val PREVIEW_ORIGIN_CENTER = 30.dp
@@ -726,8 +736,68 @@ fun DialScreen(
     } else null
     // 横画面プレビューは、バーを隠した状態から始める。
     val previewBar = remember(landscape) { PreviewBarState() }
+
+    // 横画面プレビューの撮影。
+    val captureLayer = rememberGraphicsLayer()
+    val capture = remember(captureLayer) { PanoramaCapture(captureLayer) }
+    val captureContext = LocalContext.current
+    val captureScope = rememberCoroutineScope()
+    var storageAnswer by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    val storageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { storageAnswer?.complete(it) }
+    LaunchedEffect(capture.message) {
+        if (capture.message == null) return@LaunchedEffect
+        delay(CAPTURE_MESSAGE_MS)
+        capture.message = null
+    }
+    val watermarkEnd = with(density) { safeDrawing.getRight(this, LocalLayoutDirection.current) + PREVIEW_MARGIN.toPx() }
+    val watermarkTop = with(density) { safeDrawing.getTop(this) + PREVIEW_MARGIN.toPx() }
+    val capturePanorama: () -> Unit = capture@{
+        val image = panoramaImage ?: return@capture
+        if (capture.busy) return@capture
+        capture.busy = true
+        capture.message = null
+        val viewpoint = state.viewpoint
+        captureScope.launch {
+            capture.message = try {
+                // 許可を聞く画面で景色が変わらないよう、先に撮ってから聞く。
+                val (bitmap, headingDeg) = capture.take()
+                val info = PanoramaPhotoInfo(
+                    latitude = viewpoint?.latitude ?: image.latitude,
+                    longitude = viewpoint?.longitude ?: image.longitude,
+                    elevationM = image.eyeM - TerrainPanorama.EYE_ABOVE_GROUND_M,
+                    headingDeg = headingDeg,
+                    takenAt = ZonedDateTime.now(),
+                )
+                val storage = Manifest.permission.WRITE_EXTERNAL_STORAGE
+                val allowed = !PanoramaPhotoStore.needsPermission ||
+                    ContextCompat.checkSelfPermission(captureContext, storage) == PackageManager.PERMISSION_GRANTED ||
+                    CompletableDeferred<Boolean>().also {
+                        storageAnswer = it
+                        storageLauncher.launch(storage)
+                    }.await()
+                if (allowed) {
+                    withContext(Dispatchers.IO) {
+                        bitmap.drawWatermark(captureContext, density.density, right = watermarkEnd, top = watermarkTop)
+                        PanoramaPhotoStore.save(captureContext, bitmap, info)
+                    }
+                    R.string.panorama_capture_saved
+                } else {
+                    R.string.panorama_capture_denied
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("DialScreen", "撮影した眺望を保存できませんでした\n${e.stackTraceToString()}")
+                R.string.panorama_capture_failed
+            } finally {
+                capture.busy = false
+            }
+        }
+    }
+    val capturing = capture.capturing
     Box(
         Modifier
+            .then(capture.modifier(capturing, panoramaHeading))
             .fillMaxSize()
             .background(DialGround)
             // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
@@ -1080,11 +1150,20 @@ fun DialScreen(
             // 横画面プレビューには、設定・検索・更新・2D/3D の切り替えなどのボタンを出さない。
             PanoramaPreviewOverlay(
                 bar = previewBar,
+                capturing = capturing,
+                captureEnabled = panoramaImage != null && !capture.busy,
+                onCapture = capturePanorama,
                 manual = panoramaManualHeading != null,
                 onToggleMode = togglePanoramaMode,
                 onExit = { landscapeRequested = false },
                 statusTop = previewChrome.labelTop,
                 status = {
+                    StatusLine(
+                        message = capture.message?.takeIf { !capturing }?.let { stringResource(it) },
+                        // 触れた所の外に出るので、読み上げでも知らせる。
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        labeled = true,
+                    )
                     StatusLine(
                         message = if (headingAccuracyLow && compassHeading != null) stringResource(R.string.dial_heading_accuracy_low) else null,
                         labeled = true,
@@ -1656,7 +1735,8 @@ private fun PanoramaOrigin(
 
 /**
  * 横画面プレビューで眺望の上に重ねる部品。上部の札の下([statusTop])に案内([status])、左下に眺望の地点([origin])、
- * 下部中央に縦画面へ戻るアイコンと方位モードと手動モードの切り替えのバーを置く。
+ * 下部中央に、縦画面へ戻るアイコン・撮影のアイコン([onCapture])・方位モードと手動モードの切り替えのバーを置く。
+ * 撮るコマ([capturing])ではバーを出さない。
  *
  * バーは、景色と見比べているときに邪魔にならないよう隠しておき、画面のどこかに触れたら下から出す。触れているあいだは出したままにし、
  * 指を離してしばらくしたら([PREVIEW_BAR_MS])画面の下の外へ隠す。触れて出す操作に気づきにくいので、TalkBack では隠さない。
@@ -1664,6 +1744,9 @@ private fun PanoramaOrigin(
 @Composable
 private fun PanoramaPreviewOverlay(
     bar: PreviewBarState,
+    capturing: Boolean,
+    captureEnabled: Boolean,
+    onCapture: () -> Unit,
     manual: Boolean,
     onToggleMode: () -> Unit,
     onExit: () -> Unit,
@@ -1688,7 +1771,8 @@ private fun PanoramaPreviewOverlay(
     }
     // 長い山名の札の帯の端がかからないよう、地点の札より後に描く。
     // 方位目盛りと中央がそろうよう、カメラの切り欠きがある側へは寄せない。
-    Box(Modifier.fillMaxSize()) {
+    // 撮るコマでは、動かして隠さず部品ごと外す。
+    if (!capturing) Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = bar.shown || talkBack,
             // ナビゲーションバーの分の余白も中に入れて、画面の下の外から出し入れする。
@@ -1698,7 +1782,9 @@ private fun PanoramaPreviewOverlay(
         ) {
             PanoramaPreviewBar(
                 manual = manual,
+                captureEnabled = captureEnabled,
                 onExit = onExit,
+                onCapture = onCapture,
                 onToggleMode = onToggleMode,
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))

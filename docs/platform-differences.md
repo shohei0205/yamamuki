@@ -15,6 +15,7 @@
 | 地形データの展開（Zstandard） | zstd-jni（Android 用のネイティブライブラリが入った aar）で展開する | Zstandard の展開部分の C のソースを 1 ファイルにまとめて同梱（`ios/YamamukiCore/Sources/CZstd`）して展開する |
 | 出典の画面の「ライブラリ」 | zstd-jni・Zstandard・Delaunator | Zstandard・Delaunator（zstd-jni を使わないため） |
 | 眺望を GPU で描く仕組み | OpenGL ES 3.1 のコンピュートシェーダー（EGL の画面外の面で動かす。シェーダーは core の `PanoramaGpuShader`） | Metal のコンピュートシェーダー（core の `PanoramaGpuRenderer`。Mac の `swift test` で CPU と描き比べる） |
+| 眺望の撮影の保存先と許可 | 「Pictures/Yamamuki」。Android 9 以前だけ保存の許可を聞く | 写真ライブラリ。初めて撮るときに追加だけの許可を聞く |
 | 山の詳細 | ダイアログ | 下から出るシート |
 | 広告の SDK | 配布版(release)のビルドにだけ入れる | 常にリンクし、広告を出すのは Release だけ(Swift Package は構成ごとに外せないため) |
 | 利用状況の計測 | 入れない（インストールは Play Console と Google 広告のリンクで数える） | 配布版だけ Firebase で初回起動を数える（App Store はインストールを Google に知らせないため。[analytics.md](analytics.md)） |

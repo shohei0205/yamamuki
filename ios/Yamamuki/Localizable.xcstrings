@@ -992,6 +992,50 @@
         }
       }
     },
+    "panorama_capture": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面を撮影"
+          }
+        }
+      }
+    },
+    "panorama_capture_denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末の設定で写真への保存を許可してください"
+          }
+        }
+      }
+    },
+    "panorama_capture_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真に保存できませんでした"
+          }
+        }
+      }
+    },
+    "panorama_capture_saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真に保存しました"
+          }
+        }
+      }
+    },
     "panorama_leave_viewpoint": {
       "extractionState": "manual",
       "localizations": {

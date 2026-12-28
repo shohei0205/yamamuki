@@ -17,6 +17,9 @@ object Heading {
         return if (d >= 180.0) d - 360.0 else d
     }
 
+    /** 写真の情報(EXIF)に書く撮影方向。0.01° 単位に丸め、0 以上 360 未満にする(359.996° は 0° にする)。 */
+    fun photoDirection(deg: Double): Double = Math.round(normalize(deg) * 100) % 36_000 / 100.0
+
     /**
      * 16 方位の番号。0 が北で、時計回りに 1 が北北東、4 が東、…、15 が北北西。
      * 方位の名前はアプリの文字列リソースにあり、この番号で引く。

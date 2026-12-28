@@ -20,6 +20,12 @@ final class HeadingTests: XCTestCase {
         XCTAssertEqual(Heading.directionIndex(340), 15)
     }
 
+    func testPhotoDirectionIsRoundedBelow360() {
+        XCTAssertEqual(Heading.photoDirection(123.456), 123.46, accuracy: 1e-9)
+        XCTAssertEqual(Heading.photoDirection(359.996), 0, accuracy: 1e-9)
+        XCTAssertEqual(Heading.photoDirection(-0.01), 359.99, accuracy: 1e-9)
+    }
+
     /// 背面を `back` の方位へ向け、上へ `pitch`、時計回りの反対(右の辺が上)へ `roll` 傾けた端末の回転行列。
     private func rotation(back: Double, pitch: Double, roll: Double) -> [Double] {
         let (b, p, q) = (back * .pi / 180, pitch * .pi / 180, roll * .pi / 180)
