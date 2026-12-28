@@ -30,6 +30,8 @@ struct PanoramaImage {
     var preview = false
     /// 地面をすべて通信して取った地図(`PanoramaMap`)で描けたか。地表データの色が見えないので、出典も地図だけにする。
     var mapOnly = false
+    /// 地面に貼った地図の種類。貼っていなければ nil。
+    var map: OnlineSurface?
 }
 
 /// 拡大したときに、画面に見えている範囲(`view`)だけを細かく描き直した画像。360° の画像(`PanoramaImage`)に重ねる。
@@ -230,7 +232,7 @@ actor PanoramaBuilder {
         return PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
                              skylineDeg: TerrainPanorama.skylineDeg(skyline), highestDeg: skyline.max() ?? .nan, footColor: TerrainPanorama.footColor(pixels, view: view),
                              cover: cover, texture: loadedMap?.texture, preview: preview,
-                             mapOnly: loadedMap?.complete == true)
+                             mapOnly: loadedMap?.complete == true, map: loadedMap?.surface)
     }
 
     /// 眺望 `panorama` のうち `view` の範囲だけを、眺望を作ったときの格子から細かく描き直す(`PanoramaDetail`)。

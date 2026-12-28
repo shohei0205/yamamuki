@@ -248,15 +248,11 @@ private const val PREVIEW_TAPE_SHARE = 0.5f
 /** 横画面プレビューの方位目盛りと、方位と標高の札を描く倍率。眺望を邪魔しないよう、縦画面より小さくする。 */
 private const val PREVIEW_TAPE_ZOOM = 0.7f
 
-/** 眺望の右下の出典。景色を隠さないよう、下地を敷かずに白い文字で出し、明るい景色の上でも読めるよう影を付ける。 */
-private val PanoramaAttributionStyle = TextStyle(
-    color = Color.White,
-    fontWeight = FontWeight.Medium,
-    shadow = Shadow(color = Color.Black.copy(alpha = 0.9f), blurRadius = 6f),
-)
+/** 眺望の右下の出典に付ける影のぼかし。下地を敷かない白い文字を、明るい景色の上でも読めるようにする。 */
+private val ATTRIBUTION_SHADOW_BLUR = 2.5.dp
 
-/** 横画面プレビューの右下の出典。低い画面で眺望を広く見せるため、縦画面より小さくする。 */
-private val PreviewAttributionStyle = PanoramaAttributionStyle.copy(fontSize = 8.sp, lineHeight = 10.sp)
+/** 横画面プレビューの右下の出典の文字の大きさ。低い画面で眺望を広く見せるため、縦画面より小さくする。 */
+private val PreviewAttributionSize = TextStyle(fontSize = 8.sp, lineHeight = 10.sp)
 
 /** 横画面プレビューの左下の地点の稜線の頂と、その上の山名の札の間。 */
 private val PREVIEW_ORIGIN_GAP = 2.dp
@@ -1011,6 +1007,9 @@ fun DialScreen(
         if (!landscape) {
             AdBanner(Modifier.align(Alignment.TopCenter).padding(top = ((DialGeometry.HEADER_HEIGHT_DP - 50) / 2).dp))
         }
+        // 眺望では、景色を隠さないよう、出典に下地を敷かずに影付きの白い文字で出す。淡色地図・標準地図・陰影起伏図を貼っているあいだは、
+        // 地面が明るく読みにくいので、2D の地図の上と同じ、白い下地と黒い文字にする。
+        val attributionOnScenery = panorama && panoramaImage?.map?.whitish != true
         Column(
             Modifier
                 .align(Alignment.BottomEnd)
@@ -1024,9 +1023,8 @@ fun DialScreen(
                 )
                 .padding(ATTRIBUTION_MARGIN)
                 .onSizeChanged { attributionHeightPx = it.height }
-                // 地図の上では読みにくいので、白い下地を敷く。眺望では敷かず、文字に影を付ける([PanoramaAttributionStyle])。
                 .then(
-                    if (mapShown && !panorama) {
+                    if ((panorama || mapShown) && !attributionOnScenery) {
                         Modifier
                             .background(Color.White.copy(alpha = ATTRIBUTION_PANEL_ALPHA), RoundedCornerShape(4.dp))
                             .padding(horizontal = 4.dp)
@@ -1034,10 +1032,15 @@ fun DialScreen(
                 ),
             horizontalAlignment = Alignment.End,
         ) {
-            val attributionStyle = when {
-                landscape -> PreviewAttributionStyle
-                panorama -> MaterialTheme.typography.labelSmall.merge(PanoramaAttributionStyle)
-                else -> MaterialTheme.typography.labelSmall
+            var attributionStyle = MaterialTheme.typography.labelSmall
+            if (landscape) attributionStyle = attributionStyle.merge(PreviewAttributionSize)
+            if (attributionOnScenery) {
+                val blur = with(LocalDensity.current) { ATTRIBUTION_SHADOW_BLUR.toPx() }
+                attributionStyle = attributionStyle.copy(
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    shadow = Shadow(color = Color.Black.copy(alpha = 0.9f), blurRadius = blur),
+                )
             }
             // 地表を表示しているあいだは、地表データの出典も添える。
             if (panorama) {

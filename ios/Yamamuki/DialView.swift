@@ -804,7 +804,7 @@ struct DialView: View {
                 }
                 .frame(width: viewModeIconWidth * 2 + 6, height: viewModeBarHeight)
                 .animation(.easeInOut(duration: 0.35), value: previewBarVisible)
-                panoramaAttribution(.system(size: previewAttributionSize, weight: .medium))
+                panoramaAttribution(.system(size: previewAttributionSize))
                     // 出典の上から触れても、バーを出せるようにする。
                     .allowsHitTesting(false)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -937,28 +937,37 @@ struct DialView: View {
             .id("\(image.latitude),\(image.longitude),\(viewpoint?.id ?? "")")
     }
 
-    /// 縦画面の右下の出典。地図の上では読みにくいので、白い下地を敷く。
+    /// 縦画面の右下の出典。
     @ViewBuilder private var attributionText: some View {
         if model.panorama {
-            panoramaAttribution(.caption2.weight(.medium))
+            panoramaAttribution(.caption2)
         } else {
-            attributionLines
-                .font(.caption2)
-                .foregroundStyle(.black)
-                .padding(.horizontal, mapShown ? 4 : 0)
-                .background(RoundedRectangle(cornerRadius: 4)
-                    .fill(Color.white.opacity(mapShown ? attributionPanelOpacity : 0)))
+            plainAttribution(.caption2, panel: mapShown)
         }
     }
 
     /// 眺望の出典。景色を隠さないよう、下地を敷かずに白い文字で出し、明るい景色の上でも読めるよう影を付ける。
+    /// 淡色地図・標準地図・陰影起伏図を貼っているあいだは、地面が明るく読みにくいので、2D の地図の上と同じ、白い下地と黒い文字にする。
     /// 横画面プレビューでは、縦画面より小さい文字(`previewAttributionSize`)にする。
-    private func panoramaAttribution(_ font: Font) -> some View {
+    @ViewBuilder private func panoramaAttribution(_ font: Font) -> some View {
+        if panorama.image?.map?.whitish == true {
+            plainAttribution(font, panel: true)
+        } else {
+            attributionLines
+                .font(font.weight(.medium))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.8), radius: 1)
+                .shadow(color: .black.opacity(0.5), radius: 2)
+        }
+    }
+
+    /// 黒い文字の出典。`panel` なら、地図の上でも読めるよう、白い下地を敷く。
+    private func plainAttribution(_ font: Font, panel: Bool) -> some View {
         attributionLines
             .font(font)
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.8), radius: 1)
-            .shadow(color: .black.opacity(0.5), radius: 2)
+            .foregroundStyle(.black)
+            .padding(.horizontal, panel ? 4 : 0)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(panel ? attributionPanelOpacity : 0)))
     }
 
     private var attributionLines: some View {

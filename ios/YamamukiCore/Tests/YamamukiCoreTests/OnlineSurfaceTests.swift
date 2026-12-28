@@ -39,6 +39,10 @@ final class OnlineSurfaceTests: XCTestCase {
     private let fujiLat = 35.3606
     private let fujiLon = 138.7274
 
+    func testPaleStandardAndHillshadeMapsAreWhitish() {
+        XCTAssertEqual(OnlineSurface.allCases.filter(\.whitish), [.gsiPale, .gsiStd, .gsiHillshade])
+    }
+
     func testUrlAndLevelsFollowTheGsiTiles() {
         XCTAssertEqual(OnlineSurface.gsiPale.url(SurfaceTile(z: 15, x: 29099, y: 12902)).absoluteString,
                        "https://cyberjapandata.gsi.go.jp/xyz/pale/15/29099/12902.png")

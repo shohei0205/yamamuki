@@ -62,6 +62,7 @@ import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
+import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.PanoramaDetail
 import io.github.shohei0205.yamamuki.core.PanoramaFocus
@@ -121,7 +122,7 @@ import kotlin.math.roundToInt
  * [highestDeg] は最も高い稜線を見上げる角度で、拡大中に見上げられる範囲を決めるのに使う(地形が無ければ NaN)。
  * [footColor] は画像のいちばん下の行の平均の色([TerrainPanorama.footColor])で、画像より下の足もとを塗るのに使う。
  * [preview] は、本番の眺望ができるまで先に見せる粗い下書きか。[mapOnly] は、地面をすべて通信して取った地図([PanoramaMap])で
- * 描けたか(地表データの色が見えないので、出典も地図だけにする)。[cover] と [texture] は地面の塗り分けと貼った地図で、
+ * 描けたか(地表データの色が見えないので、出典も地図だけにする)。[map] は貼った地図の種類(貼っていなければ null)。[cover] と [texture] は地面の塗り分けと貼った地図で、
  * 拡大したときに細かく描き直す([PanoramaBuilder.renderDetail])のに使う。
  */
 class PanoramaImage(
@@ -138,6 +139,7 @@ class PanoramaImage(
     val texture: PanoramaTexture?,
     val preview: Boolean = false,
     val mapOnly: Boolean = false,
+    val map: OnlineSurface? = null,
 )
 
 /** 拡大したときに、画面に見えている範囲([view])だけを細かく描き直した画像。360° の画像([PanoramaImage])に重ね、同じ幅ずつに分けて持つ。 */
@@ -302,7 +304,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val pixels = draw(grid, eyeM, view, cover, texture, gpu) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
         if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
         PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), skyline.maxOrNull() ?: Double.NaN, TerrainPanorama.footColor(pixels, view),
-            cover, texture, preview, mapOnly = loadedMap?.complete == true)
+            cover, texture, preview, mapOnly = loadedMap?.complete == true, map = loadedMap?.surface)
     }
 
     /**
