@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -604,7 +605,9 @@ fun PanoramaScene(
     val tapeStyles = remember(textScale) { DialTextStyles(textScale) }
     val tapeTexts = rememberDialTexts()
     Canvas(
-        modifier.onSizeChanged { canvasSize = it }.pointerInput(Unit) {
+        modifier.drawWithContent {
+            clipPanorama(bottomBleed) { this@drawWithContent.drawContent() }
+        }.onSizeChanged { canvasSize = it }.pointerInput(Unit) {
             detectTapGestures { offset ->
                 val hit = synchronized(placedLabels) {
                     val boxes = placedLabels.map { (box, _) ->
@@ -787,6 +790,11 @@ fun PanoramaScene(
         if (chrome.skyBand) drawSkyBand(screen, tone)
         drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts, tone.dark)
     }
+}
+
+/** 拡大や上下移動で地形がステータスバーに重ならないよう、下端の余白だけ描画範囲に含める。 */
+internal inline fun DrawScope.clipPanorama(bottomBleed: Dp, draw: DrawScope.() -> Unit) {
+    clipRect(bottom = size.height + bottomBleed.toPx(), block = draw)
 }
 
 /**
