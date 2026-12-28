@@ -34,6 +34,15 @@ enum ScreenOrientation {
         }
     }
 
+    /// 画面の回転の角度(`Heading.azimuthFromRotationMatrix` に渡す)。90 は端末の右の辺が上に来た状態。
+    static var rotationDeg: Int {
+        switch headingOrientation {
+        case .landscapeLeft: return 90
+        case .landscapeRight: return 270
+        default: return 0
+        }
+    }
+
     private static var scene: UIWindowScene? {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
