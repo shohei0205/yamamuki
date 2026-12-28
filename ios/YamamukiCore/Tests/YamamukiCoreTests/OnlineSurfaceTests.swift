@@ -39,6 +39,10 @@ final class OnlineSurfaceTests: XCTestCase {
     private let fujiLat = 35.3606
     private let fujiLon = 138.7274
 
+    func testPaleStandardAndHillshadeMapsAreWhitish() {
+        XCTAssertEqual(OnlineSurface.allCases.filter(\.whitish), [.gsiPale, .gsiStd, .gsiHillshade])
+    }
+
     func testUrlAndLevelsFollowTheGsiTiles() {
         XCTAssertEqual(OnlineSurface.gsiPale.url(SurfaceTile(z: 15, x: 29099, y: 12902)).absoluteString,
                        "https://cyberjapandata.gsi.go.jp/xyz/pale/15/29099/12902.png")
@@ -97,7 +101,15 @@ final class OnlineSurfaceTests: XCTestCase {
         config.protocolClasses = [OnlineStubProtocol.self]
         let client = OnlineSurfaceClient(session: URLSession(configuration: config), userAgent: "test")
         let tiles = [SurfaceTile(z: 15, x: 0, y: 1), SurfaceTile(z: 15, x: 0, y: 2), SurfaceTile(z: 15, x: 0, y: 3)]
+        let before = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertTrue(before.isEmpty)
         let first = try await client.fetch(.gsiPale, tiles: tiles)
+        let after = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertEqual(after, first.tiles)
+        let missing = await client.cachedDetail(.gsiPale, tiles: tiles)
+        let complete = await client.cachedDetail(.gsiPale, tiles: Array(tiles.prefix(2)))
+        XCTAssertNil(missing)
+        XCTAssertEqual(complete?.tiles, first.tiles)
         XCTAssertEqual(Set(first.tiles.keys), [SurfaceTile(z: 15, x: 0, y: 1)])
         XCTAssertEqual(first.tiles[SurfaceTile(z: 15, x: 0, y: 1)], Data([1, 2, 3]))
         // 404 はタイルが無いだけなので失敗に数えない。

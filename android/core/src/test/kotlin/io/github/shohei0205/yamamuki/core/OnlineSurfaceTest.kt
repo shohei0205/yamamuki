@@ -19,6 +19,11 @@ class OnlineSurfaceTest {
     private val fujiLon = 138.7274
 
     @Test
+    fun paleStandardAndHillshadeMapsAreWhitish() {
+        assertEquals(listOf(OnlineSurface.GSI_PALE, OnlineSurface.GSI_STD, OnlineSurface.GSI_HILLSHADE), OnlineSurface.entries.filter { it.whitish })
+    }
+
+    @Test
     fun urlAndLevelsFollowTheGsiTiles() {
         assertEquals("https://cyberjapandata.gsi.go.jp/xyz/pale/15/29099/12902.png", OnlineSurface.GSI_PALE.url(SurfaceTile(15, 29099, 12902)))
         assertEquals("https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/18/1/2.jpg", OnlineSurface.GSI_PHOTO.url(SurfaceTile(18, 1, 2)))
@@ -86,7 +91,13 @@ class OnlineSurfaceTest {
         }
         val client = OnlineSurfaceClient(HttpClient(engine), userAgent = "test")
         val tiles = listOf(SurfaceTile(15, 0, 1), SurfaceTile(15, 0, 2), SurfaceTile(15, 0, 3))
-        val first = client.fetch(OnlineSurface.GSI_PALE, tiles)
+        assertEquals(0, client.cachedTiles(OnlineSurface.GSI_PALE, tiles).size)
+        var updates = 0
+        val first = client.fetch(OnlineSurface.GSI_PALE, tiles) { updates++ }
+        assertEquals(1, updates)
+        assertEquals(first.tiles, client.cachedTiles(OnlineSurface.GSI_PALE, tiles))
+        assertEquals(null, client.cachedDetail(OnlineSurface.GSI_PALE, tiles))
+        assertEquals(first.tiles, client.cachedDetail(OnlineSurface.GSI_PALE, tiles.take(2))?.tiles)
         assertEquals(setOf(SurfaceTile(15, 0, 1)), first.tiles.keys)
         assertContentEquals(byteArrayOf(1, 2, 3), first.tiles.getValue(SurfaceTile(15, 0, 1)))
         // 404 はタイルが無いだけなので失敗に数えない。

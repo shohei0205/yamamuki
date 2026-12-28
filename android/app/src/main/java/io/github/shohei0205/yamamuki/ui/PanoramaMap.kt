@@ -17,8 +17,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** 眺望の地面に貼る、通信して取る地図([surface])。タイルは方位盤と同じ [client] で取り、端末には保存しない。 */
 class PanoramaMap(private val client: OnlineSurfaceClient, private val surface: OnlineSurface) {
-    /** 取れた地図。[complete] が false なら、通信に失敗したか間に合わずに欠けた所がある(下の地表データの色が見える)。 */
-    class Loaded(val texture: PanoramaTexture, val complete: Boolean)
+    /** 取れた地図([surface])。[complete] が false なら、通信に失敗したか間に合わずに欠けた所がある(下の地表データの色が見える)。 */
+    class Loaded(val surface: OnlineSurface, val texture: PanoramaTexture, val complete: Boolean)
 
     private class LoadedLayer(val layer: PanoramaTexture.Layer, val complete: Boolean)
 
@@ -37,6 +37,7 @@ class PanoramaMap(private val client: OnlineSurfaceClient, private val surface: 
             Log.d(TAG, "眺望の地図を ${loaded.count { it != null }}/${loaded.size} 枚用意しました: ${SystemClock.elapsedRealtime() - started} ms 待ち")
             loaded.filterNotNull().takeIf { it.isNotEmpty() }?.let { ready ->
                 Loaded(
+                    surface,
                     PanoramaTexture(ready.map { it.layer }, PanoramaTexture.shadeStrength(surface), PanoramaTexture.ridgeShade(surface)),
                     complete = loaded.all { it?.complete == true },
                 )

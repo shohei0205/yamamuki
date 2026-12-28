@@ -10,7 +10,7 @@ let dialGround = Color(hex: 0xFFF4D8)
 /// 地図(地理院タイル)を背景に描いているあいだ、地図の上に載る文字に敷く白い下地の濃さ。
 /// 地図の線や文字、色別標高図の濃い色の上でも読めるようにする。
 let mapPanelOpacity = 0.85
-/// 地図か眺望の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札(`mapPanelOpacity`)より薄くする。
+/// 地図の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札(`mapPanelOpacity`)より薄くする。
 let attributionPanelOpacity = 0.7
 /// 距離の円の間の帯。現在地に近い帯から順に塗り、ここにない遠くの帯は地面の色のままにする。
 private let groundBands = [Color(hex: 0xFFE7B0), Color(hex: 0xFFEDC2), Color(hex: 0xFFF1CF)]
@@ -105,7 +105,7 @@ struct DialCanvasView: View, Animatable {
     /// 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。
     var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
-    var surface: SurfaceLayerImage?
+    var surface: SurfaceLayers?
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
     var surfaceShown = false
     /// 地図(地理院タイル)を背景に描いている。地図の上で読みにくい文字(「ほか 3 山」、方位と標高の札)に、
@@ -247,24 +247,116 @@ struct DialCanvasView: View, Animatable {
         return rotated
     }
 
+    private func imageHeading(_ layer: SurfaceLayerImage, _ location: GeoPoint) -> Double {
+        let viewport = MapCenter(location.latitude, location.longitude)
+        return PanGeometry.imageHeading(observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport,
+            viewport: viewport, imageCenter: MapCenter(layer.frame.centerLat, layer.frame.centerLon), heading: headingDeg)
+    }
+
     /// 地表の画像を地面に貼る。画像は北が上なので、表示の中心(`origin`。画面の基準の位置 `location`)が画像のどこにあたるかを、
     /// 画像の中心からの距離と方位で求めて原点に合わせ、地図の向きの分だけ回す。
     /// 山は現在地からの距離と方位で置くので、画像の中心を現在地からの距離と方位で置くと、中心から離れるほど画面の中央で山と
     /// ずれ、作り直した瞬間にずれが戻って画像が跳ぶ。画面の中央に合わせれば、ずれが出るのは画面の端だけになる。
-    private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayerImage, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
-        let frame = surface.frame
-        let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-        let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-        // 画像の中心と現在地での真北の向きの違いを直して、作り直しても地図が回らないようにする。
-        let viewport = MapCenter(location.latitude, location.longitude)
-        let imageHeading = PanGeometry.imageHeading(observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport,
-            viewport: viewport, imageCenter: MapCenter(frame.centerLat, frame.centerLon), heading: headingDeg)
-        let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: imageHeading)
-        let half = CGFloat(frame.radiusKm) * pxPerKm
+    private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayers, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
+        func bounds(_ layer: SurfaceLayerImage) -> CGRect {
+            let frame = layer.frame
+            let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
+            let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
+            let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: 0)
+            let half = CGFloat(frame.radiusKm) * pxPerKm
+            return CGRect(x: -CGFloat(o.x) * pxPerKm - half, y: CGFloat(o.y) * pxPerKm - half, width: half * 2, height: half * 2)
+        }
+
         var ctx = ctx
-        ctx.translateBy(x: origin.x - CGFloat(o.x) * pxPerKm, y: origin.y + CGFloat(o.y) * pxPerKm)
-        ctx.rotate(by: .degrees(-imageHeading))
-        ctx.draw(surface.image, in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
+        ctx.translateBy(x: origin.x, y: origin.y)
+        if let layer = surface.detail ?? surface.preview, let tiles = layer.tiles {
+            let rect = bounds(layer)
+            ctx.rotate(by: .degrees(-imageHeading(layer, location)))
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.scaleBy(x: pxPerKm, y: pxPerKm)
+            // CGContext には上の変換が反映されないため、表示範囲はここで地図座標（km）で取得する。
+            let visible = ctx.clipBoundingRect
+            let scale = Double(pxPerKm * ctx.environment.displayScale)
+            // 隣り合う辺の頂点をそろえ、拡縮中もタイルの間に隙間を作らない。
+            let step = tiles.lazy.map { $0.mesh.drawingStep(pixelsPerKm: scale) }.min() ?? 1
+            ctx.withCGContext { canvas in
+                canvas.setShouldAntialias(false)
+                canvas.interpolationQuality = .low
+                for tile in tiles { drawTile(tile, step: step, on: canvas, visible: visible) }
+            }
+            return
+        }
+        let angle = surface.detail.map { imageHeading($0, location) } ?? headingDeg
+        ctx.rotate(by: .degrees(-angle))
+        let rect = surface.detail.map(bounds)
+        var background = ctx
+        // 森林や水域の半透明の色を二重に重ねない。通信で欠けた部分には広域画像を残す。
+        if let rect, surface.detail?.image != nil, surface.detail?.complete == true {
+            background.clip(to: Path(rect), options: .inverse)
+        }
+        if let preview = surface.preview, let image = preview.image {
+            background.rotate(by: .degrees(angle - imageHeading(preview, location)))
+            background.draw(image, in: bounds(preview))
+        }
+        guard let detail = surface.detail, let rect else { return }
+        if let screen = detail.screen {
+            // 画面用の画像は詳細画像と同じ投影。詳細画像の外側には広域画像を残す。
+            let view = screen.view
+            let scale = pxPerKm / CGFloat(view.pixelsPerKm)
+            let area = CGRect(x: -CGFloat(view.originX) * scale, y: -CGFloat(view.originY) * scale,
+                width: CGFloat(view.width) * scale, height: CGFloat(view.height) * scale)
+            ctx.clip(to: Path(rect))
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.rotate(by: .degrees(view.heading))
+            ctx.draw(screen.image, in: area)
+            ctx.clip(to: Path(area), options: .inverse)
+            ctx.rotate(by: .degrees(-view.heading))
+            ctx.translateBy(x: -rect.midX, y: -rect.midY)
+        }
+        if let image = detail.image { ctx.draw(image, in: rect) }
+    }
+
+    /// 格子の各区画を三角形に分け、元のタイルの該当部分を地図の座標へ写す。
+    private func drawTile(_ tile: MapTile, step: Int, on canvas: CGContext, visible: CGRect) {
+        let n = tile.mesh.divisions / step
+        let row = (tile.mesh.divisions + 1) * step
+        let vertices = tile.mesh.vertices
+        func point(_ i: Int) -> CGPoint {
+            CGPoint(x: vertices[i].x, y: vertices[i].y)
+        }
+        func triangle(_ origin: CGPoint, _ right: CGPoint, _ down: CGPoint, _ x: Int, _ y: Int, reversed: Bool) {
+            canvas.saveGState()
+            canvas.beginPath()
+            canvas.move(to: origin)
+            canvas.addLine(to: right)
+            canvas.addLine(to: down)
+            canvas.closePath()
+            canvas.clip()
+            // 右下側は頂点の順と画像をともに 180 度回し、対角線を共有する。
+            canvas.concatenate(CGAffineTransform(a: right.x - origin.x, b: right.y - origin.y,
+                                                 c: down.x - origin.x, d: down.y - origin.y,
+                                                 tx: origin.x, ty: origin.y))
+            if reversed {
+                canvas.translateBy(x: 1, y: 1)
+                canvas.scaleBy(x: -1, y: -1)
+            }
+            canvas.translateBy(x: -CGFloat(x), y: CGFloat(n - y))
+            canvas.scaleBy(x: 1, y: -1)
+            // 三角形の位置は固定し、余白は境界の補間だけに使う。
+            let inset = CGFloat(n) / CGFloat(OnlineSurface.tilePixels)
+            canvas.draw(tile.image, in: CGRect(x: 0, y: 0, width: n, height: n).insetBy(dx: -inset, dy: -inset))
+            canvas.restoreGState()
+        }
+        for y in 0..<n {
+            for x in 0..<n {
+                let i = y * row + x * step
+                let a = point(i), b = point(i + step), c = point(i + row), d = point(i + row + step)
+                if max(a.x, b.x, c.x, d.x) < visible.minX || min(a.x, b.x, c.x, d.x) > visible.maxX ||
+                    max(a.y, b.y, c.y, d.y) < visible.minY || min(a.y, b.y, c.y, d.y) > visible.maxY { continue }
+                triangle(a, b, c, x, y, reversed: false)
+                triangle(d, c, b, x, y, reversed: true)
+            }
+        }
     }
 
     /// 距離の円の間を、現在地に近いほど濃い淡い色で塗り分ける(groundBands)。遠い帯から順に重ねる。

@@ -31,6 +31,9 @@ public enum OnlineSurface: String, CaseIterable, Codable, Sendable {
 
     public var id: String { rawValue }
 
+    /// 地の色が白か明るい灰色の地図か。眺望の地面に貼ると、上に重ねる白い文字が読みにくい。
+    public var whitish: Bool { self == .gsiPale || self == .gsiStd || self == .gsiHillshade }
+
     private var path: String {
         switch self {
         case .gsiPale: "pale"
@@ -108,9 +111,28 @@ public actor OnlineSurfaceClient {
         return URLSession(configuration: config)
     }
 
+    /// 詳細画像を通信なしで作れる場合だけ返す。404 も取得済みとして扱う。
+    public func cachedDetail(_ surface: OnlineSurface, tiles: [SurfaceTile]) -> Result? {
+        var found: [SurfaceTile: Data] = [:]
+        for tile in tiles {
+            guard let data = cached(surface.url(tile)) else { return nil }
+            if !data.isEmpty { found[tile] = data }
+        }
+        return Result(tiles: found, failed: 0)
+    }
+
+    /// 広域画像用に手元のタイルだけを返す。通信もキャッシュの使用順の変更もしない。
+    public func cachedTiles(_ surface: OnlineSurface, tiles: [SurfaceTile]) -> [SurfaceTile: Data] {
+        var found: [SurfaceTile: Data] = [:]
+        for tile in tiles {
+            if let data = cache[surface.url(tile)], !data.isEmpty { found[tile] = data }
+        }
+        return found
+    }
+
     /// `surface` の `tiles` を、まとめて取る。取れたタイルはすぐメモリに覚えるので、途中で取り消されても次に取り直さない。
     /// 通信に失敗したタイルは `Result.failed` に数え、ほかのタイルは返す。
-    public func fetch(_ surface: OnlineSurface, tiles: [SurfaceTile]) async throws -> Result {
+    public func fetch(_ surface: OnlineSurface, tiles: [SurfaceTile], onTile: (@Sendable () -> Void)? = nil) async throws -> Result {
         var found: [SurfaceTile: Data] = [:]
         var failed = 0
         var pending: [(SurfaceTile, URL)] = []
@@ -138,7 +160,10 @@ public actor OnlineSurfaceClient {
                 try Task.checkCancellation()
                 if let data {
                     store(url, data)
-                    if !data.isEmpty { found[tile] = data }
+                    if !data.isEmpty {
+                        found[tile] = data
+                        onTile?()
+                    }
                 } else {
                     failed += 1
                 }
