@@ -3,6 +3,9 @@
 
 package io.github.shohei0205.yamamuki.core
 
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -44,11 +47,69 @@ class HeadingTest {
     }
 
     @Test
+    fun azimuthKeepsBackDirectionWhenRolled() {
+        for (roll in listOf(-5.0, 5.0)) {
+            val c = cos(Math.toRadians(roll)).toFloat()
+            val s = sin(Math.toRadians(roll)).toFloat()
+            // 背面を北に向けたまま、縦画面と横画面で左右に傾ける。
+            val portrait = floatArrayOf(c, s, 0f, 0f, 0f, -1f, -s, c, 0f)
+            val landscape = floatArrayOf(s, -c, 0f, 0f, 0f, -1f, c, s, 0f)
+            assertEquals(0.0, Heading.azimuthFromRotationMatrix(portrait)!!, 1e-6)
+            assertEquals(0.0, Heading.azimuthFromRotationMatrix(landscape, 90)!!, 1e-6)
+        }
+    }
+
+    @Test
+    fun azimuthKeepsBackDirectionWithPortraitScreenLocked() {
+        // 縦画面のまま背面を東に向け、左右どちらの側面が上になる場合も確かめる。
+        for (roll in -90..90) {
+            val c = cos(Math.toRadians(roll.toDouble())).toFloat()
+            val s = sin(Math.toRadians(roll.toDouble())).toFloat()
+            val matrix = floatArrayOf(0f, 0f, -1f, -c, -s, 0f, -s, c, 0f)
+            assertEquals(90.0, Heading.azimuthFromRotationMatrix(matrix, 0)!!, 1e-6)
+        }
+    }
+
+    @Test
+    fun sidewaysPhoneKeepsBearingWhenAimingUpAndDown() {
+        // 縦画面のまま左右の側面を上にして、背面を北から上下に 45° まで傾ける。
+        for (side in listOf(-1f, 1f)) {
+            for (pitch in -45..45) {
+                val c = cos(Math.toRadians(pitch.toDouble())).toFloat()
+                val s = sin(Math.toRadians(pitch.toDouble())).toFloat()
+                val matrix = floatArrayOf(0f, side, 0f, side * s, 0f, -c, -side * c, 0f, -s)
+                val angle = Heading.azimuthFromRotationMatrix(matrix, 0)!!
+                assertEquals(0.0, Heading.delta(0.0, angle), 1e-6)
+            }
+        }
+    }
+
+    @Test
+    fun azimuthBlendsFromTopToBackAcrossNorth() {
+        // 上端が北から西へ 5° ずれた状態から、背面を北に向けて起こす。
+        val c = cos(Math.toRadians(5.0)).toFloat()
+        val s = sin(Math.toRadians(5.0)).toFloat()
+        var previous = -5.0
+        for (tilt in 0..90) {
+            val a = cos(Math.toRadians(tilt.toDouble())).toFloat()
+            val b = sin(Math.toRadians(tilt.toDouble())).toFloat()
+            val matrix = floatArrayOf(c, -s, 0f, a * s, a * c, -b, b * s, b * c, a)
+            val angle = Heading.delta(0.0, Heading.azimuthFromRotationMatrix(matrix)!!)
+            assertTrue(abs(angle - previous) < 0.2, "傾き ${tilt}° で $previous から $angle に変化")
+            if (tilt == 0) assertEquals(-5.0, angle, 1e-6)
+            if (tilt == 45) assertTrue(angle in -4.0..-3.0)
+            previous = angle
+        }
+        assertEquals(0.0, previous, 1e-6)
+    }
+
+    @Test
     fun azimuthFaceDownAndDegenerate() {
-        // 水平に持って画面を下に向け、背面が真上(Y が北、Z が下)→ Y - Z の水平成分は Y のみなので北
+        // 水平に持って画面を下に向け、背面が真上なので上端の北を使う。
         assertEquals(0.0, Heading.azimuthFromRotationMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f))!!, 1e-6)
         // Y と Z の水平成分が打ち消し合う退化ケースは方位なし
-        assertNull(Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 0.5f, 0.5f, 0f, 0f, 0f)))
+        val a = cos(Math.toRadians(45.0)).toFloat()
+        assertNull(Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, a, a, 0f, -a, a)))
     }
 
     @Test

@@ -27,8 +27,8 @@ object Heading {
      * Android の回転行列(端末座標→世界座標 [東, 北, 上]、行優先 3×3)から、端末を向けている方位角を求める。
      *
      * 端末を立てて構えたときは背面(-Z)の向き、水平に持ったときは上端(+Y)の向きを使う。
-     * 両者の水平成分は同じ向きになるため、Y - Z の水平成分を使えば途中の傾きでも向きが連続する。
-     * 真上/真下を向いていて水平成分が無い場合は null。
+     * 端末を左右に傾けると上端と背面の方位がずれる。画面を起こすにつれて背面の比重を増やし、
+     * 垂直に立てたときは上端の傾きが方位に影響しないようにする。水平成分が打ち消し合う場合は null。
      *
      * 画面を回して横向きに表示しているときは、画面の上に当たる端末の辺が変わる。[screenRotationDeg] は Android の
      * `Display.getRotation` の角度(0・90・180・270)で、90 は端末を反時計回りに倒し、右の辺(+X)が上に来た状態。
@@ -42,8 +42,17 @@ object Heading {
             270 -> 0 to -1
             else -> 1 to 1
         }
-        val east = (sign * r[column] - r[2]).toDouble()
-        val north = (sign * r[3 + column] - r[5]).toDouble()
+        // 縦画面のまま端末を横にすると画面の上端は横を向く。画面の左右軸が水平から
+        // 45° 以上起きたら背面だけを使い、そこまでは両端で変化が緩やかな曲線で切り替える。
+        val sideColumn = 1 - column
+        val sideUp = r[6 + sideColumn].toDouble()
+        val t = (2 * sideUp * sideUp).coerceAtMost(1.0)
+        val sideways = t * t * (3 - 2 * t)
+        // 通常は水平からの傾き θ に対する cos²θ を上端の重みにし、横に倒した分を背面に移す。
+        val topWeight = r[8].toDouble() * r[8] * (1 - sideways)
+        val backWeight = 1 - topWeight
+        val east = topWeight * sign * r[column] - backWeight * r[2]
+        val north = topWeight * sign * r[3 + column] - backWeight * r[5]
         if (hypot(east, north) < 1e-3) return null
         return normalize(Math.toDegrees(atan2(east, north)))
     }

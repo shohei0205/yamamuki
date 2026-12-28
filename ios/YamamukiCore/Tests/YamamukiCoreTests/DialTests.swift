@@ -20,6 +20,89 @@ final class HeadingTests: XCTestCase {
         XCTAssertEqual(Heading.directionIndex(340), 15)
     }
 
+    /// 背面を `back` の方位へ向け、上へ `pitch`、時計回りの反対(右の辺が上)へ `roll` 傾けた端末の回転行列。
+    private func rotation(back: Double, pitch: Double, roll: Double) -> [Double] {
+        let (b, p, q) = (back * .pi / 180, pitch * .pi / 180, roll * .pi / 180)
+        let forward = [sin(b) * cos(p), cos(b) * cos(p), sin(p)]
+        let right = [cos(b), -sin(b), 0]
+        let up = [-sin(b) * sin(p), -cos(b) * sin(p), cos(p)]
+        let x = (0..<3).map { cos(q) * right[$0] + sin(q) * up[$0] }
+        let y = (0..<3).map { -sin(q) * right[$0] + cos(q) * up[$0] }
+        return (0..<3).flatMap { [x[$0], y[$0], -forward[$0]] }
+    }
+
+    private func assertAzimuth(_ expected: Double, _ r: [Double], screen: Int = 0, accuracy: Double = 1e-6,
+                               _ message: String = "", line: UInt = #line) {
+        guard let actual = Heading.azimuthFromRotationMatrix(r, screenRotationDeg: screen) else {
+            return XCTFail("方位なし \(message)", line: line)
+        }
+        XCTAssertEqual(Heading.delta(expected, actual), 0, accuracy: accuracy, message, line: line)
+    }
+
+    func testAzimuthWhenFlat() {
+        // 水平に置き、上端が北・東
+        assertAzimuth(0, [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        assertAzimuth(90, [0, 1, 0, -1, 0, 0, 0, 0, 1])
+        // 横画面では画面の上に当たる辺
+        assertAzimuth(90, [1, 0, 0, 0, 1, 0, 0, 0, 1], screen: 90)
+        assertAzimuth(180, [1, 0, 0, 0, 1, 0, 0, 0, 1], screen: 180)
+        assertAzimuth(270, [1, 0, 0, 0, 1, 0, 0, 0, 1], screen: 270)
+    }
+
+    func testAzimuthWhenUpright() {
+        // 縦に立てて背面が北・西
+        assertAzimuth(0, [1, 0, 0, 0, 0, -1, 0, 1, 0])
+        assertAzimuth(270, [0, 0, 1, -1, 0, 0, 0, 1, 0])
+        // 横画面にして立てる
+        assertAzimuth(0, [0, -1, 0, 0, 0, -1, 1, 0, 0], screen: 90)
+        assertAzimuth(0, [0, 1, 0, 0, 0, -1, -1, 0, 0], screen: 270)
+    }
+
+    func testAzimuthKeepsBackDirectionWhenRolledUpright() {
+        // 縦画面のまま背面を東に向けて、左右の横置きまで倒す。
+        for roll in stride(from: -90.0, through: 90, by: 1) {
+            assertAzimuth(90, rotation(back: 90, pitch: 0, roll: roll), "左右の傾き \(roll)°")
+        }
+    }
+
+    func testSidewaysPhoneKeepsBearingWhenAimingUpAndDown() {
+        // 縦画面のまま横に倒し、背面を上下 45° まで傾ける。
+        for roll in [-90.0, 90] {
+            for pitch in stride(from: -45.0, through: 45, by: 1) {
+                assertAzimuth(350, rotation(back: 350, pitch: pitch, roll: roll), "左右 \(roll)° 上下 \(pitch)°")
+            }
+        }
+    }
+
+    func testAzimuthDoesNotFlipWhenLookingUp() {
+        // 縦に持って見上げる。45° を超えても方位が裏返らない。
+        for pitch in stride(from: 0.0, through: 85, by: 1) {
+            assertAzimuth(120, rotation(back: 120, pitch: pitch, roll: 0), "上 \(pitch)°")
+            assertAzimuth(120, rotation(back: 120, pitch: pitch, roll: 5), accuracy: 5.1, "上 \(pitch)°")
+        }
+    }
+
+    func testAzimuthBlendsFromTopToBack() {
+        // 上端が北から西へ 5° ずれた状態から、背面を北に向けて起こす。
+        let (c, s) = (cos(5 * Double.pi / 180), sin(5 * Double.pi / 180))
+        var previous = -5.0
+        for tilt in 0...90 {
+            let (a, b) = (cos(Double(tilt) * .pi / 180), sin(Double(tilt) * .pi / 180))
+            let r = [c, -s, 0, a * s, a * c, -b, b * s, b * c, a]
+            guard let azimuth = Heading.azimuthFromRotationMatrix(r) else { return XCTFail("傾き \(tilt)° で方位なし") }
+            let angle = Heading.delta(0, azimuth)
+            XCTAssertLessThan(abs(angle - previous), 0.2, "傾き \(tilt)°")
+            if tilt == 0 { XCTAssertEqual(angle, -5, accuracy: 1e-6) }
+            previous = angle
+        }
+        XCTAssertEqual(previous, 0, accuracy: 1e-6)
+    }
+
+    func testAzimuthIsNilWhenHorizontalPartsCancel() {
+        // 上下を逆さに持って 45° 見下ろすと、上端と背面の水平成分が打ち消し合う。
+        XCTAssertNil(Heading.azimuthFromRotationMatrix(rotation(back: 0, pitch: -45, roll: 180)))
+    }
+
 }
 
 final class DialGeometryTests: XCTestCase {
