@@ -41,6 +41,8 @@ PLATFORM_ONLY = {
     "dial_permission_open_settings": "ios",
     # 設定画面から進んだ画面の戻るボタンの読み上げ。iOS はナビゲーションの標準の戻るボタンを使う。
     "common_back": "android",
+    # 「戻る」の 1 回目で出す案内。iOS には、アプリを閉じる「戻る」の操作が無い。
+    "dial_back_again_to_exit": "android",
 }
 
 JAPANESE = re.compile(r"[぀-ヿ㐀-鿿＀-￯]")

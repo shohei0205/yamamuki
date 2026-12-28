@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.hardware.GeomagneticField
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +69,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -229,6 +231,12 @@ private val MAP_BUTTON_GAP = 12.dp
 
 /** 左右の下のボタンの列(2 つずつ)の高さ。 */
 private val MAP_BUTTONS_HEIGHT = MAP_BUTTON_SIZE * 2 + MAP_BUTTON_GAP
+
+/** 端からの「戻る」のスワイプを無効にする帯の高さ。OS が受け付ける上限(左右の端それぞれ縦 200dp)に合わせる。 */
+private val BACK_EXCLUSION_HEIGHT = 200.dp
+
+/** 「戻る」の 1 回目から、もう一度の「戻る」でアプリを閉じるまでの時間(ミリ秒)。 */
+private const val EXIT_CONFIRM_MS = 2_000L
 
 /** 横画面プレビューの、画面の上下の端から部品までの間。 */
 private val PREVIEW_MARGIN = 8.dp
@@ -519,6 +527,8 @@ fun DialScreen(
     var landscapeFov by rememberSaveable { mutableStateOf<Double?>(null) }
     var landscapeTilt by rememberSaveable { mutableStateOf(0.0) }
     val landscape = panorama && landscapeRequested
+    // 横画面プレビューや、設定・検索などの重ねた画面の「戻る」を先に受けるよう、それらの BackHandler より前に置く。
+    ExitConfirmation()
     BackHandler(enabled = landscape) { landscapeRequested = false }
     LandscapeEffect(landscape)
     val panoramaHeading = panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading
@@ -1022,6 +1032,21 @@ fun DialScreen(
             mapShown = mapShown,
             originBottom = originBottom,
         )
+        // 指で動かせるモードでは、端から始めたスワイプが OS の「戻る」に取られて操作が途切れないようにする。OS が受け付けるのは
+        // 左右の端それぞれ縦 200dp までなので、縦画面では親指でスワイプしやすい左右のボタンのすぐ上、横画面では中央に置く。
+        // 重ねた画面では、ふだんどおり「戻る」を使えるようにする。
+        val swipeable = if (panorama) panoramaManualHeading != null else state.exploring
+        if (swipeable && !showSettings && !showSearch && !showSurfaceData) {
+            val bottom = if (landscape) ((canvasHeight.dp - BACK_EXCLUSION_HEIGHT) / 2).coerceAtLeast(0.dp) else buttonsBottom + MAP_BUTTONS_HEIGHT
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottom)
+                    .fillMaxWidth()
+                    .height(BACK_EXCLUSION_HEIGHT)
+                    .systemGestureExclusion(),
+            )
+        }
         // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す。広告を入れないビルドでは何も出さない(build.gradle.kts の ads)。
         // 横画面プレビューは、低い画面で眺望を広く見せるため、広告を出さない。
         if (!landscape) {
@@ -1858,6 +1883,26 @@ private fun touchExplorationEnabled(): Boolean {
         onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
     }
     return enabled
+}
+
+/**
+ * 地図や眺望を動かすスワイプが「戻る」と判定されてもアプリが閉じないよう、1 回目の「戻る」では案内だけを出す。
+ * [EXIT_CONFIRM_MS] のあいだは受け取りをやめ、次の「戻る」は OS のふだんの動き(アプリを抜ける)に任せる。
+ */
+@Composable
+private fun ExitConfirmation() {
+    val context = LocalContext.current
+    var confirming by remember { mutableStateOf(false) }
+    BackHandler(enabled = !confirming) {
+        confirming = true
+        Toast.makeText(context, R.string.dial_back_again_to_exit, Toast.LENGTH_SHORT).show()
+    }
+    LaunchedEffect(confirming) {
+        if (confirming) {
+            delay(EXIT_CONFIRM_MS)
+            confirming = false
+        }
+    }
 }
 
 /**
