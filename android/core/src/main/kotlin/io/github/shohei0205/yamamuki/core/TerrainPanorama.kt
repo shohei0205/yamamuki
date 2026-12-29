@@ -149,6 +149,9 @@ class PanoramaGrid(
     }
 }
 
+/** GPS で測った標高(海抜, m)[altitudeM] と、その誤差の目安(m、約 68% の確からしさ)[accuracyM]。誤差が分からなければ null。 */
+data class GpsAltitude(val altitudeM: Double, val accuracyM: Double?)
+
 /**
  * 地形データの標高から、視点から見た 360° の眺望の画像を作る(試作)。
  *
@@ -210,8 +213,11 @@ object TerrainPanorama {
     /** 視点の、地面からの高さ(m)。目の高さに [EYE_LIFT_M] を足したもの。 */
     const val EYE_ABOVE_GROUND_M = EYE_HEIGHT_M + EYE_LIFT_M
 
-    /** 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。 */
-    const val MIN_TERRAIN_FRACTION = 0.2
+    /** GPS の標高が地形データよりこれだけ(m)以上高ければ、視点に GPS の標高を使う([observerGroundM])。 */
+    const val GPS_RISE_M = 30.0
+
+    /** GPS の標高を視点に使うのに要る、地形データとの差の、誤差([GpsAltitude.accuracyM])に対する倍率。約 95% の確からしさにあたる。 */
+    const val GPS_ACCURACY_RATIO = 2.0
 
     /** たどり始める距離(km)と、距離に対する 1 歩の割合。 */
     internal const val START_KM = 0.03
@@ -322,11 +328,11 @@ object TerrainPanorama {
     fun surfaceM(rawM: Double): Double = if (rawM.isNaN() || rawM < 0) 0.0 else rawM
 
     /**
-     * [grid] で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が [MIN_TERRAIN_FRACTION] 以上なら作れる。
-     * データの外(海外、収録の無い島など)は一律 0 m とみなすので、そのまま作ると平らな面に山の札が並んでしまう。
-     * 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
+     * [grid] で眺望を作れるか。どれかの段に、標高の分かる点(陸)が 1 つでもあれば作れる。標高の分からない所は 0 m の平らな面とみなすので
+     * (色は地表データの水域で決める)、船の上や海の上空のように、視点のまわりが海だけでもよい。眺望の届く範囲に陸がまったく無い所(遠い沖、海外)では、
+     * 平らな面だけになるので作らない。
      */
-    fun hasTerrain(grid: PanoramaGrid): Boolean = grid.knownFraction(0) >= MIN_TERRAIN_FRACTION
+    fun hasTerrain(grid: PanoramaGrid): Boolean = grid.rings.indices.any { grid.knownFraction(it) > 0 }
 
     /** 登録標高がなければ、描画する地面と同じく補間値の下限を 0 m にする。 */
     fun eyeAltitude(groundM: Double?, terrainM: Double): Double =
@@ -334,6 +340,19 @@ object TerrainPanorama {
 
     /** 地面の高さ [groundM] に立つ人の視点の高さ(m、[EYE_ABOVE_GROUND_M] を足す)。地面が分からなければ 0 m に立つとみなす。 */
     fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
+
+    /**
+     * 現在地から見るときの、視点の地面の高さ(m)。ふだんは地形データの標高 [terrainM] を使う。GPS の標高 [gps] がそれより
+     * [GPS_RISE_M] m 以上、かつ誤差の [GPS_ACCURACY_RATIO] 倍以上高いときは、[gps] を使う。粗い地形データでは小さな山が消えていて、視点が実際より大きく下がり、
+     * 手前の丘が遠くの山並みを隠すことがあるため。GPS の標高には誤差があるので、差が小さいとき、GPS の方が低いとき、
+     * 誤差が分からないときは使わない。
+     */
+    fun observerGroundM(terrainM: Double, gps: GpsAltitude?): Double {
+        val accuracyM = gps?.accuracyM ?: return terrainM
+        if (!gps.altitudeM.isFinite() || !accuracyM.isFinite() || accuracyM < 0) return terrainM
+        val needed = max(GPS_RISE_M, accuracyM * GPS_ACCURACY_RATIO)
+        return if (gps.altitudeM - surfaceM(terrainM) >= needed) gps.altitudeM else terrainM
+    }
 
     /**
      * 眺望の画像のうち、列 [fromX]〜[untilX](含まない)を [out](一辺 [PanoramaView.width] × [PanoramaView.height]、
@@ -1005,6 +1024,22 @@ object PanoramaLabels {
     /** 札を重ねない範囲(画素)。上に重ねて置くボタンなど。 */
     data class Area(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
+    /** 札で隠したくない山頂の位置(画素)。 */
+    data class Summit(val x: Double, val y: Double)
+
+    /**
+     * 札 [box] が山頂 [summit] を隠すか。山頂のすぐ横やすぐ下(札の高さの [SUMMIT_CLEAR_RATIO] 倍まで)に札があるときも、
+     * 山頂の周りの稜線が隠れるので、隠すとみなす。札が山頂より上にあれば、近くても隠さない。
+     */
+    internal fun covers(box: Area, summit: Summit): Boolean {
+        val reach = (box.bottom - box.top) * SUMMIT_CLEAR_RATIO
+        return summit.x > box.left - reach && summit.x < box.right + reach && summit.y > box.top - reach && summit.y < box.bottom
+    }
+
+    /** 札 [candidate] で隠したくない山頂。[summits] から、その札の山の山頂を除く。 */
+    internal fun others(summits: List<Summit>, candidate: Candidate): List<Summit> =
+        summits.filter { it.x != candidate.x || it.y != candidate.peakY }
+
     /** ([x], [y]) から [reach] 画素以内にある [boxes] のうち、最も近いものの番号。無ければ null。同じ近さなら先のものを選ぶ。 */
     fun nearest(boxes: List<Area>, x: Double, y: Double, reach: Double): Int? {
         // 隣り合う札では、まわりの受ける範囲が重なる。先に見つけた札ではなく、近い方を選ぶ。
@@ -1015,6 +1050,9 @@ object PanoramaLabels {
     /** 計算の誤差で、ちょうど [place] の gap だけ離れた札を重なっているとみなさないための余裕(画素)。 */
     private const val SLACK = 1e-6
 
+    /** ほかの山の山頂から札を離す距離の、札の高さに対する割合。山頂の点と、その周りの稜線の形が見えるようにする。 */
+    private const val SUMMIT_CLEAR_RATIO = 0.25
+
     /** 山頂のすぐ下から、札とすきまの何段分までのずれなら、線が無くてもどの山の札か分かるとみなすか。 */
     private const val NEAR_STEPS = 1.5
 
@@ -1022,6 +1060,7 @@ object PanoramaLabels {
      * [candidates](出す順)から、互いに [gap] 画素以上離れるように最大 [maxCount] 枚を選ぶ。画面の横幅 [widthPx] の外に
      * はみ出す札は出さない。縦は [minTop](上の方位の目盛りの下端)から [maxBottom](下のボタンの上端)までに収める。
      * [avoid] の範囲からも [gap] 画素以上離す。山頂が [visibleTop] より上にある山は、画面に見えていないので上下にずらさない。
+     * [summits] の山頂は、ほかの山の札でなるべく隠さない。隠さずに置ける所が無ければ、隠れても札を出す。
      */
     fun place(
         candidates: List<Candidate>,
@@ -1033,6 +1072,7 @@ object PanoramaLabels {
         maxBottom: Double = Double.POSITIVE_INFINITY,
         avoid: List<Area> = emptyList(),
         visibleTop: Double = Double.NEGATIVE_INFINITY,
+        summits: List<Summit> = emptyList(),
     ): List<Placed> {
         val boxes = avoid.toMutableList()
         val out = ArrayList<Placed>()
@@ -1043,26 +1083,31 @@ object PanoramaLabels {
             if (left < 0 || right > widthPx) continue
             // 横に重なる札とボタンだけを、縦の位置を決めるときに見る。
             val near = boxes.filter { it.left < right + gap && left - gap < it.right }
-            fun fits(bottom: Double): Boolean {
-                val top = bottom - c.height
-                if (top < minTop - SLACK || bottom > maxBottom + SLACK) return false
-                return near.none { it.top < bottom + gap - SLACK && top - gap + SLACK < it.bottom }
-            }
+            val otherSummits = others(summits, c)
             val step = c.height + gap
-            var bottom = (0 until levels).map { c.bottom - it * step }.firstOrNull { fits(it) }
             // 上端に付けたときと、山頂の下に(上に置くときと同じだけ離して)置いたときの、札の下端。
             val topmost = minTop + c.height
             val below = maxOf(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
             val blockedByTop = c.bottom - (levels - 1) * step - c.height < minTop
-            if (bottom == null && blockedByTop && c.peakY >= visibleTop && c.peakY <= maxBottom) {
+            // 札の下端の位置を探す。[clear] なら、ほかの山の山頂を隠す所を除く。
+            fun find(clear: Boolean): Double? {
+                fun fits(bottom: Double): Boolean {
+                    val top = bottom - c.height
+                    if (top < minTop - SLACK || bottom > maxBottom + SLACK) return false
+                    if (clear && otherSummits.any { covers(Area(left, top, right, bottom), it) }) return false
+                    return near.none { it.top < bottom + gap - SLACK && top - gap + SLACK < it.bottom }
+                }
+                (0 until levels).map { c.bottom - it * step }.firstOrNull { fits(it) }?.let { return it }
+                if (!blockedByTop || c.peakY < visibleTop || c.peakY > maxBottom) return null
                 // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に置く。
                 val anchor = if (c.bottom >= topmost) c.bottom else if (topmost <= c.peakY) topmost else below
                 // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
                 fun rank(spot: Double) = if (spot <= c.peakY) 0 else if (spot - c.height >= c.peakY) 1 else 2
-                bottom = (listOf(anchor, below) + near.flatMap { listOf(it.top - gap, it.bottom + gap + c.height) })
+                return (listOf(anchor, below) + near.flatMap { listOf(it.top - gap, it.bottom + gap + c.height) })
                     .filter { abs(it - anchor) <= levels * step + SLACK && fits(it) }
                     .minWithOrNull(compareBy({ rank(it) }, { abs(it - anchor) }))
             }
+            val bottom = (if (otherSummits.isEmpty()) null else find(clear = true)) ?: find(clear = false)
             if (bottom != null) {
                 boxes += Area(left, bottom - c.height, right, bottom)
                 out += Placed(index, bottom, pointer = topmost <= c.peakY + SLACK || abs(bottom - below) > NEAR_STEPS * step)

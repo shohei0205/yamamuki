@@ -223,4 +223,55 @@ final class PanoramaLabelTrackerTests: XCTestCase {
         XCTAssertFalse(tracker.isShown("a"))
         XCTAssertTrue(at(700, 98).isEmpty)
     }
+
+    func testSlidesLabelOffSummitOfNewPeak() throws {
+        let tracker = PanoramaLabelTracker()
+        let front = PanoramaLabels.Candidate(x: 310, bottom: 195, width: 80, height: 20, peakY: 205)
+        let back = PanoramaLabels.Candidate(x: 300, bottom: 175, width: 80, height: 20, peakY: 185)
+        func at(_ ms: Double, _ ids: [String], _ candidates: [PanoramaLabels.Candidate]) -> [String: Double] {
+            let shown = tracker.update(nowMs: ms, ids: ids, candidates: candidates, widthPx: 600, maxCount: 15, layoutKey: [0], edgeMargin: 8)
+            return Dictionary(uniqueKeysWithValues: shown.map { (ids[$0.index], $0.bottom) })
+        }
+        _ = at(0, ["front"], [front])
+        XCTAssertEqual(at(300, ["front"], [front])["front"], 195)
+        // 奥の山が出る前は動かさず、出るときに、その山頂を隠さない段へ滑らせて、あとは止まる。
+        for ms in stride(from: 400.0, to: 6000.0, by: 16.0) { _ = at(ms, ["front", "back"], [front, back]) }
+        let settled = at(6000, ["front", "back"], [front, back])
+        XCTAssertEqual(settled.keys.sorted(), ["back", "front"])
+        let bottom = try XCTUnwrap(settled["front"])
+        XCTAssertTrue(bottom - 20 > 185 || bottom < 185)
+        XCTAssertFalse(tracker.animating)
+        XCTAssertEqual(settled, at(9000, ["front", "back"], [front, back]))
+    }
+
+    /// 山が多いときに向きを変えて止めたら、札も止まる。山頂を隠さない所へ動かす処理が、場所を空ける処理などと取り合って、動き続けないこと。
+    func testSettlesAfterTurningStops() {
+        for (count, seed) in [(20, 169), (20, 218), (30, 96), (30, 118), (30, 250), (40, 31), (40, 49), (40, 131)] {
+            // 両 OS で同じ並びになるよう、乱数は自前で作る。
+            var state = Int64(seed * 7919 + count)
+            func random() -> Double {
+                state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff
+                return Double(state >> 8) / 8_388_608
+            }
+            var peaks: [(x: Double, peakY: Double, width: Double)] = []
+            for _ in 0..<count {
+                let x: Double = random() * 900 - 150
+                let peakY: Double = 200 + random() * 100
+                let width: Double = 40 + random() * 60
+                peaks.append((x, peakY, width))
+            }
+            let speed: Double = (random() - 0.5) * 0.1
+            let ids = peaks.indices.map { String($0) }
+            let tracker = PanoramaLabelTracker()
+            for ms in stride(from: 0.0, to: 24_600.0, by: 16.0) {
+                let moved: Double = speed * min(ms, 9600)
+                let candidates = peaks.map {
+                    PanoramaLabels.Candidate(x: $0.x + moved, bottom: $0.peakY - 10, width: $0.width, height: 23, peakY: $0.peakY)
+                }
+                _ = tracker.update(nowMs: ms, ids: ids, candidates: candidates, widthPx: 844, maxCount: 15, layoutKey: [0],
+                                   edgeMargin: 8, minTop: 100, maxBottom: 330)
+            }
+            XCTAssertFalse(tracker.animating, "\(count) peaks, seed \(seed)")
+        }
+    }
 }

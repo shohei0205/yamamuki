@@ -168,11 +168,11 @@ import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.core.degreeText
 import io.github.shohei0205.yamamuki.core.distanceText
 import io.github.shohei0205.yamamuki.core.elevationText
+import io.github.shohei0205.yamamuki.sensor.gpsAltitude
 import io.github.shohei0205.yamamuki.sensor.headingAccuracyLowUpdates
 import io.github.shohei0205.yamamuki.sensor.isOnWifi
 import io.github.shohei0205.yamamuki.sensor.locationUpdates
 import io.github.shohei0205.yamamuki.sensor.magneticHeadingUpdates
-import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
 import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.util.Log
@@ -389,8 +389,8 @@ fun DialScreen(
         if (!hasPermission) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             locationUpdates(context, precision.locationIntervalMs).collect {
-                val msl = withContext(Dispatchers.IO) { mslAltitudeM(context, it) }
-                viewModel.onLocation(GeoPoint(it.latitude, it.longitude, it.altitude, msl))
+                val gps = withContext(Dispatchers.IO) { gpsAltitude(context, it) }
+                viewModel.onLocation(GeoPoint(it.latitude, it.longitude, it.altitude, gps?.altitudeM, gps))
             }
         }
     }
@@ -563,7 +563,9 @@ fun DialScreen(
             try {
                 // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
                 val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
-                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu, panoramaDistanceKm, map) { preview ->
+                val viewpoint = currentViewpoint
+                val gps = if (viewpoint == null) observer.gpsAltitude else null
+                val built = builder.build(observer.latitude, observer.longitude, viewpoint?.elevationM, gps, currentGpu, panoramaDistanceKm, map) { preview ->
                     previewShown = true
                     panoramaFailed = false
                     panoramaImage = preview
