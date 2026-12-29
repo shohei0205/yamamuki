@@ -516,4 +516,38 @@ class TerrainPanoramaTest {
         assertEquals(listOf(false, false, true), pointers(119.0, 119.0, 119.0))
         assertEquals(listOf(false), pointers(20.0))
     }
+
+    @Test
+    fun observerUsesGpsAltitudeOnlyWhenClearlyHigher() {
+        // 日和田山の山頂近く(低精細の地形では 179 m、GPS では 266 m)と、上空。
+        assertEquals(266.0, TerrainPanorama.observerGroundM(179.0, 266.0))
+        assertEquals(1500.0, TerrainPanorama.observerGroundM(200.0, 1500.0))
+        // 差が小さい・GPS の方が低い・GPS の標高が分からないときは、地形の標高。
+        assertEquals(230.0, TerrainPanorama.observerGroundM(200.0, 230.0))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, 229.9))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, 100.0))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, null))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, Double.NaN))
+        // 海(0 m 未満)とデータの外は 0 m と比べる。
+        assertEquals(40.0, TerrainPanorama.observerGroundM(Double.NaN, 40.0))
+        assertTrue(TerrainPanorama.observerGroundM(Double.NaN, 10.0).isNaN())
+    }
+
+    @Test
+    fun labelsDoNotHideOtherSummits() {
+        // 手前の低い山(0)の札が、奥の高い山(1)の山頂(300, 185)にちょうど重なる。
+        val candidates = listOf(
+            PanoramaLabels.Candidate(310.0, 195.0, 80.0, 20.0, 205.0),
+            PanoramaLabels.Candidate(300.0, 175.0, 80.0, 20.0, 185.0),
+        )
+        val summits = candidates.map { PanoramaLabels.Summit(it.x, it.peakY) }
+        fun place(summits: List<PanoramaLabels.Summit>, minTop: Double) =
+            PanoramaLabels.place(candidates, 600.0, maxCount = 5, minTop = minTop, summits = summits).map { it.index to it.bottom }
+        assertEquals(195.0, place(emptyList(), 0.0).first().second)
+        // 1 段上げて山頂を見せる。奥の山の札は、それを避けてさらに上へ置く。
+        assertEquals(listOf(0 to 171.0, 1 to 127.0), place(summits, 0.0))
+        // 隠さずに置ける所が無ければ、隠れても札を出す。
+        val low = PanoramaLabels.place(candidates.take(1), 600.0, maxCount = 5, minTop = 170.0, maxBottom = 200.0, summits = summits)
+        assertEquals(195.0, low.single().bottom)
+    }
 }

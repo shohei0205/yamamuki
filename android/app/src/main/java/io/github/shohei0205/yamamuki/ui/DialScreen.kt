@@ -563,7 +563,9 @@ fun DialScreen(
             try {
                 // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
                 val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
-                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu, panoramaDistanceKm, map) { preview ->
+                val viewpoint = currentViewpoint
+                val gpsM = if (viewpoint == null) observer.mslAltitudeM else null
+                val built = builder.build(observer.latitude, observer.longitude, viewpoint?.elevationM, gpsM, currentGpu, panoramaDistanceKm, map) { preview ->
                     previewShown = true
                     panoramaFailed = false
                     panoramaImage = preview

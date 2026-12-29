@@ -512,4 +512,37 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(placed([119, 119, 119]).map(\.pointer), [false, false, true])
         XCTAssertEqual(placed([20]).map(\.pointer), [false])
     }
+
+    func testObserverUsesGpsAltitudeOnlyWhenClearlyHigher() {
+        // 日和田山の山頂近く(低精細の地形では 179 m、GPS では 266 m)と、上空。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 179, gpsM: 266), 266)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 1500), 1500)
+        // 差が小さい・GPS の方が低い・GPS の標高が分からないときは、地形の標高。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 230), 230)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 229.9), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 100), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: nil), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: .nan), 200)
+        // 海(0 m 未満)とデータの外は 0 m と比べる。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: .nan, gpsM: 40), 40)
+        XCTAssertTrue(TerrainPanorama.observerGroundM(terrainM: .nan, gpsM: 10).isNaN)
+    }
+
+    func testLabelsDoNotHideOtherSummits() {
+        // 手前の低い山(0)の札が、奥の高い山(1)の山頂(300, 185)にちょうど重なる。
+        let candidates = [
+            PanoramaLabels.Candidate(x: 310, bottom: 195, width: 80, height: 20, peakY: 205),
+            PanoramaLabels.Candidate(x: 300, bottom: 175, width: 80, height: 20, peakY: 185),
+        ]
+        let summits = candidates.map { PanoramaLabels.Summit(x: $0.x, y: $0.peakY) }
+        let plain = PanoramaLabels.place(candidates, widthPx: 600, maxCount: 5, minTop: 0)
+        XCTAssertEqual(plain.first?.bottom, 195)
+        // 1 段上げて山頂を見せる。奥の山の札は、それを避けてさらに上へ置く。
+        let clear = PanoramaLabels.place(candidates, widthPx: 600, maxCount: 5, minTop: 0, summits: summits)
+        XCTAssertEqual(clear.map(\.index), [0, 1])
+        XCTAssertEqual(clear.map(\.bottom), [171, 127])
+        // 隠さずに置ける所が無ければ、隠れても札を出す。
+        let low = PanoramaLabels.place([candidates[0]], widthPx: 600, maxCount: 5, minTop: 170, maxBottom: 200, summits: summits)
+        XCTAssertEqual(low.map(\.bottom), [195])
+    }
 }

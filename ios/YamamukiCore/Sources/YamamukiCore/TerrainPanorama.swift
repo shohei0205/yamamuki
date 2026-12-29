@@ -202,6 +202,9 @@ public enum TerrainPanorama {
     /// 視点の、地面からの高さ(m)。目の高さに `eyeLiftM` を足したもの。
     public static let eyeAboveGroundM = eyeHeightM + eyeLiftM
 
+    /// GPS の標高が地形データよりこれだけ(m)以上高ければ、視点に GPS の標高を使う(`observerGroundM(terrainM:gpsM:)`)。
+    public static let gpsRiseM = 30.0
+
     /// 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。
     public static let minTerrainFraction = 0.2
 
@@ -316,6 +319,14 @@ public enum TerrainPanorama {
     public static func eyeAltitude(_ groundM: Double?) -> Double {
         if let groundM, groundM.isFinite { return groundM + eyeAboveGroundM }
         return eyeAboveGroundM
+    }
+
+    /// 現在地から見るときの、視点の地面の高さ(m)。ふだんは地形データの標高 `terrainM` を使う。GPS の標高(海抜)`gpsM` がそれより
+    /// `gpsRiseM` m 以上高いときは、`gpsM` を使う。粗い地形データでは小さな山が消えていて、視点が実際より大きく下がり、
+    /// 手前の丘が遠くの山並みを隠すことがあるため。GPS の標高には誤差があるので、差が小さいときと、GPS の方が低いときは使わない。
+    public static func observerGroundM(terrainM: Double, gpsM: Double?) -> Double {
+        guard let gpsM, gpsM.isFinite, gpsM - surfaceM(terrainM) >= gpsRiseM else { return terrainM }
+        return gpsM
     }
 
     /// 眺望の画像全体(一辺 `view.width` × `view.height`、0xAARRGGBB)。
@@ -983,6 +994,29 @@ public enum PanoramaLabels {
         }
     }
 
+    /// 札で隠したくない山頂の位置(画素)。
+    public struct Summit: Equatable, Sendable {
+        public let x: Double
+        public let y: Double
+
+        public init(x: Double, y: Double) {
+            self.x = x
+            self.y = y
+        }
+    }
+
+    /// 札 `box` が山頂 `summit` を隠すか。山頂のすぐ横やすぐ下(札の高さの `summitClearRatio` 倍まで)に札があるときも、
+    /// 山頂の周りの稜線が隠れるので、隠すとみなす。札が山頂より上にあれば、近くても隠さない。
+    static func covers(_ box: Area, _ summit: Summit) -> Bool {
+        let reach = (box.bottom - box.top) * summitClearRatio
+        return summit.x > box.left - reach && summit.x < box.right + reach && summit.y > box.top - reach && summit.y < box.bottom
+    }
+
+    /// 札 `candidate` で隠したくない山頂。`summits` から、その札の山の山頂を除く。
+    static func others(_ summits: [Summit], _ candidate: Candidate) -> [Summit] {
+        summits.filter { $0.x != candidate.x || $0.y != candidate.peakY }
+    }
+
     /// (`x`, `y`) から `reach` 画素以内にある `boxes` のうち、最も近いものの番号。無ければ nil。同じ近さなら先のものを選ぶ。
     public static func nearest(_ boxes: [Area], x: Double, y: Double, reach: Double) -> Int? {
         // 隣り合う札では、まわりの受ける範囲が重なる。先に見つけた札ではなく、近い方を選ぶ。
@@ -997,15 +1031,20 @@ public enum PanoramaLabels {
     /// 計算の誤差で、ちょうど `place` の gap だけ離れた札を重なっているとみなさないための余裕(画素)。
     private static let slack = 1e-6
 
+    /// ほかの山の山頂から札を離す距離の、札の高さに対する割合。山頂の点と、その周りの稜線の形が見えるようにする。
+    private static let summitClearRatio = 0.25
+
     /// 山頂のすぐ下から、札とすきまの何段分までのずれなら、線が無くてもどの山の札か分かるとみなすか。
     private static let nearSteps = 1.5
 
     /// `candidates`(出す順)から、互いに `gap` 画素以上離れるように最大 `maxCount` 枚を選ぶ。画面の横幅 `widthPx` の外に
     /// はみ出す札は出さない。縦は `minTop`(上の方位の目盛りの下端)から `maxBottom`(下のボタンの上端)までに収める。
     /// `avoid` の範囲からも `gap` 画素以上離す。山頂が `visibleTop` より上にある山は、画面に見えていないので上下にずらさない。
+    /// `summits` の山頂は、ほかの山の札でなるべく隠さない。隠さずに置ける所が無ければ、隠れても札を出す。
     public static func place(
         _ candidates: [Candidate], widthPx: Double, maxCount: Int, levels: Int = 3, gap: Double = 4,
-        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = [], visibleTop: Double = -.infinity
+        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [Area] = [], visibleTop: Double = -.infinity,
+        summits: [Summit] = []
     ) -> [Placed] {
         var boxes = avoid
         var out: [Placed] = []
@@ -1016,18 +1055,24 @@ public enum PanoramaLabels {
             if left < 0 || right > widthPx { continue }
             // 横に重なる札とボタンだけを、縦の位置を決めるときに見る。
             let near = boxes.filter { $0.left < right + gap && left - gap < $0.right }
-            func fits(_ bottom: Double) -> Bool {
-                let top = bottom - c.height
-                if top < minTop - slack || bottom > maxBottom + slack { return false }
-                return !near.contains { $0.top < bottom + gap - slack && top - gap + slack < $0.bottom }
-            }
+            let otherSummits = others(summits, c)
             let step = c.height + gap
-            var bottom = (0..<max(levels, 0)).map { c.bottom - Double($0) * step }.first(where: fits)
             // 上端に付けたときと、山頂の下に(上に置くときと同じだけ離して)置いたときの、札の下端。
             let topmost = minTop + c.height
             let below = max(minTop, c.peakY + (c.peakY - c.bottom)) + c.height
             let blockedByTop = c.bottom - Double(levels - 1) * step - c.height < minTop
-            if bottom == nil, blockedByTop, c.peakY >= visibleTop, c.peakY <= maxBottom {
+            // 札の下端の位置を探す。`clear` なら、ほかの山の山頂を隠す所を除く。
+            func find(clear: Bool) -> Double? {
+                func fits(_ bottom: Double) -> Bool {
+                    let top = bottom - c.height
+                    if top < minTop - slack || bottom > maxBottom + slack { return false }
+                    let box = Area(left: left, top: top, right: right, bottom: bottom)
+                    if clear, otherSummits.contains(where: { covers(box, $0) }) { return false }
+                    return !near.contains { $0.top < bottom + gap - slack && top - gap + slack < $0.bottom }
+                }
+                let stacked = (0..<max(levels, 0)).map { c.bottom - Double($0) * step }
+                if let spot = stacked.first(where: fits) { return spot }
+                guard blockedByTop, c.peakY >= visibleTop, c.peakY <= maxBottom else { return nil }
                 // 上端に付けても山頂にかかる(または山頂がそれより上にある)ときは、山頂の下に置く。
                 let anchor = c.bottom >= topmost ? c.bottom : (topmost <= c.peakY ? topmost : below)
                 // ほかの札のすぐ上・すぐ下も候補にし、山頂の上、山頂の下、山頂にかかる所の順に、本来の位置に最も近い所へ置く。
@@ -1038,8 +1083,9 @@ public enum PanoramaLabels {
                 }
                 func rank(_ spot: Double) -> Int { spot <= c.peakY ? 0 : (spot - c.height >= c.peakY ? 1 : 2) }
                 let usable = spots.filter { abs($0 - anchor) <= Double(levels) * step + slack && fits($0) }
-                bottom = usable.min { (rank($0), abs($0 - anchor)) < (rank($1), abs($1 - anchor)) }
+                return usable.min { (rank($0), abs($0 - anchor)) < (rank($1), abs($1 - anchor)) }
             }
+            let bottom = (otherSummits.isEmpty ? nil : find(clear: true)) ?? find(clear: false)
             if let bottom {
                 boxes.append(Area(left: left, top: bottom - c.height, right: right, bottom: bottom))
                 let pointer = topmost <= c.peakY + slack || abs(bottom - below) > nearSteps * step

@@ -17,6 +17,7 @@ import kotlin.math.min
  * - 画面の横の端にかかった札は、すぐに消し始める。端での行き来で点滅しないよう、出すのは端から少し内側に入ってから。
  * - 今ある札に場所をふさがれて出せない山は、[HOLD_MS] 待ってから、じゃまをしている後の順の札をほかの段へ
  *   滑らせて出す。空いている段が無ければ、じゃまをしている札を消す。
+ * - 新しく入る山の山頂を今ある札が隠すときは、その札を隠さない段へ滑らせる。空いている段が無ければ動かさない。
  * - 拡大・縮小のときは全体を並べ直し、札を新しい位置まで滑らせる。
  *
  * 時計は読まず、時刻は [update] の引数で受け取る。
@@ -115,9 +116,13 @@ class PanoramaLabelTracker {
             else insideBy(candidates[i], 0.0).also { if (!it) entry.leaving = true }
         }
 
+        // 札でなるべく隠さない山頂。今ある札と、これから出す札の山。
+        var summits = emptyList<PanoramaLabels.Summit>()
+        fun summitOf(index: Int) = PanoramaLabels.Summit(candidates[index].x, candidates[index].peakY)
         fun place(indices: List<Int>, count: Int, areas: List<PanoramaLabels.Area>): Map<Int, PanoramaLabels.Placed> =
             PanoramaLabels.place(
                 indices.map { candidates[it] }, widthPx, count, gap = gap, minTop = minTop, maxBottom = maxBottom, avoid = areas, visibleTop = visibleTop,
+                summits = summits,
             ).associateBy { indices[it.index] }
 
         fun box(index: Int, bottom: Double): PanoramaLabels.Area {
@@ -130,6 +135,9 @@ class PanoramaLabelTracker {
                 it.top < area.bottom + gap - SLACK && area.top - gap + SLACK < it.bottom
         }
 
+        // どの山の札が出るかを先に調べ、その山と今ある札の山の山頂を隠さないように並べ直す。
+        val coming = place(eligible, maxCount, avoid).keys
+        summits = eligible.filter { it in coming || entries[ids[it]]?.leaving == false }.map { summitOf(it) }
         // 前の札が無いとしたときに出す札。消しかけの札も、ここに入れば出し直す。
         val ideal = place(eligible, maxCount, avoid)
         for (i in ideal.keys) entries[ids[i]]?.let { if (!it.evicted) it.leaving = false }
@@ -157,6 +165,8 @@ class PanoramaLabelTracker {
                 }
             }
         }
+        fun hidesSummit(index: Int, area: PanoramaLabels.Area) =
+            PanoramaLabels.others(summits, candidates[index]).any { PanoramaLabels.covers(area, it) }
         for (i in active) {
             if (relayout && i in ideal) continue
             val area = boxOf(i)
@@ -170,6 +180,12 @@ class PanoramaLabelTracker {
                     continue
                 }
                 move(i, placed)
+            } else if (hidesSummit(i, area)) {
+                // ほかの山の山頂を隠していたら、ほかの札に当たらずに隠さない所があるときだけ移す。
+                val rest = active.filter { it != i && !entries.getValue(ids[it]).leaving }.map { boxOf(it) }
+                place(listOf(i), 1, taken + reserved.values + rest)[i]
+                    ?.takeIf { !hidesSummit(i, box(i, it.bottom)) }
+                    ?.let { move(i, it) }
             }
             taken += boxOf(i)
         }

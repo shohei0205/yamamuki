@@ -223,4 +223,24 @@ final class PanoramaLabelTrackerTests: XCTestCase {
         XCTAssertFalse(tracker.isShown("a"))
         XCTAssertTrue(at(700, 98).isEmpty)
     }
+
+    func testSlidesLabelOffSummitOfNewPeak() throws {
+        let tracker = PanoramaLabelTracker()
+        let front = PanoramaLabels.Candidate(x: 310, bottom: 195, width: 80, height: 20, peakY: 205)
+        let back = PanoramaLabels.Candidate(x: 300, bottom: 175, width: 80, height: 20, peakY: 185)
+        func at(_ ms: Double, _ ids: [String], _ candidates: [PanoramaLabels.Candidate]) -> [String: Double] {
+            let shown = tracker.update(nowMs: ms, ids: ids, candidates: candidates, widthPx: 600, maxCount: 15, layoutKey: [0], edgeMargin: 8)
+            return Dictionary(uniqueKeysWithValues: shown.map { (ids[$0.index], $0.bottom) })
+        }
+        _ = at(0, ["front"], [front])
+        XCTAssertEqual(at(300, ["front"], [front])["front"], 195)
+        // 奥の山が出る前は動かさず、出るときに、その山頂を隠さない段へ滑らせて、あとは止まる。
+        for ms in stride(from: 400.0, to: 6000.0, by: 16.0) { _ = at(ms, ["front", "back"], [front, back]) }
+        let settled = at(6000, ["front", "back"], [front, back])
+        XCTAssertEqual(settled.keys.sorted(), ["back", "front"])
+        let bottom = try XCTUnwrap(settled["front"])
+        XCTAssertTrue(bottom - 20 > 185 || bottom < 185)
+        XCTAssertFalse(tracker.animating)
+        XCTAssertEqual(settled, at(9000, ["front", "back"], [front, back]))
+    }
 }

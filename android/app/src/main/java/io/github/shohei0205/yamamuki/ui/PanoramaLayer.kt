@@ -172,7 +172,8 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
 
     /**
      * 緯度 [lat]・経度 [lon] の眺望を作る。目の高さは、地面の標高 [groundM](山頂から見るときはその標高)に人の背丈を足す。
-     * [groundM] が null なら格子の地面の高さを使う。地形データが無い・使えるレベルが無ければ null。
+     * [groundM] が null なら格子の地面の高さを使う。ただし、GPS の標高 [gpsM] がそれよりはっきり高ければ [gpsM] を使う
+     * ([TerrainPanorama.observerGroundM])。地形データが無い・使えるレベルが無ければ null。
      * 作るのに時間がかかる端末でも早めに見られるよう、先に粗い下書き([TerrainPanorama.previewRings])を作って
      * [onPreview] に渡し、そのあと本番の眺望を作って返す。[gpu] なら、画像を GPU で描く(使えなければ CPU で描く)。
      * [distanceKm] km より遠くは描かない(短いほど早く作れる。[TerrainPanorama.rings])。
@@ -183,6 +184,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         lat: Double,
         lon: Double,
         groundM: Double?,
+        gpsM: Double?,
         gpu: Boolean = false,
         distanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
         map: PanoramaMap? = null,
@@ -198,11 +200,11 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 val mapScope = CoroutineScope(coroutineContext + Job(coroutineContext.job))
                 try {
                     val mapLoaded = map?.start(mapScope, lat, lon, rings.last().halfKm)
-                    val preview = buildLocked(lat, lon, groundM, TerrainPanorama.previewRings(rings), TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE,
+                    val preview = buildLocked(lat, lon, groundM, gpsM, TerrainPanorama.previewRings(rings), TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE,
                         preview = true, meshes = meshes, gpu = gpu)
                         ?: return@withContext null
                     withContext(Dispatchers.Main) { onPreview(preview) }
-                    buildLocked(lat, lon, groundM, rings, PanoramaView(), PREVIEW_SHARE, 1f, preview = false, meshes = meshes, gpu = gpu,
+                    buildLocked(lat, lon, groundM, gpsM, rings, PanoramaView(), PREVIEW_SHARE, 1f, preview = false, meshes = meshes, gpu = gpu,
                         map = mapLoaded)
                 } finally {
                     // 途中でやめたときと、地形データが無くて作れなかったときは、地図を取るのもやめる。
@@ -223,6 +225,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         lat: Double,
         lon: Double,
         groundM: Double?,
+        gpsM: Double?,
         rings: List<PanoramaRing>,
         base: PanoramaView,
         progressFrom: Float,
@@ -294,7 +297,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         ensureActive()
         val loadedMap = map?.invoke()
         val texture = loadedMap?.texture
-        val eyeM = TerrainPanorama.eyeAltitude(groundM ?: measured.heightAt(0.0, 0.0))
+        val eyeM = TerrainPanorama.eyeAltitude(groundM ?: TerrainPanorama.observerGroundM(measured.heightAt(0.0, 0.0), gpsM))
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         val grid = PanoramaFoot.lowered(measured, eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。

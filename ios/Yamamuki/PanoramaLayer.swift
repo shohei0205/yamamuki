@@ -84,20 +84,21 @@ actor PanoramaBuilder {
     }
 
     /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
-    /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
+    /// `groundM` が nil なら格子の地面の高さを使う。ただし、GPS の標高 `gpsM` がそれよりはっきり高ければ `gpsM` を使う
+    /// (`TerrainPanorama.observerGroundM(terrainM:gpsM:)`)。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
     /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
     /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRingsFor(_:)`・`previewView`)を作る。
     /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。`distanceKm` km より遠くは描かない
     /// (短いほど早く作れる。`TerrainPanorama.ringsFor(distanceKm:)`)。
     /// `map` があれば、地面にその地図を貼る。取れなければ(圏外など)、地表データの色で描く。
     func build(
-        lat: Double, lon: Double, groundM: Double?, preview: Bool = false, gpu: Bool = false,
+        lat: Double, lon: Double, groundM: Double?, gpsM: Double?, preview: Bool = false, gpu: Bool = false,
         distanceKm: Int = TerrainPanorama.defaultDistanceKm, map: PanoramaMap? = nil, progress: @escaping @Sendable (Double) -> Void
     ) async -> PanoramaImage? {
         // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
         let stop = StopFlag()
         return await withTaskCancellationHandler {
-            await self.buildNow(lat: lat, lon: lon, groundM: groundM, preview: preview, gpu: gpu, distanceKm: distanceKm, map: map,
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, gpsM: gpsM, preview: preview, gpu: gpu, distanceKm: distanceKm, map: map,
                                 stop: stop, progress: progress)
         } onCancel: {
             stop.set()
@@ -105,7 +106,7 @@ actor PanoramaBuilder {
     }
 
     private func buildNow(
-        lat: Double, lon: Double, groundM: Double?, preview: Bool, gpu: Bool, distanceKm: Int, map: PanoramaMap?, stop: StopFlag,
+        lat: Double, lon: Double, groundM: Double?, gpsM: Double?, preview: Bool, gpu: Bool, distanceKm: Int, map: PanoramaMap?, stop: StopFlag,
         progress: @escaping @Sendable (Double) -> Void
     ) async -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
@@ -204,7 +205,7 @@ actor PanoramaBuilder {
         if stop.isSet { return nil }
         let loadedMap = await map?.loaded()
         if stop.isSet { return nil }
-        let eyeM = TerrainPanorama.eyeAltitude(groundM ?? measured.heightAt(0, 0))
+        let eyeM = TerrainPanorama.eyeAltitude(groundM ?? TerrainPanorama.observerGroundM(terrainM: measured.heightAt(0, 0), gpsM: gpsM))
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         let grid = PanoramaFoot.lowered(measured, eyeM: eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -445,6 +446,8 @@ final class PanoramaModel: ObservableObject {
         var longitude: Double?
         /// 山頂から見るときの標高。
         var groundM: Double?
+        /// 現在地から見るときの、GPS の標高(海抜)。変わっても作り直さず、次に作るときから使う。
+        var gpsM: Double?
         /// 検索した山の ID。山が変わったら作り直す。
         var viewpointId: String?
         /// 「更新」を押した回数。押すたびに作り直す。
@@ -550,7 +553,7 @@ final class PanoramaModel: ObservableObject {
         }
         defer { map?.cancel() }
         var built = await run {
-            await builder.build(lat: lat, lon: lon, groundM: request.groundM, preview: true, gpu: request.gpu,
+            await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpsM: request.gpsM, preview: true, gpu: request.gpu,
                                 distanceKm: request.distanceKm) { value in
                 Task { @MainActor [weak self] in
                     if self?.generation == current, let now = self?.progress { self?.progress = max(now, previewShare * value) }
@@ -564,7 +567,7 @@ final class PanoramaModel: ObservableObject {
             failed = false
             previewShown = true
             built = await run {
-                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpu: request.gpu,
+                await builder.build(lat: lat, lon: lon, groundM: request.groundM, gpsM: request.gpsM, gpu: request.gpu,
                                     distanceKm: request.distanceKm, map: map) { value in
                     Task { @MainActor [weak self] in
                         if self?.generation == current, let now = self?.progress {
@@ -1203,6 +1206,7 @@ struct PanoramaDriver: View {
             latitude: observer?.latitude,
             longitude: observer?.longitude,
             groundM: model.viewpoint?.elevationM,
+            gpsM: model.viewpoint == nil ? observer?.mslAltitudeM : nil,
             viewpointId: model.viewpoint?.id,
             refresh: refresh,
             gpu: model.settings.hardwareAcceleration,
