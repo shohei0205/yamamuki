@@ -161,7 +161,17 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                         val edge = (code - 1) ushr 24
                         val q = if (edge >= 64) edge - 63 else edge
                         val color = -(((code - 1) and 0xffffff) + 1)
-                        pixels[p] = if (edge >= 64 && y > 0) TerrainPanorama.skyEdge(color, q) else color
+                        // 山同士の境でも、線と同じ行の端数だけ奥の斜面の色を残す。
+                        val above = if (y > 0) slice.strip.values[slice.first + y - 1] else 0
+                        pixels[p] = when {
+                            y == 0 || q == 0 -> color
+                            edge >= 64 -> TerrainPanorama.skyEdge(color, q)
+                            above == 0 -> color
+                            else -> {
+                                val far = if (above < 0) above else -(((above - 1) and 0xffffff) + 1)
+                                PanoramaPalette.VIEW.blend(color, far, q / 64.0)
+                            }
+                        }
                         if (y > 0 && y < height - 2) {
                             if (count == rows.size) rows = rows.copyOf(count * 2)
                             rows[count++] = (y * 64 + q) * 64 + slice.strip.level(slice.first + y)

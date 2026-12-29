@@ -5,6 +5,24 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaSequenceTests: XCTestCase {
+    func testTerrainChangesColorAtTheFractionalRidgePosition() {
+        // 奥から青・赤・緑。連続する境目でも直上の元の色だけを混ぜる。
+        let view = PanoramaView(degPerPx: 1, topDeg: 3, bottomDeg: -3, spanDeg: 1)
+        var data: [UInt32] = [0, 0xff0000ff, 0xffff0000, 0xff00ff00, .max, .max]
+        data.withUnsafeMutableBufferPointer {
+            TerrainPanorama.ridgeLine($0, 0, 1, 6, 2, 2.25, false, 0.55, true)
+            TerrainPanorama.ridgeLine($0, 0, 1, 6, 3, 3.50, false, 0.55, true)
+        }
+        let strip = PanoramaSequence.Strip(view, data)
+        let frame = PanoramaSequence.Colors(slices: [.init(strip: strip, first: 0)], height: 6, shade: 0.55)
+        var pixels = [UInt32](repeating: 0, count: 6)
+        let lines = PanoramaSequence.Lines(view)
+        pixels.withUnsafeMutableBufferPointer { lines.terrain(frame, $0, from: 0, until: 1) }
+        XCTAssertEqual(lines.rows(0), [144, 224])
+        XCTAssertEqual(pixels[2], 0xffbf0040)
+        XCTAssertEqual(pixels[3], 0xff808000)
+    }
+
     func testRidgeDistanceControlsOpacityAcrossUpdates() {
         let distances = [0.0, 1, 10, 20, 30, 50, 100, 140, 200]
         XCTAssertEqual(distances.map(TerrainPanorama.ridgeOpacity), [45, 45, 40, 35, 30, 22, 12, 8, 8])

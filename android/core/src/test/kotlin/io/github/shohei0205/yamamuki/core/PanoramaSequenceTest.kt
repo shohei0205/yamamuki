@@ -11,6 +11,22 @@ import kotlin.test.assertNotSame
 
 class PanoramaSequenceTest {
     @Test
+    fun terrainChangesColorAtTheFractionalRidgePosition() {
+        // 奥から青・赤・緑。連続する境目でも直上の元の色だけを混ぜる。
+        val data = intArrayOf(0, 0xff0000ff.toInt(), 0xffff0000.toInt(), 0xff00ff00.toInt(), -1, -1)
+        TerrainPanorama.ridgeLine(data, 0, 1, 6, 2, 2.25, false, 0.55, true)
+        TerrainPanorama.ridgeLine(data, 0, 1, 6, 3, 3.50, false, 0.55, true)
+        val strip = PanoramaSequence.Strip(0.0, 0.1, data)
+        val frame = PanoramaSequence.Colors(arrayOf(PanoramaSequence.Slice(strip, 0)), 6, 0.55)
+        val pixels = IntArray(6)
+        val lines = PanoramaSequence.Lines(1, 6)
+        lines.terrain(frame, pixels, 0, 1)
+        assertContentEquals(intArrayOf(144, 224), lines.rows(0))
+        assertEquals(0xffbf0040.toInt(), pixels[2])
+        assertEquals(0xff808000.toInt(), pixels[3])
+    }
+
+    @Test
     fun ridgeDistanceControlsOpacityAcrossUpdates() {
         val distances = listOf(0.0, 1.0, 10.0, 20.0, 30.0, 50.0, 100.0, 140.0, 200.0)
         assertEquals(listOf(45, 45, 40, 35, 30, 22, 12, 8, 8), distances.map(TerrainPanorama::ridgeOpacity))

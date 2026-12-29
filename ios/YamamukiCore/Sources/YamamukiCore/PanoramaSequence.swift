@@ -199,7 +199,18 @@ public final class PanoramaSequence: @unchecked Sendable {
                         let edge = Int((code - 1) >> 24)
                         let q = edge >= 64 ? edge - 63 : edge
                         let color = UInt32(bitPattern: -(((code - 1) & 0xffffff) + 1))
-                        pixels[p] = edge >= 64 && y > 0 ? TerrainPanorama.skyEdge(color, q) : color
+                        // 山同士の境でも、線と同じ行の端数だけ奥の斜面の色を残す。
+                        let above = y > 0 ? Int32(bitPattern: slice.strip.values[slice.first + y - 1]) : 0
+                        if y == 0 || q == 0 {
+                            pixels[p] = color
+                        } else if edge >= 64 {
+                            pixels[p] = TerrainPanorama.skyEdge(color, q)
+                        } else if above == 0 {
+                            pixels[p] = color
+                        } else {
+                            let far = above < 0 ? above : -(((above - 1) & 0xffffff) + 1)
+                            pixels[p] = PanoramaPalette.blend(color, UInt32(bitPattern: far), Double(q) / 64)
+                        }
                         if y > 0 && y < height - 2 { rows.append((y * 64 + q) * 64 + (slice.strip.levels[slice.first + y] ?? 45)) }
                     }
                     p += stride

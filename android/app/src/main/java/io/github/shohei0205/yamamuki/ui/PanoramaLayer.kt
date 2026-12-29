@@ -172,13 +172,14 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
 
     init {
         val joined = lines.joinedRidges()
-        for (x in 0 until lines.width) starts[x + 1] = starts[x] + joined[x].size * 3
+        for (x in 0 until lines.width) starts[x + 1] = starts[x] + joined[x].size * 4
         points = FloatArray(starts.last())
         for (x in 0 until lines.width) {
             var p = starts[x]
             for (item in joined[x]) {
                 val row = item shr 6
                 points[p++] = side(joined, x - 1, row)
+                points[p++] = row / 64f
                 points[p++] = side(joined, x + 1, row)
                 points[p++] = (item and 63) * (255f / 45f)
             }
@@ -203,17 +204,23 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
     private fun mask(left: Int, top: Int, sx: Float, sy: Float, thickness: Float): Bitmap {
         val key = (left.toLong() shl 32) or top.toLong()
         masks.get(key)?.let { return it }
+        // 詳細画像を待つ間は、引き伸ばした地形の境目に線の中心を寄せる。
+        val lift = (sy - thickness / 2).coerceIn(0f, thickness / 2)
         var alpha: ByteArray? = null
         for (x in 0 until SIDE) {
             val source = (left + x + 0.5f) / sx
             val col = source.toInt()
             if (col >= lines.width) break
-            val f = source - col
+            // 地形の色と同じく、列の中心を通るように左右を補間する。
+            val f = (source - col) * 2
+            val side = if (f < 1) 0 else 2
+            val weight = kotlin.math.abs(f - 1)
             var i = starts[col]
             while (i < starts[col + 1]) {
-                val y = (points[i] + (points[i + 1] - points[i]) * f) * sy - top
-                val strength = points[i + 2]
-                i += 3
+                val center = points[i + 1]
+                val y = (center + (points[i + side] - center) * weight) * sy - top - lift
+                val strength = points[i + 3]
+                i += 4
                 val end = y + thickness
                 if (end <= 0 || y >= SIDE) continue
                 val data = alpha ?: ByteArray(SIDE * SIDE).also { alpha = it }

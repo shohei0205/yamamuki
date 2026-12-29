@@ -74,6 +74,7 @@ struct PanoramaStrokes {
                     let row = item >> 6
                     let level = item & 63
                     groups[level, default: Path()].move(to: CGPoint(x: CGFloat(x), y: side(x - 1, row)))
+                    groups[level, default: Path()].addLine(to: CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(row) / 64))
                     groups[level, default: Path()].addLine(to: CGPoint(x: CGFloat(x + 1), y: side(x + 1, row)))
                 }
             }
@@ -87,7 +88,9 @@ struct PanoramaStrokes {
         guard sx > 0 && sy > 0 else { return }
         var layer = context
         layer.clip(to: Path(rect))
-        layer.translateBy(x: rect.minX, y: rect.minY + thickness / 2)
+        // 詳細画像を待つ間は、引き伸ばした地形の境目に線の中心を寄せる。
+        let lift = min(thickness / 2, max(0, sy - thickness / 2))
+        layer.translateBy(x: rect.minX, y: rect.minY + thickness / 2 - lift)
         layer.scaleBy(x: sx, y: sy)
         for (index, groups) in paths.enumerated() {
             let left = rect.minX + CGFloat(index * 128) * sx
@@ -1379,8 +1382,8 @@ struct PanoramaSceneView: View {
                 let left0 = screen.x(Double(chunkStart) * view.degPerPx)
                 let resolved = context.resolve(Image(decorative: chunk, scale: 1).resizable().interpolation(.low))
                 for turn in -1...1 {
-                    let left = (left0 + Double(turn) * fullWidth).rounded()
-                    let right = (left0 + Double(turn) * fullWidth + Double(chunk.width) * scale).rounded()
+                    let left = left0 + Double(turn) * fullWidth
+                    let right = left + Double(chunk.width) * scale
                     if right < 0 || left > Double(size.width) { continue }
                     let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
                     base.draw(resolved, in: rect)
