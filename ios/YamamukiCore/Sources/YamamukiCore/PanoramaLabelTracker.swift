@@ -11,6 +11,7 @@ import Foundation
 /// - 画面の横の端にかかった札は、すぐに消し始める。端での行き来で点滅しないよう、出すのは端から少し内側に入ってから。
 /// - 今ある札に場所をふさがれて出せない山は、`holdMs` 待ってから、じゃまをしている後の順の札をほかの段へ
 ///   滑らせて出す。空いている段が無ければ、じゃまをしている札を消す。
+/// - 新しく入る山の山頂を今ある札が隠すときは、その札を隠さない段へ滑らせる。空いている段が無ければ動かさない。
 /// - 拡大・縮小のときは全体を並べ直し、札を新しい位置まで滑らせる。
 ///
 /// 時計は読まず、時刻は `update` の引数で受け取る。Android の PanoramaLabelTracker と同じ。
@@ -49,6 +50,8 @@ public final class PanoramaLabelTracker {
         var leaving = false
         /// 先の順の山に場所を空けるために消しているか。消しきるまで出し直さない。
         var evicted = false
+        /// 待っていた山に場所を空けて動いたか。ほかの山頂を隠しても戻さない。戻すと、また場所を空けることを繰り返すため。
+        var yielded = false
         /// 上限からあふれた時刻。
         var overSince: Double?
     }
@@ -67,7 +70,11 @@ public final class PanoramaLabelTracker {
     /// 時間がたつと見た目が変わるか。true のあいだは、向きが変わらなくても描き直す。
     public private(set) var animating = false
 
-    public init() {}
+    private var showFirstImmediately: Bool
+
+    public init(showFirstImmediately: Bool = false) {
+        self.showFirstImmediately = showFirstImmediately
+    }
 
     /// 山の札を出しているか(消しかけのものは除く)。
     public func isShown(_ id: String) -> Bool { entries[id]?.leaving == false }
@@ -113,10 +120,12 @@ public final class PanoramaLabelTracker {
             return false
         }
 
+        // 札でなるべく隠さない山頂。今ある札と、これから出す札の山。
+        var summits: [PanoramaLabels.Summit] = []
         func place(_ indices: [Int], _ count: Int, _ areas: [PanoramaLabels.Area]) -> [(index: Int, placed: PanoramaLabels.Placed)] {
             PanoramaLabels.place(
                 indices.map { candidates[$0] }, widthPx: widthPx, maxCount: count, gap: gap, minTop: minTop, maxBottom: maxBottom,
-                avoid: areas, visibleTop: visibleTop
+                avoid: areas, visibleTop: visibleTop, summits: summits
             ).map { (indices[$0.index], $0) }
         }
         func box(_ index: Int, _ bottom: Double) -> PanoramaLabels.Area {
@@ -131,10 +140,17 @@ public final class PanoramaLabelTracker {
             }
         }
 
+        // どの山の札が出るかを先に調べ、その山の山頂を隠さないように並べ直す。
+        let coming = Set(place(eligible, maxCount, avoid).map(\.index))
+        func summitOf(_ index: Int) -> PanoramaLabels.Summit { PanoramaLabels.Summit(x: candidates[index].x, y: candidates[index].peakY) }
+        summits = eligible.filter { coming.contains($0) }.map(summitOf)
         // 前の札が無いとしたときに出す札。消しかけの札も、ここに入れば出し直す。
+        // 今ある札によって変わると、消すと出す側に入り、出すと外れることを繰り返すので、山頂も今ある札の分は入れない。
         let ideal = place(eligible, maxCount, avoid)
         let idealIndices = Set(ideal.map(\.index))
         for i in idealIndices where entries[ids[i]]?.evicted == false { entries[ids[i]]?.leaving = false }
+        // ここからは、今ある札の山の山頂も隠さないようにする。
+        summits = eligible.filter { coming.contains($0) || entries[ids[$0]]?.leaving == false }.map(summitOf)
         let relayout = layoutKey != lastLayoutKey
         lastLayoutKey = layoutKey
 
@@ -154,11 +170,23 @@ public final class PanoramaLabelTracker {
             for (i, placed) in ideal {
                 if entries[ids[i]] != nil {
                     move(i, placed)
+                    entries[ids[i]]?.yielded = false
                     taken.append(box(i, placed.bottom))
                 } else {
                     reserved[i] = box(i, placed.bottom)
                 }
             }
+        }
+        // 消しかけの札と、滑っている途中の札の、今の位置。
+        func unsettled(except: Int? = nil) -> [PanoramaLabels.Area] {
+            candidates.indices.compactMap { i in
+                guard i != except, let entry = entries[ids[i]], entry.leaving || entry.glide != 0 else { return nil }
+                return box(i, candidates[i].bottom + entry.offset + entry.glide)
+            }
+        }
+
+        func hidesSummit(_ index: Int, _ area: PanoramaLabels.Area) -> Bool {
+            PanoramaLabels.others(summits, candidates[index]).contains { PanoramaLabels.covers(area, $0) }
         }
         for i in active where !(relayout && idealIndices.contains(i)) {
             let area = boxOf(i)
@@ -171,16 +199,14 @@ public final class PanoramaLabelTracker {
                     continue
                 }
                 move(i, other.placed)
+            } else if entries[ids[i]]?.yielded == false, hidesSummit(i, area) {
+                // ほかの山の山頂を隠していたら、ほかの札に当たらずに隠さない所があるときだけ移す。
+                let rest = active.filter { $0 != i && entries[ids[$0]]?.leaving == false }.map { boxOf($0) }
+                if let other = place([i], 1, taken + Array(reserved.values) + rest + unsettled(except: i)).first, !hidesSummit(i, box(i, other.placed.bottom)) {
+                    move(i, other.placed)
+                }
             }
             taken.append(boxOf(i))
-        }
-
-        // 消しかけの札と、滑っている途中の札の、今の位置。
-        func unsettled() -> [PanoramaLabels.Area] {
-            candidates.indices.compactMap { i in
-                guard let entry = entries[ids[i]], entry.leaving || entry.glide != 0 else { return nil }
-                return box(i, candidates[i].bottom + entry.offset + entry.glide)
-            }
         }
 
         let waiting = ideal.map(\.index).filter { entries[ids[$0]] == nil && rested[ids[$0]] == nil }
@@ -208,6 +234,7 @@ public final class PanoramaLabelTracker {
                 for j in blocking {
                     if let other = place([j], 1, taken + reserved.values + removedBoxes + unsettled()).first {
                         move(j, other.placed)
+                        entries[ids[j]]?.yielded = true
                         taken.append(boxOf(j))
                     } else {
                         entries[ids[j]]?.leaving = true
@@ -224,10 +251,12 @@ public final class PanoramaLabelTracker {
             let others = reserved.filter { $0.key != i }.values
             guard let spot = place([i], 1, taken + fading + others).first else { continue }
             entries[ids[i]] = Entry(offset: spot.placed.bottom - candidates[i].bottom, pointer: spot.placed.pointer)
+            if showFirstImmediately { entries[ids[i]]?.alpha = 1 }
             taken.append(box(i, spot.placed.bottom))
         }
         var stillBlocked: [String: Double] = [:]
         for i in fresh where entries[ids[i]] == nil { stillBlocked[ids[i]] = blocked[ids[i]] ?? nowMs }
+        if !entries.isEmpty { showFirstImmediately = false }
         blocked = stillBlocked
 
         // 上限からあふれた分は、出す順が後の札から、しばらく残して消す。

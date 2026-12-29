@@ -21,6 +21,9 @@ val adsBuildTypes = when (ads) {
 }
 
 android {
+    // 眺望の方位目盛りの描画テストで、実際の文字列を読み込む。
+    testOptions.unitTests.isIncludeAndroidResources = true
+
     namespace = "io.github.shohei0205.yamamuki"
     // Compose 1.13 (BOM 2026.11.01) は API 37.1 以上でのコンパイルを求める
     compileSdk {

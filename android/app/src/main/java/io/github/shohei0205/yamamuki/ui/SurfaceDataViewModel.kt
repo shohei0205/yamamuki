@@ -465,11 +465,6 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         app.settings.update { it.copy(showHillshade = show) }
     }
 
-    /** 3D の眺望の画像を GPU で描くか(ハードウェアアクセラレーション)を変える。 */
-    fun setHardwareAcceleration(on: Boolean) {
-        app.settings.update { it.copy(hardwareAcceleration = on) }
-    }
-
     /** 3D の眺望を描く最も遠い距離(km)を変える。 */
     fun setPanoramaDistance(km: Int) {
         app.settings.update { it.copy(panoramaDistanceKm = km) }

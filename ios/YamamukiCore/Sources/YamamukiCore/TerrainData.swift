@@ -150,12 +150,16 @@ public enum TerrainData {
 
     /// ズーム `z` で、緯度経度を含むタイル。
     public static func tileOf(z: Int, lat: Double, lon: Double) -> TerrainTileKey {
+        tileAt(z: z, x: worldX(lon: lon), y: worldY(lat: lat))
+    }
+
+    fileprivate static func tileAt(z: Int, x: Double, y: Double) -> TerrainTileKey {
         let side = worldWidthMetres / Double(1 << z)
         let n = (1 << z) - 1
         return TerrainTileKey(
             z: z,
-            x: min(max(Int(worldX(lon: lon) / side), 0), n),
-            y: min(max(Int(worldY(lat: lat) / side), 0), n)
+            x: min(max(Int(x / side), 0), n),
+            y: min(max(Int(y / side), 0), n)
         )
     }
 
@@ -477,6 +481,15 @@ public enum TerrainData {
 
         mutating func read(_ width: Int) throws -> UInt64 {
             guard bit + width <= limit else { throw TerrainData.fail() }
+            if width == 0 { return 0 }
+            // 小さい値が続くときは最大 3 バイトをまとめて読む。末尾や長い値は下で必要な分だけ読む。
+            let start = bit >> 3
+            let offsetBits = bit & 7
+            if width <= 17 && start + 2 < bytes.count {
+                let word = UInt32(bytes[start]) | (UInt32(bytes[start + 1]) << 8) | (UInt32(bytes[start + 2]) << 16)
+                bit += width
+                return UInt64((word >> offsetBits) & ((UInt32(1) << width) - 1))
+            }
             var value: UInt64 = 0
             var shift = 0
             var left = width
@@ -497,10 +510,16 @@ public enum TerrainData {
             var zeros: UInt64 = 0
             while true {
                 guard bit < limit else { throw TerrainData.fail() }
-                let one = (bytes[bit >> 3] >> UInt8(bit & 7)) & 1 == 1
-                bit += 1
-                if one { return zeros }
-                zeros += 1
+                let offset = bit & 7
+                let value = bytes[bit >> 3] >> offset
+                let count = value == 0 ? 8 - offset : value.trailingZeroBitCount
+                bit += count
+                zeros += UInt64(count)
+                if value != 0 {
+                    guard bit < limit else { throw TerrainData.fail() }
+                    bit += 1
+                    return zeros
+                }
             }
         }
     }
@@ -591,7 +610,11 @@ public struct TerrainDataError: Error, CustomStringConvertible {
 public final class TerrainControlStore {
     private let cacheTiles: Int
     private let load: (TerrainTileKey) throws -> Data?
-    private var cache: [TerrainTileKey: [Int32]] = [:]
+    private struct Cached {
+        let points: [Int32]
+        let parents: [TerrainTileKey]
+    }
+    private var cache: [TerrainTileKey: Cached] = [:]
     private var order: [TerrainTileKey] = []
     private let lock = NSLock()
 
@@ -606,47 +629,55 @@ public final class TerrainControlStore {
         defer { lock.unlock() }
         if let cached = cache[key] {
             touchRecent(key, in: &order)
-            return cached
+            return cached.points
         }
         var tiles: [TerrainTileKey: TerrainControlTile] = [:]
+        // 復元中に別の親がキャッシュから押し出されても、今回使う制御点は残しておく。
+        var ready: [TerrainTileKey: [Int32]] = [:]
         var deps = Set<TerrainTileKey>()
-        guard try collect(key, depth: 0, tiles: &tiles, deps: &deps) else { return nil }
-        return try restore(key, tiles)
+        guard try collect(key, depth: 0, tiles: &tiles, ready: &ready, deps: &deps) else { return nil }
+        return try restore(key, tiles, &ready)
     }
 
     /// 依存するタイルを読み、深さと数の上限を確かめる。見つからない親があればエラーにする。
     private func collect(
         _ key: TerrainTileKey, depth: Int,
-        tiles: inout [TerrainTileKey: TerrainControlTile], deps: inout Set<TerrainTileKey>
+        tiles: inout [TerrainTileKey: TerrainControlTile], ready: inout [TerrainTileKey: [Int32]], deps: inout Set<TerrainTileKey>
     ) throws -> Bool {
         guard depth <= TerrainData.maxParentDepth else { throw TerrainDataError("地形タイル \(key) の親をたどる深さが上限を超えます") }
         deps.insert(key)
         guard deps.count <= TerrainData.maxDependencies else { throw TerrainDataError("地形タイル \(key) の依存するタイルが多すぎます") }
-        let tile: TerrainControlTile
-        if let known = tiles[key] {
-            tile = known
+        // 復元済みの親についても依存関係をたどり、深さと枚数の制限を確かめる。
+        let parents: [TerrainTileKey]
+        if let cached = cache[key] {
+            touchRecent(key, in: &order)
+            ready[key] = cached.points
+            parents = cached.parents
+        } else if let known = tiles[key] {
+            parents = known.parents
         } else {
             guard let data = try load(key) else { return false }
-            tile = try TerrainData.parseTile(key, data)
+            let tile = try TerrainData.parseTile(key, data)
             tiles[key] = tile
+            parents = tile.parents
         }
-        for parent in tile.parents {
-            guard try collect(parent, depth: depth + 1, tiles: &tiles, deps: &deps) else {
+        for parent in parents {
+            guard try collect(parent, depth: depth + 1, tiles: &tiles, ready: &ready, deps: &deps) else {
                 throw TerrainDataError("地形タイル \(key) の親 \(parent) がありません")
             }
         }
         return true
     }
 
-    private func restore(_ key: TerrainTileKey, _ tiles: [TerrainTileKey: TerrainControlTile]) throws -> [Int32] {
-        if let cached = cache[key] {
-            touchRecent(key, in: &order)
-            return cached
-        }
+    private func restore(
+        _ key: TerrainTileKey, _ tiles: [TerrainTileKey: TerrainControlTile], _ ready: inout [TerrainTileKey: [Int32]]
+    ) throws -> [Int32] {
+        if let points = ready[key] { return points }
         guard let tile = tiles[key] else { throw TerrainDataError("地形タイル \(key) がありません") }
-        let parents = try tile.parents.map { try restore($0, tiles) }
+        let parents = try tile.parents.map { try restore($0, tiles, &ready) }
         let points = try TerrainData.decodePoints(tile, parents: parents)
-        cache[key] = points
+        ready[key] = points
+        cache[key] = Cached(points: points, parents: tile.parents)
         order.append(key)
         if order.count > cacheTiles { cache[order.removeFirst()] = nil }
         return points
@@ -657,11 +688,11 @@ public final class TerrainControlStore {
 /// `.localHermite` なら、それを各点の勾配で滑らかにした `local-hermite-v1`。
 ///
 /// 最初に点の Delaunay 三角形分割(`TerrainDelaunay`)と各三角形の外接円を作っておき、1 か所の標高は次の手順で出す
-/// (yamamuki-data の参照実装 `terrain/common/src/natural_surface.rs` と同じ)。
+/// (yamamuki-data の参照実装と同じ面積を、外心から直接求める)。
 /// 1. 照会点を含む三角形を、隣の三角形へ歩いて探す。凸包の外なら nil、凸包の辺の上なら辺の両端の線形補間。
 /// 2. 外接円が照会点を含む三角形をつながりでたどり、その頂点を自然近傍とする。
-/// 3. 照会点の Voronoi 領域を、自然近傍との垂直二等分線で切って作る。
-/// 4. 自然近傍それぞれについて、その領域を元の点の Delaunay の隣との二等分線で切った面積を重み(Sibson 座標)とする。
+/// 3. 元の三角形と照会点を加えたあとの三角形の外心から、各頂点の Voronoi 領域が減る面積を求める。
+/// 4. 各面積を合計で割って重み(Sibson 座標)にする。面積が不安定な場合は、垂直二等分線で多角形を切って求め直す。
 ///
 /// `local-hermite-v1` は、重み w_i・点 p_i・標高 z_i・勾配 g_i・距離 r_i から、H0=Σw_i z_i、D=Σw_i/r_i、
 /// α=(Σw_i r_i)/D、β=Σw_i r_i²、T=Σ(w_i/r_i)(z_i+g_i·(q−p_i)) として (αH0+βT/D)/(α+β) を返す。
@@ -699,6 +730,8 @@ public final class TerrainSurface {
     private var seenFace: [Int]
     private var seenVertex: [Int]
     private var stack: [Int] = []
+    private var cavity: [Int] = []
+    private var areas: [Double]
     private var vertices: [Int] = []
     private var basisIds: [Int] = []
     private var basisWeights: [Double] = []
@@ -728,6 +761,7 @@ public final class TerrainSurface {
         neighbourList = mesh.neighbourList
         neighbourStable = mesh.neighbourStable
         gradients = mesh.gradients
+        areas = [Double](repeating: 0, count: mesh.count)
         seenFace = [Int](repeating: 0, count: mesh.faces)
         seenVertex = [Int](repeating: 0, count: mesh.count)
     }
@@ -779,19 +813,24 @@ public final class TerrainSurface {
         stamp += 1
         vertices.removeAll(keepingCapacity: true)
         stack.removeAll(keepingCapacity: true)
+        cavity.removeAll(keepingCapacity: true)
         stack.append(start)
         while let f = stack.popLast() {
-            if seenFace[f] == stamp { continue }
-            seenFace[f] = stamp
+            if abs(seenFace[f]) == stamp { continue }
+            // 調べたが残る三角形は負、消える三角形は正の印にする。
+            seenFace[f] = -stamp
             if f != start {
                 let dx = circleX[f] - qx
                 let dy = circleY[f] - qy
                 if dx * dx + dy * dy > circleR2[f] * (1 + 1e-12) { continue }
             }
+            seenFace[f] = stamp
+            cavity.append(f)
             for e in (f * 3)..<(f * 3 + 3) {
                 let v = triangles[e]
                 if seenVertex[v] != stamp {
                     seenVertex[v] = stamp
+                    areas[v] = 0
                     vertices.append(v)
                 }
                 let h = halfedges[e]
@@ -808,6 +847,9 @@ public final class TerrainSurface {
             }
         }
 
+        if areaWeights(qx, qy) { return true }
+
+        // 退化した三角形や丸め誤差で面積が不安定なときは、従来どおり多角形を切る。
         // 照会点の新しい Voronoi 領域。閉じるまで外枠を広げる。
         var bound = 128000.0
         var closed = false
@@ -852,6 +894,55 @@ public final class TerrainSurface {
             return false
         }
         for k in 0..<basisWeights.count { basisWeights[k] /= total }
+        return true
+    }
+
+    /// 消える三角形の外心を結ぶと、元の Voronoi 領域の辺になる。外周では照会点と辺の両端から
+    /// 作る三角形の外心までを使う。各頂点と照会点の中点を基準に外積を足すと、切り取られる面積の
+    /// 2 倍になる。新しくできる辺はこの中点を通るので足さなくてよい。三角形は時計回り。
+    private func areaWeights(_ qx: Double, _ qy: Double) -> Bool {
+        guard cavity.count + 2 == vertices.count else { return false }
+        for f in cavity {
+            guard circleR2[f].isFinite else { return false }
+            let cx = circleX[f] - qx
+            let cy = circleY[f] - qy
+            for e in (f * 3)..<(f * 3 + 3) {
+                let h = halfedges[e]
+                let inner = h >= 0 && seenFace[h / 3] == stamp
+                if inner && h < e { continue }
+                let a = triangles[e]
+                let b = triangles[e % 3 == 2 ? e - 2 : e + 1]
+                let ax = xs[a] - qx
+                let ay = ys[a] - qy
+                let bx = xs[b] - qx
+                let by = ys[b] - qy
+                let dx: Double
+                let dy: Double
+                if inner {
+                    dx = circleX[h / 3] - qx
+                    dy = circleY[h / 3] - qy
+                } else {
+                    let aa = ax * ax + ay * ay
+                    let bb = bx * bx + by * by
+                    let det = 2 * (ax * by - ay * bx)
+                    if det >= -1e-10 * max(aa, bb) { return false }
+                    dx = (aa * by - bb * ay) / det
+                    dy = (ax * bb - bx * aa) / det
+                }
+                areas[a] += (cx - ax * 0.5) * (dy - ay * 0.5) - (cy - ay * 0.5) * (dx - ax * 0.5)
+                areas[b] -= (cx - bx * 0.5) * (dy - by * 0.5) - (cy - by * 0.5) * (dx - bx * 0.5)
+            }
+        }
+        var total = 0.0
+        for v in vertices {
+            if areas[v] < 0 { return false }
+            total += areas[v]
+        }
+        guard total.isFinite, total > 2e-15 else { return false }
+        for v in vertices where areas[v] > 0 {
+            basisIds.append(v)
+            basisWeights.append(areas[v] / total)
+        }
         return true
     }
 
@@ -1224,6 +1315,10 @@ public final class TerrainElevation {
     private let store: TerrainControlStore
     private let level: TerrainLevel
     private var z: Int { level.z }
+    private let side: Double
+    private let lastIndex: Int
+    private var lastKey: TerrainTileKey?
+    private var lastSurface: TerrainSurface?
     private let cacheTiles: Int
     private let shared: TerrainSurfaceCache?
     private var surfaces: [TerrainTileKey: TerrainSurface?] = [:]
@@ -1233,6 +1328,8 @@ public final class TerrainElevation {
     public init(store: TerrainControlStore, level: TerrainLevel, cacheTiles: Int = 16, shared: TerrainSurfaceCache? = nil) {
         self.store = store
         self.level = level
+        self.side = TerrainData.worldWidthMetres / Double(1 << level.z)
+        self.lastIndex = (1 << level.z) - 1
         self.cacheTiles = cacheTiles
         self.shared = shared
     }
@@ -1241,7 +1338,13 @@ public final class TerrainElevation {
     public func elevationM(lat: Double, lon: Double) throws -> Double? {
         lock.lock()
         defer { lock.unlock() }
-        let key = TerrainData.tileOf(z: z, lat: lat, lon: lon)
+        let x = TerrainData.worldX(lon: lon)
+        let y = TerrainData.worldY(lat: lat)
+        // 格子の隣の点も同じタイルなら、キーの生成と履歴の更新を省く。欠損も再利用する。
+        let column = min(max(Int(x / side), 0), lastIndex)
+        let row = min(max(Int(y / side), 0), lastIndex)
+        if let lastKey, lastKey.x == column, lastKey.y == row { return lastSurface?.elevationAt(x: x, y: y) }
+        let key = TerrainTileKey(z: z, x: column, y: row)
         let surface: TerrainSurface?
         if let known = surfaces[key] {
             surface = known
@@ -1252,7 +1355,11 @@ public final class TerrainElevation {
             order.append(key)
             if order.count > cacheTiles { surfaces[order.removeFirst()] = nil }
         }
-        return surface?.elevationAt(x: TerrainData.worldX(lon: lon), y: TerrainData.worldY(lat: lat))
+        if cacheTiles > 0 {
+            lastKey = key
+            lastSurface = surface
+        }
+        return surface?.elevationAt(x: x, y: y)
     }
 
     private func surfaceOf(_ key: TerrainTileKey) throws -> TerrainSurface? {

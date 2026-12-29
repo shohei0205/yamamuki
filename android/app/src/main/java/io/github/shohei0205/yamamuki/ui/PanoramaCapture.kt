@@ -51,17 +51,17 @@ class PanoramaCapture(private val layer: GraphicsLayer) {
     }
 
     /**
-     * 画面全体に付け、撮るコマの描画を写し取る。バーを外した画面とずれないよう、[capturing] と [headingDeg] は、
-     * その画面を組み立てたときの値を受け取る。
+     * 画面全体に付け、撮るコマの描画を写し取る。バーを外した画面とずれないよう、[capturing] は、その画面を組み立てたときの値を
+     * 受け取る。方角は、眺望が描くときに読むのに合わせて、写し取るコマで [readHeading] から読む。
      */
-    fun modifier(capturing: Boolean, headingDeg: Double): Modifier = Modifier.drawWithContent {
+    fun modifier(capturing: Boolean, readHeading: () -> Double): Modifier = Modifier.drawWithContent {
         if (!capturing) {
             drawContent()
             return@drawWithContent
         }
         layer.record { this@drawWithContent.drawContent() }
         drawLayer(layer)
-        drawn?.complete(headingDeg)
+        drawn?.complete(readHeading())
     }
 }
 

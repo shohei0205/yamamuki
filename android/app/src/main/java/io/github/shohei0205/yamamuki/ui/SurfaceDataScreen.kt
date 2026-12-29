@@ -69,7 +69,6 @@ fun SurfaceDataScreen(
                 onChoose = surface::choose,
                 onChooseOnline = surface::chooseOnline,
                 onHillshadeChange = surface::setHillshade,
-                onHardwareAccelerationChange = surface::setHardwareAcceleration,
                 onPanoramaDistanceChange = surface::setPanoramaDistance,
                 onPanoramaTimeChange = surface::setPanoramaTime,
                 onOnlineSurfaceWifiOnlyChange = surface::setOnlineSurfaceWifiOnly,

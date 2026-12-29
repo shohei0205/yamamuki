@@ -128,7 +128,6 @@ fun SurfaceDataSection(
     onChoose: (SurfaceDataset) -> Unit,
     onChooseOnline: (OnlineSurface) -> Unit,
     onHillshadeChange: (Boolean) -> Unit,
-    onHardwareAccelerationChange: (Boolean) -> Unit,
     onPanoramaDistanceChange: (Int) -> Unit,
     onPanoramaTimeChange: (PanoramaTime) -> Unit,
     onOnlineSurfaceWifiOnlyChange: (Boolean) -> Unit,
@@ -280,13 +279,6 @@ fun SurfaceDataSection(
             onChange = onHillshadeChange,
         )
         if (state.panoramaOffered) {
-            HorizontalDivider()
-            SwitchRow(
-                title = stringResource(R.string.settings_hardware_acceleration),
-                description = stringResource(R.string.settings_hardware_acceleration_description),
-                checked = settings.hardwareAcceleration,
-                onChange = onHardwareAccelerationChange,
-            )
             HorizontalDivider()
             Choice(
                 title = stringResource(R.string.settings_panorama_distance),

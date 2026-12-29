@@ -10,8 +10,10 @@ import YamamukiCore
 struct GeoPoint: Equatable {
     let latitude: Double
     let longitude: Double
-    /// 標高(海抜)。求められないときは nil。
+    /// 標高(海抜)。求められないときは nil。現在地では、高さの無い位置が届いたときに前の標高を引き継ぐので、表示だけに使う。
     let mslAltitudeM: Double?
+    /// この位置と一緒に測った標高。3D の視点の高さに使う。前の位置からは引き継がない。
+    var gpsAltitude: GpsAltitude?
 }
 
 /// 山の検索画面の状態。
@@ -319,9 +321,11 @@ final class DialModel: ObservableObject {
     }
 
     private func onLocation(_ loc: CLLocation) {
-        // 高さを持たない位置(verticalAccuracy が負)では、標高の表示が消えないよう直前の標高を引き継ぐ。
-        let msl = loc.verticalAccuracy >= 0 ? loc.altitude : gpsLocation?.mslAltitudeM
-        let point = GeoPoint(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude, mslAltitudeM: msl)
+        // 高さを持たない位置(verticalAccuracy が負)では、標高の表示が消えないよう直前の標高を引き継ぐ(表示だけ。gpsAltitude は引き継がない)。
+        let gps = loc.verticalAccuracy >= 0 ? GpsAltitude(altitudeM: loc.altitude, accuracyM: loc.verticalAccuracy) : nil
+        let msl = gps?.altitudeM ?? gpsLocation?.mslAltitudeM
+        let point = GeoPoint(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude, mslAltitudeM: msl,
+                             gpsAltitude: gps)
         gpsLocation = point
         // 手動位置モードでは表示範囲を動かさず、双眼鏡と山までの距離だけを現在地に合わせる。
         // 検索位置モードでは双眼鏡は山頂に置いたままなので、現在地を覚えるだけにする。

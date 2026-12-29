@@ -12,6 +12,8 @@ import android.location.altitude.AltitudeConverter
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import androidx.annotation.RequiresApi
+import io.github.shohei0205.yamamuki.core.GpsAltitude
 import io.github.shohei0205.yamamuki.core.LocationFilter
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -70,19 +72,26 @@ fun locationUpdates(context: Context, intervalMs: Long): Flow<Location> = callba
 private const val UPDATE_DISTANCE_M = 20f
 
 /**
- * 現在地の標高(海抜, m)。GPS の altitude は楕円体からの高さで、日本では海抜より 30〜40m ほど高いため、
+ * 現在地の標高(海抜, m)と、その誤差。GPS の altitude は楕円体からの高さで、日本では海抜より 30〜40m ほど高いため、
  * Android 14 以降のジオイドモデル(AltitudeConverter)で海抜に直す。直せないとき(Android 13 以前、
  * 高さを持たないネットワーク位置など)は null。ファイルを読むのでメインスレッドでは呼ばないこと。
  */
-fun mslAltitudeM(context: Context, location: Location): Double? {
+fun gpsAltitude(context: Context, location: Location): GpsAltitude? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
-    if (location.hasMslAltitude()) return location.mslAltitudeMeters
+    location.toGpsAltitude()?.let { return it }
     if (!location.hasAltitude()) return null
     return try {
         val copy = Location(location)
         AltitudeConverter().addMslAltitudeToLocation(context, copy)
-        if (copy.hasMslAltitude()) copy.mslAltitudeMeters else null
+        copy.toGpsAltitude()
     } catch (e: IOException) {
         null
     }
+}
+
+/** 海抜に直した標高が入っていれば、その誤差(分かるときだけ)と合わせて返す。 */
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+private fun Location.toGpsAltitude(): GpsAltitude? {
+    if (!hasMslAltitude()) return null
+    return GpsAltitude(mslAltitudeMeters, if (hasMslAltitudeAccuracy()) mslAltitudeAccuracyMeters.toDouble() else null)
 }

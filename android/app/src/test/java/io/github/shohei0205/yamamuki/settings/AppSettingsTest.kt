@@ -107,8 +107,8 @@ class AppSettingsTest {
 
         AppSettings(context).update { it.copy(panoramaTime = PanoramaTime.EVENING) }
         assertEquals(PanoramaTime.EVENING, AppSettings(context).settings.value.panoramaTime)
-        assertEquals(TimeOfDay.NIGHT, PanoramaTime.AUTO.at(22))
-        assertEquals(TimeOfDay.MORNING, PanoramaTime.MORNING.at(22))
+        assertEquals(TimeOfDay.NIGHT, PanoramaTime.AUTO.at(TimeOfDay.NIGHT))
+        assertEquals(TimeOfDay.MORNING, PanoramaTime.MORNING.at(TimeOfDay.NIGHT))
     }
 
     private fun prefs(name: String) = context.getSharedPreferences(name, Context.MODE_PRIVATE)

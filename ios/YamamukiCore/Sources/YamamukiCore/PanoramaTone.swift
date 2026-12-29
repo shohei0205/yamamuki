@@ -7,13 +7,50 @@ import Foundation
 public enum TimeOfDay: CaseIterable, Sendable {
     case morning, day, evening, night
 
-    /// 端末の時計の `hour` 時(0〜23)の時間帯。朝は 5〜8 時台、昼は 9〜15 時台、夕は 16〜18 時台、夜は 19〜4 時台。季節では変えない。
-    public static func at(hour: Int) -> TimeOfDay {
-        switch hour {
-        case 5...8: return .morning
-        case 9...15: return .day
-        case 16...18: return .evening
-        default: return .night
+    /// 日本時間の暦。夏時間は無い。端末の暦(和暦など)や地域には合わせない。
+    private static let japan: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 9 * 3600)!
+        return calendar
+    }()
+
+    /// 日時 `date` の時間帯。端末の地域や眺望の地点によらず、日本時間の月と時刻で選ぶ。
+    /// 季節ごとの区切りは、東経 135 度の日の出・日の入りに合わせたおおよその時刻(`DaypartStarts`)。
+    public static func at(_ date: Date) -> TimeOfDay {
+        let parts = japan.dateComponents([.month, .hour, .minute], from: date)
+        let starts = DaypartStarts.of(month: parts.month ?? 1)
+        let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        if minute < starts.morning { return .night }
+        if minute < starts.day { return .morning }
+        if minute < starts.evening { return .day }
+        if minute < starts.night { return .evening }
+        return .night
+    }
+}
+
+/// 季節ごとの、朝・昼・夕・夜の始まり(0 時からの分)。日没前に夜にならないよう、9 月と 2 月は季節のほかの月より夜を遅くする。
+private struct DaypartStarts {
+    let morning: Int
+    let day: Int
+    let evening: Int
+    let night: Int
+
+    static let spring = DaypartStarts(morning: 5 * 60, day: 8 * 60, evening: 17 * 60, night: 19 * 60)
+    static let summer = DaypartStarts(morning: 4 * 60 + 30, day: 7 * 60, evening: 17 * 60 + 30, night: 19 * 60 + 30)
+    static let september = DaypartStarts(morning: 5 * 60 + 30, day: 8 * 60, evening: 16 * 60, night: 18 * 60 + 30)
+    static let autumn = DaypartStarts(morning: 5 * 60 + 30, day: 8 * 60, evening: 16 * 60, night: 18 * 60)
+    static let winter = DaypartStarts(morning: 6 * 60 + 30, day: 9 * 60, evening: 15 * 60 + 30, night: 17 * 60 + 30)
+    static let february = DaypartStarts(morning: 6 * 60 + 30, day: 9 * 60, evening: 15 * 60 + 30, night: 18 * 60)
+
+    /// `month` 月(1〜12)の季節の区切り。
+    static func of(month: Int) -> DaypartStarts {
+        switch month {
+        case 3...5: return spring
+        case 6...8: return summer
+        case 9: return september
+        case 10...11: return autumn
+        case 2: return february
+        default: return winter
         }
     }
 }
