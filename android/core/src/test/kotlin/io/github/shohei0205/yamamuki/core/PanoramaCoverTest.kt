@@ -19,12 +19,12 @@ class PanoramaCoverTest {
     @Test
     fun sharedWeightsKeepForestAndWaterSeparate() {
         val cover = PanoramaCover(listOf(ring), listOf(ByteArray(25) { ((it % 5) * 50).toByte() }),
-            listOf(ByteArray(25) { ((it / 5) * 30).toByte() }))
-        cover.withCover(0.5, -0.55) { forest, water ->
+            listOf(ByteArray(25) { (if (it / 5 == 3) 153 else 0).toByte() }))
+        cover.withCover(0.5, -0.5) { forest, water, _ ->
             assertEquals(125.0 / 255, forest, 1e-12)
             assertEquals(0.5, water, 1e-12)
         }
-        cover.withCover(2.1, 0.0) { forest, water ->
+        cover.withCover(2.1, 0.0) { forest, water, _ ->
             assertTrue(forest.isNaN())
             assertEquals(0.0, water)
         }
@@ -36,13 +36,37 @@ class PanoramaCoverTest {
         val lat = SurfaceTiles.latitude(5.5 / 16)
         val points = doubleArrayOf(lat, 180.0, lat, 179.0, lat, -135.0, lat, -180.0)
         val calls = mutableListOf<SurfaceTile>()
-        val (forest, water) = PanoramaCover.sample(points, level) { key ->
+        val (forest, water) = PanoramaCover.sample(points, level, listOf(level)) { key, _ ->
             calls += key
             if (key.x == 3) SurfaceRaster.TileLayers(ByteArray(16) { 100 }, null, ByteArray(16) { 60 }) else null
         }
         assertEquals(listOf(50, 54, 0, 50), forest.map { it.toInt() })
         assertEquals(listOf(30, 33, 0, 30), water.map { it.toInt() })
         assertEquals(listOf(3, 0), calls.map { it.x })
+    }
+
+    @Test
+    fun preparedColorsFallBackOnlyAroundMissingTiles() = kotlinx.coroutines.runBlocking {
+        val grid = PanoramaGrid(listOf(ring), listOf(FloatArray(25)))
+        val gaps = ByteArray(25).also { it[18] = -1 }
+        val land = PanoramaCover(listOf(ring), listOf(ByteArray(25)), listOf(ByteArray(25)), listOf(gaps))
+        val colors = PanoramaMaterials.build(grid, land)
+        assertTrue(colors.color(-0.5, 0.5, 0.0, 0, null) != 0)
+        assertEquals(0, colors.color(0.5, -0.5, 0.0, 0, null))
+        land.withCover(0.5, -0.5) { _, _, gap -> assertEquals(0.25, gap) }
+    }
+
+    @Test
+    fun samplesOffshoreWaterFromGrandparent() {
+        val levels = (7..9).map { SurfaceLevel(it, 8) }
+        val calls = mutableListOf<SurfaceTile>()
+        val (_, water) = PanoramaCover.sample(doubleArrayOf(33.1, 134.17), levels.last(), levels) { t, zoom ->
+            calls += t
+            assertEquals(t.z, zoom.z)
+            if (t.z == 7) SurfaceRaster.TileLayers(null, null, ByteArray(64) { -1 }) else null
+        }
+        assertEquals(listOf(SurfaceTile(9, 446, 206), SurfaceTile(8, 223, 103), SurfaceTile(7, 111, 51)), calls)
+        assertEquals(255, water.single().toInt() and 0xFF)
     }
 
     @Test
@@ -59,9 +83,10 @@ class PanoramaCoverTest {
         // 世界全体の画素(16 × 16)の中心の緯度経度。
         fun point(px: Int, py: Int) = doubleArrayOf(SurfaceTiles.latitude((py + 0.5) / 16), SurfaceTiles.longitude((px + 0.5) / 16))
         val points = point(9, 6) + point(10, 7) + point(1, 1)
-        val (forest, water) = PanoramaCover.sample(points, level, provide)
+        val (forest, water, gaps) = PanoramaCover.sample(points, level, listOf(level)) { t, _ -> provide(t) }
         assertEquals(listOf(60, 120, 0), forest.map { it.toInt() and 0xFF })
         assertEquals(listOf(160, 240, 0), water.map { it.toInt() and 0xFF })
+        assertEquals(listOf(0, 0, 255), gaps.map { it.toInt() and 0xFF })
         // 同じタイルは 1 回だけ読む。
         assertEquals(calls.toSet().size, calls.size)
     }
@@ -83,10 +108,24 @@ class PanoramaCoverTest {
         assertEquals(0.0, c.waterAt(0.3, -0.7), 1e-9)
         assertTrue(c.forestAt(3.0, 0.0).isNaN(), "格子の外")
         assertEquals(0.0, c.waterAt(3.0, 0.0), 1e-9)
-        // 水域の濃さは、薄い所(川の細い筋)を塗らず、濃い所を塗り切る。
+        // 水域の濃さは、0.15 以下の所を塗らず、濃い所を塗り切る。
         assertEquals(0.0, cover(0, 25).waterAt(0.0, 0.0), 1e-9)
         assertEquals(0.55, cover(0, 77).waterAt(0.0, 0.0), 0.01)
         assertEquals(1.0, cover(0, 130).waterAt(0.0, 0.0), 1e-9)
+    }
+
+    @Test
+    fun keepsFaintWaterBetweenGridPoints() {
+        // 木曽付近の z9/451/201 にある、濃さ 51 の細い筋と両岸の並び。
+        val water = byteArrayOf(0, 51, 34, 17, 51, 17, 17, 51, 17)
+        val river = PanoramaCover(listOf(PanoramaRing(1.0, 3)), listOf(ByteArray(9)), listOf(water))
+        for (y in listOf(-1.0, -0.5, 0.0, 0.5, 1.0)) {
+            assertTrue(river.waterAt(0.0, y) > 0.0)
+            assertEquals(0.0, river.waterAt(-1.0, y))
+            assertEquals(0.0, river.waterAt(1.0, y))
+        }
+        assertEquals(0.0, cover(0, 38).waterAt(0.0, 0.0))
+        assertTrue(cover(0, 68).waterAt(0.0, 0.0) in 0.3..0.4)
     }
 
     @Test
@@ -117,6 +156,14 @@ class PanoramaCoverTest {
     }
 
     @Test
+    fun shadesAndHazesMissingTiles() {
+        val p = PanoramaPalette(listOf(0.0 to 0), sea = 0, haze = 0, skyHorizon = 0, shadeStrength = 1.0)
+        val shaded = p.surface(0.0, false, 0.5, 0.0, 0.0, 0.0, gap = 1.0)
+        assertEquals(0xFF807A6C.toInt(), shaded)
+        assertEquals(0xFF403D36.toInt(), p.hazed(shaded, 0.5))
+    }
+
+    @Test
     fun rendersWaterFromCover() {
         val p = PanoramaPalette(
             listOf(0.0 to 0xFFFFFF), sea = 0x0000FF, haze = 0x0000FF, skyHorizon = 0x0000FF,
@@ -130,6 +177,12 @@ class PanoramaCoverTest {
             TerrainPanorama.render(flat, eyeM, view, p, image, 0, 1, c)
             return image[(view.height - 1) * view.width] and 0xFFFFFF
         }
+        val level = SurfaceLevel(9, 8)
+        val (f, w, g) = PanoramaCover.sample(DoubleArray(50), level, listOf(level)) { _, _ -> null }
+        val absent = PanoramaCover(listOf(ring), listOf(f), listOf(w), listOf(g))
+        assertEquals(0xFFF4D8, bottom(absent))
+        assertEquals(0xFFF4D8, bottom(absent, Float.NaN))
+        absent.withCover(0.0, 0.0) { _, _, gap -> assertEquals(1.0, gap) }
         assertEquals(0xFFFFFF, bottom(null))
         assertEquals(0xFFFFFF, bottom(cover(0, 0)))
         assertEquals(0x0000FF, bottom(cover(0, 255)))

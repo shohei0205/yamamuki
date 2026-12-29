@@ -649,8 +649,8 @@ object TerrainPanorama {
                                 val base = if (cover == null) {
                                     palette.surface(ground, false, shade, Double.NaN, 0.0, 0.0)
                                 } else {
-                                    cover.withCover(east, north) { forest, water ->
-                                        palette.surface(ground, false, shade, forest, water, if (water > 0) reflection(rowDeg) else 0.0)
+                                    cover.withCover(east, north) { forest, water, gap ->
+                                        palette.surface(ground, false, shade, forest, water, if (water > 0) reflection(rowDeg) else 0.0, gap)
                                     }
                                 }
                                 if (texture == null) base else palette.draped(base, map, false, shade, texture.shadeStrength)
@@ -1068,7 +1068,7 @@ class PanoramaPalette(
     }
 
     /** かすませる前の地面の色。引数は [ground] と同じ。 */
-    internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double): Int {
+    internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0.0): Int {
         // 水がない地面では反射色、森林率が両端のときは使わない側の段彩を省く。
         val waterColor = if (sea || water > 0) blend(this.sea, skyHorizon, reflection.coerceIn(0.0, 1.0)) else 0
         if (sea || water >= 1) return waterColor
@@ -1084,7 +1084,8 @@ class PanoramaPalette(
             1.6 -> shaded(base, brightest)
             else -> scale(base, 1 + (shade - 1) * shadeStrength)
         }
-        return if (water > 0) blend(lit, waterColor, water) else lit
+        val color = if (water > 0) blend(lit, waterColor, water) else lit
+        return if (gap > 0) blend(color, scale(PanoramaCover.DIAL_GROUND_RGB, 1 + (shade - 1) * shadeStrength), gap) else color
     }
 
     // 陰影が上下限に達したときの各色の明るさを先に求める。

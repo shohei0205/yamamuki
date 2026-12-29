@@ -647,7 +647,7 @@ public enum TerrainPanorama {
                                 let land = cover?.valuesAt(east, north)
                                 let water = land?.water ?? 0
                                 let base = palette.surface(ground, sea: false, shade: shade, forest: land?.forest ?? .nan,
-                                                           water: water, reflection: water > 0 ? reflection(rowDeg) : 0)
+                                                           water: water, reflection: water > 0 ? reflection(rowDeg) : 0, gap: land?.gap ?? 0)
                                 if let texture {
                                     color = palette.draped(base, map: map, sea: false, shade: shade, strength: texture.shadeStrength)
                                 } else {
@@ -1061,7 +1061,7 @@ public struct PanoramaPalette: Sendable {
     }
 
     /// かすませる前の地面の色。引数は `ground` と同じ。
-    func surface(_ elevationM: Double, sea isSea: Bool, shade: Double, forest: Double, water: Double, reflection: Double) -> UInt32 {
+    func surface(_ elevationM: Double, sea isSea: Bool, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0) -> UInt32 {
         // 水がない地面では反射色、森林率が両端のときは使わない側の段彩を省く。
         let waterColor = isSea || water > 0 ? Self.blend(sea, skyHorizon, min(max(reflection, 0), 1)) : 0
         if isSea || water >= 1 { return waterColor }
@@ -1082,7 +1082,8 @@ public struct PanoramaPalette: Sendable {
         case 1.6: lit = Self.shaded(base, brightest)
         default: lit = Self.scale(base, 1 + (shade - 1) * shadeStrength)
         }
-        return water > 0 ? Self.blend(lit, waterColor, water) : lit
+        let color = water > 0 ? Self.blend(lit, waterColor, water) : lit
+        return gap > 0 ? Self.blend(color, Self.scale(PanoramaCover.dialGroundRGB, 1 + (shade - 1) * shadeStrength), gap) : color
     }
 
     private static func shaded(_ rgb: UInt32, _ table: [UInt32]) -> UInt32 {

@@ -39,6 +39,7 @@ struct PanoramaMaterials: Sendable {
         let light = TerrainPanorama.lightVector()
         let forest = cover?.forest[k]
         let water = cover?.water[k]
+        let gaps = cover?.gaps[k]
         for y in 1..<(n - 1) {
             for x in 1..<(n - 1) {
                 let i = y * n + x
@@ -51,8 +52,10 @@ struct PanoramaMaterials: Sendable {
                 let trees = forest.map { Double($0[i]) / 255 } ?? .nan
                 let rgb = PanoramaPalette.view.surface(TerrainPanorama.surfaceM(Double(h[i])), sea: false,
                                                        shade: value, forest: trees, water: 0, reflection: 0)
-                // 上位 8 ビットに水域の候補を記録する。
-                land?[i] = (rgb & 0xffffff) | (UInt32(water?[i] ?? 0) << 24)
+                // 上位に水域と欠損の有無を記録し、欠損の周りだけ画素ごとに地色を混ぜる。
+                let wet: UInt32 = (water?[i] ?? 0) == 0 ? 0 : 1
+                let gap: UInt32 = (gaps?[i] ?? 0) == 0 ? 0 : 2
+                land?[i] = (rgb & 0xffffff) | ((wet | gap) << 24)
             }
         }
         return Level(ring: ring, perKm: 1 / ring.stepKm, innerKm: k == 0 ? -1 : grid.rings[k - 1].halfKm, shade: shade, land: land)
@@ -90,13 +93,15 @@ struct PanoramaMaterials: Sendable {
             let b = land[i + 1]
             let c = land[i + n]
             let d = land[i + n + 1]
+            let flags = (a | b | c | d) >> 24
+            if flags & 2 != 0 { return 0 }
             func channel(_ shift: Int) -> UInt32 {
                 let top = Double((a >> shift) & 255) * w0 + Double((b >> shift) & 255) * w1
                 let bottom = Double((c >> shift) & 255) * w2 + Double((d >> shift) & 255) * w3
                 return UInt32((top + bottom).rounded())
             }
             var base: UInt32 = 0xff000000 | (channel(16) << 16) | (channel(8) << 8) | channel(0)
-            if (a | b | c | d) >> 24 != 0, let cover {
+            if flags != 0, let cover {
                 let water = cover.waterAt(east, north)
                 if water > 0 {
                     let reflected = PanoramaPalette.blend(palette.sea, palette.skyHorizon, TerrainPanorama.reflection(angle))

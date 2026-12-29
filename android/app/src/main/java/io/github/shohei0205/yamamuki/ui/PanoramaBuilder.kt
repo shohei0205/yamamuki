@@ -157,7 +157,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val totalRows = rings.sumOf { it.samples }
         val doneRows = AtomicInteger()
         // 段ができたら、次の段の標高と並行して地表を読む。地表の読み込み同士は直列にする。
-        val covers = mutableListOf<Deferred<Pair<ByteArray, ByteArray>?>>()
+        val covers = mutableListOf<Deferred<PanoramaCover.Samples?>>()
         fun startCover(ring: PanoramaRing, points: DoubleArray, shift: PanoramaRingShift?) {
             if (surface == null) return
             val from = ringSources[ring]
@@ -219,11 +219,10 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             val cached = exact[k]
             if (cached != null) {
                 ensureActive()
-                val forest = cached.forest
-                val water = cached.water
-                if (forest != null && water != null) {
+                val cachedCover = cached.cover
+                if (cachedCover != null) {
                     val previous = covers.lastOrNull()
-                    covers += async { if (previous != null && previous.await() == null) null else forest to water }
+                    covers += async { if (previous != null && previous.await() == null) null else cachedCover }
                 } else if (surface != null) {
                     startCover(ring, TerrainPanorama.ringPoints(lat, lon, ring), null)
                 }
@@ -270,7 +269,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         // 山頂から見下ろす足もとの斜面や、下げた地面の縁が切れないよう、画像の下端を広げる。
         val view = TerrainPanorama.fitView(skyline, base, TerrainPanorama.footBottomDeg(measured, grid, eyeM))
         val samples = covers.awaitAll().filterNotNull()
-        val cover = if (samples.size == rings.size) PanoramaCover(rings, samples.map { it.first }, samples.map { it.second }) else null
+        val cover = if (samples.size == rings.size) PanoramaCover(
+            rings, samples.map { it.forest }, samples.map { it.water }, samples.map { it.gaps },
+        ) else null
         ensureActive()
         // 正面は 0.08° ごとに計算し、背面に近づくほど列を減らす。
         val narrow = view.copy(compactDraft = true)
@@ -502,7 +503,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         points: DoubleArray,
         shift: PanoramaRingShift?,
         from: RingSource?,
-    ): Pair<ByteArray, ByteArray>? {
+    ): PanoramaCover.Samples? {
         val surface = surface ?: return null
         val source = surfaceSource ?: try {
             SurfaceTileSource(surface.file, surface.datasetId).also { surfaceSource = it }
@@ -514,31 +515,31 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         return try {
             val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
             val read = { points: DoubleArray ->
-                PanoramaCover.sample(points, level) { tile -> source.tile(tile, level, hillshade = false) }
+                PanoramaCover.sample(points, level, source.levels) { tile, zoom -> source.tile(tile, zoom, hillshade = false) }
             }
-            val oldForest = from?.forest
-            val oldWater = from?.water
-            if (shift != null && oldForest != null && oldWater != null) {
-                val forest = shift.bytes(oldForest)
-                val water = shift.bytes(oldWater)
+            val old = from?.cover
+            if (shift != null && old != null) {
+                val forest = shift.bytes(old.forest)
+                val water = shift.bytes(old.water)
+                val gaps = shift.bytes(old.gaps)
                 val missing = shift.missing
                 val sub = DoubleArray(missing.size * 2)
                 for ((j, i) in missing.withIndex()) {
                     sub[j * 2] = points[i * 2]
                     sub[j * 2 + 1] = points[i * 2 + 1]
                 }
-                val (f, w) = read(sub)
+                val (f, w, g) = read(sub)
                 for ((j, i) in missing.withIndex()) {
                     forest[i] = f[j]
                     water[i] = w[j]
+                    gaps[i] = g[j]
                 }
-                forest to water
+                PanoramaCover.Samples(forest, water, gaps)
             } else {
-                read(points).also { (f, w) ->
+                read(points).also { sampled ->
                     // その場で計算した段なら、次に写すもととして覚える。
                     if (shift == null && from != null) {
-                        from.forest = f
-                        from.water = w
+                        from.cover = sampled
                     }
                 }
             }
@@ -575,6 +576,5 @@ private const val MAX_PANORAMA_WORKERS = 4
 
 /** 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。[PanoramaBuilder] が近くで作り直すときに写すもと。 */
 private class RingSource(val lat: Double, val lon: Double, val heights: FloatArray) {
-    var forest: ByteArray? = null
-    var water: ByteArray? = null
+    var cover: PanoramaCover.Samples? = null
 }

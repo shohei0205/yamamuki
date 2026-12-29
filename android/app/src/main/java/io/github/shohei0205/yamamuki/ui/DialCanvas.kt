@@ -73,6 +73,7 @@ import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import io.github.shohei0205.yamamuki.core.RingLabelGeometry
 import io.github.shohei0205.yamamuki.core.PanGeometry
+import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.MapCenter
 import io.github.shohei0205.yamamuki.core.PeakGroup
 import io.github.shohei0205.yamamuki.core.PeakLayout
@@ -93,7 +94,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** 方位盤の地面のクリーム色。 */
-val DialGround = Color(0xFFFFF4D8)
+val DialGround = Color(0xFF000000.toInt() or PanoramaCover.DIAL_GROUND_RGB)
 
 /** 距離の円の間の帯。現在地に近い帯から順に塗り、ここにない遠くの帯は地面の色のままにする。 */
 private val GroundBands = listOf(Color(0xFFFFE7B0), Color(0xFFFFEDC2), Color(0xFFFFF1CF))

@@ -29,8 +29,7 @@ actor PanoramaBuilder {
         let lat: Double
         let lon: Double
         let heights: [Float]
-        var forest: [UInt8]?
-        var water: [UInt8]?
+        var cover: PanoramaCover.Samples?
     }
 
     /// 眺望の画像を分ける幅(画素)。
@@ -181,8 +180,8 @@ actor PanoramaBuilder {
             let n = ring.samples
             if let from = cached[k] {
                 heights.append(from.heights)
-                if let forest = from.forest, let water = from.water {
-                    covers.append(Task { (forest, water, false) })
+                if let cachedCover = from.cover {
+                    covers.append(Task { (cachedCover, false) })
                 } else if coverReader != nil {
                     startCover(ring, TerrainPanorama.ringPoints(lat: lat, lon: lon, ring: ring), nil)
                 }
@@ -254,20 +253,20 @@ actor PanoramaBuilder {
         // 山頂から見下ろす足もとの斜面や、下げた地面の縁が切れないよう、画像の下端を広げる。
         let view = TerrainPanorama.fitView(skyline, base: TerrainPanorama.previewView,
                                            lowestDeg: TerrainPanorama.footBottomDeg(measured: measured, lowered: grid, eyeM: eyeM))
-        var samples: [CoverSample] = []
+        var samples: [PanoramaCover.Samples] = []
         for (k, task) in covers.enumerated() {
             guard let sample = await task.value, !stop.isSet else { break }
-            samples.append(sample)
+            samples.append(sample.data)
             let ring = rings[k]
             if sample.fresh, var from = ringSources[ring], from.lat == lat, from.lon == lon {
-                from.forest = sample.forest
-                from.water = sample.water
+                from.cover = sample.data
                 ringSources[ring] = from
             }
         }
         if stop.isSet { return nil }
         let cover = samples.count == rings.count
-            ? PanoramaCover(rings: rings, forest: samples.map { $0.forest }, water: samples.map { $0.water }) : nil
+            ? PanoramaCover(rings: rings, forest: samples.map { $0.forest }, water: samples.map { $0.water },
+                            gaps: samples.map { $0.gaps }) : nil
         guard let image = render(grid: grid, eyeM: eyeM, view: view, lat: lat, lon: lon, cover: cover,
                                  skylineDeg: TerrainPanorama.skylineDeg(skyline), highestDeg: skyline.max() ?? .nan,
                                  preview: true, loadedMap: nil, stop: stop, progress: progress) else { return nil }
@@ -505,7 +504,7 @@ actor PanoramaBuilder {
         return pixels
     }
 
-    private typealias CoverSample = (forest: [UInt8], water: [UInt8], fresh: Bool)
+    private typealias CoverSample = (data: PanoramaCover.Samples, fresh: Bool)
 
     /// SQLite の接続をこのアクターだけで使う。
     private actor CoverReader {
@@ -524,13 +523,16 @@ actor PanoramaBuilder {
             if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
             guard let surfaceSource = source else { return nil }
             guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
-            func read(_ points: [Double]) -> (forest: [UInt8], water: [UInt8]) {
-                PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
+            func read(_ points: [Double]) -> PanoramaCover.Samples {
+                PanoramaCover.sample(points, level: level, levels: surfaceSource.levels) {
+                    surfaceSource.tile($0, level: $1, hillshade: false)
+                }
             }
             // 標高を前の計算から写した段は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
-            if let shift, let from, let oldForest = from.forest, let oldWater = from.water {
-                var f = shift.bytes(oldForest)
-                var w = shift.bytes(oldWater)
+            if let shift, let old = from?.cover {
+                var f = shift.bytes(old.forest)
+                var w = shift.bytes(old.water)
+                var g = shift.bytes(old.gaps)
                 var sub: [Double] = []
                 sub.reserveCapacity(shift.missing.count * 2)
                 for i in shift.missing {
@@ -541,11 +543,12 @@ actor PanoramaBuilder {
                 for (j, i) in shift.missing.enumerated() {
                     f[i] = fetched.forest[j]
                     w[i] = fetched.water[j]
+                    g[i] = fetched.gaps[j]
                 }
-                return (f, w, false)
+                return ((f, w, g), false)
             }
             let sampled = read(points)
-            return (sampled.forest, sampled.water, shift == nil)
+            return (sampled, shift == nil)
         }
     }
 
