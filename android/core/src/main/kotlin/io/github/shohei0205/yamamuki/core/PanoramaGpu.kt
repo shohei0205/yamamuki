@@ -17,7 +17,7 @@ import kotlin.math.sin
  * - [floats]: 画像の上端の仰角、1 画素の角度、目の高さ、描く最も遠い距離、陰影の強さ、稜線の濃さ、地図に掛ける陰影の強さ、
  *   画像の左端の方位([FLOAT_HEADER] 個)、段ごとの半径と点の間隔、段彩の標高([ints] の色と同じ順)、地図の画像ごとの半径。
  * - [heights]: 段ごとの点の標高(m)を細かい段から順につないだもの。
- * - [cover]: [heights] と同じ並びの地表。下位 8 ビットが森林、次の 8 ビットが水域の濃さ(0〜255)。地表が無ければ 0 を 1 つ。
+ * - [cover]: [heights] と同じ並びの地表。下位 8 ビットが森林、次の 8 ビットが水域の濃さ、その次の 8 ビットが親もない画素の割合(0〜255)。地表が無ければ 0 を 1 つ。
  * - [texture]: 地面に貼る地図。シェーダーから使えるバッファの数が少ない端末があるので、[cover] と同じバッファに続けて入れる。
  */
 class PanoramaGpuInput(
@@ -69,7 +69,11 @@ class PanoramaGpuInput(
                 for (k in rings.indices) {
                     val forest = cover.forest[k]
                     val water = cover.water[k]
-                    for (i in forest.indices) out[offsets[k] + i] = (forest[i].toInt() and 0xFF) or ((water[i].toInt() and 0xFF) shl 8)
+                    val gaps = cover.gaps[k]
+                    for (i in forest.indices) {
+                        out[offsets[k] + i] = (forest[i].toInt() and 0xFF) or
+                            ((water[i].toInt() and 0xFF) shl 8) or ((gaps[i].toInt() and 0xFF) shl 16)
+                    }
                 }
             }
         }
@@ -360,6 +364,11 @@ void main() {
                     float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
                     float shadeValue = missing(rowRaw) ? 1.0 : shade(e, n);
                     vec3 color = ground(ground0, shadeValue, forest, water, reflection);
+                    float gap = hasCover ? coverAt(e, n, 16u) : 0.0;
+                    if (gap > 0.0) {
+                        vec3 neutral = roundc(rgb(${PanoramaCover.DIAL_GROUND_RGB}) * (1.0 + (shadeValue - 1.0) * F[4]));
+                        color = blend(color, neutral, gap);
+                    }
                     if (I[10] > 0) {
                         vec4 map = textureAt(e, n);
                         if (map.a > 0.0) {

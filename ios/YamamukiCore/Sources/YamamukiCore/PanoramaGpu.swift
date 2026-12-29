@@ -77,7 +77,10 @@ public struct PanoramaGpuInput: Sendable {
             for k in rings.indices {
                 let forest = cover.forest[k]
                 let water = cover.water[k]
-                for i in forest.indices { packed[offsets[k] + i] = UInt32(forest[i]) | UInt32(water[i]) << 8 }
+                let gaps = cover.gaps[k]
+                for i in forest.indices {
+                    packed[offsets[k] + i] = UInt32(forest[i]) | (UInt32(water[i]) << 8) | (UInt32(gaps[i]) << 16)
+                }
             }
             self.cover = packed
         } else {
@@ -429,6 +432,11 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                             float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
                             float shadeValue = missing(rowRaw) ? 1.0 : shade(d, e, n);
                             float3 color = ground(d, ground0, shadeValue, forest, water, reflection);
+                            float gap = hasCover ? coverAt(d, e, n, 16u) : 0.0;
+                            if (gap > 0.0) {
+                                float3 neutral = roundc(rgb(\(PanoramaCover.dialGroundRGB)) * (1.0 + (shadeValue - 1.0) * d.F[4]));
+                                color = blend(color, neutral, gap);
+                            }
                             if (d.I[10] > 0) {
                                 float4 map = textureAt(d, e, n);
                                 if (map.a > 0.0) {

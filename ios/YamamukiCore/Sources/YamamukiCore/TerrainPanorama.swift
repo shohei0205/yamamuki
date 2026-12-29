@@ -402,7 +402,8 @@ public enum TerrainPanorama {
                                 ground, sea: false, shade: shade,
                                 forest: cover?.forestAt(east, north) ?? .nan,
                                 water: cover?.waterAt(east, north) ?? 0,
-                                reflection: reflection(rowDeg)
+                                reflection: reflection(rowDeg),
+                                gap: cover?.gapAt(east, north) ?? 0
                             )
                             if let texture {
                                 color = palette.draped(color, map: texture.colorAt(east, north), sea: false, shade: shade,
@@ -750,14 +751,16 @@ public struct PanoramaPalette: Sendable {
     }
 
     /// かすませる前の地面の色。引数は `ground` と同じ。
-    func surface(_ elevationM: Double, sea isSea: Bool, shade: Double, forest: Double, water: Double, reflection: Double) -> UInt32 {
+    func surface(_ elevationM: Double, sea isSea: Bool, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0) -> UInt32 {
         let waterColor = Self.blend(sea, skyHorizon, min(max(reflection, 0), 1))
         if isSea { return waterColor }
         let base = forest.isNaN
             ? Self.elevationColor(stops, elevationM)
             : Self.blend(Self.elevationColor(openStops, elevationM), Self.elevationColor(forestStops, elevationM), min(max(forest, 0), 1))
-        let lit = Self.scale(base, 1 + (shade - 1) * shadeStrength)
-        return water > 0 ? Self.blend(lit, waterColor, min(water, 1)) : lit
+        let gain = 1 + (shade - 1) * shadeStrength
+        let lit = Self.scale(base, gain)
+        let color = water > 0 ? Self.blend(lit, waterColor, min(water, 1)) : lit
+        return gap > 0 ? Self.blend(color, Self.scale(PanoramaCover.dialGroundRGB, gain), gap) : color
     }
 
     private static func elevationColor(_ stops: [(elevation: Double, rgb: UInt32)], _ elevationM: Double) -> UInt32 {

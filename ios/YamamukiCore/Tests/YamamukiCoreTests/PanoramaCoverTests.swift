@@ -26,7 +26,7 @@ final class PanoramaCoverTests: XCTestCase {
     func testSamplesOffshoreWaterFromGrandparent() {
         let levels = (7...9).map { SurfaceLevel(z: $0, tilePixels: 8) }
         var calls: [SurfaceTile] = []
-        let (_, water) = PanoramaCover.sample([33.1, 134.17], level: levels[2], levels: levels) { t, zoom in
+        let (_, water, _) = PanoramaCover.sample([33.1, 134.17], level: levels[2], levels: levels) { t, zoom in
             calls.append(t)
             XCTAssertEqual(t.z, zoom.z)
             guard t.z == 7 else { return nil }
@@ -52,11 +52,12 @@ final class PanoramaCoverTests: XCTestCase {
             [SurfaceTiles.latitude((Double(py) + 0.5) / 16), SurfaceTiles.longitude((Double(px) + 0.5) / 16)]
         }
         let points = point(9, 6) + point(10, 7) + point(1, 1)
-        let (forest, water) = PanoramaCover.sample(points, level: level, levels: [level]) { t, _ in
+        let (forest, water, gaps) = PanoramaCover.sample(points, level: level, levels: [level]) { t, _ in
             calls.append(t)
             return t == SurfaceTile(z: 2, x: 2, y: 1) ? layers : nil
         }
         XCTAssertEqual(forest, [60, 120, 0])
+        XCTAssertEqual(gaps, [0, 0, 255])
         XCTAssertEqual(water, [160, 240, 0])
         // 同じタイルは 1 回だけ読む。
         XCTAssertEqual(Set(calls).count, calls.count)
@@ -98,6 +99,13 @@ final class PanoramaCoverTests: XCTestCase {
         XCTAssertEqual(p.ground(0, sea: true, shade: 1, haze: 0, reflection: 0.5), 0xFF80_0080)
     }
 
+    func testShadesAndHazesMissingTiles() {
+        let p = PanoramaPalette([(0, 0)], sea: 0, haze: 0, skyHorizon: 0, shadeStrength: 1)
+        let shaded = p.surface(0, sea: false, shade: 0.5, forest: 0, water: 0, reflection: 0, gap: 1)
+        XCTAssertEqual(shaded, 0xFF807A6C)
+        XCTAssertEqual(p.hazed(shaded, 0.5), 0xFF403D36)
+    }
+
     func testRendersWaterFromCover() {
         let p = PanoramaPalette(
             [(0, 0xFFFFFF)], sea: 0x0000FF, haze: 0x0000FF, skyHorizon: 0x0000FF,
@@ -113,6 +121,15 @@ final class PanoramaCoverTests: XCTestCase {
             }
             return image[(view.height - 1) * view.width] & 0xFF_FFFF
         }
+        let level = SurfaceLevel(z: 9, tilePixels: 8)
+        let points = [Double](repeating: 0, count: 50)
+        let (f, w, g) = PanoramaCover.sample(points, level: level, levels: [level]) { _, _ in nil }
+        let absent = PanoramaCover(rings: [ring], forest: [f], water: [w], gaps: [g])
+        XCTAssertEqual(bottom(absent), 0xFFF4D8)
+        XCTAssertEqual(bottom(absent, .nan), 0xFFF4D8)
+        let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 0, count: 25)])
+        let input = PanoramaGpuInput(grid: grid, eyeM: 1, view: view, palette: p, cover: absent)
+        XCTAssertEqual(input.cover[0], 0xFF0000)
         XCTAssertEqual(bottom(nil), 0xFF_FFFF)
         XCTAssertEqual(bottom(cover(forest: 0, water: 0)), 0xFF_FFFF)
         XCTAssertEqual(bottom(cover(forest: 0, water: 255)), 0x00_00FF)

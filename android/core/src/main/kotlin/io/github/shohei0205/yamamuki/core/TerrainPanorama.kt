@@ -404,6 +404,7 @@ object TerrainPanorama {
                                 ground, false, shade,
                                 forest = cover?.forestAt(east, north) ?: Double.NaN,
                                 water = cover?.waterAt(east, north) ?: 0.0,
+                                gap = cover?.gapAt(east, north) ?: 0.0,
                                 reflection = reflection(rowDeg),
                             )
                             if (texture != null) {
@@ -771,7 +772,7 @@ class PanoramaPalette(
     }
 
     /** かすませる前の地面の色。引数は [ground] と同じ。 */
-    internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double): Int {
+    internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0.0): Int {
         val waterColor = blend(this.sea, skyHorizon, reflection.coerceIn(0.0, 1.0))
         if (sea) return waterColor
         val base = if (forest.isNaN()) {
@@ -779,8 +780,10 @@ class PanoramaPalette(
         } else {
             blend(elevationColor(openStops, elevationM), elevationColor(forestStops, elevationM), forest.coerceIn(0.0, 1.0))
         }
-        val lit = scale(base, 1 + (shade - 1) * shadeStrength)
-        return if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
+        val gain = 1 + (shade - 1) * shadeStrength
+        val lit = scale(base, gain)
+        val color = if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
+        return if (gap > 0) blend(color, scale(PanoramaCover.DIAL_GROUND_RGB, gain), gap) else color
     }
 
     private fun elevationColor(stops: List<Pair<Double, Int>>, elevationM: Double): Int {

@@ -43,9 +43,10 @@ class PanoramaCoverTest {
         // 世界全体の画素(16 × 16)の中心の緯度経度。
         fun point(px: Int, py: Int) = doubleArrayOf(SurfaceTiles.latitude((py + 0.5) / 16), SurfaceTiles.longitude((px + 0.5) / 16))
         val points = point(9, 6) + point(10, 7) + point(1, 1)
-        val (forest, water) = PanoramaCover.sample(points, level, listOf(level)) { t, _ -> provide(t) }
+        val (forest, water, gaps) = PanoramaCover.sample(points, level, listOf(level)) { t, _ -> provide(t) }
         assertEquals(listOf(60, 120, 0), forest.map { it.toInt() and 0xFF })
         assertEquals(listOf(160, 240, 0), water.map { it.toInt() and 0xFF })
+        assertEquals(listOf(0, 0, 255), gaps.map { it.toInt() and 0xFF })
         // 同じタイルは 1 回だけ読む。
         assertEquals(calls.toSet().size, calls.size)
     }
@@ -101,6 +102,14 @@ class PanoramaCoverTest {
     }
 
     @Test
+    fun shadesAndHazesMissingTiles() {
+        val p = PanoramaPalette(listOf(0.0 to 0), sea = 0, haze = 0, skyHorizon = 0, shadeStrength = 1.0)
+        val shaded = p.surface(0.0, false, 0.5, 0.0, 0.0, 0.0, gap = 1.0)
+        assertEquals(0xFF807A6C.toInt(), shaded)
+        assertEquals(0xFF403D36.toInt(), p.hazed(shaded, 0.5))
+    }
+
+    @Test
     fun rendersWaterFromCover() {
         val p = PanoramaPalette(
             listOf(0.0 to 0xFFFFFF), sea = 0x0000FF, haze = 0x0000FF, skyHorizon = 0x0000FF,
@@ -114,6 +123,13 @@ class PanoramaCoverTest {
             TerrainPanorama.render(flat, eyeM, view, p, image, 0, 1, c)
             return image[(view.height - 1) * view.width] and 0xFFFFFF
         }
+        val level = SurfaceLevel(9, 8)
+        val (f, w, g) = PanoramaCover.sample(DoubleArray(50), level, listOf(level)) { _, _ -> null }
+        val absent = PanoramaCover(listOf(ring), listOf(f), listOf(w), listOf(g))
+        assertEquals(0xFFF4D8, bottom(absent))
+        assertEquals(0xFFF4D8, bottom(absent, Float.NaN))
+        val grid = PanoramaGrid(listOf(ring), listOf(FloatArray(25)))
+        assertEquals(0xFF0000, PanoramaGpuInput(grid, 1.0, view, p, absent).cover.first())
         assertEquals(0xFFFFFF, bottom(null))
         assertEquals(0xFFFFFF, bottom(cover(0, 0)))
         assertEquals(0x0000FF, bottom(cover(0, 255)))

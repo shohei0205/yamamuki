@@ -405,11 +405,11 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 }
                 val shift = shifts[k]
                 val from = ringSources[ring]
-                val oldForest = from?.forest
-                val oldWater = from?.water
-                if (shift != null && oldForest != null && oldWater != null) {
-                    val forest = shift.bytes(oldForest)
-                    val water = shift.bytes(oldWater)
+                val old = from?.cover
+                if (shift != null && old != null) {
+                    val forest = shift.bytes(old.forest)
+                    val water = shift.bytes(old.water)
+                    val gaps = shift.bytes(old.gaps)
                     val points = ringPoints[k]
                     val missing = shift.missing
                     val sub = DoubleArray(missing.size * 2)
@@ -417,18 +417,18 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                         sub[j * 2] = points[i * 2]
                         sub[j * 2 + 1] = points[i * 2 + 1]
                     }
-                    val (f, w) = read(sub)
+                    val (f, w, g) = read(sub)
                     for ((j, i) in missing.withIndex()) {
                         forest[i] = f[j]
                         water[i] = w[j]
+                        gaps[i] = g[j]
                     }
-                    forest to water
+                    PanoramaCover.Samples(forest, water, gaps)
                 } else {
-                    read(ringPoints[k]).also { (f, w) ->
+                    read(ringPoints[k]).also { sampled ->
                         // その場で計算した段なら、次に写すもととして覚える。
                         if (shift == null && from != null && from.lat == lat && from.lon == lon) {
-                            from.forest = f
-                            from.water = w
+                            from.cover = sampled
                         }
                     }
                 }
@@ -439,7 +439,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             Log.w(TAG, "地表データのタイルを読めないので、眺望を標高だけで塗る\n${e.stackTraceToString()}")
             return null
         }
-        return PanoramaCover(rings, samples.map { it.first }, samples.map { it.second })
+        return PanoramaCover(rings, samples.map { it.forest }, samples.map { it.water }, samples.map { it.gaps })
     }
 
     suspend fun close() = mutex.withLock {
@@ -953,6 +953,5 @@ private val PanoramaLabelLineDark = Color(0xCCF2F5FA)
 
 /** 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。[PanoramaBuilder] が近くで作り直すときに写すもと。 */
 private class RingSource(val lat: Double, val lon: Double, val heights: FloatArray) {
-    var forest: ByteArray? = null
-    var water: ByteArray? = null
+    var cover: PanoramaCover.Samples? = null
 }
