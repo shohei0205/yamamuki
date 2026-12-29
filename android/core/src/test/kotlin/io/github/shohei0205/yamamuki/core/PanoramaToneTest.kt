@@ -18,8 +18,10 @@ class PanoramaToneTest {
         val expected = listOf(
             listOf("03-01", "05-31") to listOf("05:00", "08:00", "17:00", "19:00"),
             listOf("06-01", "08-31") to listOf("04:30", "07:00", "17:30", "19:30"),
-            listOf("09-01", "11-30") to listOf("05:30", "08:00", "16:00", "18:00"),
-            listOf("12-01", "02-28") to listOf("06:30", "09:00", "15:30", "17:30"),
+            listOf("09-01", "09-30") to listOf("05:30", "08:00", "16:00", "18:30"),
+            listOf("10-01", "11-30") to listOf("05:30", "08:00", "16:00", "18:00"),
+            listOf("12-01", "01-31") to listOf("06:30", "09:00", "15:30", "17:30"),
+            listOf("02-01", "02-28") to listOf("06:30", "09:00", "15:30", "18:00"),
         )
         val order = listOf(TimeOfDay.NIGHT, TimeOfDay.MORNING, TimeOfDay.DAY, TimeOfDay.EVENING, TimeOfDay.NIGHT)
         for ((dates, starts) in expected) for (date in dates) {

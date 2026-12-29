@@ -28,7 +28,7 @@ public enum TimeOfDay: CaseIterable, Sendable {
     }
 }
 
-/// 季節ごとの、朝・昼・夕・夜の始まり(0 時からの分)。
+/// 季節ごとの、朝・昼・夕・夜の始まり(0 時からの分)。日没前に夜にならないよう、9 月と 2 月は季節のほかの月より夜を遅くする。
 private struct DaypartStarts {
     let morning: Int
     let day: Int
@@ -37,15 +37,19 @@ private struct DaypartStarts {
 
     static let spring = DaypartStarts(morning: 5 * 60, day: 8 * 60, evening: 17 * 60, night: 19 * 60)
     static let summer = DaypartStarts(morning: 4 * 60 + 30, day: 7 * 60, evening: 17 * 60 + 30, night: 19 * 60 + 30)
+    static let september = DaypartStarts(morning: 5 * 60 + 30, day: 8 * 60, evening: 16 * 60, night: 18 * 60 + 30)
     static let autumn = DaypartStarts(morning: 5 * 60 + 30, day: 8 * 60, evening: 16 * 60, night: 18 * 60)
     static let winter = DaypartStarts(morning: 6 * 60 + 30, day: 9 * 60, evening: 15 * 60 + 30, night: 17 * 60 + 30)
+    static let february = DaypartStarts(morning: 6 * 60 + 30, day: 9 * 60, evening: 15 * 60 + 30, night: 18 * 60)
 
     /// `month` 月(1〜12)の季節の区切り。
     static func of(month: Int) -> DaypartStarts {
         switch month {
         case 3...5: return spring
         case 6...8: return summer
-        case 9...11: return autumn
+        case 9: return september
+        case 10...11: return autumn
+        case 2: return february
         default: return winter
         }
     }

@@ -36,19 +36,23 @@ enum class TimeOfDay {
     }
 }
 
-/** 季節ごとの、朝・昼・夕・夜の始まり(0 時からの分)。 */
+/** 季節ごとの、朝・昼・夕・夜の始まり(0 時からの分)。日没前に夜にならないよう、9 月と 2 月は季節のほかの月より夜を遅くする。 */
 private enum class DaypartStarts(val morning: Int, val day: Int, val evening: Int, val night: Int) {
     SPRING(5 * 60, 8 * 60, 17 * 60, 19 * 60),
     SUMMER(4 * 60 + 30, 7 * 60, 17 * 60 + 30, 19 * 60 + 30),
+    SEPTEMBER(5 * 60 + 30, 8 * 60, 16 * 60, 18 * 60 + 30),
     AUTUMN(5 * 60 + 30, 8 * 60, 16 * 60, 18 * 60),
-    WINTER(6 * 60 + 30, 9 * 60, 15 * 60 + 30, 17 * 60 + 30);
+    WINTER(6 * 60 + 30, 9 * 60, 15 * 60 + 30, 17 * 60 + 30),
+    FEBRUARY(6 * 60 + 30, 9 * 60, 15 * 60 + 30, 18 * 60);
 
     companion object {
         /** [month] 月(1〜12)の季節の区切り。 */
         fun of(month: Int): DaypartStarts = when (month) {
             in 3..5 -> SPRING
             in 6..8 -> SUMMER
-            in 9..11 -> AUTUMN
+            9 -> SEPTEMBER
+            in 10..11 -> AUTUMN
+            2 -> FEBRUARY
             else -> WINTER
         }
     }
