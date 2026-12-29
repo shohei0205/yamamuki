@@ -7,6 +7,29 @@ import XCTest
 final class PanoramaSequenceTests: XCTestCase {
     private let ring = PanoramaRing(halfKm: 4, samples: 81)
 
+    func testPreparedColorsKeepWaterEdgesAndFallBackAtMissingHeights() {
+        var h = [Float](repeating: 100, count: 81 * 81)
+        let flat = PanoramaGrid(rings: [ring], heights: [h])
+        var water = [UInt8](repeating: 0, count: h.count)
+        for x in 0..<81 { water[38 * 81 + x] = 255 }
+        let cover = PanoramaCover(rings: [ring], forest: [[UInt8](repeating: 80, count: h.count)], water: [water])
+        let v = PanoramaView(degPerPx: 0.1, topDeg: 1, bottomDeg: -5, leftDeg: 357, spanDeg: 6)
+        func draw(_ sequence: PanoramaSequence) -> [UInt32] {
+            var pixels = [UInt32](repeating: 0, count: v.width * v.height)
+            let colors = sequence.colors(v)
+            pixels.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
+            return pixels
+        }
+        XCTAssertEqual(draw(.prepared(grid: flat, eyeM: 105, cover: cover, texture: nil)),
+                       draw(PanoramaSequence(grid: flat, eyeM: 105, cover: cover)))
+        let colors = PanoramaMaterials(flat, cover)
+        XCTAssertEqual(colors.color(0, 0.2, -1, 0, nil) >> 24, 255)
+        XCTAssertEqual(colors.color(3.95, 0, -1, 0, nil), 0)
+        h[40 * 81 + 40] = .nan
+        let missing = PanoramaGrid(rings: [ring], heights: [h])
+        XCTAssertEqual(PanoramaMaterials(missing, nil).color(0, 0, -1, 0, nil), 0)
+    }
+
     func testSameDirectionSurvivesZoomAndNorthCrossing() {
         let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 81 * 81)])
         let sequence = PanoramaSequence(grid: grid, eyeM: 105)

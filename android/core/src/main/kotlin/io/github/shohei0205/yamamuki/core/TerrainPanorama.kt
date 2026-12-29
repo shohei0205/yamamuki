@@ -225,7 +225,7 @@ class PanoramaGrid(
         return lighting(dx, dy, light)
     }
 
-    private fun lighting(dx: Double, dy: Double, light: DoubleArray): Double {
+    internal fun lighting(dx: Double, dy: Double, light: DoubleArray): Double {
         if (dx.isNaN() || dy.isNaN()) return 1.0
         val lambert = (-dx * light[0] - dy * light[1] + light[2]) / sqrt(dx * dx + dy * dy + 1)
         return (lambert / light[2]).coerceIn(0.0, 1.6)
@@ -540,11 +540,16 @@ object TerrainPanorama {
                             }
                             val east = rowKm * se
                             val north = rowKm * ce
+                            val map = texture?.colorAt(east, north) ?: 0
+                            val prepared = sequence?.materials?.color(east, north, rowDeg, map, texture) ?: 0
+                            if (prepared != 0) {
+                                out[r * width + x] = palette.hazed(prepared, haze(rowKm))
+                                continue
+                            }
                             val rowRaw = grid.heightAt(east, north)
                             val ground = surfaceM(rowRaw)
                             // 水面は地表データだけで判定する。標高が負の平野もある。
                             // 地図で完全に覆われる画素では、その下の地表の色を求めない。
-                            val map = texture?.colorAt(east, north) ?: 0
                             val shade = if (rowRaw.isNaN()) 1.0 else grid.shade(east, north, light)
                             val color = if (texture != null && map ushr 24 == 255) {
                                 palette.draped(0, map, false, shade, texture.shadeStrength)
@@ -858,7 +863,7 @@ object TerrainPanorama {
         }
     }
 
-    private fun lightVector(): DoubleArray {
+    internal fun lightVector(): DoubleArray {
         val azimuth = Math.toRadians(LIGHT_AZIMUTH)
         val altitude = Math.toRadians(LIGHT_ALTITUDE)
         return doubleArrayOf(sin(azimuth) * cos(altitude), cos(azimuth) * cos(altitude), sin(altitude))
@@ -870,7 +875,7 @@ object TerrainPanorama {
      * 水面に映る空の割合(0〜[MAX_REFLECTION])。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
      * [angleDeg] は水面を見る角度(見下ろすと負)。
      */
-    private fun reflection(angleDeg: Double): Double = MAX_REFLECTION * exp(-max(0.0, -angleDeg) / REFLECTION_DEG)
+    internal fun reflection(angleDeg: Double): Double = MAX_REFLECTION * exp(-max(0.0, -angleDeg) / REFLECTION_DEG)
 
     internal fun darken(color: Int, factor: Double): Int {
         fun c(shift: Int) = ((color shr shift and 0xFF) * factor).roundToInt().coerceIn(0, 255)

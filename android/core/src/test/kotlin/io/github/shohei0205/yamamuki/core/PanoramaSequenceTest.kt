@@ -21,6 +21,23 @@ class PanoramaSequenceTest {
     }))
 
     @Test
+    fun preparedColorsKeepWaterEdgesAndFallBackAtMissingHeights() = kotlinx.coroutines.runBlocking {
+        val flat = PanoramaGrid(listOf(ring), listOf(FloatArray(81 * 81) { 100f }))
+        val cover = PanoramaCover(listOf(ring), listOf(ByteArray(81 * 81) { 80 }),
+            listOf(ByteArray(81 * 81) { if (it / 81 == 38) -1 else 0 }))
+        val view = PanoramaView(0.1, 1.0, -5.0, 357.0, 6.0)
+        val expected = IntArray(view.width * view.height)
+        PanoramaSequence(flat, 105.0, cover).colors(view).draw(expected)
+        val actual = IntArray(expected.size)
+        PanoramaSequence.prepared(flat, 105.0, cover, null).colors(view).draw(actual)
+        assertContentEquals(expected, actual)
+        val colors = PanoramaMaterials.build(flat, cover)
+        assertEquals(255, colors.color(0.0, 0.2, -1.0, 0, null) ushr 24)
+        assertEquals(0, colors.color(3.95, 0.0, -1.0, 0, null))
+        assertEquals(0, PanoramaMaterials.build(grid, null).color(0.0, 0.7, -1.0, 0, null))
+    }
+
+    @Test
     fun sameDirectionSurvivesZoomAndNorthCrossing() {
         val sequence = PanoramaSequence(grid, 105.0)
         val full = sequence.prepare(PanoramaView(0.1, 10.0, -4.0, 359.9, 1.2))

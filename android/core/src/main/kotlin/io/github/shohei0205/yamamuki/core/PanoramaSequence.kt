@@ -17,11 +17,23 @@ import kotlin.math.sin
  * 格子・目の高さ・地表・地図が変われば作り直す。色は仰角の刻みが合う範囲だけ使い回す。
  */
 class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: PanoramaCover? = null, val texture: PanoramaTexture? = null) {
+    private var materials: PanoramaMaterials? = null
+
+    companion object {
+        /** 本番と拡大・先読みで同じ陰影と地表色を使う。全段の計算が終わってから公開する。 */
+        suspend fun prepared(grid: PanoramaGrid, eyeM: Double, cover: PanoramaCover?, texture: PanoramaTexture?): PanoramaSequence {
+            val sequence = PanoramaSequence(grid, eyeM, cover, texture)
+            sequence.materials = PanoramaMaterials.build(grid, cover)
+            return sequence
+        }
+    }
+
     private val cache = LinkedHashMap<Long, Column>(128, 0.75f, true)
     private var bytes = 0
 
     /** 画面の左右に並ぶ列。各列の中には距離と角度だけを持ち、行番号は描くときに求める。 */
-    class Frame internal constructor(internal val columns: Array<Column>, internal val neighbors: Neighbors? = null)
+    class Frame internal constructor(internal val columns: Array<Column>, internal val neighbors: Neighbors? = null,
+                                     internal val materials: PanoramaMaterials? = null)
 
     internal class Neighbors(val left: Slice, val right: Slice, val first: Int) {
         /** 空と尾根の境界や、色が大きく変わる地図の線では元の地表位置を調べる。 */
@@ -105,7 +117,7 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                 // 稜線の開始を判定するため、上に 1 行余分に含める。
                 val start = max(0, first - 1)
                 val neighbors = if (left != null && right != null) Neighbors(left, right, start) else null
-                val one = Frame(arrayOf(column), neighbors)
+                val one = Frame(arrayOf(column), neighbors, materials)
                 val v = view.copy(leftDeg = view.leftDeg + x * view.degPerPx, spanDeg = view.degPerPx,
                     topDeg = view.topDeg - start * view.degPerPx, bottomDeg = view.topDeg - end * view.degPerPx)
                 val buffer = if (start == 0 && end == view.height) values else IntArray(end - start)

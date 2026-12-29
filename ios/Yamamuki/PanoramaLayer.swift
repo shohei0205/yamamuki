@@ -518,7 +518,7 @@ actor PanoramaBuilder {
         let frame: PanoramaSequence.Colors?
         if prepare {
             if geometry?.grid !== grid || geometry?.eyeM != eyeM || geometry?.cover !== cover || geometry?.texture?.id != texture?.id {
-                geometry = PanoramaSequence(grid: grid, eyeM: eyeM, cover: cover, texture: texture)
+                geometry = PanoramaSequence.prepared(grid: grid, eyeM: eyeM, cover: cover, texture: texture)
             }
             frame = geometry?.colors(view, workers: min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers))
         } else {

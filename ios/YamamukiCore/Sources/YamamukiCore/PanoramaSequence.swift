@@ -7,6 +7,14 @@ import Foundation
 public final class PanoramaSequence: @unchecked Sendable {
     public let grid: PanoramaGrid
     public let eyeM: Double
+    private var materials: PanoramaMaterials?
+
+    public static func prepared(grid: PanoramaGrid, eyeM: Double, cover: PanoramaCover?, texture: PanoramaTexture?) -> PanoramaSequence {
+        let sequence = PanoramaSequence(grid: grid, eyeM: eyeM, cover: cover, texture: texture)
+        sequence.materials = PanoramaMaterials(grid, cover)
+        return sequence
+    }
+
     private let cache = NSCache<NSNumber, Column>()
 
     public init(grid: PanoramaGrid, eyeM: Double, cover: PanoramaCover? = nil, texture: PanoramaTexture? = nil) {
@@ -43,6 +51,7 @@ public final class PanoramaSequence: @unchecked Sendable {
     public struct Frame: Sendable {
         let columns: [Column]
         var neighbors: Neighbors?
+        var materials: PanoramaMaterials?
     }
 
     struct Neighbors: Sendable {
@@ -192,7 +201,7 @@ public final class PanoramaSequence: @unchecked Sendable {
                                  bottomDeg: view.topDeg - Double(end) * view.degPerPx,
                                  leftDeg: view.leftDeg + Double(x) * view.degPerPx, spanDeg: view.degPerPx)
             let neighbors = between.map { Neighbors(left: $0.0, right: $0.1, first: start) }
-            let frame = Frame(columns: [source], neighbors: neighbors)
+            let frame = Frame(columns: [source], neighbors: neighbors, materials: materials)
             var data = [UInt32](repeating: 0, count: end - start)
             data.withUnsafeMutableBufferPointer {
                 TerrainPanorama.render(grid, eyeM: eyeM, view: v, palette: .view, into: $0, cover: cover,

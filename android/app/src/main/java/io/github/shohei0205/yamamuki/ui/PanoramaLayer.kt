@@ -582,7 +582,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_PANORAMA_WORKERS)
         val frame = if (prepare) {
             val sequence = geometry?.takeIf { it.grid === grid && it.eyeM == eyeM && it.cover === cover && it.texture === texture }
-                ?: PanoramaSequence(grid, eyeM, cover, texture).also { geometry = it }
+                ?: PanoramaSequence.prepared(grid, eyeM, cover, texture).also {
+                    geometry = it
+                }
             val parts = (0 until workers).map { i ->
                 async {
                     val from = width * i / workers

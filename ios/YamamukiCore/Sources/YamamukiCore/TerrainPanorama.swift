@@ -211,6 +211,12 @@ public final class PanoramaGrid: @unchecked Sendable {
         return value / (w00 + w10 + w01 + w11)
     }
 
+    func lighting(_ dx: Double, _ dy: Double, _ light: (Double, Double, Double)) -> Double {
+        if dx.isNaN || dy.isNaN { return 1 }
+        let lambert = (-dx * light.0 - dy * light.1 + light.2) / (dx * dx + dy * dy + 1).squareRoot()
+        return min(max(lambert / light.2, 0), 1.6)
+    }
+
     /// 東西南北の 4 点が同じ段に収まれば、段と格子の探索を 1 回で済ませる。
     func shade(_ east: Double, _ north: Double, _ light: (Double, Double, Double)) -> Double {
         let r = max(abs(east), abs(north))
@@ -219,11 +225,6 @@ public final class PanoramaGrid: @unchecked Sendable {
         let half = ring.halfKm
         let s = ring.stepKm
         let scale = 2 * s * 1000
-        func lighting(_ dx: Double, _ dy: Double) -> Double {
-            if dx.isNaN || dy.isNaN { return 1 }
-            let lambert = (-dx * light.0 - dy * light.1 + light.2) / (dx * dx + dy * dy + 1).squareRoot()
-            return min(max(lambert / light.2, 0), 1.6)
-        }
         if r + s < half && (k == 0 || r - s > rings[k - 1].halfKm) {
             let n = ring.samples
             let gx = (east + half) / s
@@ -240,14 +241,14 @@ public final class PanoramaGrid: @unchecked Sendable {
                         - interpolate(h, i - 1, n, (east - s + half) / s - Double(a - 1), fy)
                     let dy = interpolate(h, i - n, n, fx, (half - (north + s)) / s - Double(b - 1))
                         - interpolate(h, i + n, n, fx, (half - (north - s)) / s - Double(b + 1))
-                    return dx.isNaN || dy.isNaN ? nil : lighting(dx / scale, dy / scale)
+                    return dx.isNaN || dy.isNaN ? nil : self.lighting(dx / scale, dy / scale, light)
                 }
                 if let value { return value }
             }
         }
         let dx = (heightAt(east + s, north) - heightAt(east - s, north)) / scale
         let dy = (heightAt(east, north + s) - heightAt(east, north - s)) / scale
-        return lighting(dx, dy)
+        return lighting(dx, dy, light)
     }
 }
 
@@ -566,11 +567,15 @@ public enum TerrainPanorama {
                             }
                             let east = rowKm * se
                             let north = rowKm * ce
+                            let map = texture?.colorAt(east, north) ?? 0
+                            if let prepared = sequence?.materials?.color(east, north, rowDeg, map, texture), prepared != 0 {
+                                out[r * width + x] = palette.hazed(prepared, haze(rowKm))
+                                continue
+                            }
                             let rowRaw = grid.heightAt(east, north)
                             let ground = surfaceM(rowRaw)
                             // 水面は地表データだけで判定する。標高が負の平野もある。
                             // 地図で完全に覆われる画素では、その下の地表の色を求めない。
-                            let map = texture?.colorAt(east, north) ?? 0
                             let shade = rowRaw.isNaN ? 1.0 : grid.shade(east, north, light)
                             let color: UInt32
                             if let texture, map >> 24 == 255 {
@@ -865,7 +870,7 @@ public enum TerrainPanorama {
         return angles
     }
 
-    private static func lightVector() -> (Double, Double, Double) {
+    static func lightVector() -> (Double, Double, Double) {
         let azimuth = lightAzimuth * .pi / 180
         let altitude = lightAltitude * .pi / 180
         return (sin(azimuth) * cos(altitude), cos(azimuth) * cos(altitude), sin(altitude))
@@ -875,7 +880,7 @@ public enum TerrainPanorama {
 
     /// 水面に映る空の割合(0〜`maxReflection`)。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
     /// `angleDeg` は水面を見る角度(見下ろすと負)。
-    private static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
+    static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
 
     static func darken(_ color: UInt32, _ factor: Double) -> UInt32 {
         func c(_ shift: UInt32) -> UInt32 { UInt32(min(max((Double(color >> shift & 0xFF) * factor).rounded(), 0), 255)) }
