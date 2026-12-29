@@ -12,6 +12,46 @@ final class PanoramaCoverTests: XCTestCase {
         PanoramaCover(rings: [ring], forest: [[UInt8](repeating: forest, count: 25)], water: [[UInt8](repeating: water, count: 25)])
     }
 
+    func testKeepsFaintWaterBetweenGridPoints() {
+        // 木曽付近の z9/451/201 にある、濃さ 51 の細い筋と両岸の並び。
+        let water: [UInt8] = [0, 51, 34, 17, 51, 17, 17, 51, 17]
+        let river = PanoramaCover(rings: [PanoramaRing(halfKm: 1, samples: 3)],
+                                  forest: [[UInt8](repeating: 0, count: 9)], water: [water])
+        for y in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+            XCTAssertGreaterThan(river.waterAt(0, y), 0)
+            XCTAssertEqual(river.waterAt(-1, y), 0)
+            XCTAssertEqual(river.waterAt(1, y), 0)
+        }
+        XCTAssertEqual(cover(forest: 0, water: 38).waterAt(0, 0), 0)
+        XCTAssertTrue((0.3...0.4).contains(cover(forest: 0, water: 68).waterAt(0, 0)))
+    }
+
+    func testNarrowRiverKeepsItsCenterWithoutTintingTheBanks() {
+        // 中央の列だけ水域の濃さが 0.4。岸へ向かって左右対称に薄くなる。
+        let water: [UInt8] = (0..<25).map { $0 % 5 == 2 ? 102 : 0 }
+        let river = PanoramaCover(rings: [ring], forest: [[UInt8](repeating: 0, count: 25)], water: [water])
+        XCTAssertEqual(river.waterAt(0, 0), 1)
+        for sign in [-1.0, 1.0] {
+            XCTAssertEqual(river.waterAt(sign * 0.25, 0), 0.5, accuracy: 1e-9)
+            XCTAssertEqual(river.waterAt(sign * 0.35, 0), 0)
+        }
+    }
+
+    func testSamplesOffshoreWaterFromGrandparent() {
+        let levels = (7...9).map { SurfaceLevel(z: $0, tilePixels: 8) }
+        var calls: [SurfaceTile] = []
+        let (_, water, _) = PanoramaCover.sample([33.1, 134.17], level: levels[2], levels: levels) { t, zoom in
+            calls.append(t)
+            XCTAssertEqual(t.z, zoom.z)
+            guard t.z == 7 else { return nil }
+            return SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: [UInt8](repeating: 255, count: 64))
+        }
+        XCTAssertEqual(calls, [
+            SurfaceTile(z: 9, x: 446, y: 206), SurfaceTile(z: 8, x: 223, y: 103), SurfaceTile(z: 7, x: 111, y: 51),
+        ])
+        XCTAssertEqual(water, [255])
+    }
+
     func testSamplesTilePixels() {
         // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
         let level = SurfaceLevel(z: 2, tilePixels: 4)
@@ -26,11 +66,12 @@ final class PanoramaCoverTests: XCTestCase {
             [SurfaceTiles.latitude((Double(py) + 0.5) / 16), SurfaceTiles.longitude((Double(px) + 0.5) / 16)]
         }
         let points = point(9, 6) + point(10, 7) + point(1, 1)
-        let (forest, water) = PanoramaCover.sample(points, level: level) { t in
+        let (forest, water, gaps) = PanoramaCover.sample(points, level: level, levels: [level]) { t, _ in
             calls.append(t)
             return t == SurfaceTile(z: 2, x: 2, y: 1) ? layers : nil
         }
         XCTAssertEqual(forest, [60, 120, 0])
+        XCTAssertEqual(gaps, [0, 0, 255])
         XCTAssertEqual(water, [160, 240, 0])
         // 同じタイルは 1 回だけ読む。
         XCTAssertEqual(Set(calls).count, calls.count)
@@ -52,9 +93,9 @@ final class PanoramaCoverTests: XCTestCase {
         XCTAssertEqual(c.waterAt(0.3, -0.7), 0, accuracy: 1e-9)
         XCTAssertTrue(c.forestAt(3, 0).isNaN, "格子の外")
         XCTAssertEqual(c.waterAt(3, 0), 0, accuracy: 1e-9)
-        // 水域の濃さは、薄い所(川の細い筋)を塗らず、濃い所を塗り切る。
+        // 水域の濃さは、0.15 以下の所を塗らず、濃い所を塗り切る。
         XCTAssertEqual(cover(forest: 0, water: 25).waterAt(0, 0), 0, accuracy: 1e-9)
-        XCTAssertEqual(cover(forest: 0, water: 77).waterAt(0, 0), 0.5, accuracy: 0.02)
+        XCTAssertEqual(cover(forest: 0, water: 77).waterAt(0, 0), 0.55, accuracy: 0.01)
         XCTAssertEqual(cover(forest: 0, water: 130).waterAt(0, 0), 1, accuracy: 1e-9)
     }
 
@@ -72,23 +113,48 @@ final class PanoramaCoverTests: XCTestCase {
         XCTAssertEqual(p.ground(0, sea: true, shade: 1, haze: 0, reflection: 0.5), 0xFF80_0080)
     }
 
+    func testShadesAndHazesMissingTiles() {
+        let p = PanoramaPalette([(0, 0)], sea: 0, haze: 0, skyHorizon: 0, shadeStrength: 1)
+        let shaded = p.surface(0, sea: false, shade: 0.5, forest: 0, water: 0, reflection: 0, gap: 1)
+        XCTAssertEqual(shaded, 0xFF807A6C)
+        XCTAssertEqual(p.hazed(shaded, 0.5), 0xFF403D36)
+    }
+
     func testRendersWaterFromCover() {
-        let flat = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 25)])
         let p = PanoramaPalette(
             [(0, 0xFFFFFF)], sea: 0x0000FF, haze: 0x0000FF, skyHorizon: 0x0000FF,
             shadeStrength: 0, openStops: [(0, 0xFFFFFF)], forestStops: [(0, 0xFFFFFF)]
         )
         let view = PanoramaView(degPerPx: 0.5, topDeg: 1, bottomDeg: -30)
-        let eyeM = TerrainPanorama.eyeAltitude(100)
-        func bottom(_ c: PanoramaCover?) -> UInt32 {
+        func bottom(_ c: PanoramaCover?, _ elevation: Float = 100) -> UInt32 {
+            let flat = PanoramaGrid(rings: [ring], heights: [[Float](repeating: elevation, count: 25)])
+            let eyeM = TerrainPanorama.eyeAltitude(nil, terrainM: Double(elevation))
             var image = [UInt32](repeating: 0, count: view.width * view.height)
             image.withUnsafeMutableBufferPointer {
                 TerrainPanorama.render(flat, eyeM: eyeM, view: view, palette: p, into: $0, fromX: 0, untilX: 1, cover: c)
             }
             return image[(view.height - 1) * view.width] & 0xFF_FFFF
         }
+        let level = SurfaceLevel(z: 9, tilePixels: 8)
+        let points = [Double](repeating: 0, count: 50)
+        let (f, w, g) = PanoramaCover.sample(points, level: level, levels: [level]) { _, _ in nil }
+        let absent = PanoramaCover(rings: [ring], forest: [f], water: [w], gaps: [g])
+        XCTAssertEqual(bottom(absent), 0xFFF4D8)
+        XCTAssertEqual(bottom(absent, .nan), 0xFFF4D8)
+        let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 0, count: 25)])
+        let input = PanoramaGpuInput(grid: grid, eyeM: 1, view: view, palette: p, cover: absent)
+        XCTAssertEqual(input.cover[0], 0xFF0000)
         XCTAssertEqual(bottom(nil), 0xFF_FFFF)
         XCTAssertEqual(bottom(cover(forest: 0, water: 0)), 0xFF_FFFF)
         XCTAssertEqual(bottom(cover(forest: 0, water: 255)), 0x00_00FF)
+        for h: Float in [0, -2.8, -3.85] {
+            XCTAssertEqual(TerrainPanorama.eyeAltitude(nil, terrainM: Double(h)), TerrainPanorama.eyeAboveGroundM)
+            XCTAssertEqual(bottom(cover(forest: 0, water: 0), h), 0xFF_FFFF)
+            XCTAssertEqual(bottom(cover(forest: 0, water: 255), h), 0x00_00FF)
+            XCTAssertEqual(bottom(nil, h), 0xFF_FFFF)
+        }
+        XCTAssertEqual(bottom(nil, .nan), 0xFF_FFFF)
+        XCTAssertEqual(bottom(cover(forest: 0, water: 0), .nan), 0xFF_FFFF)
+        XCTAssertEqual(bottom(cover(forest: 0, water: 255), .nan), 0x00_00FF)
     }
 }

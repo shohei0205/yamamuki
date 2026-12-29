@@ -11,12 +11,25 @@ import kotlin.math.max
  * 眺望の格子の点の地表(森林と水域の濃さ、0〜255)。[PanoramaGrid] と同じ段([rings])・同じ並びで持つ。
  * 地形の色を、標高だけでなく森林・水域で塗り分けるのに使う([TerrainPanorama.render])。
  */
-class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<ByteArray>, internal val water: List<ByteArray>) {
+class PanoramaCover(
+    val rings: List<PanoramaRing>,
+    internal val forest: List<ByteArray>,
+    water: List<ByteArray>,
+    internal val gaps: List<ByteArray> = forest.map { ByteArray(it.size) },
+) {
+    // 格子点の薄い水域だけを補い、濃い水域と陸の間を補間した岸には補正を掛けない。
+    internal val water = water.map { row ->
+        ByteArray(row.size) { WATER_TABLE[row[it].toInt() and 0xFF] }
+    }
+
+    /** 親もない画素の割合を、森林も水域もない陸地と区別して持つ。 */
+    data class Samples(val forest: ByteArray, val water: ByteArray, val gaps: ByteArray)
+
     init {
-        require(rings.isNotEmpty() && rings.size == forest.size && rings.size == water.size) { "格子の段と地表の数が合わない" }
+        require(rings.isNotEmpty() && rings.size == forest.size && rings.size == water.size && rings.size == gaps.size) { "格子の段と地表の数が合わない" }
         for (k in rings.indices) {
             val count = rings[k].samples * rings[k].samples
-            require(forest[k].size == count && water[k].size == count) { "${k} 段目の地表の数が合わない" }
+            require(forest[k].size == count && water[k].size == count && gaps[k].size == count) { "${k} 段目の地表の数が合わない" }
         }
     }
 
@@ -53,10 +66,25 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
         return (at(i) * (1 - fx) + at(i + 1) * fx) * (1 - fy) + (at(i + n) * (1 - fx) + at(i + n + 1) * fx) * fy
     }
 
+    internal fun gapAt(eastKm: Double, northKm: Double): Double =
+        valueAt(gaps, eastKm, northKm).let { if (it.isNaN()) 0.0 else it }
+
     companion object {
-        /** 水面として塗り始める・塗り切る水域の濃さ(0〜1)。 */
-        const val WATER_LOW = 0.15
-        const val WATER_HIGH = 0.45
+        /** 2D 方位盤の地色と、3D で親タイルもない区画の色。 */
+        const val DIAL_GROUND_RGB = 0xFFF4D8
+
+        /** 岸のぼかしを抑えるため、水面色に切り替える濃さの幅を絞る。 */
+        const val WATER_LOW = 0.27
+        const val WATER_HIGH = 0.33
+
+        // 以前の 0.15〜0.45 のうち、中心までの薄い側を今の幅に合わせる。
+        private val WATER_TABLE = ByteArray(256) { i ->
+            val v = i / 255.0
+            val center = (WATER_LOW + WATER_HIGH) / 2
+            if (v > 0.15 && v < center) {
+                Math.round(255 * (WATER_LOW + (v - 0.15) * (center - WATER_LOW) / (center - 0.15))).toByte()
+            } else i.toByte()
+        }
 
         /**
          * 段 [ring] の地表を読むズームの段。画素の間隔が段の点の間隔以下の段のうち最も粗い段(どの段も粗いときは最も細かい段)。
@@ -69,29 +97,40 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
 
         /**
          * [points]([TerrainPanorama.ringPoints] の緯度経度の並び)の森林と水域の濃さ(0〜255)を、[level] のタイルの周りの
-         * 4 画素から直線で求める。データの無いタイルの画素は 0 とみなす。[tile] は 1 枚のタイルにつき 1 回だけ呼ぶ。
+         * 4 画素から直線で求める。欠けたタイルは最も近い親で補い、親もなければ 0 とみなす。[tile] は 1 枚のタイルにつき 1 回だけ呼ぶ。
          *
-         * @return 森林と水域の濃さの組。
+         * @return 森林と水域の濃さと、親もない画素の割合(各 0〜255)。
          */
-        fun sample(points: DoubleArray, level: SurfaceLevel, tile: (SurfaceTile) -> SurfaceRaster.TileLayers?): Pair<ByteArray, ByteArray> {
+        fun sample(
+            points: DoubleArray, level: SurfaceLevel, levels: List<SurfaceLevel>,
+            tile: (SurfaceTile, SurfaceLevel) -> SurfaceRaster.TileLayers?,
+        ): Samples {
             val count = points.size / 2
             val forest = ByteArray(count)
             val water = ByteArray(count)
+            val gaps = ByteArray(count)
             val tilePixels = level.tilePixels
             val tileCount = 1L shl level.z
             val worldPixels = tileCount * tilePixels
             val loaded = HashMap<SurfaceTile, SurfaceRaster.TileLayers?>()
             val f = IntArray(4)
             val w = IntArray(4)
+            val gap = IntArray(4)
             fun read(k: Int, gx: Long, gy: Long) {
                 f[k] = 0
                 w[k] = 0
+                gap[k] = 255
                 if (gy < 0 || gy >= worldPixels) return
                 // 経度 180° をまたぐときは反対側から読む。
                 val x = Math.floorMod(gx, worldPixels)
                 val key = SurfaceTile(level.z, (x / tilePixels).toInt(), (gy / tilePixels).toInt())
-                val layers = if (loaded.containsKey(key)) loaded[key] else tile(key).also { loaded[key] = it }
+                val layers = if (loaded.containsKey(key)) loaded[key] else {
+                    SurfaceRaster.tileWithParents(key, level, levels) { t, zoom ->
+                        if (loaded.containsKey(t)) loaded[t] else tile(t, zoom).also { loaded[t] = it }
+                    }.also { loaded[key] = it }
+                }
                 layers ?: return
+                gap[k] = 0
                 val index = (gy - key.y.toLong() * tilePixels).toInt() * tilePixels + (x - key.x.toLong() * tilePixels).toInt()
                 layers.forest?.takeIf { it.size == tilePixels * tilePixels }?.let { f[k] = it[index].toInt() and 0xFF }
                 layers.water?.takeIf { it.size == tilePixels * tilePixels }?.let { w[k] = it[index].toInt() and 0xFF }
@@ -108,10 +147,11 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
                 read(2, x0, y0 + 1)
                 read(3, x0 + 1, y0 + 1)
                 fun mix(v: IntArray) = ((v[0] * (1 - fx) + v[1] * fx) * (1 - fy) + (v[2] * (1 - fx) + v[3] * fx) * fy)
+                gaps[i] = Math.round(mix(gap)).toInt().toByte()
                 forest[i] = Math.round(mix(f)).toInt().coerceIn(0, 255).toByte()
                 water[i] = Math.round(mix(w)).toInt().coerceIn(0, 255).toByte()
             }
-            return forest to water
+            return Samples(forest, water, gaps)
         }
     }
 }

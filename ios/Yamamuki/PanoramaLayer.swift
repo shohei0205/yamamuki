@@ -66,8 +66,7 @@ actor PanoramaBuilder {
         let lat: Double
         let lon: Double
         let heights: [Float]
-        var forest: [UInt8]?
-        var water: [UInt8]?
+        var cover: PanoramaCover.Samples?
     }
 
     /// 眺望の画像を分ける幅(画素)。
@@ -205,7 +204,7 @@ actor PanoramaBuilder {
         if stop.isSet { return nil }
         let loadedMap = await map?.loaded()
         if stop.isSet { return nil }
-        let eyeM = TerrainPanorama.eyeAltitude(groundM ?? TerrainPanorama.observerGroundM(terrainM: measured.heightAt(0, 0), gps: gps))
+        let eyeM = TerrainPanorama.eyeAltitude(groundM, terrainM: TerrainPanorama.observerGroundM(terrainM: measured.heightAt(0, 0), gps: gps))
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         let grid = PanoramaFoot.lowered(measured, eyeM: eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -322,15 +321,19 @@ actor PanoramaBuilder {
         guard let surfaceSource else { return nil }
         var forest: [[UInt8]] = []
         var water: [[UInt8]] = []
+        var gaps: [[UInt8]] = []
         for (k, ring) in rings.enumerated() {
             guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
-            func read(_ points: [Double]) -> (forest: [UInt8], water: [UInt8]) {
-                PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
+            func read(_ points: [Double]) -> PanoramaCover.Samples {
+                PanoramaCover.sample(points, level: level, levels: surfaceSource.levels) { tile, zoom in
+                    surfaceSource.tile(tile, level: zoom, hillshade: false)
+                }
             }
             // 標高を前の計算から写した段は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
-            if let shift = shifts[k], let from = ringSources[ring], let oldForest = from.forest, let oldWater = from.water {
-                var f = shift.bytes(oldForest)
-                var w = shift.bytes(oldWater)
+            if let shift = shifts[k], let old = ringSources[ring]?.cover {
+                var f = shift.bytes(old.forest)
+                var w = shift.bytes(old.water)
+                var g = shift.bytes(old.gaps)
                 let points = ringPoints[k]
                 var sub: [Double] = []
                 sub.reserveCapacity(shift.missing.count * 2)
@@ -342,22 +345,24 @@ actor PanoramaBuilder {
                 for (j, i) in shift.missing.enumerated() {
                     f[i] = fetched.forest[j]
                     w[i] = fetched.water[j]
+                    g[i] = fetched.gaps[j]
                 }
                 forest.append(f)
                 water.append(w)
+                gaps.append(g)
             } else {
                 let sampled = read(ringPoints[k])
                 // その場で計算した段なら、次に写すもととして覚える。
                 if shifts[k] == nil, var from = ringSources[ring], from.lat == lat, from.lon == lon {
-                    from.forest = sampled.forest
-                    from.water = sampled.water
+                    from.cover = sampled
                     ringSources[ring] = from
                 }
                 forest.append(sampled.forest)
                 water.append(sampled.water)
+                gaps.append(sampled.gaps)
             }
         }
-        return PanoramaCover(rings: rings, forest: forest, water: water)
+        return PanoramaCover(rings: rings, forest: forest, water: water, gaps: gaps)
     }
 
     /// 0xAARRGGBB の画素を CGImage にする。空は透明(`TerrainPanorama.sky`)、ほかは不透明なので、色に透明度を掛け直さなくてよい。
@@ -799,6 +804,7 @@ struct PanoramaSceneView: View {
                 Canvas { context, size in
                     draw(&context, size: size, labels: labels)
                 }
+                .clipped() // 拡大してもステータスバーの裏に地形を描かない。
                 .onChange(of: image != nil && labelState.tracker.animating) { labelsAnimating = $0 }
                 .onAppear { labelsAnimating = image != nil && labelState.tracker.animating }
             }

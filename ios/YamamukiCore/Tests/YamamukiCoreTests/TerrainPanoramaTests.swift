@@ -429,10 +429,10 @@ final class TerrainPanoramaTests: XCTestCase {
         let rings = [PanoramaRing(halfKm: 4, samples: 41), PanoramaRing(halfKm: 40, samples: 161)]
         let sea = PanoramaGrid(rings: rings, heights: rings.map(islandHeights))
         XCTAssertTrue(TerrainPanorama.hasTerrain(sea))
-        let eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(terrainM: sea.heightAt(0, 0), gps: GpsAltitude(altitudeM: 12, accuracyM: 5)))
+        let eyeM = TerrainPanorama.eyeAltitude(nil, terrainM: TerrainPanorama.observerGroundM(terrainM: sea.heightAt(0, 0), gps: GpsAltitude(altitudeM: 12, accuracyM: 5)))
         XCTAssertEqual(eyeM, TerrainPanorama.eyeAboveGroundM)
         // 海岸の近くの海は補間で標高が負になることがある。視点が海面の下に入らないようにする。
-        XCTAssertEqual(TerrainPanorama.eyeAltitude(-16), TerrainPanorama.eyeAboveGroundM)
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(nil, terrainM: -16), TerrainPanorama.eyeAboveGroundM)
         let lowered = PanoramaFoot.lowered(sea, eyeM: eyeM)
         let island = NearbyMountain(mountain: Mountain(id: "island", name: "island", latitude: 0, longitude: 0, elevationM: 1000),
                                     distanceKm: 15, bearingDeg: 0)

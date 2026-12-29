@@ -428,14 +428,14 @@ class TerrainPanoramaTest {
             }
         })
         assertTrue(TerrainPanorama.hasTerrain(sea))
-        val eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(sea.heightAt(0.0, 0.0), GpsAltitude(12.0, 5.0)))
+        val eyeM = TerrainPanorama.eyeAltitude(null, TerrainPanorama.observerGroundM(sea.heightAt(0.0, 0.0), GpsAltitude(12.0, 5.0)))
         assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, eyeM)
         // 海岸の近くの海は補間で標高が負になることがある。視点が海面の下に入らないようにする。
-        assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(-16.0))
+        assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(null, -16.0))
         val lowered = PanoramaFoot.lowered(sea, eyeM)
         val island = NearbyMountain(Mountain("island", "island", 0.0, 0.0, 1000.0), 15.0, 0.0)
         assertEquals(1, TerrainPanorama.visiblePeaks(lowered, eyeM, listOf(island)).size)
-        // 足もとの標高が分からなくても、画像の範囲は決まり、島は空に、手前は海として描かれる。
+        // 足もとの標高が分からなくても、画像の範囲は決まり、島は空に重なり、手前は平らな面として描かれる。
         val view = TerrainPanorama.fitView(
             TerrainPanorama.skylineAngles(lowered, eyeM), PanoramaView(degPerPx = 0.5), TerrainPanorama.footBottomDeg(sea, lowered, eyeM))
         val pixels = IntArray(view.width * view.height)

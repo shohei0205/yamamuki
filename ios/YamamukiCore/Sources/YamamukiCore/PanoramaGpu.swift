@@ -77,7 +77,10 @@ public struct PanoramaGpuInput: Sendable {
             for k in rings.indices {
                 let forest = cover.forest[k]
                 let water = cover.water[k]
-                for i in forest.indices { packed[offsets[k] + i] = UInt32(forest[i]) | UInt32(water[i]) << 8 }
+                let gaps = cover.gaps[k]
+                for i in forest.indices {
+                    packed[offsets[k] + i] = UInt32(forest[i]) | (UInt32(water[i]) << 8) | (UInt32(gaps[i]) << 16)
+                }
             }
             self.cover = packed
         } else {
@@ -332,9 +335,9 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
         }
 
         // かすませる前の地面の色。
-        float3 ground(thread const Data& d, float h, bool sea, float shadeValue, float forest, float water, float reflection) {
+        float3 ground(thread const Data& d, float h, float shadeValue, float forest, float water, float reflection) {
             float3 waterColor = blend(rgb(d.I[7]), rgb(d.I[9]), clamp(reflection, 0.0, 1.0));
-            if (sea) return waterColor;
+            if (water >= 1.0) return waterColor;
             int rings = d.I[2];
             int nStops = d.I[4];
             int nOpen = d.I[5];
@@ -416,8 +419,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                             float e = rowKm * se;
                             float n = rowKm * ce;
                             float rowRaw = heightAt(d, e, n);
-                            bool sea = missing(rowRaw) || rowRaw <= 0.0;
-                            float ground0 = sea ? 0.0 : rowRaw;
+                            float ground0 = missing(rowRaw) ? 0.0 : max(0.0, rowRaw);
                             float forest = hasCover ? coverAt(d, e, n, 0u) : -1.0;
                             float water = 0.0;
                             if (hasCover) {
@@ -428,12 +430,17 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                                 }
                             }
                             float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
-                            float shadeValue = shade(d, e, n);
-                            float3 color = ground(d, ground0, sea, shadeValue, forest, water, reflection);
+                            float shadeValue = missing(rowRaw) ? 1.0 : shade(d, e, n);
+                            float3 color = ground(d, ground0, shadeValue, forest, water, reflection);
+                            float gap = hasCover ? coverAt(d, e, n, 16u) : 0.0;
+                            if (gap > 0.0) {
+                                float3 neutral = roundc(rgb(\(PanoramaCover.dialGroundRGB)) * (1.0 + (shadeValue - 1.0) * d.F[4]));
+                                color = blend(color, neutral, gap);
+                            }
                             if (d.I[10] > 0) {
                                 float4 map = textureAt(d, e, n);
                                 if (map.a > 0.0) {
-                                    float3 lit = sea ? map.rgb : roundc(map.rgb * (1.0 + (shadeValue - 1.0) * d.F[6]));
+                                    float3 lit = roundc(map.rgb * (1.0 + (shadeValue - 1.0) * d.F[6]));
                                     color = blend(color, lit, map.a);
                                 }
                             }

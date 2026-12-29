@@ -6,7 +6,7 @@ import SwiftUI
 import YamamukiCore
 
 /// 方位盤の地面のクリーム色。
-let dialGround = Color(hex: 0xFFF4D8)
+let dialGround = Color(hex: PanoramaCover.dialGroundRGB)
 /// 地図(地理院タイル)を背景に描いているあいだ、地図の上に載る文字に敷く白い下地の濃さ。
 /// 地図の線や文字、色別標高図の濃い色の上でも読めるようにする。
 let mapPanelOpacity = 0.85
