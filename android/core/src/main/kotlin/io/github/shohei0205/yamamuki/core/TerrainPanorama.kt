@@ -97,7 +97,7 @@ class PanoramaGrid(
     val limitKm: Double = TerrainPanorama.MAX_DISTANCE_KM,
 ) {
     // 拡大時だけ、32 点ごとの最高仰角・最後に見えた距離・直前の仰角を保存する。
-    // 1 方位は最大 33 組。4,096 方位で配列は約 3.1 MiB。
+    // 1 方位は最大 35 組。4,096 方位で配列は約 3.3 MiB。
     private val rays = object : LinkedHashMap<Double, DoubleArray>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Double, DoubleArray>?) = size > 4096
     }

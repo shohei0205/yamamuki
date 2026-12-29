@@ -239,7 +239,13 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch { connectivityUpdates(application).collect(::onConnectivity) }
         // 地表データの設定は、この ViewModel を通さずに変わる([SurfaceDataViewModel])。画面に出す設定をそろえる。
-        viewModelScope.launch { appSettings.settings.collect { s -> _state.update { it.copy(settings = s) } } }
+        viewModelScope.launch {
+            appSettings.settings.collect { s ->
+                _state.update { it.copy(settings = s) }
+                // 眺望を出したまま「眺望の距離」を延ばしたら、遠くの山も読み込む。
+                if (_state.value.panorama && fetchRadiusKm() > fetchedRadiusKm) fetch()
+            }
+        }
         refreshPeakGroups()
         rebuildPeakData()
         if (!_state.value.settings.peakDataAsked) checkPeakDataOnFirstLaunch()
@@ -589,8 +595,6 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(rangeKm = after.initialRangeKm.toDouble()) }
             if (DialGeometry.fetchRadiusKm(after.initialRangeKm.toDouble()) > fetchedRadiusKm) fetch()
         }
-        // 「眺望の距離」を延ばしたら、遠くの山も読み込む。
-        if (after.panoramaDistanceKm != before.panoramaDistanceKm && fetchRadiusKm() > fetchedRadiusKm) fetch()
         // 自動の確認をオンにしたら、次にアプリを開くのを待たずに確かめる(前回から 30 日たっていなければ何もしない)。
         if (after.autoCheckPeakData && !before.autoCheckPeakData) autoCheckPeakData()
         if (after.peakDataset != before.peakDataset) onDatasetChanged()
