@@ -50,6 +50,8 @@ public final class PanoramaLabelTracker {
         var leaving = false
         /// 先の順の山に場所を空けるために消しているか。消しきるまで出し直さない。
         var evicted = false
+        /// 待っていた山に場所を空けて動いたか。ほかの山頂を隠しても戻さない。戻すと、また場所を空けることを繰り返すため。
+        var yielded = false
         /// 上限からあふれた時刻。
         var overSince: Double?
     }
@@ -134,14 +136,17 @@ public final class PanoramaLabelTracker {
             }
         }
 
-        // どの山の札が出るかを先に調べ、その山と今ある札の山の山頂を隠さないように並べ直す。
+        // どの山の札が出るかを先に調べ、その山の山頂を隠さないように並べ直す。
         let coming = Set(place(eligible, maxCount, avoid).map(\.index))
-        summits = eligible.filter { coming.contains($0) || entries[ids[$0]]?.leaving == false }
-            .map { PanoramaLabels.Summit(x: candidates[$0].x, y: candidates[$0].peakY) }
+        func summitOf(_ index: Int) -> PanoramaLabels.Summit { PanoramaLabels.Summit(x: candidates[index].x, y: candidates[index].peakY) }
+        summits = eligible.filter { coming.contains($0) }.map(summitOf)
         // 前の札が無いとしたときに出す札。消しかけの札も、ここに入れば出し直す。
+        // 今ある札によって変わると、消すと出す側に入り、出すと外れることを繰り返すので、山頂も今ある札の分は入れない。
         let ideal = place(eligible, maxCount, avoid)
         let idealIndices = Set(ideal.map(\.index))
         for i in idealIndices where entries[ids[i]]?.evicted == false { entries[ids[i]]?.leaving = false }
+        // ここからは、今ある札の山の山頂も隠さないようにする。
+        summits = eligible.filter { coming.contains($0) || entries[ids[$0]]?.leaving == false }.map(summitOf)
         let relayout = layoutKey != lastLayoutKey
         lastLayoutKey = layoutKey
 
@@ -161,12 +166,21 @@ public final class PanoramaLabelTracker {
             for (i, placed) in ideal {
                 if entries[ids[i]] != nil {
                     move(i, placed)
+                    entries[ids[i]]?.yielded = false
                     taken.append(box(i, placed.bottom))
                 } else {
                     reserved[i] = box(i, placed.bottom)
                 }
             }
         }
+        // 消しかけの札と、滑っている途中の札の、今の位置。
+        func unsettled(except: Int? = nil) -> [PanoramaLabels.Area] {
+            candidates.indices.compactMap { i in
+                guard i != except, let entry = entries[ids[i]], entry.leaving || entry.glide != 0 else { return nil }
+                return box(i, candidates[i].bottom + entry.offset + entry.glide)
+            }
+        }
+
         func hidesSummit(_ index: Int, _ area: PanoramaLabels.Area) -> Bool {
             PanoramaLabels.others(summits, candidates[index]).contains { PanoramaLabels.covers(area, $0) }
         }
@@ -181,22 +195,14 @@ public final class PanoramaLabelTracker {
                     continue
                 }
                 move(i, other.placed)
-            } else if hidesSummit(i, area) {
+            } else if entries[ids[i]]?.yielded == false, hidesSummit(i, area) {
                 // ほかの山の山頂を隠していたら、ほかの札に当たらずに隠さない所があるときだけ移す。
                 let rest = active.filter { $0 != i && entries[ids[$0]]?.leaving == false }.map { boxOf($0) }
-                if let other = place([i], 1, taken + Array(reserved.values) + rest).first, !hidesSummit(i, box(i, other.placed.bottom)) {
+                if let other = place([i], 1, taken + Array(reserved.values) + rest + unsettled(except: i)).first, !hidesSummit(i, box(i, other.placed.bottom)) {
                     move(i, other.placed)
                 }
             }
             taken.append(boxOf(i))
-        }
-
-        // 消しかけの札と、滑っている途中の札の、今の位置。
-        func unsettled() -> [PanoramaLabels.Area] {
-            candidates.indices.compactMap { i in
-                guard let entry = entries[ids[i]], entry.leaving || entry.glide != 0 else { return nil }
-                return box(i, candidates[i].bottom + entry.offset + entry.glide)
-            }
         }
 
         let waiting = ideal.map(\.index).filter { entries[ids[$0]] == nil && rested[ids[$0]] == nil }
@@ -224,6 +230,7 @@ public final class PanoramaLabelTracker {
                 for j in blocking {
                     if let other = place([j], 1, taken + reserved.values + removedBoxes + unsettled()).first {
                         move(j, other.placed)
+                        entries[ids[j]]?.yielded = true
                         taken.append(boxOf(j))
                     } else {
                         entries[ids[j]]?.leaving = true

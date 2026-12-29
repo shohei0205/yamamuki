@@ -144,6 +144,17 @@ public final class PanoramaGrid: @unchecked Sendable {
     }
 }
 
+/// GPS で測った標高(海抜, m)`altitudeM` と、その誤差の目安(m、約 68% の確からしさ)`accuracyM`。誤差が分からなければ nil。
+public struct GpsAltitude: Equatable, Sendable {
+    public let altitudeM: Double
+    public let accuracyM: Double?
+
+    public init(altitudeM: Double, accuracyM: Double?) {
+        self.altitudeM = altitudeM
+        self.accuracyM = accuracyM
+    }
+}
+
 /// 地形データの標高から、視点から見た 360° の眺望の画像を作る(試作)。
 ///
 /// 1. 視点のまわりの標高を、近いほど細かい格子(`rings`)で求めておく(`ringPoints` の地点の標高を `PanoramaGrid` にする)。
@@ -202,8 +213,11 @@ public enum TerrainPanorama {
     /// 視点の、地面からの高さ(m)。目の高さに `eyeLiftM` を足したもの。
     public static let eyeAboveGroundM = eyeHeightM + eyeLiftM
 
-    /// GPS の標高が地形データよりこれだけ(m)以上高ければ、視点に GPS の標高を使う(`observerGroundM(terrainM:gpsM:)`)。
+    /// GPS の標高が地形データよりこれだけ(m)以上高ければ、視点に GPS の標高を使う(`observerGroundM(terrainM:gps:)`)。
     public static let gpsRiseM = 30.0
+
+    /// GPS の標高を視点に使うのに要る、地形データとの差の、誤差(`GpsAltitude.accuracyM`)に対する倍率。約 95% の確からしさにあたる。
+    public static let gpsAccuracyRatio = 2.0
 
     /// たどり始める距離(km)と、距離に対する 1 歩の割合。
     static let startKm = 0.03
@@ -319,12 +333,14 @@ public enum TerrainPanorama {
         return eyeAboveGroundM
     }
 
-    /// 現在地から見るときの、視点の地面の高さ(m)。ふだんは地形データの標高 `terrainM` を使う。GPS の標高(海抜)`gpsM` がそれより
-    /// `gpsRiseM` m 以上高いときは、`gpsM` を使う。粗い地形データでは小さな山が消えていて、視点が実際より大きく下がり、
-    /// 手前の丘が遠くの山並みを隠すことがあるため。GPS の標高には誤差があるので、差が小さいときと、GPS の方が低いときは使わない。
-    public static func observerGroundM(terrainM: Double, gpsM: Double?) -> Double {
-        guard let gpsM, gpsM.isFinite, gpsM - surfaceM(terrainM) >= gpsRiseM else { return terrainM }
-        return gpsM
+    /// 現在地から見るときの、視点の地面の高さ(m)。ふだんは地形データの標高 `terrainM` を使う。GPS の標高 `gps` がそれより
+    /// `gpsRiseM` m 以上、かつ誤差の `gpsAccuracyRatio` 倍以上高いときは、`gps` を使う。粗い地形データでは小さな山が消えていて、視点が実際より大きく下がり、
+    /// 手前の丘が遠くの山並みを隠すことがあるため。GPS の標高には誤差があるので、差が小さいとき、GPS の方が低いとき、
+    /// 誤差が分からないときは使わない。
+    public static func observerGroundM(terrainM: Double, gps: GpsAltitude?) -> Double {
+        guard let gps, let accuracyM = gps.accuracyM, gps.altitudeM.isFinite, accuracyM.isFinite, accuracyM >= 0 else { return terrainM }
+        let needed = max(gpsRiseM, accuracyM * gpsAccuracyRatio)
+        return gps.altitudeM - surfaceM(terrainM) >= needed ? gps.altitudeM : terrainM
     }
 
     /// 眺望の画像全体(一辺 `view.width` × `view.height`、0xAARRGGBB)。

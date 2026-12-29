@@ -429,7 +429,7 @@ final class TerrainPanoramaTests: XCTestCase {
         let rings = [PanoramaRing(halfKm: 4, samples: 41), PanoramaRing(halfKm: 40, samples: 161)]
         let sea = PanoramaGrid(rings: rings, heights: rings.map(islandHeights))
         XCTAssertTrue(TerrainPanorama.hasTerrain(sea))
-        let eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(terrainM: sea.heightAt(0, 0), gpsM: 12))
+        let eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(terrainM: sea.heightAt(0, 0), gps: GpsAltitude(altitudeM: 12, accuracyM: 5)))
         XCTAssertEqual(eyeM, TerrainPanorama.eyeAboveGroundM)
         // 海岸の近くの海は補間で標高が負になることがある。視点が海面の下に入らないようにする。
         XCTAssertEqual(TerrainPanorama.eyeAltitude(-16), TerrainPanorama.eyeAboveGroundM)
@@ -543,17 +543,22 @@ final class TerrainPanoramaTests: XCTestCase {
 
     func testObserverUsesGpsAltitudeOnlyWhenClearlyHigher() {
         // 日和田山の山頂近く(低精細の地形では 179 m、GPS では 266 m)と、上空。
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 179, gpsM: 266), 266)
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 1500), 1500)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 179, gps: GpsAltitude(altitudeM: 266, accuracyM: 5)), 266)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 1500, accuracyM: 5)), 1500)
         // 差が小さい・GPS の方が低い・GPS の標高が分からないときは、地形の標高。
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 230), 230)
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 229.9), 200)
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: 100), 200)
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: nil), 200)
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gpsM: .nan), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 230, accuracyM: 5)), 230)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 229.9, accuracyM: 5)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 100, accuracyM: 5)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: nil), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: .nan, accuracyM: 5)), 200)
+        // 誤差が大きければ、その 2 倍以上高いときだけ使う。誤差が分からなければ使わない。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 279, accuracyM: 40)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 280, accuracyM: 40)), 280)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 1500, accuracyM: nil)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 1500, accuracyM: -1)), 200)
         // 海(0 m 未満)とデータの外は 0 m と比べる。
-        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: .nan, gpsM: 40), 40)
-        XCTAssertTrue(TerrainPanorama.observerGroundM(terrainM: .nan, gpsM: 10).isNaN)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: .nan, gps: GpsAltitude(altitudeM: 40, accuracyM: 5)), 40)
+        XCTAssertTrue(TerrainPanorama.observerGroundM(terrainM: .nan, gps: GpsAltitude(altitudeM: 10, accuracyM: 5)).isNaN)
     }
 
     func testLabelsDoNotHideOtherSummits() {

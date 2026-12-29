@@ -149,6 +149,9 @@ class PanoramaGrid(
     }
 }
 
+/** GPS で測った標高(海抜, m)[altitudeM] と、その誤差の目安(m、約 68% の確からしさ)[accuracyM]。誤差が分からなければ null。 */
+data class GpsAltitude(val altitudeM: Double, val accuracyM: Double?)
+
 /**
  * 地形データの標高から、視点から見た 360° の眺望の画像を作る(試作)。
  *
@@ -212,6 +215,9 @@ object TerrainPanorama {
 
     /** GPS の標高が地形データよりこれだけ(m)以上高ければ、視点に GPS の標高を使う([observerGroundM])。 */
     const val GPS_RISE_M = 30.0
+
+    /** GPS の標高を視点に使うのに要る、地形データとの差の、誤差([GpsAltitude.accuracyM])に対する倍率。約 95% の確からしさにあたる。 */
+    const val GPS_ACCURACY_RATIO = 2.0
 
     /** たどり始める距離(km)と、距離に対する 1 歩の割合。 */
     internal const val START_KM = 0.03
@@ -335,14 +341,16 @@ object TerrainPanorama {
     fun eyeAltitude(groundM: Double?): Double = surfaceM(groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
 
     /**
-     * 現在地から見るときの、視点の地面の高さ(m)。ふだんは地形データの標高 [terrainM] を使う。GPS の標高(海抜)[gpsM] がそれより
-     * [GPS_RISE_M] m 以上高いときは、[gpsM] を使う。粗い地形データでは小さな山が消えていて、視点が実際より大きく下がり、
-     * 手前の丘が遠くの山並みを隠すことがあるため。GPS の標高には誤差があるので、差が小さいときと、GPS の方が低いときは使わない。
+     * 現在地から見るときの、視点の地面の高さ(m)。ふだんは地形データの標高 [terrainM] を使う。GPS の標高 [gps] がそれより
+     * [GPS_RISE_M] m 以上、かつ誤差の [GPS_ACCURACY_RATIO] 倍以上高いときは、[gps] を使う。粗い地形データでは小さな山が消えていて、視点が実際より大きく下がり、
+     * 手前の丘が遠くの山並みを隠すことがあるため。GPS の標高には誤差があるので、差が小さいとき、GPS の方が低いとき、
+     * 誤差が分からないときは使わない。
      */
-    fun observerGroundM(terrainM: Double, gpsM: Double?): Double = when {
-        gpsM == null || !gpsM.isFinite() -> terrainM
-        gpsM - surfaceM(terrainM) >= GPS_RISE_M -> gpsM
-        else -> terrainM
+    fun observerGroundM(terrainM: Double, gps: GpsAltitude?): Double {
+        val accuracyM = gps?.accuracyM ?: return terrainM
+        if (!gps.altitudeM.isFinite() || !accuracyM.isFinite() || accuracyM < 0) return terrainM
+        val needed = max(GPS_RISE_M, accuracyM * GPS_ACCURACY_RATIO)
+        return if (gps.altitudeM - surfaceM(terrainM) >= needed) gps.altitudeM else terrainM
     }
 
     /**

@@ -428,7 +428,7 @@ class TerrainPanoramaTest {
             }
         })
         assertTrue(TerrainPanorama.hasTerrain(sea))
-        val eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(sea.heightAt(0.0, 0.0), 12.0))
+        val eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(sea.heightAt(0.0, 0.0), GpsAltitude(12.0, 5.0)))
         assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, eyeM)
         // 海岸の近くの海は補間で標高が負になることがある。視点が海面の下に入らないようにする。
         assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(-16.0))
@@ -551,17 +551,22 @@ class TerrainPanoramaTest {
     @Test
     fun observerUsesGpsAltitudeOnlyWhenClearlyHigher() {
         // 日和田山の山頂近く(低精細の地形では 179 m、GPS では 266 m)と、上空。
-        assertEquals(266.0, TerrainPanorama.observerGroundM(179.0, 266.0))
-        assertEquals(1500.0, TerrainPanorama.observerGroundM(200.0, 1500.0))
+        assertEquals(266.0, TerrainPanorama.observerGroundM(179.0, GpsAltitude(266.0, 5.0)))
+        assertEquals(1500.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(1500.0, 5.0)))
         // 差が小さい・GPS の方が低い・GPS の標高が分からないときは、地形の標高。
-        assertEquals(230.0, TerrainPanorama.observerGroundM(200.0, 230.0))
-        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, 229.9))
-        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, 100.0))
+        assertEquals(230.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(230.0, 5.0)))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(229.9, 5.0)))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(100.0, 5.0)))
         assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, null))
-        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, Double.NaN))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(Double.NaN, 5.0)))
+        // 誤差が大きければ、その 2 倍以上高いときだけ使う。誤差が分からなければ使わない。
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(279.0, 40.0)))
+        assertEquals(280.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(280.0, 40.0)))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(1500.0, null)))
+        assertEquals(200.0, TerrainPanorama.observerGroundM(200.0, GpsAltitude(1500.0, -1.0)))
         // 海(0 m 未満)とデータの外は 0 m と比べる。
-        assertEquals(40.0, TerrainPanorama.observerGroundM(Double.NaN, 40.0))
-        assertTrue(TerrainPanorama.observerGroundM(Double.NaN, 10.0).isNaN())
+        assertEquals(40.0, TerrainPanorama.observerGroundM(Double.NaN, GpsAltitude(40.0, 5.0)))
+        assertTrue(TerrainPanorama.observerGroundM(Double.NaN, GpsAltitude(10.0, 5.0)).isNaN())
     }
 
     @Test

@@ -247,4 +247,31 @@ class PanoramaLabelTrackerTest {
         assertFalse(tracker.animating)
         assertEquals(settled, at(9000, "front" to front, "back" to back))
     }
+
+    /** 山が多いときに向きを変えて止めたら、札も止まる。山頂を隠さない所へ動かす処理が、場所を空ける処理などと取り合って、動き続けないこと。 */
+    @Test
+    fun settlesAfterTurningStops() {
+        for ((count, seed) in listOf(20 to 169, 20 to 218, 30 to 96, 30 to 118, 30 to 250, 40 to 31, 40 to 49, 40 to 131)) {
+            // 両 OS で同じ並びになるよう、乱数は自前で作る。
+            var state = seed * 7919L + count
+            fun random(): Double {
+                state = (state * 1103515245 + 12345) and 0x7fffffff
+                return (state shr 8) / 8388608.0
+            }
+            val peaks = (0 until count).map { Triple(random() * 900 - 150, 200 + random() * 100, 40 + random() * 60) }
+            val speed = (random() - 0.5) * 0.1
+            val tracker = PanoramaLabelTracker()
+            var ms = 0L
+            while (ms < 24_600) {
+                val moved = speed * minOf(ms, 9600L)
+                tracker.update(
+                    ms, peaks.indices.map { "$it" },
+                    peaks.map { (x, peakY, w) -> PanoramaLabels.Candidate(x + moved, peakY - 10, w, 23.0, peakY) },
+                    844.0, 15, 0, 8.0, minTop = 100.0, maxBottom = 330.0,
+                )
+                ms += 16
+            }
+            assertFalse(tracker.animating, "$count peaks, seed $seed")
+        }
+    }
 }
