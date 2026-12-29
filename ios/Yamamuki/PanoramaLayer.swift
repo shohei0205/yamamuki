@@ -75,6 +75,8 @@ struct PanoramaSceneView: View {
     let image: PanoramaImage?
     /// 時間帯ごとの空と山肌の見た目。画像の空は透明なので後ろに空を描き、地面には色を重ねる(画像は作り直さない)。
     let tone: PanoramaTone
+    /// 夜の空に描く、実際の星。動画の素材を書き出すとき(`PanoramaExport`)だけ渡す。nil なら飾りの星(`PanoramaStars`)を散らす。
+    var realStars: [StarSky.Star]?
     /// `image` に重ねる、拡大して見えている範囲の細かい画像。
     let detail: PanoramaDetailImage?
     /// `image` を作り直すたびに変わる番号。
@@ -461,13 +463,22 @@ struct PanoramaSceneView: View {
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
             Gradient(stops: stops), startPoint: CGPoint(x: 0, y: screen.y(high.elevationDeg)), endPoint: CGPoint(x: 0, y: screen.y(low.elevationDeg))))
         guard tone.dark else { return }
+        func draw(bearingDeg: Double, elevationDeg: Double, radius: Double, color: Color) {
+            let y = screen.y(elevationDeg)
+            guard y >= 0, y <= Double(size.height) else { return }
+            let x = screen.x(bearingDeg)
+            guard x >= 0, x <= Double(size.width) else { return }
+            context.fill(Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)), with: .color(color))
+        }
+        if let realStars {
+            for star in realStars {
+                draw(bearingDeg: star.bearingDeg, elevationDeg: star.elevationDeg, radius: star.radius,
+                     color: Color(hex: star.rgb).opacity(star.alpha))
+            }
+            return
+        }
         for star in PanoramaStars.all {
-            let y = screen.y(star.elevationDeg)
-            guard y >= 0, y <= Double(size.height) else { continue }
-            let x = screen.x(star.bearingDeg)
-            guard x >= 0, x <= Double(size.width) else { continue }
-            context.fill(Path(ellipseIn: CGRect(x: x - star.radius, y: y - star.radius, width: star.radius * 2, height: star.radius * 2)),
-                         with: .color(.white.opacity(star.alpha)))
+            draw(bearingDeg: star.bearingDeg, elevationDeg: star.elevationDeg, radius: star.radius, color: .white.opacity(star.alpha))
         }
     }
 
