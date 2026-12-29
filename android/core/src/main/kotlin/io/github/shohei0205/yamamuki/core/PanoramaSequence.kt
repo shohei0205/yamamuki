@@ -23,7 +23,7 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
         /** 本番と拡大・先読みで同じ陰影と地表色を使う。全段の計算が終わってから公開する。 */
         suspend fun prepared(grid: PanoramaGrid, eyeM: Double, cover: PanoramaCover?, texture: PanoramaTexture?): PanoramaSequence {
             val sequence = PanoramaSequence(grid, eyeM, cover, texture)
-            sequence.materials = PanoramaMaterials.build(grid, cover)
+            sequence.materials = PanoramaMaterials.build(grid, cover, prepareLand = texture == null)
             return sequence
         }
     }

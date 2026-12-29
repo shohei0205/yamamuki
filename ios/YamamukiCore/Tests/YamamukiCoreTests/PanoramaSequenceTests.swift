@@ -7,6 +7,27 @@ import XCTest
 final class PanoramaSequenceTests: XCTestCase {
     private let ring = PanoramaRing(halfKm: 4, samples: 81)
 
+    func testMapOnlyNeedsLandAtTransparentPixels() {
+        let v = PanoramaView(degPerPx: 0.125, topDeg: 4, bottomDeg: -8, leftDeg: 353, spanDeg: 14)
+        let heights = (0..<(81 * 81)).map { 95 + Float($0 % 5) }
+        let grid = PanoramaGrid(rings: [ring], heights: [heights])
+        let forest = heights.indices.map { UInt8(truncatingIfNeeded: $0) }
+        let water: [UInt8] = heights.indices.map { $0 % 7 == 1 ? 120 : 0 }
+        let cover = PanoramaCover(rings: [ring], forest: [forest], water: [water])
+        let shades = PanoramaMaterials(grid, cover, prepareLand: false)
+        for color: UInt32 in [0, 0x80405060, 0xff405060] {
+            let layer = PanoramaTexture.Layer(halfKm: 4, size: 2, pixels: Array(repeating: color, count: 4))
+            let map = PanoramaTexture(layers: [layer], shadeStrength: 0.6)
+            XCTAssertEqual(shades.color(0, 0, -1, color, map) != 0, color >> 24 == 255)
+            if color >> 24 == 255 { continue }
+            let expected = TerrainPanorama.render(grid, eyeM: 105, view: v, palette: .view, cover: cover, texture: map)
+            var actual = [UInt32](repeating: 0, count: expected.count)
+            let colors = PanoramaSequence.prepared(grid: grid, eyeM: 105, cover: cover, texture: map).colors(v)
+            actual.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
+            XCTAssertEqual(expected, actual)
+        }
+    }
+
     func testPreparedColorsKeepWaterEdgesAndFallBackAtMissingHeights() {
         var h = [Float](repeating: 100, count: 81 * 81)
         let flat = PanoramaGrid(rings: [ring], heights: [h])

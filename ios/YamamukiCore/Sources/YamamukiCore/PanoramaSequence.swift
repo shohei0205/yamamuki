@@ -11,7 +11,7 @@ public final class PanoramaSequence: @unchecked Sendable {
 
     public static func prepared(grid: PanoramaGrid, eyeM: Double, cover: PanoramaCover?, texture: PanoramaTexture?) -> PanoramaSequence {
         let sequence = PanoramaSequence(grid: grid, eyeM: eyeM, cover: cover, texture: texture)
-        sequence.materials = PanoramaMaterials(grid, cover)
+        sequence.materials = PanoramaMaterials(grid, cover, prepareLand: texture == nil)
         return sequence
     }
 

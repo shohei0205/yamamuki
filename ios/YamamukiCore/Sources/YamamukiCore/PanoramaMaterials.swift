@@ -9,31 +9,31 @@ struct PanoramaMaterials: Sendable {
         let ring: PanoramaRing
         let innerKm: Double
         let shade: [Float]
-        let land: [UInt32]
+        let land: [UInt32]?
     }
 
     private let levels: [Level]
     private let cover: PanoramaCover?
 
-    init(_ grid: PanoramaGrid, _ cover: PanoramaCover?) {
+    init(_ grid: PanoramaGrid, _ cover: PanoramaCover?, prepareLand: Bool = true) {
         precondition(cover == nil || cover?.rings == grid.rings)
         self.cover = cover
         var result = [Level?](repeating: nil, count: grid.rings.count)
         result.withUnsafeMutableBufferPointer { buffer in
             let parts = buffer
             DispatchQueue.concurrentPerform(iterations: grid.rings.count) { k in
-                parts[k] = Self.make(grid, cover, k)
+                parts[k] = Self.make(grid, cover, k, prepareLand: prepareLand)
             }
         }
         levels = result.compactMap { $0 }
     }
 
-    private static func make(_ grid: PanoramaGrid, _ cover: PanoramaCover?, _ k: Int) -> Level {
+    private static func make(_ grid: PanoramaGrid, _ cover: PanoramaCover?, _ k: Int, prepareLand: Bool) -> Level {
         let ring = grid.rings[k]
         let n = ring.samples
         let h = grid.heights[k]
         var shade = [Float](repeating: .nan, count: h.count)
-        var land = [UInt32](repeating: 0, count: h.count)
+        var land = prepareLand ? [UInt32](repeating: 0, count: h.count) : nil
         let scale = 2000 * ring.stepKm
         let light = TerrainPanorama.lightVector()
         let forest = cover?.forest[k]
@@ -46,11 +46,12 @@ struct PanoramaMaterials: Sendable {
                 if h[i].isNaN || dx.isNaN || dy.isNaN { continue }
                 let value = grid.lighting(dx, dy, light)
                 shade[i] = Float(value)
+                if !prepareLand { continue }
                 let trees = forest.map { Double($0[i]) / 255 } ?? .nan
                 let rgb = PanoramaPalette.view.surface(TerrainPanorama.surfaceM(Double(h[i])), sea: false,
                                                        shade: value, forest: trees, water: 0, reflection: 0)
                 // 上位 8 ビットに水域の候補を記録する。
-                land[i] = (rgb & 0xffffff) | (UInt32(water?[i] ?? 0) << 24)
+                land?[i] = (rgb & 0xffffff) | (UInt32(water?[i] ?? 0) << 24)
             }
         }
         return Level(ring: ring, innerKm: k == 0 ? -1 : grid.rings[k - 1].halfKm, shade: shade, land: land)
@@ -81,10 +82,12 @@ struct PanoramaMaterials: Sendable {
             if let texture, map >> 24 == 255 {
                 return palette.draped(0, map: map, sea: false, shade: shade, strength: texture.shadeStrength)
             }
-            let a = level.land[i]
-            let b = level.land[i + 1]
-            let c = level.land[i + n]
-            let d = level.land[i + n + 1]
+            // 地図の抜けや半透明部分だけ、描画時に地表の色を求める。
+            guard let land = level.land else { return 0 }
+            let a = land[i]
+            let b = land[i + 1]
+            let c = land[i + n]
+            let d = land[i + n + 1]
             func channel(_ shift: Int) -> UInt32 {
                 let top = Double((a >> shift) & 255) * w0 + Double((b >> shift) & 255) * w1
                 let bottom = Double((c >> shift) & 255) * w2 + Double((d >> shift) & 255) * w3

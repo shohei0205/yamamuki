@@ -21,6 +21,25 @@ class PanoramaSequenceTest {
     }))
 
     @Test
+    fun mapOnlyNeedsLandAtTransparentPixels() = kotlinx.coroutines.runBlocking {
+        val view = PanoramaView(0.125, 4.0, -8.0, 353.0, 14.0)
+        val cover = PanoramaCover(listOf(ring), listOf(ByteArray(81 * 81) { it.toByte() }),
+            listOf(ByteArray(81 * 81) { if (it % 7 == 1) 120 else 0 }))
+        val shades = PanoramaMaterials.build(grid, cover, prepareLand = false)
+        for (color in listOf(0, 0x80405060.toInt(), 0xff405060.toInt())) {
+            val map = PanoramaTexture(listOf(PanoramaTexture.Layer(4.0, 2, IntArray(4) { color })), 0.6)
+            val sample = shades.color(0.0, 0.0, -1.0, color, map)
+            assertEquals(color ushr 24 == 255, sample != 0)
+            if (color ushr 24 == 255) continue
+            val expected = IntArray(view.width * view.height)
+            val actual = IntArray(expected.size)
+            TerrainPanorama.render(grid, 105.0, view, PanoramaPalette.VIEW, expected, cover = cover, texture = map)
+            PanoramaSequence.prepared(grid, 105.0, cover, map).colors(view).draw(actual)
+            assertContentEquals(expected, actual)
+        }
+    }
+
+    @Test
     fun preparedColorsKeepWaterEdgesAndFallBackAtMissingHeights() = kotlinx.coroutines.runBlocking {
         val flat = PanoramaGrid(listOf(ring), listOf(FloatArray(81 * 81) { 100f }))
         val cover = PanoramaCover(listOf(ring), listOf(ByteArray(81 * 81) { 80 }),
