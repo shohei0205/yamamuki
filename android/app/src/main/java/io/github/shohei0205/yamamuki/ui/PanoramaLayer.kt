@@ -82,6 +82,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaPreviewKey
 import io.github.shohei0205.yamamuki.core.PanoramaRing
 import io.github.shohei0205.yamamuki.core.PanoramaRingShift
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.PanoramaSequence
 import io.github.shohei0205.yamamuki.core.PanoramaStars
 import io.github.shohei0205.yamamuki.core.PanoramaTexture
 import io.github.shohei0205.yamamuki.core.PanoramaTone
@@ -193,6 +194,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     private var surfaceSource: SurfaceTileSource? = null
     private var gpuRenderer: PanoramaGpuRenderer? = null
     private var gpuGrid = java.lang.ref.WeakReference<PanoramaGrid>(null)
+    private var geometry: PanoramaSequence? = null
     private var gpuInput: PanoramaGpuInput? = null
 
     /**
@@ -422,7 +424,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val render: suspend () -> PanoramaImage = {
             val loadedMap = map?.invoke()
             val texture = loadedMap?.texture
-            val pixels = draw(grid, eyeM, view, cover, texture, gpu) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
+            val pixels = draw(grid, eyeM, view, cover, texture, gpu, prepare = !preview) { setProgress(progressFrom + span * (0.8f + 0.2f * it)) }
             if (texture != null) TerrainPanorama.fadeFoot(pixels, view)
             PanoramaImage(toChunks(pixels, view), view, grid, eyeM, lat, lon, TerrainPanorama.skylineDeg(skyline), skyline.maxOrNull() ?: Double.NaN, TerrainPanorama.footColor(pixels, view),
                 cover, texture, preview, mapOnly = loadedMap?.complete == true, map = loadedMap?.surface)
@@ -460,7 +462,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                     }
                 }
                 val (area, firstRow) = PanoramaDetail.padded(target, panorama.view)
-                val part = draw(panorama.grid, panorama.eyeM, area, panorama.cover, panorama.texture, useGpu, rememberRays = true)
+                val part = draw(panorama.grid, panorama.eyeM, area, panorama.cover, panorama.texture, useGpu, prepare = true)
                 if (panorama.texture != null) TerrainPanorama.fadeFoot(part, area, panorama.view, panorama.footColor)
                 ensureActive()
                 saveTile(Tile(target, part, firstRow))
@@ -529,12 +531,41 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         cover: PanoramaCover?,
         texture: PanoramaTexture?,
         gpu: Boolean,
-        rememberRays: Boolean = false,
+        prepare: Boolean = false,
         onProgress: (Float) -> Unit = {},
     ): IntArray = coroutineScope {
         val width = view.width
         val pixels = IntArray(width * view.height)
+        // 見通しのよい平野では遠くまでほぼ全ての区間が残る。360° 分の転送用配列を同時に持たない。
+        if (prepare && width > 1200) {
+            for (x in 0 until width step 1200) {
+                ensureActive()
+                val count = min(1200, width - x)
+                val part = view.copy(leftDeg = view.leftDeg + x * view.degPerPx, spanDeg = count * view.degPerPx)
+                val data = draw(grid, eyeM, part, cover, texture, gpu, prepare = true) {
+                    onProgress((x + count * it) / width)
+                }
+                for (y in 0 until view.height) {
+                    data.copyInto(pixels, y * width + x, y * count, (y + 1) * count)
+                }
+            }
+            return@coroutineScope pixels
+        }
         val started = SystemClock.elapsedRealtime()
+        val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_PANORAMA_WORKERS)
+        val frame = if (prepare) {
+            val sequence = geometry?.takeIf { it.grid === grid && it.eyeM == eyeM }
+                ?: PanoramaSequence(grid, eyeM).also { geometry = it }
+            val parts = (0 until workers).map { i ->
+                async {
+                    val from = width * i / workers
+                    val until = width * (i + 1) / workers
+                    if (panning) withContext(background) { sequence.prepare(view, from, until) }
+                    else sequence.prepare(view, from, until)
+                }
+            }.awaitAll()
+            sequence.join(parts)
+        } else null
         val onGpu = if (gpu && !panning) {
             val cached = gpuInput
             val input = if (cached != null && gpuGrid.get() === grid) {
@@ -542,7 +573,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             } else {
                 PanoramaGpuInput(grid, eyeM, view, PanoramaPalette.VIEW, cover, texture)
             }
-            val drawn = renderOnGpu(input, pixels)
+            val drawn = renderOnGpu(input, pixels, frame?.pack(view))
             gpuGrid = java.lang.ref.WeakReference(grid)
             gpuInput = if (drawn) input else null
             drawn
@@ -550,7 +581,6 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         if (onGpu) {
             onProgress(1f)
         } else {
-            val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_PANORAMA_WORKERS)
             // 山や空の割合で列ごとの負荷が違うので、描き終えた処理から次の範囲を引き取る。
             val next = AtomicInteger()
             val done = AtomicInteger()
@@ -564,7 +594,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                         val from = next.getAndAdd(batch)
                         if (from >= width) break
                         val until = minOf(width, from + batch)
-                        fun renderColumns() = TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels, from, until, cover, texture, rememberRays)
+                        fun renderColumns() = TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels, from, until, cover, texture, sequence = frame)
                         if (moving) withContext(background) { renderColumns() } else renderColumns()
                         onProgress(done.addAndGet(until - from).toFloat() / width)
                     }
@@ -576,10 +606,10 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     }
 
     /** [input] の眺望を GPU で [pixels] に描く。GPU を使えない・描けなかったら false(CPU で描き直す)。 */
-    private fun renderOnGpu(input: PanoramaGpuInput, pixels: IntArray): Boolean {
+    private fun renderOnGpu(input: PanoramaGpuInput, pixels: IntArray, sequence: FloatArray?): Boolean {
         val renderer = gpuRenderer ?: PanoramaGpuRenderer().also { gpuRenderer = it }
         return try {
-            renderer.render(input, pixels)
+            renderer.render(input, pixels, sequence)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -649,6 +679,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     }
 
     suspend fun close() = mutex.withLock {
+        geometry = null
         background.close()
         lastPreview = null
         tiles.clear()

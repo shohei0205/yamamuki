@@ -60,6 +60,7 @@ actor PanoramaBuilder {
     /// 眺望を GPU で描く準備。最初に GPU で描くときに作る。使えない・描けなかったら、それからは CPU で描く。
     private var gpuRenderer: PanoramaGpuRenderer?
     private var gpuUnavailable = false
+    private var geometry: PanoramaSequence?
     private weak var gpuGrid: PanoramaGrid?
     private var gpuInput: PanoramaGpuInput?
     /// 同じ地点では全段、近くで作り直すときには外側の粗い段だけ、前にその場で求めた標高と地表の濃さを使う
@@ -365,7 +366,7 @@ actor PanoramaBuilder {
         let width = view.width
         let height = view.height
         guard var pixels = draw(grid: grid, eyeM: eyeM, view: view, cover: cover, texture: loadedMap?.texture, gpu: gpu, stop: stop,
-                                progress: progress) else { return nil }
+                                prepare: !preview, progress: progress) else { return nil }
         if loadedMap != nil { TerrainPanorama.fadeFoot(&pixels, view: view) }
         if stop.isSet { return nil }
         var chunks: [CGImage] = []
@@ -418,7 +419,7 @@ actor PanoramaBuilder {
                 }
                 let (area, firstRow) = PanoramaDetail.padded(target, base: panorama.view)
                 guard var part = draw(grid: panorama.grid, eyeM: panorama.eyeM, view: area, cover: panorama.cover, texture: panorama.texture,
-                                      gpu: gpu, stop: stop, rememberRays: true) else { return nil }
+                                      gpu: gpu, stop: stop, prepare: true) else { return nil }
                 if panorama.texture != nil {
                     TerrainPanorama.fadeFoot(&part, view: area, base: panorama.view, foot: panorama.footColor)
                 }
@@ -470,13 +471,37 @@ actor PanoramaBuilder {
     /// `view` の範囲の画像(0xAARRGGBB)を描く。`gpu` なら GPU で描き、使えなければ CPU で並行に描く。取り消されたら nil。
     private func draw(
         grid: PanoramaGrid, eyeM: Double, view: PanoramaView, cover: PanoramaCover?, texture: PanoramaTexture?, gpu: Bool, stop: StopFlag,
-        rememberRays: Bool = false, progress: @escaping @Sendable (Double) -> Void = { _ in }
+        prepare: Bool = false, progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) -> [UInt32]? {
         if stop.isSet { return nil }
         let width = view.width
         let height = view.height
         var pixels = [UInt32](repeating: 0, count: width * height)
         let started = Date()
+        // 広い眺望は帯に分け、転送用の区間を一度に持ちすぎないようにする。
+        if prepare && width > 1200 {
+            for x in stride(from: 0, to: width, by: 1200) {
+                let count = min(1200, width - x)
+                let part = PanoramaView(degPerPx: view.degPerPx, topDeg: view.topDeg, bottomDeg: view.bottomDeg,
+                                        leftDeg: view.leftDeg + Double(x) * view.degPerPx, spanDeg: Double(count) * view.degPerPx)
+                guard let data = draw(grid: grid, eyeM: eyeM, view: part, cover: cover, texture: texture,
+                                      gpu: gpu, stop: stop, prepare: true) else { return nil }
+                for y in 0..<height {
+                    let start = y * width + x
+                    pixels.replaceSubrange(start..<(start + count), with: data[(y * count)..<((y + 1) * count)])
+                }
+                progress(0.8 + 0.2 * Double(x + count) / Double(width))
+            }
+            return pixels
+        }
+        let frame: PanoramaSequence.Frame?
+        if prepare {
+            if geometry?.grid !== grid || geometry?.eyeM != eyeM { geometry = PanoramaSequence(grid: grid, eyeM: eyeM) }
+            frame = geometry?.prepare(view, workers: min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers))
+        } else {
+            frame = nil
+        }
+        if stop.isSet { return nil }
         var onGpu = false
         if gpu, let renderer = gpuRendererIfAvailable() {
             let input: PanoramaGpuInput
@@ -487,7 +512,7 @@ actor PanoramaBuilder {
             }
             gpuGrid = grid
             gpuInput = input
-            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0) }
+            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0, sequence: frame?.pack(view)) }
             if !onGpu {
                 Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
                 gpuInput = nil
@@ -510,7 +535,7 @@ actor PanoramaBuilder {
                         if from >= width { break }
                         let until = min(width, from + batch)
                         TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                            fromX: from, untilX: until, cover: cover, texture: texture, rememberRays: rememberRays)
+                            fromX: from, untilX: until, cover: cover, texture: texture, sequence: frame)
                         progress(0.8 + 0.2 * Double(rendered.add(until - from)) / Double(width))
                     }
                 }

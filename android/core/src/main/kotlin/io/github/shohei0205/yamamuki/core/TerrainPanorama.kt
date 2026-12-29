@@ -315,7 +315,7 @@ object TerrainPanorama {
     internal val distances = generateSequence(DRAW_START_KM) { d ->
         d + max(min(MIN_STEP_KM, d * NEAR_STEP_RATIO), d * STEP_RATIO)
     }.takeWhile { it <= MAX_DISTANCE_KM }.toList().toDoubleArray()
-    private val drops = DoubleArray(distances.size) { GeoMath.dropM(distances[it] * 1000) }
+    internal val drops = DoubleArray(distances.size) { GeoMath.dropM(distances[it] * 1000) }
 
 
     /** 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。 */
@@ -457,6 +457,7 @@ object TerrainPanorama {
         cover: PanoramaCover? = null,
         texture: PanoramaTexture? = null,
         rememberRays: Boolean = false,
+        sequence: PanoramaSequence.Frame? = null,
     ) {
         val width = view.width
         val height = view.height
@@ -478,8 +479,9 @@ object TerrainPanorama {
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = Double.NEGATIVE_INFINITY
-            val cached = if (rememberRays) grid.ray(bearing, eyeM) else null
-            val recording = if (rememberRays && cached == null) DoubleArray(distances.size / 32 * 3) else null
+            val column = sequence?.columns?.get(x)
+            val cached = if (column == null && rememberRays) grid.ray(bearing, eyeM) else null
+            val recording = if (column == null && rememberRays && cached == null) DoubleArray(distances.size / 32 * 3) else null
             var sample = 0
             if (cached != null) {
                 // ここまで見える斜面がすべて画面より下なら、その先から描き始められる。
@@ -493,17 +495,28 @@ object TerrainPanorama {
                     previousKm = distances[sample - 1]
                 }
             }
-            while (sample < distances.size && distances[sample] <= maxKm) {
-                val d = distances[sample]
-                val raw = grid.heightAt(d * se, d * ce)
-                val angle = Math.toDegrees(atan2(surfaceM(raw) - eyeM - drops[sample], d * 1000))
+            if (column != null) sample = column.first(view, height)
+            val end = column?.count ?: distances.size
+            while (sample < end) {
+                val k = column?.sample(sample) ?: sample
+                val d = distances[k]
+                if (d > maxKm) break
+                val angle = if (column == null) {
+                    val raw = grid.heightAt(d * se, d * ce)
+                    Math.toDegrees(atan2(surfaceM(raw) - eyeM - drops[k], d * 1000))
+                } else {
+                    previousKm = if (k == 0) 0.0 else distances[k - 1]
+                    previousAngle = column.before(sample)
+                    column.angle(sample)
+                }
                 if (angle >= maxAngle) {
                     val row = floor(view.y(angle)).toInt()
                     if (row < top) {
                         val start = max(row, 0)
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
-                        if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
+                        val ridge = column?.ridge(sample) ?: (d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO))
+                        if (top < height && ridge) {
                             for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
                         }
                         for (r in start until top) {

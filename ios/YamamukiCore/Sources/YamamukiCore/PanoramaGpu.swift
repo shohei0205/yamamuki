@@ -142,7 +142,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
     }
 
     /// `input` の眺望を `out`(幅 × 高さ、0xAARRGGBB)に描く。描けたら true。並行に呼んでもよい。
-    public func render(_ input: PanoramaGpuInput, into out: UnsafeMutableBufferPointer<UInt32>) -> Bool {
+    public func render(_ input: PanoramaGpuInput, into out: UnsafeMutableBufferPointer<UInt32>, sequence: [Float]? = nil) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         precondition(out.count == input.width * input.height, "画像の大きさが合わない")
@@ -157,11 +157,18 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
         if (output?.length ?? 0) < out.count * 4 {
             output = device.makeBuffer(length: out.count * 4, options: .storageModeShared)
         }
-        guard let ints = buffer(input.ints), let floats = buffer(input.floats), let uploaded, let pixels = output,
+        var packed = input.floats
+        var offset: Int32 = 0
+        if let sequence {
+            offset = Int32(packed.count)
+            packed.append(contentsOf: sequence)
+        }
+        guard let ints = buffer(input.ints), let floats = buffer(packed), let uploaded, let pixels = output,
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder()
         else { return false }
         encoder.setComputePipelineState(pipeline)
         for (i, b) in [ints, floats, uploaded.heights, uploaded.cover, pixels].enumerated() { encoder.setBuffer(b, offset: 0, index: i) }
+        encoder.setBytes(&offset, length: MemoryLayout<Int32>.size, index: 5)
         let perGroup = min(64, pipeline.maxTotalThreadsPerThreadgroup)
         encoder.dispatchThreadgroups(
             MTLSize(width: (input.width + perGroup - 1) / perGroup, height: 1, depth: 1),
@@ -394,6 +401,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             device const float* H [[buffer(2)]],
             device const uint* C [[buffer(3)]],
             device uint* P [[buffer(4)]],
+            constant int& sequenceOffset [[buffer(5)]],
             uint gid [[thread_position_in_grid]]
         ) {
             Data d = { I, F, H, C };
@@ -417,17 +425,36 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             float previousKm = 0.0;
             float previousAngle = -1.0e30;
             float dist = START_KM;
-            while (dist <= maxKm) {
-                float raw = heightAt(d, dist * se, dist * ce);
-                float g = (missing(raw) || raw < 0.0) ? 0.0 : raw;
-                float dm = dist * 1000.0;
-                float drop = dm * dm / (2.0 * EARTH_RADIUS_M) * (1.0 - REFRACTION);
-                float angle = atan2(g - eyeM - drop, dm) * 180.0 / M_PI_F;
+            int k = 0;
+            int end = 0;
+            if (sequenceOffset != 0) {
+                int base = sequenceOffset + width + 1;
+                k = base + 4 * int(F[sequenceOffset + x]);
+                end = base + 4 * int(F[sequenceOffset + x + 1]);
+            }
+            while (sequenceOffset == 0 ? dist <= maxKm : k < end) {
+                float angle;
+                bool ridge;
+                if (sequenceOffset != 0) {
+                    angle = F[k];
+                    previousAngle = F[k + 1];
+                    dist = abs(F[k + 2]);
+                    ridge = F[k + 2] < 0.0;
+                    previousKm = F[k + 3];
+                    k += 4;
+                } else {
+                    float raw = heightAt(d, dist * se, dist * ce);
+                    float g = (missing(raw) || raw < 0.0) ? 0.0 : raw;
+                    float dm = dist * 1000.0;
+                    float drop = dm * dm / (2.0 * EARTH_RADIUS_M) * (1.0 - REFRACTION);
+                    angle = atan2(g - eyeM - drop, dm) * 180.0 / M_PI_F;
+                    ridge = dist - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO);
+                }
                 if (angle >= maxAngle) {
                     int row = int(floor(clamp((topDeg - angle) / degPerPx, -1.0, float(height) + 1.0)));
                     if (row < top) {
                         int start = max(row, 0);
-                        if (top < height && dist - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
+                        if (top < height && ridge) {
                             darkenRows(d, P, x, width, top, height);
                         }
                         for (int r = start; r < top; r++) {

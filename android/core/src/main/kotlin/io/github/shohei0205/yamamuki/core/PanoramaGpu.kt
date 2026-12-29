@@ -321,8 +321,81 @@ void darkenRows(int x, int width, int top, int height) {
     }
 }
 
+// 斜面の距離を補間してから地図を見る。異なる斜面間でテクスチャを補間しない。
+uint paintRow(int r, float se, float ce, float previousAngle, float previousKm, float angle, float d) {
+    float topDeg = F[0];
+    float degPerPx = F[1];
+    bool hasCover = I[3] != 0;
+    // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で求め、
+    // その地点の色で塗る。
+    float rowKm = d;
+    float rowDeg = angle;
+    if (previousAngle > -1.0e29 && angle > previousAngle) {
+        rowDeg = clamp(topDeg - (float(r) + 0.5) * degPerPx, previousAngle, angle);
+        rowKm = previousKm + (d - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle);
+    }
+    float e = rowKm * se;
+    float n = rowKm * ce;
+    float rowRaw = heightAt(e, n);
+    float ground0 = missing(rowRaw) ? 0.0 : max(0.0, rowRaw);
+    float shadeValue = missing(rowRaw) ? 1.0 : shade(e, n);
+    vec4 map = I[10] > 0 ? textureAt(e, n) : vec4(0.0);
+    vec3 lit = roundc(map.rgb * (1.0 + (shadeValue - 1.0) * F[6]));
+    float haze = 1.0 - exp(-rowKm / HAZE_KM);
+    if (map.a == 1.0) return pack(blend(lit, rgb(I[8]), haze));
+    float forest = hasCover ? coverAt(e, n, 0u) : -1.0;
+    float water = 0.0;
+    if (hasCover) {
+        float w = coverAt(e, n, 8u);
+        if (w >= 0.0) {
+            float t = clamp((w - WATER_LOW) / (WATER_HIGH - WATER_LOW), 0.0, 1.0);
+            water = t * t * (3.0 - 2.0 * t);
+        }
+    }
+    float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
+    vec3 color = ground(ground0, shadeValue, forest, water, reflection);
+    if (map.a > 0.0) color = blend(color, lit, map.a);
+    return pack(blend(color, rgb(I[8]), haze));
+}
+
+// 0 は下書き。正なら F の末尾に列ごとの開始位置と斜面が続く。
+uniform int sequenceOffset;
+int segment(int lo, int hi, int r) {
+    while (lo < hi) {
+        int mid = lo + ((hi - lo) / 8) * 4;
+        if ((F[0] - F[mid]) / F[1] >= float(r + 1)) lo = mid + 4;
+        else hi = mid;
+    }
+    return lo;
+}
+
+void fromSequence(int x, int y, int width, int height, float se, float ce) {
+    int base = sequenceOffset + width + 1;
+    int a = base + 4 * int(F[sequenceOffset + x]);
+    int end = base + 4 * int(F[sequenceOffset + x + 1]);
+    int k = segment(a, end, y);
+    int pixel = y * width + x;
+    if (k >= end) {
+        P[pixel] = 0u;
+        return;
+    }
+    uint value = paintRow(y, se, ce, F[k + 1], F[k + 3], F[k], abs(F[k + 2]));
+    // 元の列描画と同じく、奥の斜面が現れる境目と空との境目の下 2 行に線を入れる。
+    if (y < height - 2) {
+        for (int dy = 0; dy < 2; dy++) {
+            int row = y - dy;
+            if (row <= 0) break;
+            if ((F[0] - F[k]) / F[1] < float(row)) continue;
+            k = segment(k + 4, end, row - 1);
+            if (k == end || F[k + 2] < 0.0) value = pack(roundc(rgbu(value) * F[5]));
+            if (k == end) break;
+        }
+    }
+    P[pixel] = value;
+}
+
 void main() {
-    int x = int(gl_GlobalInvocationID.x);
+    int x = sequenceOffset == 0 ? int(gl_GlobalInvocationID.x) : int(gl_WorkGroupID.x) * 8 + int(gl_LocalInvocationID.x) % 8;
     int width = I[0];
     int height = I[1];
     if (x >= width) return;
@@ -330,12 +403,18 @@ void main() {
     float degPerPx = F[1];
     float eyeM = F[2];
     float maxKm = F[3];
-    bool hasCover = I[3] != 0;
-    // 空は透明にする(TerrainPanorama.SKY)。
-    for (int y = 0; y < height; y++) P[y * width + x] = 0u;
+
+
     float bearing = radians(F[7] + (float(x) + 0.5) * degPerPx);
     float se = sin(bearing);
     float ce = cos(bearing);
+    if (sequenceOffset != 0) {
+        int y = int(gl_WorkGroupID.y) * 8 + int(gl_LocalInvocationID.x) / 8;
+        if (y < height) fromSequence(x, y, width, height, se, ce);
+        return;
+    }
+    // 下書きは列をたどってすぐに描く。
+    for (int y = 0; y < height; y++) P[y * width + x] = 0u;
     int top = height;
     float maxAngle = -1.0e30;
     float lastVisibleKm = 0.0;
@@ -356,38 +435,7 @@ void main() {
                     darkenRows(x, width, top, height);
                 }
                 for (int r = start; r < top; r++) {
-                    // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で求め、
-                    // その地点の色で塗る。
-                    float rowKm = d;
-                    float rowDeg = angle;
-                    if (previousAngle > -1.0e29 && angle > previousAngle) {
-                        rowDeg = clamp(topDeg - (float(r) + 0.5) * degPerPx, previousAngle, angle);
-                        rowKm = previousKm + (d - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle);
-                    }
-                    float e = rowKm * se;
-                    float n = rowKm * ce;
-                    float rowRaw = heightAt(e, n);
-                    float ground0 = missing(rowRaw) ? 0.0 : max(0.0, rowRaw);
-                    float forest = hasCover ? coverAt(e, n, 0u) : -1.0;
-                    float water = 0.0;
-                    if (hasCover) {
-                        float w = coverAt(e, n, 8u);
-                        if (w >= 0.0) {
-                            float t = clamp((w - WATER_LOW) / (WATER_HIGH - WATER_LOW), 0.0, 1.0);
-                            water = t * t * (3.0 - 2.0 * t);
-                        }
-                    }
-                    float reflection = MAX_REFLECTION * exp(-max(0.0, -rowDeg) / REFLECTION_DEG);
-                    float shadeValue = missing(rowRaw) ? 1.0 : shade(e, n);
-                    vec3 color = ground(ground0, shadeValue, forest, water, reflection);
-                    if (I[10] > 0) {
-                        vec4 map = textureAt(e, n);
-                        if (map.a > 0.0) {
-                            vec3 lit = roundc(map.rgb * (1.0 + (shadeValue - 1.0) * F[6]));
-                            color = blend(color, lit, map.a);
-                        }
-                    }
-                    P[r * width + x] = pack(blend(color, rgb(I[8]), 1.0 - exp(-rowKm / HAZE_KM)));
+                    P[r * width + x] = paintRow(r, se, ce, previousAngle, previousKm, angle, d);
                 }
                 top = start;
             }

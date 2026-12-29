@@ -334,7 +334,7 @@ public enum TerrainPanorama {
         }
         return result
     }()
-    private static let drops = distances.map { GeoMath.dropM($0 * 1000) }
+    static let drops = distances.map { GeoMath.dropM($0 * 1000) }
 
     /// 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。
     private static let selfSlopeRatio = 0.03
@@ -480,7 +480,7 @@ public enum TerrainPanorama {
         untilX: Int? = nil,
         cover: PanoramaCover? = nil,
         texture: PanoramaTexture? = nil,
-        rememberRays: Bool = false
+        rememberRays: Bool = false, sequence: PanoramaSequence.Frame? = nil
     ) {
         let width = view.width
         let height = view.height
@@ -503,9 +503,10 @@ public enum TerrainPanorama {
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = -Double.infinity
-            let cached = rememberRays ? grid.ray(bearing, eye: eyeM) : nil
+            let column = sequence?.columns[x]
+            let cached = column == nil && rememberRays ? grid.ray(bearing, eye: eyeM) : nil
             var recording: [Double] = []
-            let record = rememberRays && cached == nil
+            let record = column == nil && rememberRays && cached == nil
             if record { recording.reserveCapacity(distances.count / 32 * 3) }
             var sample = 0
             if let cached {
@@ -519,17 +520,30 @@ public enum TerrainPanorama {
                     previousKm = distances[sample - 1]
                 }
             }
-            while sample < distances.count && distances[sample] <= maxKm {
-                let d = distances[sample]
-                let raw = grid.heightAt(d * se, d * ce)
-                let angle = degrees(atan2(surfaceM(raw) - eyeM - drops[sample], d * 1000))
+            if let column { sample = column.first(view, height) }
+            let end = column?.steps.count ?? distances.count
+            while sample < end {
+                let step = column?.steps[sample]
+                let k = step?.index ?? sample
+                let d = distances[k]
+                if d > maxKm { break }
+                let angle: Double
+                if let step {
+                    previousKm = k == 0 ? 0 : distances[k - 1]
+                    previousAngle = step.before
+                    angle = step.angle
+                } else {
+                    let raw = grid.heightAt(d * se, d * ce)
+                    angle = degrees(atan2(surfaceM(raw) - eyeM - drops[k], d * 1000))
+                }
                 if angle >= maxAngle {
                     let row = Int(view.y(angle).rounded(.down))
                     if row < top {
                         let start = max(row, 0)
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
-                        if top < height && d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio) {
+                        let ridge = step?.ridge ?? (d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio))
+                        if top < height && ridge {
                             for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) }
                         }
                         for r in start..<top {

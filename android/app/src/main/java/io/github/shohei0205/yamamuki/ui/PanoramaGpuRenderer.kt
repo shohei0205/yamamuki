@@ -30,6 +30,7 @@ class PanoramaGpuRenderer : AutoCloseable {
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
+    private var sequenceOffset = -1
     private val buffers = IntArray(5)
     private var uploaded: FloatArray? = null
     private var pixelBytes = 0
@@ -38,7 +39,7 @@ class PanoramaGpuRenderer : AutoCloseable {
     private var ready: Boolean? = null
 
     /** [input] の眺望を [out](幅 × 高さ、0xAARRGGBB)に描く。描けたら true。 */
-    fun render(input: PanoramaGpuInput, out: IntArray): Boolean {
+    fun render(input: PanoramaGpuInput, out: IntArray, sequence: FloatArray? = null): Boolean {
         if (out.size != input.width * input.height) {
             Log.w(TAG, "画像の大きさが合わないので、GPU で描きません")
             return false
@@ -47,7 +48,7 @@ class PanoramaGpuRenderer : AutoCloseable {
             if (ready == null) ready = setUp()
             if (ready != true) return@submit false
             val drawn = try {
-                draw(input, out)
+                draw(input, out, sequence)
             } catch (e: RuntimeException) {
                 Log.w(TAG, "GPU で眺望を描けませんでした\n${e.stackTraceToString()}")
                 false
@@ -120,15 +121,21 @@ class PanoramaGpuRenderer : AutoCloseable {
             Log.w(TAG, "GPU を使えないので、眺望は CPU で描きます: シェーダーをつなげません: ${GLES31.glGetProgramInfoLog(program)}")
             return fail()
         }
+        sequenceOffset = GLES31.glGetUniformLocation(program, "sequenceOffset")
+        if (sequenceOffset < 0) return fail()
         GLES31.glGenBuffers(buffers.size, buffers, 0)
         Log.i(TAG, "GPU で眺望を描きます: ${GLES31.glGetString(GLES31.GL_RENDERER)} / OpenGL ES ${major[0]}.${minor[0]}")
         return true
     }
 
-    private fun draw(input: PanoramaGpuInput, out: IntArray): Boolean {
+    private fun draw(input: PanoramaGpuInput, out: IntArray, sequence: FloatArray?): Boolean {
         GLES31.glUseProgram(program)
         upload(PanoramaGpuShader.BINDING_INTS, input.ints.size * 4) { it.asIntBuffer().put(input.ints) }
-        upload(PanoramaGpuShader.BINDING_FLOATS, input.floats.size * 4) { it.asFloatBuffer().put(input.floats) }
+        GLES31.glUniform1i(sequenceOffset, if (sequence == null) 0 else input.floats.size)
+        upload(PanoramaGpuShader.BINDING_FLOATS, (input.floats.size + (sequence?.size ?: 0)) * 4) {
+            val buffer = it.asFloatBuffer().put(input.floats)
+            if (sequence != null) buffer.put(sequence)
+        }
         // 標高の配列は眺望ごとに作り、同じ眺望の範囲を変えたときだけ共有する。
         if (uploaded !== input.heights) {
             upload(PanoramaGpuShader.BINDING_HEIGHTS, input.heights.size * 4) { it.asFloatBuffer().put(input.heights) }
@@ -146,7 +153,12 @@ class PanoramaGpuRenderer : AutoCloseable {
             pixelBytes = size
         }
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, PanoramaGpuShader.BINDING_PIXELS, pixels)
-        GLES31.glDispatchCompute((input.width + PanoramaGpuShader.LOCAL_SIZE - 1) / PanoramaGpuShader.LOCAL_SIZE, 1, 1)
+        if (sequence == null) {
+            GLES31.glDispatchCompute((input.width + PanoramaGpuShader.LOCAL_SIZE - 1) / PanoramaGpuShader.LOCAL_SIZE, 1, 1)
+        } else {
+            // 同じ方位の区間を近くの画素で共有しやすいよう、64 スレッドを 8 × 8 画素に割り当てる。
+            GLES31.glDispatchCompute((input.width + 7) / 8, (input.height + 7) / 8, 1)
+        }
         GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
         val mapped = GLES31.glMapBufferRange(GLES31.GL_SHADER_STORAGE_BUFFER, 0, size, GLES31.GL_MAP_READ_BIT) as? ByteBuffer
         if (mapped == null) {
