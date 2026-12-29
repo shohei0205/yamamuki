@@ -40,7 +40,7 @@ class PanoramaFoot(val eyeM: Double, val targetM: Double?, private val keepBaseM
         /** 周りが視点より高くても、視点の下に確保する空間(m)。 */
         const val CLEARANCE_M = 2.0
 
-        /** 下げる量を減らし始める、視点からの高さ(m)と、まったく下げなくなる高さ(m)。 */
+        /** 下げる量を減らし始める、視点と足もとの高い方からの高さ(m)と、まったく下げなくなる高さ(m)。 */
         const val KEEP_START_M = 10.0
         const val KEEP_FULL_M = 30.0
 

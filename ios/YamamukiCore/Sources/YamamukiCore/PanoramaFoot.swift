@@ -18,7 +18,7 @@ public struct PanoramaFoot: Sendable {
     /// 周りが視点より高くても、視点の下に確保する空間(m)。
     public static let clearanceM = 2.0
 
-    /// 下げる量を減らし始める、視点からの高さ(m)と、まったく下げなくなる高さ(m)。
+    /// 下げる量を減らし始める、視点と足もとの高い方からの高さ(m)と、まったく下げなくなる高さ(m)。
     public static let keepStartM = 10.0
     public static let keepFullM = 30.0
 
