@@ -133,6 +133,8 @@ import YamamukiCore
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             let renderer = ImageRenderer(
                 content: view.frame(width: size.width, height: size.height).clipped().environment(\.colorScheme, .light))
+            // 稜線は画面の倍率(displayScale)の細かさで描くので、4K の倍率を伝える。既定の 1 のままだと、引き伸ばされてギザギザになる。
+            renderer.scale = scale
             renderer.render(rasterizationScale: scale) { _, draw in
                 guard let context else { return }
                 context.scaleBy(x: scale, y: scale)
