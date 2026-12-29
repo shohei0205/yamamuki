@@ -481,7 +481,8 @@ public enum TerrainPanorama {
         untilX: Int? = nil,
         cover: PanoramaCover? = nil,
         texture: PanoramaTexture? = nil,
-        rememberRays: Bool = false, sequence: PanoramaSequence.Frame? = nil, markRidges: Bool = false
+        rememberRays: Bool = false, sequence: PanoramaSequence.Frame? = nil, markRidges: Bool = false,
+        recordRidge: ((Int, Int) -> Void)? = nil
     ) {
         let width = view.width
         let height = view.height
@@ -506,6 +507,7 @@ public enum TerrainPanorama {
             var maxAngle = -Double.infinity
             var lastVisibleKm = 0.0
             var pendingY = -1.0
+            var pendingKm = 0.0
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = -Double.infinity
@@ -547,14 +549,19 @@ public enum TerrainPanorama {
                     // 奥の斜面が同じ行から見え始めたら、次の行に進むまで手前の尾根の高さを保つ。
                     if top < height && pendingY < 0 {
                         let ridge = step?.ridge ?? (d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio))
-                        if ridge { pendingY = view.y(maxAngle) }
+                        if ridge {
+                            pendingY = view.y(maxAngle)
+                            pendingKm = lastVisibleKm
+                        }
                     }
                     if row < top {
                         let start = max(row, 0)
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         if pendingY >= 0 {
-                            ridgeLine(out, x, width, height, top, pendingY, false, ridgeShade, markRidges)
+                            let level = ridgeOpacity(pendingKm)
+                            recordRidge?(top, level)
+                            ridgeLine(out, x, width, height, top, pendingY, false, fadedShade(ridgeShade, level), markRidges)
                             pendingY = -1.0
                         }
                         let near = previousKm * axis
@@ -638,7 +645,9 @@ public enum TerrainPanorama {
             if record { grid.rememberRay(bearing, eye: eyeM, ray: recording) }
             // 空との境(稜線)にも線を引く。
             if top >= 1 && top < height {
-                ridgeLine(out, x, width, height, top, view.y(maxAngle), true, ridgeShade, markRidges)
+                let level = ridgeOpacity(lastVisibleKm)
+                recordRidge?(top, level)
+                ridgeLine(out, x, width, height, top, view.y(maxAngle), true, fadedShade(ridgeShade, level), markRidges)
             }
         }
     }
@@ -916,6 +925,23 @@ public enum TerrainPanorama {
     /// 水面に映る空の割合(0〜`maxReflection`)。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
     /// `angleDeg` は水面を見る角度(見下ろすと負)。
     static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
+
+    // 通常の地表での黒の不透明度（%）。遠景でも線を残す。
+    static func ridgeOpacity(_ km: Double) -> Int {
+        let level: Double
+        if km <= 1 { return 45 }
+        else if km <= 10 { level = 45 - (km - 1) * 5 / 9 }
+        else if km <= 30 { level = 40 - (km - 10) / 2 }
+        else if km <= 50 { level = 30 - (km - 30) * 0.4 }
+        else if km <= 100 { level = 22 - (km - 50) * 0.2 }
+        else if km <= 140 { level = 12 - (km - 100) * 0.1 }
+        else { return 8 }
+        return Int(level.rounded())
+    }
+
+    static func fadedShade(_ shade: Double, _ level: Int) -> Double {
+        level == 45 ? shade : 1 - (1 - shade) * Double(level) / 45
+    }
 
     // 先頭行の端数を 1/64 画素刻みで記録する。空との境では透明度が地面の被覆率を兼ねる。
     static func ridgeLine(_ out: UnsafeMutableBufferPointer<UInt32>, _ x: Int, _ width: Int, _ height: Int,

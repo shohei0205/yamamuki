@@ -51,7 +51,11 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
 
     // 通常の不透明色は負の Int、稜線の先頭は符号を反転した正の値、空は 0。
     // 正の値から 1 を引いた上位 7 ビットに、空との境かどうかと先頭行の端数を持つ。
-    internal class Strip(val top: Double, val step: Double, val values: IntArray) {
+    internal class Strip(val top: Double, val step: Double, val values: IntArray,
+                         val levels: IntArray = IntArray(0)) {
+        // 線がある行だけに濃さを持つ。下位 6 ビットは通常の地表での不透明度（%）。
+        fun level(row: Int) = levels.firstOrNull { it shr 6 == row }?.and(63) ?: 45
+
         fun offset(view: PanoramaView): Int? {
             if (step != view.degPerPx) return null
             val shift = (top - view.topDeg) / step
@@ -90,26 +94,34 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
     /** 地形画像とは別に保持する線の位置。1/64 行を単位とし、画像の差分と同じ範囲を写す。 */
     class Lines(val width: Int, val height: Int) {
         private val columns = Array(width) { IntArray(0) }
-        fun rows(x: Int): IntArray = columns[x]
+        fun rows(x: Int) = IntArray(columns[x].size) { columns[x][it] shr 6 }
+        fun joinedRows() = joinedRidges().map { col -> IntArray(col.size) { col[it] shr 6 } }.toTypedArray()
+
+        // 位置と濃さを一緒に移動する。上位は 1/64 行単位の位置、下位 6 ビットは濃さ。
+        private fun position(item: Int) = item shr 6
 
         // 両端で線の向きが続く短い切れ目だけを補う。差分更新用の元の列は変えない。
-        fun joinedRows(): Array<IntArray> {
+        fun joinedRidges(): Array<IntArray> {
             val result = columns.copyOf()
-            fun nearest(x: Int, y: Int): Int? = columns[x].minByOrNull { abs(it - y) }
-            for (x in 1 until width - 3) for (y in columns[x]) {
-                if (result[x + 1].any { abs(it - y) <= 64 }) continue
+            fun nearest(x: Int, y: Int): Int? = columns[x].minByOrNull { abs(position(it) - y) }
+            for (x in 1 until width - 3) for (item in columns[x]) {
+                val y = position(item)
+                if (result[x + 1].any { abs(position(it) - y) <= 64 }) continue
                 val before = nearest(x - 1, y) ?: continue
-                val slope = y - before
+                val slope = y - position(before)
                 if (abs(slope) > 64) continue
                 for (step in 2..minOf(4, width - 2 - x)) {
                     val end = nearest(x + step, y + slope * step) ?: continue
-                    val delta = end - y
+                    val delta = position(end) - y
                     if (abs(delta - slope * step) > 64 || abs(delta) > 64 * step) continue
-                    val after = nearest(x + step + 1, end) ?: break
-                    if (abs(after - end) > 64 || abs((after - end) * step - delta) > 64) break
+                    val after = nearest(x + step + 1, position(end)) ?: break
+                    if (abs(position(after) - position(end)) > 64 || abs((position(after) - position(end)) * step - delta) > 64) break
                     fun row(i: Int) = y + delta * i / step
-                    if ((1 until step).any { i -> result[x + i].any { abs(it - row(i)) <= 64 } }) break
-                    for (i in 1 until step) result[x + i] = result[x + i] + row(i)
+                    if ((1 until step).any { i -> result[x + i].any { abs(position(it) - row(i)) <= 64 } }) break
+                    for (i in 1 until step) {
+                        val level = ((item and 63) * (step - i) + (end and 63) * i) / step
+                        result[x + i] = result[x + i] + (row(i) * 64 + level)
+                    }
                     break
                 }
             }
@@ -124,12 +136,12 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                     columns[dx + i] = input
                     continue
                 }
-                val first = input.indexOfFirst { it >= sy * 64 }
+                val first = input.indexOfFirst { it >= sy * 4096 }
                 if (first < 0) continue
                 var end = first
-                while (end < input.size && input[end] < (sy + h) * 64) end++
+                while (end < input.size && input[end] < (sy + h) * 4096) end++
                 val result = old.copyOf(old.size + end - first)
-                for (j in first until end) result[old.size + j - first] = input[j] + (dy - sy) * 64
+                for (j in first until end) result[old.size + j - first] = input[j] + (dy - sy) * 4096
                 if (old.isNotEmpty()) result.sort()
                 columns[dx + i] = result
             }
@@ -152,7 +164,7 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                         pixels[p] = if (edge >= 64 && y > 0) TerrainPanorama.skyEdge(color, q) else color
                         if (y > 0 && y < height - 2) {
                             if (count == rows.size) rows = rows.copyOf(count * 2)
-                            rows[count++] = y * 64 + q
+                            rows[count++] = (y * 64 + q) * 64 + slice.strip.level(slice.first + y)
                         }
                     }
                     p += stride
@@ -190,6 +202,8 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
             for (x in from until until) {
                 val slice = slices[x]
                 val data = slice.strip.values
+                var previousShade = shade
+                var tailShade = shade
                 var previous = -1
                 var tail = 0
                 var p = firstX + x
@@ -204,21 +218,24 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                     val q = if (edge >= 64) edge - 63 else max(0, edge)
                     var value = if (code > 0) -(((code - 1) and 0xffffff) + 1) else code
                     if (edge >= 64) value = TerrainPanorama.skyEdge(value, q)
+                    val currentShade = if (edge < 0) shade else TerrainPanorama.fadedShade(shade, slice.strip.level(slice.first + y))
                     if (y < height - 2) {
                         // 端数のある行は CPU で調整し、全幅が線に入る部分だけ GPU に渡す。
                         val full = edge >= 0 && (edge >= 64 || q == 0)
-                        if (edge >= 0 && !full) value = TerrainPanorama.darken(value, shade + (1 - shade) * q / 64)
-                        if (ridges != null && tail == 0 && (full || previous >= 0)) {
+                        if (edge >= 0 && !full) value = TerrainPanorama.darken(value, currentShade + (1 - currentShade) * q / 64)
+                        if (ridges != null && currentShade == shade && previousShade == shade && tail == 0 && (full || previous >= 0)) {
                             val rgb = value or -0x1000000
                             ridges.add(p, if (full && previous >= 0) rgb else -rgb)
                         } else {
-                            if (full) value = TerrainPanorama.darken(value, shade)
-                            if (previous >= 0) value = TerrainPanorama.darken(value, shade)
-                            if (tail > 0) value = TerrainPanorama.darken(value, 1 - (1 - shade) * tail / 64)
+                            if (full) value = TerrainPanorama.darken(value, currentShade)
+                            if (previous >= 0) value = TerrainPanorama.darken(value, previousShade)
+                            if (tail > 0) value = TerrainPanorama.darken(value, 1 - (1 - tailShade) * tail / 64)
                         }
                     }
                     out[p] = value
                     tail = if (previous >= 64) previous - 63 else max(0, previous)
+                    tailShade = previousShade
+                    previousShade = currentShade
                     previous = edge
                     p += width
                 }
@@ -243,6 +260,7 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                 return Slice(old, offset)
             }
             val values = IntArray(view.height)
+            val levels = ArrayList<Int>()
             fun fill(first: Int, end: Int) {
                 if (first >= end) return
                 // 稜線の開始を判定するため、上に 1 行余分に含める。
@@ -253,7 +271,9 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                     topDeg = view.topDeg - start * view.degPerPx, bottomDeg = view.topDeg - end * view.degPerPx)
                 val buffer = if (start == 0 && end == view.height) values else IntArray(end - start)
                 TerrainPanorama.render(grid, eyeM, v, PanoramaPalette.VIEW, buffer, cover = cover, texture = texture,
-                    sequence = one, markRidges = true)
+                    sequence = one, markRidges = true) { row, level ->
+                    if (start + row >= first) levels.add((start + row) * 64 + level)
+                }
                 if (buffer !== values) buffer.copyInto(values, first, first - start)
             }
             if (offset == null) fill(0, view.height)
@@ -262,10 +282,14 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                 val first = max(0, 1 - offset)
                 val end = min(view.height, old.values.size - offset)
                 if (first < end) old.values.copyInto(values, first, first + offset, end + offset)
+                for (item in old.levels) {
+                    val row = (item shr 6) - offset
+                    if (row in first until end) levels.add(item - offset * 64)
+                }
                 fill(0, first)
                 fill(end, view.height)
             }
-            val strip = Strip(view.topDeg, view.degPerPx, values)
+            val strip = Strip(view.topDeg, view.degPerPx, values, levels.toIntArray())
             synchronized(cache) {
                 if (cache[column.key] === column) {
                     bytes -= column.storage
@@ -312,7 +336,7 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
         fun angle(i: Int) = angles[2 * i]
         fun before(i: Int) = angles[2 * i + 1]
         @Volatile var strip: Strip? = null
-        val storage get() = 208 + count * 18 + (strip?.values?.size ?: 0) * 4
+        val storage get() = 208 + count * 18 + (strip?.let { it.values.size + it.levels.size } ?: 0) * 4
 
         fun first(view: PanoramaView, row: Int): Int {
             var lo = 0

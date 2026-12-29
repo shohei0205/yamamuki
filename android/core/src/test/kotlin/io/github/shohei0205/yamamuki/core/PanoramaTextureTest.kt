@@ -93,8 +93,9 @@ class PanoramaTextureTest {
             return out[top * view.width] and 0xFF
         }
         val none = line(1.0)
-        assertEquals(none * 0.8, line(0.8).toDouble(), 1.0)
-        assertEquals(none * 0.55, line(0.55).toDouble(), 1.0)
+        // 約 4 km 先の稜線は通常の地表で 43%。写真でも同じ比率で薄くする。
+        assertEquals(none * (1 - 0.2 * 43 / 45), line(0.8).toDouble(), 1.0)
+        assertEquals(none * 0.57, line(0.55).toDouble(), 1.0)
         // 地図を貼ると薄く、写真ではさらに薄くする。
         val plain = PanoramaPalette.VIEW.ridgeShade
         assertTrue(OnlineSurface.entries.all { PanoramaTexture.ridgeShade(it) > plain })

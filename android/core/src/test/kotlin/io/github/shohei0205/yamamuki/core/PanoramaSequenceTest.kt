@@ -11,6 +11,20 @@ import kotlin.test.assertNotSame
 
 class PanoramaSequenceTest {
     @Test
+    fun ridgeDistanceControlsOpacityAcrossUpdates() {
+        val distances = listOf(0.0, 1.0, 10.0, 20.0, 30.0, 50.0, 100.0, 140.0, 200.0)
+        assertEquals(listOf(45, 45, 40, 35, 30, 22, 12, 8, 8), distances.map(TerrainPanorama::ridgeOpacity))
+        assertEquals(0.92, TerrainPanorama.fadedShade(0.7, 12), 1e-9)
+        val strip = PanoramaSequence.Strip(0.0, 0.1, intArrayOf(0, 0, 1, -1, -1, -1), intArrayOf(2 * 64 + 12))
+        val frame = PanoramaSequence.Colors(arrayOf(PanoramaSequence.Slice(strip, 0)), 6, 0.55)
+        val lines = PanoramaSequence.Lines(1, 6)
+        lines.terrain(frame, IntArray(6), 0, 1)
+        val moved = PanoramaSequence.Lines(1, 6)
+        moved.copy(lines, 0, 1, 0, 0, 1, 5)
+        assertEquals(4096 + 12, moved.joinedRidges()[0].single())
+    }
+
+    @Test
     fun joinsOnlyShortGapsBetweenAlignedRidges() {
         fun joined(vararg heights: Int): List<Int> {
             val slices = heights.map { y ->

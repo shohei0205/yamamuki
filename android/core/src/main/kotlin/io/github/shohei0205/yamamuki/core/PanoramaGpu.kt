@@ -327,13 +327,24 @@ vec3 ground(float h, float shadeValue, float forest, float water, float reflecti
 }
 
 // 稜線の線。いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
-void darkenRows(int x, int width, int top, int height, float y, bool skyEdge) {
+float ridgeStrength(float km) {
+    float level = km <= 1.0 ? 45.0 :
+        km <= 10.0 ? 45.0 - (km - 1.0) * 5.0 / 9.0 :
+        km <= 30.0 ? 40.0 - (km - 10.0) * 0.5 :
+        km <= 50.0 ? 30.0 - (km - 30.0) * 0.4 :
+        km <= 100.0 ? 22.0 - (km - 50.0) * 0.2 :
+        km <= 140.0 ? 12.0 - (km - 100.0) * 0.1 : 8.0;
+    return floor(level + 0.5) / 45.0;
+}
+
+void darkenRows(int x, int width, int top, int height, float y, bool skyEdge, float km) {
+    float strength = ridgeStrength(km);
     float f = clamp(floor((y - float(top)) * 64.0 + 0.5), 0.0, 63.0) / 64.0;
     for (int r = top; r < min(top + 3, height); r++) {
         int i = r * width + x;
         float weight = r == top ? (skyEdge ? 1.0 : 1.0 - f) : (r == top + 1 ? 1.0 : f);
         if (r < height - 2 && weight > 0.0) {
-            float factor = 1.0 - (1.0 - F[5]) * weight;
+            float factor = 1.0 - (1.0 - F[5]) * weight * strength;
             P[i] = pack(roundc(rgbu(P[i]) * factor));
         }
         if (skyEdge && r == top) {
@@ -410,6 +421,7 @@ void main() {
     float maxAngle = -1.0e30;
     float lastVisibleKm = 0.0;
     float pendingY = -1.0;
+    float pendingKm = 0.0;
     float previousKm = 0.0;
     float previousAngle = -1.0e30;
     float d = START_KM;
@@ -423,11 +435,12 @@ void main() {
             int row = int(floor(clamp((topDeg - angle) / degPerPx, -1.0, float(height) + 1.0)));
             if (top < height && pendingY < 0.0 && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
                 pendingY = (topDeg - maxAngle) / degPerPx;
+                pendingKm = lastVisibleKm;
             }
             if (row < top) {
                 int start = max(row, 0);
                 if (pendingY >= 0.0) {
-                    darkenRows(x, width, top, height, pendingY, false);
+                    darkenRows(x, width, top, height, pendingY, false, pendingKm);
                     pendingY = -1.0;
                 }
                 for (int r = start; r < top; r++) {
@@ -443,7 +456,7 @@ void main() {
         previousAngle = angle;
         d += max(min(MIN_STEP_KM, d * NEAR_STEP_RATIO), d * STEP_RATIO);
     }
-    if (top >= 1 && top < height) darkenRows(x, width, top, height, (topDeg - maxAngle) / degPerPx, true);
+    if (top >= 1 && top < height) darkenRows(x, width, top, height, (topDeg - maxAngle) / degPerPx, true, lastVisibleKm);
 }
 """.trimStart()
     }

@@ -82,7 +82,10 @@ public final class PanoramaSequence: @unchecked Sendable {
         let step: Double
         let values: [UInt32]
 
-        init(_ view: PanoramaView, _ values: [UInt32]) {
+        let levels: [Int: Int]
+
+        init(_ view: PanoramaView, _ values: [UInt32], _ levels: [Int: Int] = [:]) {
+            self.levels = levels
             top = view.topDeg
             step = view.degPerPx
             self.values = values
@@ -126,30 +129,38 @@ public final class PanoramaSequence: @unchecked Sendable {
             columns = (0..<view.width).map { _ in Rows() }
         }
 
-        public func rows(_ x: Int) -> [Int] { columns[x].values }
+        public func rows(_ x: Int) -> [Int] { columns[x].values.map { $0 >> 6 } }
+        public func joinedRows() -> [[Int]] { joinedRidges().map { $0.map { $0 >> 6 } } }
+
+        // 位置と濃さを一緒に移動する。上位は 1/64 行単位の位置、下位 6 ビットは濃さ。
+        private func position(_ item: Int) -> Int { item >> 6 }
 
         // 両端で線の向きが続く短い切れ目だけを補う。差分更新用の元の列は変えない。
-        public func joinedRows() -> [[Int]] {
+        public func joinedRidges() -> [[Int]] {
             var result = columns.map { $0.values }
             guard width >= 5 else { return result }
             func nearest(_ x: Int, _ y: Int) -> Int? {
-                rows(x).min { abs($0 - y) < abs($1 - y) }
+                columns[x].values.min { abs(position($0) - y) < abs(position($1) - y) }
             }
             for x in 1..<(width - 3) {
-                for y in rows(x) {
-                    if result[x + 1].contains(where: { abs($0 - y) <= 64 }) { continue }
+                for item in columns[x].values {
+                    let y = position(item)
+                    if result[x + 1].contains(where: { abs(position($0) - y) <= 64 }) { continue }
                     guard let before = nearest(x - 1, y) else { continue }
-                    let slope = y - before
+                    let slope = y - position(before)
                     if abs(slope) > 64 { continue }
                     for step in 2...min(4, width - 2 - x) {
                         guard let end = nearest(x + step, y + slope * step) else { continue }
-                        let delta = end - y
+                        let delta = position(end) - y
                         if abs(delta - slope * step) > 64 || abs(delta) > 64 * step { continue }
-                        guard let after = nearest(x + step + 1, end) else { break }
-                        if abs(after - end) > 64 || abs((after - end) * step - delta) > 64 { break }
+                        guard let after = nearest(x + step + 1, position(end)) else { break }
+                        if abs(position(after) - position(end)) > 64 || abs((position(after) - position(end)) * step - delta) > 64 { break }
                         func row(_ i: Int) -> Int { y + delta * i / step }
-                        if (1..<step).contains(where: { i in result[x + i].contains { abs($0 - row(i)) <= 64 } }) { break }
-                        for i in 1..<step { result[x + i].append(row(i)) }
+                        if (1..<step).contains(where: { i in result[x + i].contains { abs(position($0) - row(i)) <= 64 } }) { break }
+                        for i in 1..<step {
+                            let level = ((item & 63) * (step - i) + (end & 63) * i) / step
+                            result[x + i].append(row(i) * 64 + level)
+                        }
                         break
                     }
                 }
@@ -159,15 +170,15 @@ public final class PanoramaSequence: @unchecked Sendable {
 
         public func copy(_ source: Lines, _ sx: Int, _ sy: Int, _ dx: Int, _ dy: Int, _ w: Int, _ h: Int) {
             for i in 0..<w {
-                let input = source.rows(sx + i)
+                let input = source.columns[sx + i].values
                 let dest = columns[dx + i]
                 if sy == 0 && dy == 0 && h == height && h == source.height {
                     dest.values = input
                     continue
                 }
                 let merge = !dest.values.isEmpty
-                for row in input where row >= sy * 64 && row < (sy + h) * 64 {
-                    dest.values.append(row + (dy - sy) * 64)
+                for row in input where row >= sy * 4096 && row < (sy + h) * 4096 {
+                    dest.values.append(row + (dy - sy) * 4096)
                 }
                 if merge { dest.values.sort() }
             }
@@ -189,7 +200,7 @@ public final class PanoramaSequence: @unchecked Sendable {
                         let q = edge >= 64 ? edge - 63 : edge
                         let color = UInt32(bitPattern: -(((code - 1) & 0xffffff) + 1))
                         pixels[p] = edge >= 64 && y > 0 ? TerrainPanorama.skyEdge(color, q) : color
-                        if y > 0 && y < height - 2 { rows.append(y * 64 + q) }
+                        if y > 0 && y < height - 2 { rows.append((y * 64 + q) * 64 + (slice.strip.levels[slice.first + y] ?? 45)) }
                     }
                     p += stride
                 }
@@ -232,6 +243,8 @@ public final class PanoramaSequence: @unchecked Sendable {
             var result = Ridges()
             for x in from..<until {
                 let slice = slices[x]
+                var previousShade = shade
+                var tailShade = shade
                 var previous = -1
                 var tail = 0
                 for y in 0..<height {
@@ -245,21 +258,24 @@ public final class PanoramaSequence: @unchecked Sendable {
                     let q = edge >= 64 ? edge - 63 : max(0, edge)
                     var value = UInt32(bitPattern: code > 0 ? -(((code - 1) & 0xffffff) + 1) : code)
                     if edge >= 64 { value = TerrainPanorama.skyEdge(value, q) }
+                    let currentShade = edge < 0 ? shade : TerrainPanorama.fadedShade(shade, slice.strip.levels[slice.first + y] ?? 45)
                     if y < height - 2 {
                         let full = edge >= 0 && (edge >= 64 || q == 0)
-                        if edge >= 0 && !full { value = TerrainPanorama.darken(value, shade + (1 - shade) * Double(q) / 64) }
-                        if gpu && tail == 0 && (full || previous >= 0) {
+                        if edge >= 0 && !full { value = TerrainPanorama.darken(value, currentShade + (1 - currentShade) * Double(q) / 64) }
+                        if gpu && currentShade == shade && previousShade == shade && tail == 0 && (full || previous >= 0) {
                             let rgb = Int32(bitPattern: value | 0xff000000)
                             result.positions.append(p)
                             result.codes.append(Float(full && previous >= 0 ? rgb : -rgb))
                         } else {
-                            if full { value = TerrainPanorama.darken(value, shade) }
-                            if previous >= 0 { value = TerrainPanorama.darken(value, shade) }
-                            if tail > 0 { value = TerrainPanorama.darken(value, 1 - (1 - shade) * Double(tail) / 64) }
+                            if full { value = TerrainPanorama.darken(value, currentShade) }
+                            if previous >= 0 { value = TerrainPanorama.darken(value, previousShade) }
+                            if tail > 0 { value = TerrainPanorama.darken(value, 1 - (1 - tailShade) * Double(tail) / 64) }
                         }
                     }
                     out[p] = value
                     tail = previous >= 64 ? previous - 63 : max(0, previous)
+                    tailShade = previousShade
+                    previousShade = currentShade
                     previous = edge
                 }
             }
@@ -325,6 +341,7 @@ public final class PanoramaSequence: @unchecked Sendable {
         }
         let source = column(direction)
         var values = [UInt32](repeating: 0, count: view.height)
+        var levels: [Int: Int] = [:]
         func fill(_ first: Int, _ end: Int) {
             if first >= end { return }
             // 稜線の開始を判定するため、上に 1 行余分に含める。
@@ -337,7 +354,9 @@ public final class PanoramaSequence: @unchecked Sendable {
             var data = [UInt32](repeating: 0, count: end - start)
             data.withUnsafeMutableBufferPointer {
                 TerrainPanorama.render(grid, eyeM: eyeM, view: v, palette: .view, into: $0, cover: cover,
-                                       texture: texture, sequence: frame, markRidges: true)
+                                       texture: texture, sequence: frame, markRidges: true) { row, level in
+                    if start + row >= first { levels[start + row] = level }
+                }
             }
             if end - start == view.height { values = data }
             else { values.replaceSubrange(first..<end, with: data.dropFirst(first - start)) }
@@ -346,11 +365,14 @@ public final class PanoramaSequence: @unchecked Sendable {
             let first = max(0, 1 - offset)
             let end = min(view.height, old.values.count - offset)
             if first < end { values.replaceSubrange(first..<end, with: old.values[(first + offset)..<(end + offset)]) }
+            for (row, level) in old.levels where row - offset >= first && row - offset < end {
+                levels[row - offset] = level
+            }
             fill(0, first)
             fill(end, view.height)
         } else { fill(0, view.height) }
-        let strip = Strip(view, values)
-        strips.setObject(strip, forKey: key, cost: 160 + values.capacity * 4)
+        let strip = Strip(view, values, levels)
+        strips.setObject(strip, forKey: key, cost: 160 + values.capacity * 4 + levels.capacity * 24)
         return Slice(strip: strip, first: 0)
     }
 

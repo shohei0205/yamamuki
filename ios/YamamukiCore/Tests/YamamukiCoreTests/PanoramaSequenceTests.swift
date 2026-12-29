@@ -5,6 +5,21 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaSequenceTests: XCTestCase {
+    func testRidgeDistanceControlsOpacityAcrossUpdates() {
+        let distances = [0.0, 1, 10, 20, 30, 50, 100, 140, 200]
+        XCTAssertEqual(distances.map(TerrainPanorama.ridgeOpacity), [45, 45, 40, 35, 30, 22, 12, 8, 8])
+        XCTAssertEqual(TerrainPanorama.fadedShade(0.7, 12), 0.92, accuracy: 1e-9)
+        let view = PanoramaView(degPerPx: 1, topDeg: 3, bottomDeg: -3, spanDeg: 1)
+        let strip = PanoramaSequence.Strip(view, [0, 0, 1, .max, .max, .max], [2: 12])
+        let frame = PanoramaSequence.Colors(slices: [.init(strip: strip, first: 0)], height: 6, shade: 0.55)
+        let lines = PanoramaSequence.Lines(view)
+        var pixels = [UInt32](repeating: 0, count: 6)
+        pixels.withUnsafeMutableBufferPointer { lines.terrain(frame, $0, from: 0, until: 1) }
+        let moved = PanoramaSequence.Lines(view)
+        moved.copy(lines, 0, 1, 0, 0, 1, 5)
+        XCTAssertEqual(moved.joinedRidges()[0], [4096 + 12])
+    }
+
     func testJoinsOnlyShortGapsBetweenAlignedRidges() {
         func joined(_ heights: [Int]) -> [Int] {
             let view = PanoramaView(degPerPx: 1, topDeg: 5, bottomDeg: -5, spanDeg: Double(heights.count))

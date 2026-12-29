@@ -48,17 +48,19 @@ struct PanoramaDetailImage {
 struct PanoramaStrokes {
     let lines: PanoramaSequence.Lines
     let opacity: Double
-    private let paths: [Path]
+    private let paths: [[Int: Path]]
 
     init(_ source: PanoramaSequence.Lines, _ texture: PanoramaTexture?) {
         lines = source
         opacity = 1 - (texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
-        let joined = source.joinedRows()
+        let joined = source.joinedRidges()
         func side(_ x: Int, _ row: Int) -> CGFloat {
             var closest = row
             var distance = 65
             if x >= 0 && x < source.width {
-                for other in joined[x] where abs(other - row) < distance {
+                for item in joined[x] {
+                    let other = item >> 6
+                    guard abs(other - row) < distance else { continue }
                     closest = other
                     distance = abs(other - row)
                 }
@@ -66,14 +68,16 @@ struct PanoramaStrokes {
             return CGFloat(row + closest) / 128
         }
         paths = stride(from: 0, to: source.width, by: 128).map { first in
-            var path = Path()
+            var groups: [Int: Path] = [:]
             for x in first..<min(first + 128, source.width) {
-                for row in joined[x] {
-                    path.move(to: CGPoint(x: CGFloat(x), y: side(x - 1, row)))
-                    path.addLine(to: CGPoint(x: CGFloat(x + 1), y: side(x + 1, row)))
+                for item in joined[x] {
+                    let row = item >> 6
+                    let level = item & 63
+                    groups[level, default: Path()].move(to: CGPoint(x: CGFloat(x), y: side(x - 1, row)))
+                    groups[level, default: Path()].addLine(to: CGPoint(x: CGFloat(x + 1), y: side(x + 1, row)))
                 }
             }
-            return path
+            return groups
         }
     }
 
@@ -85,10 +89,12 @@ struct PanoramaStrokes {
         layer.clip(to: Path(rect))
         layer.translateBy(x: rect.minX, y: rect.minY + thickness / 2)
         layer.scaleBy(x: sx, y: sy)
-        for (index, path) in paths.enumerated() {
+        for (index, groups) in paths.enumerated() {
             let left = rect.minX + CGFloat(index * 128) * sx
             if left > width || left + 128 * sx < 0 { continue }
-            layer.stroke(path, with: .color(.black.opacity(opacity)), lineWidth: thickness / sy)
+            for (level, path) in groups {
+                layer.stroke(path, with: .color(.black.opacity(opacity * Double(level) / 45)), lineWidth: thickness / sy)
+            }
         }
     }
 }

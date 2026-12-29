@@ -88,8 +88,9 @@ final class PanoramaTextureTests: XCTestCase {
             return Double(out[top * view.width] & 0xFF)
         }
         let none = try line(1)
-        XCTAssertEqual(try line(0.8), none * 0.8, accuracy: 1)
-        XCTAssertEqual(try line(0.55), none * 0.55, accuracy: 1)
+        // 約 4 km 先の稜線は通常の地表で 43%。写真でも同じ比率で薄くする。
+        XCTAssertEqual(try line(0.8), none * (1 - 0.2 * 43 / 45), accuracy: 1)
+        XCTAssertEqual(try line(0.55), none * 0.57, accuracy: 1)
         // 地図を貼ると薄く、写真ではさらに薄くする。
         let plain = PanoramaPalette.view.ridgeShade
         XCTAssertTrue(OnlineSurface.allCases.allSatisfy { PanoramaTexture.ridgeShade($0) > plain })

@@ -459,6 +459,7 @@ object TerrainPanorama {
         rememberRays: Boolean = false,
         sequence: PanoramaSequence.Frame? = null,
         markRidges: Boolean = false,
+        recordRidge: ((Int, Int) -> Unit)? = null,
     ) {
         val width = view.width
         val height = view.height
@@ -482,6 +483,7 @@ object TerrainPanorama {
             var maxAngle = Double.NEGATIVE_INFINITY
             var lastVisibleKm = 0.0
             var pendingY = -1.0
+            var pendingKm = 0.0
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = Double.NEGATIVE_INFINITY
@@ -520,14 +522,19 @@ object TerrainPanorama {
                     // 奥の斜面が同じ行から見え始めたら、次の行に進むまで手前の尾根の高さを保つ。
                     if (top < height && pendingY < 0) {
                         val ridge = column?.ridge(sample) ?: (d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO))
-                        if (ridge) pendingY = view.y(maxAngle)
+                        if (ridge) {
+                            pendingY = view.y(maxAngle)
+                            pendingKm = lastVisibleKm
+                        }
                     }
                     if (row < top) {
                         val start = max(row, 0)
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         if (pendingY >= 0) {
-                            ridgeLine(out, x, width, height, top, pendingY, false, ridgeShade, markRidges)
+                            val level = ridgeOpacity(pendingKm)
+                            recordRidge?.invoke(top, level)
+                            ridgeLine(out, x, width, height, top, pendingY, false, fadedShade(ridgeShade, level), markRidges)
                             pendingY = -1.0
                         }
                         val near = previousKm * axis
@@ -611,7 +618,9 @@ object TerrainPanorama {
             if (recording != null) grid.rememberRay(bearing, eyeM, recording.copyOf(sample / 32 * 3))
             // 空との境(稜線)にも線を引く。
             if (top in 1 until height) {
-                ridgeLine(out, x, width, height, top, view.y(maxAngle), true, ridgeShade, markRidges)
+                val level = ridgeOpacity(lastVisibleKm)
+                recordRidge?.invoke(top, level)
+                ridgeLine(out, x, width, height, top, view.y(maxAngle), true, fadedShade(ridgeShade, level), markRidges)
             }
         }
     }
@@ -909,6 +918,20 @@ object TerrainPanorama {
      * [angleDeg] は水面を見る角度(見下ろすと負)。
      */
     internal fun reflection(angleDeg: Double): Double = MAX_REFLECTION * exp(-max(0.0, -angleDeg) / REFLECTION_DEG)
+
+    // 通常の地表での黒の不透明度（%）。遠景でも線を残す。
+    internal fun ridgeOpacity(km: Double): Int = when {
+        km <= 1 -> 45.0
+        km <= 10 -> 45 - (km - 1) * 5 / 9
+        km <= 30 -> 40 - (km - 10) / 2
+        km <= 50 -> 30 - (km - 30) * 0.4
+        km <= 100 -> 22 - (km - 50) * 0.2
+        km <= 140 -> 12 - (km - 100) * 0.1
+        else -> 8.0
+    }.roundToInt()
+
+    internal fun fadedShade(shade: Double, level: Int) =
+        if (level == 45) shade else 1 - (1 - shade) * level / 45
 
     // 先頭行の端数を 1/64 画素刻みで記録する。空との境では透明度が地面の被覆率を兼ねる。
     internal fun ridgeLine(out: IntArray, x: Int, width: Int, height: Int, top: Int, y: Double,

@@ -171,14 +171,16 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
     }
 
     init {
-        val joined = lines.joinedRows()
-        for (x in 0 until lines.width) starts[x + 1] = starts[x] + joined[x].size * 2
+        val joined = lines.joinedRidges()
+        for (x in 0 until lines.width) starts[x + 1] = starts[x] + joined[x].size * 3
         points = FloatArray(starts.last())
         for (x in 0 until lines.width) {
             var p = starts[x]
-            for (row in joined[x]) {
+            for (item in joined[x]) {
+                val row = item shr 6
                 points[p++] = side(joined, x - 1, row)
                 points[p++] = side(joined, x + 1, row)
+                points[p++] = (item and 63) * (255f / 45f)
             }
         }
     }
@@ -187,7 +189,8 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
     private fun side(joined: Array<IntArray>, x: Int, row: Int): Float {
         var closest = row
         var distance = 65
-        if (x in 0 until lines.width) for (other in joined[x]) {
+        if (x in 0 until lines.width) for (item in joined[x]) {
+            val other = item shr 6
             val delta = kotlin.math.abs(other - row)
             if (delta < distance) {
                 closest = other
@@ -209,13 +212,14 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
             var i = starts[col]
             while (i < starts[col + 1]) {
                 val y = (points[i] + (points[i + 1] - points[i]) * f) * sy - top
-                i += 2
+                val strength = points[i + 2]
+                i += 3
                 val end = y + thickness
                 if (end <= 0 || y >= SIDE) continue
                 val data = alpha ?: ByteArray(SIDE * SIDE).also { alpha = it }
                 // タイルの境をまたぐ線も、各行と重なる部分の長さで濃さを決める。
                 for (r in max(0, y.toInt()) until min(SIDE, kotlin.math.ceil(end).toInt())) {
-                    val coverage = ((min(end, r + 1f) - max(y, r.toFloat())) * 255).roundToInt()
+                    val coverage = ((min(end, r + 1f) - max(y, r.toFloat())) * strength).roundToInt()
                     val p = r * SIDE + x
                     if (coverage > (data[p].toInt() and 255)) data[p] = coverage.toByte()
                 }
