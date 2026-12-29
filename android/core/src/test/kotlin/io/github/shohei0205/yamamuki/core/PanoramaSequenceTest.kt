@@ -29,6 +29,39 @@ class PanoramaSequenceTest {
     }
 
     @Test
+    fun zoomedColorsKeepSkyAndMatchAcrossBatchesAtNorth() {
+        val v = PanoramaView(0.015, 10.0, -5.0, 359.535, 1.17)
+        val seq = PanoramaSequence(grid, 105.0)
+        val expected = IntArray(v.width * v.height)
+        TerrainPanorama.render(grid, 105.0, v, PanoramaPalette.VIEW, expected)
+        val full = IntArray(expected.size)
+        seq.colors(v).draw(full)
+        val parts = IntArray(expected.size)
+        for (x in 0 until v.width step 13) {
+            val other = PanoramaSequence(grid, 105.0)
+            val count = minOf(13, v.width - x)
+            val band = v.copy(leftDeg = Heading.normalize(v.leftDeg + x * v.degPerPx), spanDeg = count * v.degPerPx)
+            other.colors(band).draw(parts, firstX = x)
+        }
+        assertContentEquals(full, parts)
+        for (i in full.indices) {
+            assertEquals(expected[i] ushr 24, full[i] ushr 24)
+            if (i % v.width % 2 == 1) assertEquals(expected[i], full[i])
+        }
+    }
+
+    @Test
+    fun useBothColorsOnlyOnSimilarTerrain() {
+        fun slice(value: Int) = PanoramaSequence.Slice(PanoramaSequence.Strip(0.0, 0.015, intArrayOf(0, value)), 1)
+        val left = slice(0xff203040.toInt())
+        fun mix(right: Int) = PanoramaSequence.Neighbors(left, slice(right), 0).color(0)
+        assertEquals(0xff223242.toInt(), mix(0xff243444.toInt()))
+        assertEquals(0, mix(0))
+        assertEquals(0, mix(1))
+        assertEquals(0, mix(0xff20304d.toInt()))
+    }
+
+    @Test
     fun stripsMatchAfterPanningCroppingAndChangingScale() {
         val seq = PanoramaSequence(grid, 105.0)
         val view = PanoramaView(0.125, 12.0, -12.0, 353.0, 14.0)

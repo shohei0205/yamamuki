@@ -15,6 +15,43 @@ final class PanoramaSequenceTests: XCTestCase {
         for x in 0..<4 { XCTAssertTrue(full.columns[1 + 3 * x] === part.columns[x]) }
     }
 
+    func testZoomedColorsKeepSkyAndMatchAcrossBatchesAtNorth() {
+        let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 81 * 81)])
+        let v = PanoramaView(degPerPx: 0.015, topDeg: 10, bottomDeg: -5, leftDeg: 359.535, spanDeg: 1.17)
+        let expected = TerrainPanorama.render(grid, eyeM: 105, view: v, palette: .view)
+        var full = [UInt32](repeating: 0, count: expected.count)
+        let seq = PanoramaSequence(grid: grid, eyeM: 105)
+        let colors = seq.colors(v, workers: 3)
+        full.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
+        var parts = [UInt32](repeating: 0, count: expected.count)
+        for x in stride(from: 0, to: v.width, by: 13) {
+            let count = min(13, v.width - x)
+            let band = PanoramaView(degPerPx: v.degPerPx, topDeg: v.topDeg, bottomDeg: v.bottomDeg,
+                                    leftDeg: Heading.normalize(v.leftDeg + Double(x) * v.degPerPx), spanDeg: Double(count) * v.degPerPx)
+            let part = PanoramaSequence(grid: grid, eyeM: 105).colors(band)
+            parts.withUnsafeMutableBufferPointer { part.draw($0, from: 0, until: count, firstX: x) }
+        }
+        XCTAssertEqual(parts, full)
+        for i in full.indices {
+            XCTAssertEqual(expected[i] >> 24, full[i] >> 24)
+            if i % v.width % 2 == 1 { XCTAssertEqual(expected[i], full[i]) }
+        }
+    }
+
+    func testUseBothColorsOnlyOnSimilarTerrain() {
+        let v = PanoramaView(degPerPx: 0.015)
+        func slice(_ value: UInt32) -> PanoramaSequence.Slice {
+            .init(strip: .init(v, [0, value]), first: 1)
+        }
+        func mix(_ right: UInt32) -> UInt32 {
+            PanoramaSequence.Neighbors(left: slice(0xff203040), right: slice(right), first: 0).color(0)
+        }
+        XCTAssertEqual(mix(0xff243444), 0xff223242)
+        XCTAssertEqual(mix(0), 0)
+        XCTAssertEqual(mix(1), 0)
+        XCTAssertEqual(mix(0xff20304d), 0)
+    }
+
     func testStripsMatchAfterPanningCroppingAndChangingScale() {
         let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 81 * 81)])
         let seq = PanoramaSequence(grid: grid, eyeM: 105)

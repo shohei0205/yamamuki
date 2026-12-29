@@ -521,7 +521,15 @@ object TerrainPanorama {
                             if (markRidges) out[top * width + x] = -out[top * width + x]
                             else for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
                         }
+                        val neighbors = sequence?.neighbors
                         for (r in start until top) {
+                            if (neighbors != null) {
+                                val shared = neighbors.color(r)
+                                if (shared != 0) {
+                                    out[r * width + x] = shared
+                                    continue
+                                }
+                            }
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
                             // 求め、その地点の色で塗る。
                             var rowKm = d

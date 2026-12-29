@@ -21,7 +21,21 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
     private var bytes = 0
 
     /** 画面の左右に並ぶ列。各列の中には距離と角度だけを持ち、行番号は描くときに求める。 */
-    class Frame internal constructor(internal val columns: Array<Column>)
+    class Frame internal constructor(internal val columns: Array<Column>, internal val neighbors: Neighbors? = null)
+
+    internal class Neighbors(val left: Slice, val right: Slice, val first: Int) {
+        /** 空と尾根の境界や、色が大きく変わる地図の線では元の地表位置を調べる。 */
+        fun color(row: Int): Int {
+            val a = left.strip.values[left.first + first + row]
+            val b = right.strip.values[right.first + first + row]
+            if (a >= 0 || b >= 0) return 0
+            if (a == b) return a
+            if (abs((a and 255) - (b and 255)) > 12 ||
+                abs((a shr 8 and 255) - (b shr 8 and 255)) > 12 ||
+                abs((a shr 16 and 255) - (b shr 16 and 255)) > 12) return 0
+            return (a and b) + (((a xor b) and 0xfefefe) ushr 1)
+        }
+    }
 
     // 通常の不透明色は負の Int、稜線の先頭は符号を反転した正の値、空は 0。
     // RGB を含む絶対値は 2 の 24 乗以下なので、GPU に Float で渡しても欠けない。
@@ -71,21 +85,28 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
 
     /** 色は仰角の間隔が揃うときだけ再利用する。上下に動かしたら欠けた部分だけ生成する。 */
     fun colors(view: PanoramaView, from: Int = 0, until: Int = view.width): Colors {
-        val columns = prepare(view, from, until).columns
-        val slices = Array(columns.size) { i ->
-            val column = columns[i]
+        // 北を基準に 1 列おきに色を計算する。分割位置やスクロールによって基準の列がずれないようにする。
+        val interpolate = view.degPerPx <= 0.03 && until > from
+        val origin = (view.leftDeg / view.degPerPx).roundToLong()
+        fun middle(x: Int) = interpolate && (origin + x) % 2L != 0L
+        val begin = if (middle(from)) from - 1 else from
+        val end = if (middle(until - 1)) until + 1 else until
+        val columns = prepare(view, begin, end).columns
+        fun slice(x: Int, left: Slice? = null, right: Slice? = null): Slice {
+            val column = columns[x - begin]
             val old = column.strip
             val offset = old?.offset(view)
             if (offset != null && offset >= 0 && offset + view.height <= old.values.size) {
-                return@Array Slice(old, offset)
+                return Slice(old, offset)
             }
             val values = IntArray(view.height)
-            val one = Frame(arrayOf(column))
             fun fill(first: Int, end: Int) {
                 if (first >= end) return
                 // 稜線の開始を判定するため、上に 1 行余分に含める。
                 val start = max(0, first - 1)
-                val v = view.copy(leftDeg = view.leftDeg + (from + i) * view.degPerPx, spanDeg = view.degPerPx,
+                val neighbors = if (left != null && right != null) Neighbors(left, right, start) else null
+                val one = Frame(arrayOf(column), neighbors)
+                val v = view.copy(leftDeg = view.leftDeg + x * view.degPerPx, spanDeg = view.degPerPx,
                     topDeg = view.topDeg - start * view.degPerPx, bottomDeg = view.topDeg - end * view.degPerPx)
                 val buffer = if (start == 0 && end == view.height) values else IntArray(end - start)
                 TerrainPanorama.render(grid, eyeM, v, PanoramaPalette.VIEW, buffer, cover = cover, texture = texture,
@@ -110,7 +131,21 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
                     trim()
                 }
             }
-            Slice(strip, 0)
+            return Slice(strip, 0)
+        }
+        var anchor = if (begin < from) slice(begin) else null
+        val slices = Array(until - from) { i ->
+            val x = from + i
+            if (middle(x)) {
+                val left = checkNotNull(anchor)
+                val right = slice(x + 1)
+                anchor = right
+                slice(x, left, right)
+            } else if (interpolate && x > from) {
+                checkNotNull(anchor)
+            } else {
+                slice(x).also { anchor = it }
+            }
         }
         return Colors(slices, view.height, texture?.ridgeShade ?: PanoramaPalette.VIEW.ridgeShade)
     }

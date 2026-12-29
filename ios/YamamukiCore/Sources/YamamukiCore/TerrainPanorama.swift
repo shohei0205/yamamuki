@@ -547,7 +547,15 @@ public enum TerrainPanorama {
                             if markRidges { out[top * width + x] = 0 &- out[top * width + x] }
                             else { for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) } }
                         }
+                        let neighbors = sequence?.neighbors
                         for r in start..<top {
+                            if let neighbors {
+                                let shared = neighbors.color(r)
+                                if shared != 0 {
+                                    out[r * width + x] = shared
+                                    continue
+                                }
+                            }
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
                             // 求め、その地点の色で塗る。
                             var rowKm = d

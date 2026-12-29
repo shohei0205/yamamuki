@@ -42,6 +42,26 @@ public final class PanoramaSequence: @unchecked Sendable {
 
     public struct Frame: Sendable {
         let columns: [Column]
+        var neighbors: Neighbors?
+    }
+
+    struct Neighbors: Sendable {
+        let left: Slice
+        let right: Slice
+        let first: Int
+
+        /// 空と尾根の境界や、色が大きく変わる地図の線では元の地表位置を調べる。
+        func color(_ row: Int) -> UInt32 {
+            let a = left.strip.values[left.first + first + row]
+            let b = right.strip.values[right.first + first + row]
+            guard a >= 0xff000000 && b >= 0xff000000 else { return 0 }
+            if a == b { return a }
+            func difference(_ shift: Int) -> Int {
+                abs(Int((a >> shift) & 255) - Int((b >> shift) & 255))
+            }
+            if difference(0) > 12 || difference(8) > 12 || difference(16) > 12 { return 0 }
+            return (a & b) + (((a ^ b) & 0xfefefe) >> 1)
+        }
     }
 
     private let strips = NSCache<NSNumber, Strip>()
@@ -115,7 +135,7 @@ public final class PanoramaSequence: @unchecked Sendable {
             let parts = buffer
             DispatchQueue.concurrentPerform(iterations: workers) { i in
                 let range = (view.width * i / workers)..<(view.width * (i + 1) / workers)
-                parts[i] = range.map { self.slice(view, $0) }
+                parts[i] = self.slices(view, range)
             }
         }
         return Colors(slices: result.flatMap { $0 }, height: view.height, shade: texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
@@ -127,14 +147,34 @@ public final class PanoramaSequence: @unchecked Sendable {
         for start in stride(from: 0, to: view.width, by: 16) {
             if Task.isCancelled { return nil }
             let range = start..<min(view.width, start + 16)
-            let band = Colors(slices: range.map { slice(view, $0) }, height: view.height,
+            let band = Colors(slices: slices(view, range), height: view.height,
                               shade: texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
             pixels.withUnsafeMutableBufferPointer { band.draw($0, from: 0, until: range.count, firstX: start) }
         }
         return pixels
     }
 
-    private func slice(_ view: PanoramaView, _ x: Int) -> Slice {
+    /// 北を基準に 1 列おきに色を計算し、分割位置やスクロールによるずれを防ぐ。
+    private func slices(_ view: PanoramaView, _ range: Range<Int>) -> [Slice] {
+        guard view.degPerPx <= 0.03, !range.isEmpty else { return range.map { slice(view, $0) } }
+        let origin = Int(floor(view.leftDeg / view.degPerPx + 0.5))
+        var x = range.lowerBound
+        if !(origin + x).isMultiple(of: 2) { x -= 1 }
+        var anchor = slice(view, x)
+        var result: [Slice] = []
+        result.reserveCapacity(range.count)
+        if x == range.lowerBound { result.append(anchor) }
+        while x + 1 < range.upperBound {
+            let next = slice(view, x + 2)
+            result.append(slice(view, x + 1, between: (anchor, next)))
+            if x + 2 < range.upperBound { result.append(next) }
+            anchor = next
+            x += 2
+        }
+        return result
+    }
+
+    private func slice(_ view: PanoramaView, _ x: Int, between: (Slice, Slice)? = nil) -> Slice {
         let direction = view.leftDeg + (Double(x) + 0.5) * view.degPerPx
         let key = NSNumber(value: Int64((Heading.normalize(direction) * 1e9).rounded()) % 360_000_000_000)
         let old = strips.object(forKey: key)
@@ -142,7 +182,7 @@ public final class PanoramaSequence: @unchecked Sendable {
         if let old, let offset, offset >= 0 && offset + view.height <= old.values.count {
             return Slice(strip: old, first: offset)
         }
-        let frame = Frame(columns: [column(direction)])
+        let source = column(direction)
         var values = [UInt32](repeating: 0, count: view.height)
         func fill(_ first: Int, _ end: Int) {
             if first >= end { return }
@@ -151,6 +191,8 @@ public final class PanoramaSequence: @unchecked Sendable {
             let v = PanoramaView(degPerPx: view.degPerPx, topDeg: view.topDeg - Double(start) * view.degPerPx,
                                  bottomDeg: view.topDeg - Double(end) * view.degPerPx,
                                  leftDeg: view.leftDeg + Double(x) * view.degPerPx, spanDeg: view.degPerPx)
+            let neighbors = between.map { Neighbors(left: $0.0, right: $0.1, first: start) }
+            let frame = Frame(columns: [source], neighbors: neighbors)
             var data = [UInt32](repeating: 0, count: end - start)
             data.withUnsafeMutableBufferPointer {
                 TerrainPanorama.render(grid, eyeM: eyeM, view: v, palette: .view, into: $0, cover: cover,
