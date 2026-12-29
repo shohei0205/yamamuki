@@ -70,7 +70,11 @@ public final class PanoramaLabelTracker {
     /// 時間がたつと見た目が変わるか。true のあいだは、向きが変わらなくても描き直す。
     public private(set) var animating = false
 
-    public init() {}
+    private var showFirstImmediately: Bool
+
+    public init(showFirstImmediately: Bool = false) {
+        self.showFirstImmediately = showFirstImmediately
+    }
 
     /// 山の札を出しているか(消しかけのものは除く)。
     public func isShown(_ id: String) -> Bool { entries[id]?.leaving == false }
@@ -247,10 +251,12 @@ public final class PanoramaLabelTracker {
             let others = reserved.filter { $0.key != i }.values
             guard let spot = place([i], 1, taken + fading + others).first else { continue }
             entries[ids[i]] = Entry(offset: spot.placed.bottom - candidates[i].bottom, pointer: spot.placed.pointer)
+            if showFirstImmediately { entries[ids[i]]?.alpha = 1 }
             taken.append(box(i, spot.placed.bottom))
         }
         var stillBlocked: [String: Double] = [:]
         for i in fresh where entries[ids[i]] == nil { stillBlocked[ids[i]] = blocked[ids[i]] ?? nowMs }
+        if !entries.isEmpty { showFirstImmediately = false }
         blocked = stillBlocked
 
         // 上限からあふれた分は、出す順が後の札から、しばらく残して消す。

@@ -10,8 +10,6 @@ struct Settings: Codable, Equatable {
     var minElevationM = 0
     /// 方位盤を表示している間は画面を消さない。
     var keepScreenOn = false
-    /// 眺望を GPU で描く(GPU を使えない端末では、オンでも CPU で描く)。
-    var hardwareAcceleration = true
     /// 眺望を描く最も遠い距離(km、`TerrainPanorama.distanceChoicesKm` のどれか)。短いほど早く作れる。
     var panoramaDistanceKm = TerrainPanorama.defaultDistanceKm
     /// 眺望の空と山肌の色を、どの時間帯に合わせるか。
@@ -87,7 +85,6 @@ struct Settings: Codable, Equatable {
         let d = Settings()
         minElevationM = try c.decodeIfPresent(Int.self, forKey: .minElevationM) ?? d.minElevationM
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? d.keepScreenOn
-        hardwareAcceleration = try c.decodeIfPresent(Bool.self, forKey: .hardwareAcceleration) ?? d.hardwareAcceleration
         let savedDistance = try c.decodeIfPresent(Int.self, forKey: .panoramaDistanceKm) ?? d.panoramaDistanceKm
         panoramaDistanceKm = TerrainPanorama.distanceChoicesKm.contains(savedDistance) ? savedDistance : d.panoramaDistanceKm
         panoramaTime = (try? c.decodeIfPresent(PanoramaTime.self, forKey: .panoramaTime)) ?? d.panoramaTime

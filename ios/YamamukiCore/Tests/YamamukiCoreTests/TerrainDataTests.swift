@@ -33,6 +33,15 @@ final class TerrainDataTests: XCTestCase {
              + "c83622137065aaf00c5d029eca4644b61199802b1f001505538567e812f0543622b28dc8045c992a3c439780a7b211916d442600"),
     ]
 
+    func testReadsPackedValuesAcrossByteBoundaries() throws {
+        // 17 ビットの値を開始位置 0〜7 で読み、最後はちょうど 3 バイトを使う。
+        let packed = hex("081400001100000200fcff07007800007d400e8cffff")
+        XCTAssertEqual(try TerrainData.decodeStream(packed, limit: 8), [0, 1, 131071, 65536, 7, 1000, 12345, 131071])
+        // 0 が 9 個続く。最後の 1 が有効範囲の外なら受け付けない。
+        XCTAssertEqual(try TerrainData.decodeStream(hex("010502000a0002"), limit: 1), [-5])
+        XCTAssertThrowsError(try TerrainData.decodeStream(hex("01050200090002"), limit: 1))
+    }
+
     func testDecodesStreamsOfReferenceEncoder() throws {
         for (values, bytes) in streams {
             XCTAssertEqual(try TerrainData.decodeStream(hex(bytes), limit: 1000), values, bytes)
@@ -97,6 +106,20 @@ final class TerrainDataTests: XCTestCase {
         XCTAssertNil(try store.points(TerrainTileKey(z: 10, x: 0, y: 0)), "無いタイルは nil")
     }
 
+    func testCachedParentIsNotReadAgain() throws {
+        var loaded: [TerrainTileKey] = []
+        let tiles = [parentKey: parentBlob, childKey: childBlob]
+        let store = TerrainControlStore(cacheTiles: 1) { key in
+            loaded.append(key)
+            return tiles[key]
+        }
+        XCTAssertNotNil(try store.points(parentKey))
+        XCTAssertEqual(try store.points(childKey), childPoints)
+        XCTAssertEqual(loaded, [parentKey, childKey])
+        XCTAssertNotNil(try store.points(parentKey))
+        XCTAssertEqual(loaded, [parentKey, childKey, parentKey])
+    }
+
     func testRejectsMissingParentAndBrokenHash() {
         let childKey = self.childKey
         let childBlob = self.childBlob
@@ -158,6 +181,31 @@ final class TerrainDataTests: XCTestCase {
         (35480571.869864024, 15824514.478267122, 3772.894317060, 3773.996931162), // 富士山頂
     ]
 
+    func testMatchesClippedAreasOnFujiSlope() throws {
+        // 富士山頂付近から斜面に沿って、従来の多角形を切る方法で求めた標高。
+        let points = try fujiPoints()
+        let sibson = try TerrainSurface(points: points)
+        let hermite = try TerrainSurface(points: points, slopeMode: .localHermite)
+        let s = [3772.889169284, 3228.724026030, 2711.134017688, 2266.573915002, 1931.631982983, 1650.612402257]
+        let h = [3773.996928753, 3321.918325457, 2724.990881405, 2328.636456017, 1935.108871475, 1678.060260211]
+        for k in s.indices {
+            let x = 35480571.875 + 1234.5 * Double(k)
+            let y = 15824514.5 + 876.25 * Double(k)
+            XCTAssertEqual(try XCTUnwrap(sibson.elevationAt(x: x, y: y)), s[k], accuracy: 1e-6)
+            XCTAssertEqual(try XCTUnwrap(hermite.elevationAt(x: x, y: y)), h[k], accuracy: 1e-6)
+        }
+    }
+
+    func testSquareWithSharedCircumcenter() throws {
+        // 4 点が同じ円周上にあり、対角線の両側の外心が一致する。右上の点だけが 100 m。
+        let surface = try TerrainSurface(points: [0, 0, 0, 160, 0, 0, 160, 160, 800, 0, 160, 0])
+        for x in [0.0, 1e-9, 1.0, 5.0, 9.0, 10.0] {
+            for y in [0.0, 2.0, 5.0, 10.0] {
+                XCTAssertEqual(try XCTUnwrap(surface.elevationAt(x: x, y: y)), x * y, accuracy: 1e-6)
+            }
+        }
+    }
+
     func testInterpolatesLikeReference() throws {
         let points = try fujiPoints()
         let sibson = try TerrainSurface(points: points)
@@ -182,7 +230,10 @@ final class TerrainDataTests: XCTestCase {
         let elevation = TerrainElevation(store: TerrainControlStore { $0 == fujiKey ? fujiTile : nil }, level: level)
         let fuji = try XCTUnwrap(try elevation.elevationM(lat: 35.3606, lon: 138.7274))
         XCTAssertEqual(fuji, 3773.996931162, accuracy: 1e-5, "富士山頂")
+        XCTAssertEqual(try elevation.elevationM(lat: 35.3606, lon: 138.7274), fuji)
         XCTAssertNil(try elevation.elevationM(lat: 43.0, lon: 141.0), "タイルが無い場所は nil")
+        XCTAssertNil(try elevation.elevationM(lat: 43.001, lon: 141.001))
+        XCTAssertEqual(try elevation.elevationM(lat: 35.3606, lon: 138.7274), fuji)
     }
 
     func testSharedSurfacesGiveTheSameElevations() throws {

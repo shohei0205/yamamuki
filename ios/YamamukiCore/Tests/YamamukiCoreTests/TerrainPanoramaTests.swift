@@ -6,6 +6,32 @@ import XCTest
 
 /// Android の TerrainPanoramaTest と同じ確認。
 final class TerrainPanoramaTests: XCTestCase {
+    func testResumedRaysMatchFullTraversal() {
+        for altitude in [eye, 1200.0, eye] {
+            for (top, bottom) in [(8.0, -8.0), (8.0, 1.0), (-1.0, -8.0)] {
+                let v = PanoramaView(degPerPx: 0.125, topDeg: top, bottomDeg: bottom, leftDeg: 355, spanDeg: 10)
+                let expected = TerrainPanorama.render(grid, eyeM: altitude, view: v, palette: .view)
+                var pixels = [UInt32](repeating: 0, count: v.width * v.height)
+                pixels.withUnsafeMutableBufferPointer {
+                    TerrainPanorama.render(grid, eyeM: altitude, view: v, palette: .view, into: $0, rememberRays: true)
+                }
+                XCTAssertEqual(expected, pixels)
+            }
+        }
+        XCTAssertEqual(TerrainPanorama.distances.count, 1060)
+    }
+
+    func testShadeTablesMatchDirectColor() {
+        let p = PanoramaPalette([(0, 0), (2550, 0xFFFFFF)], sea: 0, haze: 0, skyHorizon: 0, shadeStrength: 0.5)
+        for h in [0.0, 4.9, 5.1, 100.5, 2549.0, 5000.0] {
+            for s in [0.0, 0.7, 1.0, 1.6] {
+                let c = (min(h / 2550, 1) * 255).rounded()
+                let lit = UInt32(min((c * (1 + (s - 1) * 0.5)).rounded(), 255))
+                XCTAssertEqual(0xFF00_0000 | (lit * 0x010101), p.surface(h, sea: false, shade: s, forest: .nan, water: 0, reflection: 0))
+            }
+        }
+    }
+
     /// 標高 100 m の平地の、北へ 10 km の所に高さ 1,100 m・裾の半径 3 km の円すいの山がある地形。
     private static func ground(_ east: Double, _ north: Double) -> Double {
         100 + max(0, 1000 * (1 - hypot(east, north - 10) / 3))
@@ -20,6 +46,25 @@ final class TerrainPanoramaTests: XCTestCase {
         }
     })
     private let eye = TerrainPanorama.eyeAltitude(100)
+
+    func testEyeStaysFixedAtHaruna() {
+        // 榛名山の登録標高と地形 z11 での補間値。従来は足もとを下げても地面の中にいた。
+        let summit = 1218.51
+        let terrain = 1248.6484375
+        let flat = PanoramaGrid(rings: [PanoramaRing(halfKm: 1, samples: 81)],
+                                heights: [[Float](repeating: Float(terrain), count: 81 * 81)])
+        let eyeM = TerrainPanorama.eyeAltitude(summit, terrainM: flat.heightAt(0, 0))
+        XCTAssertEqual(eyeM, summit + TerrainPanorama.eyeAboveGroundM)
+        let lowered = PanoramaFoot.lowered(flat, eyeM: eyeM)
+        XCTAssertLessThanOrEqual(lowered.heightAt(0, 0), eyeM - 1.99)
+        XCTAssertEqual(lowered.heightAt(0, 0.25), terrain)
+        XCTAssertEqual(PanoramaFoot.of(flat, eyeM: eyeM).lower(terrain + 40, distanceKm: 0.05), terrain + 40)
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, terrainM: 1217.45))
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, terrainM: .nan))
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(nil, terrainM: terrain))
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(.nan, terrainM: terrain))
+        XCTAssertEqual(TerrainPanorama.eyeAboveGroundM, TerrainPanorama.eyeAltitude(nil, terrainM: .nan))
+    }
 
     func testHeightsFromFinestRing() {
         XCTAssertEqual(grid.heightAt(0.5, -1), 100, accuracy: 1e-3)
@@ -63,6 +108,54 @@ final class TerrainPanoramaTests: XCTestCase {
         }])
     }
 
+    func testSkipUnusedSurfaceColors() {
+        let p = PanoramaPalette.view
+        let reflected = PanoramaPalette.blend(p.sea, p.skyHorizon, 0.4)
+        for forest in [0.0, 0.35, 1.0] {
+            let land = PanoramaPalette.blend(p.openStops[0].rgb, p.forestStops[0].rgb, forest)
+            for water in [0.0, 0.65, 1.0] {
+                XCTAssertEqual(PanoramaPalette.blend(land, reflected, water),
+                               p.surface(0, sea: false, shade: 1, forest: forest, water: water, reflection: 0.4))
+            }
+        }
+        XCTAssertEqual(reflected, p.surface(0, sea: true, shade: 0.3, forest: 0, water: 0, reflection: 0.4))
+        let map: UInt32 = 0xFF56789A
+        XCTAssertEqual(map, p.draped(0, map: map, sea: false, shade: 1, strength: 0.7))
+        XCTAssertEqual(map, p.draped(0, map: map, sea: true, shade: 0.3, strength: 0.7))
+    }
+
+    func testSharedShadeMatchesFourHeights() {
+        let light = (0.3, -0.4, 0.8)
+        for east in [0.0, 0.123, 1.999, 2.01, 2.213, 19.99] {
+            for north in [-0.721, 0.0, 9.367] {
+                let s = grid.stepAt(east, north)
+                let dx = (grid.heightAt(east + s, north) - grid.heightAt(east - s, north)) / (2 * s * 1000)
+                let dy = (grid.heightAt(east, north + s) - grid.heightAt(east, north - s)) / (2 * s * 1000)
+                let lambert = (-dx * light.0 - dy * light.1 + light.2) / (dx * dx + dy * dy + 1).squareRoot()
+                let expected = lambert.isNaN ? 1 : min(max(lambert / light.2, 0), 1.6)
+                XCTAssertEqual(grid.shade(east, north, light), expected)
+            }
+        }
+    }
+
+    func testHeightAtEveryCornerAndJustOutside() {
+        let ring = PanoramaRing(halfKm: 1, samples: 4)
+        let terrain = PanoramaGrid(rings: [ring], heights: [(0..<16).map { Float($0) }])
+        XCTAssertEqual(terrain.heightAt(-1, 1), 0)
+        XCTAssertEqual(terrain.heightAt(1, 1), 3)
+        XCTAssertEqual(terrain.heightAt(-1, -1), 12)
+        XCTAssertEqual(terrain.heightAt(1, -1), 15)
+        XCTAssertTrue(terrain.heightAt(-1.00001, 1).isNaN)
+    }
+
+    func testInterpolateInsideCellAndOnEdge() {
+        let grid = PanoramaGrid(rings: [PanoramaRing(halfKm: 1, samples: 2)], heights: [[10, 50, 90, 130]])
+        XCTAssertEqual(grid.heightAt(-0.5, -0.5), 80)
+        XCTAssertEqual(grid.heightAt(0.5, 0.5), 60)
+        XCTAssertEqual(grid.heightAt(-1, -0.5), 70)
+        XCTAssertEqual(grid.heightAt(1, -1), 130)
+    }
+
     func testMissingNeighbourDoesNotLoseTheHeightOnAGridPoint() {
         // 中心の東隣の 1 点だけが求められない。中心の標高は、重みが 0 の東隣に関わらず求まる。
         let ring = PanoramaRing(halfKm: 1, samples: 21)
@@ -91,8 +184,24 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.isVisible(slope, eyeM: eyeM, distanceKm: 1, bearingDeg: 0, targetM: 120), "山頂の手前の自分の斜面")
     }
 
+    func testRidgeSurvivesWhenTheFarSlopeStartsInTheSameRow() {
+        // 手前の尾根は約 1.14°。奥の斜面が同じ行から見え始めても、列ごとに線が残る。
+        let grid = singleRing(4, 161) { _, north in
+            north <= 1 ? 100 + 20 * north : 100 + max(0, north - 2) * 80
+        }
+        let view = PanoramaView(degPerPx: 0.25, topDeg: 6, bottomDeg: -1, leftDeg: -1, spanDeg: 2)
+        let white = PanoramaPalette([(0, 0xffffff)], sea: 0xffffff, haze: 0xffffff, skyHorizon: 0, shadeStrength: 0)
+        var pixels = [UInt32](repeating: 0, count: view.width * view.height)
+        pixels.withUnsafeMutableBufferPointer {
+            TerrainPanorama.render(grid, eyeM: 100, view: view, palette: white, into: $0, fromX: 0, untilX: view.width)
+        }
+        for x in 0..<view.width {
+            XCTAssertLessThan(pixels[20 * view.width + x] & 255, 200)
+        }
+    }
+
     func testFlatGroundHasOnlyTheSkylineLine() {
-        // 標高 100 m の平地では、空との境の 2 画素だけに線を引き、その下に余分な線を引かない。
+        // 標高 100 m の平地では、幅 2 画素の線が空との境の 3 行にまたがる。
         let flat = singleRing(20, 401) { _, _ in 100 }
         let white = PanoramaPalette([(0, 0xFFFFFF)], sea: 0xFFFFFF, haze: 0xFFFFFF, skyHorizon: 0x000000,
                                     shadeStrength: 0)
@@ -104,7 +213,7 @@ final class TerrainPanoramaTests: XCTestCase {
         let column = (0..<view.height).map { image[$0 * view.width] & 0xFFFFFF }
         let top = column.firstIndex { $0 != 0 }!
         let darkened = column.enumerated().filter { $0.offset >= top && $0.element != 0xFFFFFF }.map(\.offset)
-        XCTAssertEqual(darkened, [top, top + 1])
+        XCTAssertEqual(darkened, [top, top + 1, top + 2])
     }
 
     func testRidgeLineIsNotDrawnOnTheBottomRows() {
@@ -171,12 +280,16 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.lowestGroundDeg(empty, eyeM: 100).isNaN)
     }
 
-    func testPreviewIsCoarserOverTheSameArea() {
+    func testPreviewDrawingStopsShortOfCompletionUntilShown() {
+        XCTAssertEqual(TerrainPanorama.previewDrawProgress(0), 0.8)
+        XCTAssertEqual(TerrainPanorama.previewDrawProgress(0.5), 0.895, accuracy: 1e-6)
+        XCTAssertEqual(TerrainPanorama.previewDrawProgress(1), 0.99, accuracy: 1e-6)
+    }
+
+    func testPreviewAndFullShareTerrainAndVerticalRange() {
         let k = Double(TerrainPanorama.previewCoarseness)
-        for (full, preview) in zip(TerrainPanorama.rings, TerrainPanorama.previewRingsFor(TerrainPanorama.rings)) {
-            XCTAssertEqual(preview.halfKm, full.halfKm)
-            XCTAssertEqual(preview.stepKm, full.stepKm * k, accuracy: 1e-9)
-        }
+        let draft = PanoramaView(degPerPx: 0.24, topDeg: 36, bottomDeg: -27, leftDeg: 312)
+        XCTAssertEqual(TerrainPanorama.fullView(draft), PanoramaView(topDeg: 36, bottomDeg: -27))
         XCTAssertEqual(TerrainPanorama.previewView.degPerPx, PanoramaView().degPerPx * k, accuracy: 1e-12)
         XCTAssertEqual(TerrainPanorama.previewView.width, PanoramaView().width / TerrainPanorama.previewCoarseness)
     }
@@ -209,6 +322,20 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(p[9], 138, accuracy: 1e-9)
         XCTAssertEqual(GeoMath.distanceKm(35, 138, p[0], p[1]), hypot(10, 10), accuracy: 1e-6)
         XCTAssertEqual(GeoMath.bearingDeg(35, 138, p[0], p[1]), 315, accuracy: 0.1)
+    }
+
+    func testRingPointsMatchDestinationAcrossDateLine() {
+        for n in [8, 9] {
+            let ring = PanoramaRing(halfKm: 144, samples: n)
+            let points = TerrainPanorama.ringPoints(lat: 36.3, lon: 179.9, ring: ring)
+            for i in 0..<(n * n) {
+                let east = Double(i % n) * ring.stepKm - ring.halfKm
+                let north = ring.halfKm - Double(i / n) * ring.stepKm
+                let p = GeoMath.destination(36.3, 179.9, distanceKm: hypot(east, north), bearingDeg: atan2(east, north) * 180 / .pi)
+                XCTAssertEqual(p.lat, points[i * 2], accuracy: 1e-10)
+                XCTAssertEqual(p.lon, points[i * 2 + 1], accuracy: 1e-10)
+            }
+        }
     }
 
     func testRingPointsByRows() {
@@ -280,8 +407,8 @@ final class TerrainPanoramaTests: XCTestCase {
             let grid = PanoramaGrid(rings: rings, heights: rings.map { [Float](repeating: 0, count: $0.samples * $0.samples) })
             XCTAssertEqual(grid.reachKm, Double(km), accuracy: 1e-9)
         }
-        // 下書きは同じ広さで、点を粗くする。
-        let preview = TerrainPanorama.previewRingsFor(TerrainPanorama.ringsFor(distanceKm: 30))
+        // 下書きと本番に共通の格子。
+        let preview = TerrainPanorama.ringsFor(distanceKm: 30)
         XCTAssertEqual(preview.map(\.halfKm), [4, 16, 30])
         // 遠い山は格子の外なので見えない。
         XCTAssertFalse(TerrainPanorama.isVisible(singleRing(30, 61) { _, _ in 0 }, eyeM: 100, distanceKm: 40, bearingDeg: 0, targetM: 3000))
@@ -385,6 +512,47 @@ final class TerrainPanoramaTests: XCTestCase {
         // 現在地が分からないあいだは変えない。
         XCTAssertTrue(PanoramaOriginRule.left(wasLeft: true, distanceKm: nil))
         XCTAssertFalse(PanoramaOriginRule.left(wasLeft: false, distanceKm: nil))
+    }
+
+    func testPreviewRequiresSameViewpointAndDistance() {
+        func key(lat: Double = 35, lon: Double = 139, groundM: Double? = nil, distanceKm: Int = 140, gps: GpsAltitude? = nil) -> PanoramaPreviewKey {
+            PanoramaPreviewKey(lat: lat, lon: lon, groundM: groundM, distanceKm: distanceKm, gps: gps)
+        }
+        XCTAssertEqual(key(), key())
+        XCTAssertNotEqual(key(), key(lat: 35.00001))
+        XCTAssertNotEqual(key(), key(lon: 139.00001))
+        XCTAssertNotEqual(key(), key(groundM: 0))
+        XCTAssertNotEqual(key(), key(distanceKm: 50))
+        let current = key(gps: GpsAltitude(altitudeM: 266, accuracyM: 5))
+        XCTAssertNotEqual(key(), current)
+        XCTAssertNotEqual(current, key(gps: GpsAltitude(altitudeM: 266, accuracyM: 50)))
+    }
+
+    func testSkylineMatchesMaximumAngleAtEveryPoint() {
+        // 北は山頂、南は平地。山頂より高い視点からの負の仰角も比べる。
+        for altitude in [eye, 1500.0] {
+            let angles = TerrainPanorama.skylineAngles(grid, eyeM: altitude, stepDeg: 180)
+            for (i, direction) in [1.0, -1.0].enumerated() {
+                var best = -Double.infinity
+                var d = TerrainPanorama.startKm
+                while d <= grid.reachKm {
+                    best = max(best, GeoMath.elevationAngleDeg(observerAltitudeM: altitude,
+                        targetElevationM: grid.heightAt(0, d * direction), distanceKm: d))
+                    d += max(TerrainPanorama.minStepKm, d * TerrainPanorama.stepRatio)
+                }
+                XCTAssertEqual(best, angles[i], accuracy: 1e-10)
+            }
+        }
+    }
+
+    func testSkylineSectionsMatchFullCircle() {
+        let expected = TerrainPanorama.skylineAngles(grid, eyeM: eye)
+        for workers in 2...4 {
+            let parts = (0..<workers).flatMap { i in
+                TerrainPanorama.skylineAngles(grid, eyeM: eye, fromDeg: 360 * i / workers, untilDeg: 360 * (i + 1) / workers)
+            }
+            XCTAssertEqual(expected, parts)
+        }
     }
 
     func testSkylineFollowsTerrain() {

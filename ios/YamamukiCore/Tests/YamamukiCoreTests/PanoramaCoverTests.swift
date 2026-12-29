@@ -12,6 +12,46 @@ final class PanoramaCoverTests: XCTestCase {
         PanoramaCover(rings: [ring], forest: [[UInt8](repeating: forest, count: 25)], water: [[UInt8](repeating: water, count: 25)])
     }
 
+    func testSharedWeightsKeepForestAndWaterSeparate() {
+        let forest = (0..<25).map { UInt8(($0 % 5) * 50) }
+        let water = (0..<25).map { UInt8($0 / 5 == 3 ? 153 : 0) }
+        let cover = PanoramaCover(rings: [ring], forest: [forest], water: [water])
+        let inside = cover.valuesAt(0.5, -0.5)
+        XCTAssertEqual(inside.forest, 125.0 / 255, accuracy: 1e-12)
+        XCTAssertEqual(inside.water, 0.5, accuracy: 1e-12)
+        let outside = cover.valuesAt(2.1, 0)
+        XCTAssertTrue(outside.forest.isNaN)
+        XCTAssertEqual(outside.water, 0)
+    }
+
+    func testSwitchesBetweenPresentAndMissingTilesAcrossTheDateLine() {
+        let level = SurfaceLevel(z: 2, tilePixels: 4)
+        let lat = SurfaceTiles.latitude(5.5 / 16)
+        let points = [lat, 180, lat, 179, lat, -135, lat, -180]
+        var calls: [SurfaceTile] = []
+        let (forest, water, _) = PanoramaCover.sample(points, level: level, levels: [level]) { key, _ in
+            calls.append(key)
+            guard key.x == 3 else { return nil }
+            return SurfaceRaster.TileLayers(forest: [UInt8](repeating: 100, count: 16), hillshade: nil,
+                                            water: [UInt8](repeating: 60, count: 16))
+        }
+        XCTAssertEqual(forest, [50, 54, 0, 50])
+        XCTAssertEqual(water, [30, 33, 0, 30])
+        XCTAssertEqual(calls.map { $0.x }, [3, 0])
+    }
+
+    func testPreparedColorsFallBackOnlyAroundMissingTiles() {
+        let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 0, count: 25)])
+        let empty = [UInt8](repeating: 0, count: 25)
+        var gaps = empty
+        gaps[18] = 255
+        let land = PanoramaCover(rings: [ring], forest: [empty], water: [empty], gaps: [gaps])
+        let colors = PanoramaMaterials(grid, land)
+        XCTAssertNotEqual(colors.color(-0.5, 0.5, 0, 0, nil), 0)
+        XCTAssertEqual(colors.color(0.5, -0.5, 0, 0, nil), 0)
+        XCTAssertEqual(land.valuesAt(0.5, -0.5).gap, 0.25)
+    }
+
     func testKeepsFaintWaterBetweenGridPoints() {
         // 木曽付近の z9/451/201 にある、濃さ 51 の細い筋と両岸の並び。
         let water: [UInt8] = [0, 51, 34, 17, 51, 17, 17, 51, 17]
@@ -113,6 +153,24 @@ final class PanoramaCoverTests: XCTestCase {
         XCTAssertEqual(p.ground(0, sea: true, shade: 1, haze: 0, reflection: 0.5), 0xFF80_0080)
     }
 
+    func testMissingTileGraduallyReplacesFullWaterColor() {
+        var water = [UInt8](repeating: 255, count: 25)
+        var gaps = [UInt8](repeating: 0, count: 25)
+        water[13] = 0
+        gaps[13] = 255
+        let cover = PanoramaCover(rings: [ring], forest: [[UInt8](repeating: 0, count: 25)], water: [water], gaps: [gaps])
+        func color(_ x: Double) -> UInt32 {
+            let land = cover.valuesAt(x, 0)
+            XCTAssertEqual(land.water, 1)
+            return PanoramaPalette.view.surface(0, sea: false, shade: 1, forest: land.forest,
+                                                water: land.water, reflection: 0, gap: land.gap)
+        }
+        XCTAssertEqual(color(0), 0xFF7FA3BE)
+        XCTAssertEqual(color(0.1), 0xFF8CABC1)
+        XCTAssertEqual(color(0.3), 0xFFA5BBC6)
+        XCTAssertEqual(color(0.6), 0xFFCCD4CE)
+    }
+
     func testShadesAndHazesMissingTiles() {
         let p = PanoramaPalette([(0, 0)], sea: 0, haze: 0, skyHorizon: 0, shadeStrength: 1)
         let shaded = p.surface(0, sea: false, shade: 0.5, forest: 0, water: 0, reflection: 0, gap: 1)
@@ -141,9 +199,7 @@ final class PanoramaCoverTests: XCTestCase {
         let absent = PanoramaCover(rings: [ring], forest: [f], water: [w], gaps: [g])
         XCTAssertEqual(bottom(absent), 0xFFF4D8)
         XCTAssertEqual(bottom(absent, .nan), 0xFFF4D8)
-        let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 0, count: 25)])
-        let input = PanoramaGpuInput(grid: grid, eyeM: 1, view: view, palette: p, cover: absent)
-        XCTAssertEqual(input.cover[0], 0xFF0000)
+        XCTAssertEqual(absent.valuesAt(0, 0).gap, 1)
         XCTAssertEqual(bottom(nil), 0xFF_FFFF)
         XCTAssertEqual(bottom(cover(forest: 0, water: 0)), 0xFF_FFFF)
         XCTAssertEqual(bottom(cover(forest: 0, water: 255)), 0x00_00FF)

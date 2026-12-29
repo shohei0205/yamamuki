@@ -20,7 +20,8 @@ import kotlin.math.ln
 /** フリックのあとの慣性([Fling])と、二本指の操作のあとの慣性([PinchFling])を、画面の描き直しに合わせて進める。 */
 class FlingRunner(private val scope: CoroutineScope) {
     private var zoomJob: Job? = null
-    private var panJob: Job? = null
+    private var panJob by mutableStateOf<Job?>(null)
+    val panning: Boolean get() = panJob != null
 
     /** 今の指が、慣性の動きを止めるために触れたものか。そのまま離しても、山名などのタップとみなさない。 */
     var stoppedByTouch = false
@@ -140,6 +141,9 @@ class FlingRunner(private val scope: CoroutineScope) {
                 } else if (time >= duration) break
             }
         }
-        if (zoom) zoomJob = job else panJob = job
+        if (zoom) zoomJob = job else {
+            panJob = job
+            job.invokeOnCompletion { if (panJob === job) panJob = null }
+        }
     }
 }

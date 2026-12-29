@@ -43,27 +43,25 @@ public final class PanoramaCover: @unchecked Sendable {
         self.gaps = gaps
     }
 
-    func gapAt(_ eastKm: Double, _ northKm: Double) -> Double {
-        let v = valueAt(gaps, eastKm, northKm)
-        return v.isNaN ? 0 : v
-    }
-
     /// 視点から東へ `eastKm`・北へ `northKm` の地点の森林の割合(0〜1)。格子の外は NaN。
-    public func forestAt(_ eastKm: Double, _ northKm: Double) -> Double { valueAt(forest, eastKm, northKm) }
+    public func forestAt(_ eastKm: Double, _ northKm: Double) -> Double { valuesAt(eastKm, northKm).forest }
 
     /// 視点から東へ `eastKm`・北へ `northKm` の地点を水面として塗る割合(0〜1)。格子の外は 0。
     /// データの水域の濃さは、川のように細いものほど薄いので、`waterLow` から `waterHigh` の間で 0 から 1 に立ち上げる。
     public func waterAt(_ eastKm: Double, _ northKm: Double) -> Double {
-        let v = valueAt(water, eastKm, northKm)
+        valuesAt(eastKm, northKm).water
+    }
+
+    private func waterRatio(_ v: Double) -> Double {
         if v.isNaN { return 0 }
         let t = min(max((v - Self.waterLow) / (Self.waterHigh - Self.waterLow), 0), 1)
         return t * t * (3 - 2 * t)
     }
 
     /// その地点を含む最も細かい段の、周りの 4 点から直線で求めた濃さ(0〜1)。格子の外は NaN。
-    private func valueAt(_ layers: [[UInt8]], _ eastKm: Double, _ northKm: Double) -> Double {
+    func valuesAt(_ eastKm: Double, _ northKm: Double) -> (forest: Double, water: Double, gap: Double) {
         let r = max(abs(eastKm), abs(northKm))
-        guard let k = rings.firstIndex(where: { r <= $0.halfKm }) else { return .nan }
+        guard let k = rings.firstIndex(where: { r <= $0.halfKm }) else { return (.nan, 0, 0) }
         let ring = rings[k]
         let n = ring.samples
         let gx = (eastKm + ring.halfKm) / ring.stepKm
@@ -73,7 +71,12 @@ public final class PanoramaCover: @unchecked Sendable {
         let fx = min(max(gx - Double(a), 0), 1)
         let fy = min(max(gy - Double(b), 0), 1)
         let i = b * n + a
-        return layers[k].withUnsafeBufferPointer { v in
+        // 森林と水域、欠損の割合は同じ 4 点の重みを使う。
+        return (valueAt(forest[k], i, n, fx, fy), waterRatio(valueAt(water[k], i, n, fx, fy)), valueAt(gaps[k], i, n, fx, fy))
+    }
+
+    private func valueAt(_ layer: [UInt8], _ i: Int, _ n: Int, _ fx: Double, _ fy: Double) -> Double {
+        return layer.withUnsafeBufferPointer { v in
             func at(_ index: Int) -> Double { Double(v[index]) / 255 }
             return (at(i) * (1 - fx) + at(i + 1) * fx) * (1 - fy) + (at(i + n) * (1 - fx) + at(i + n + 1) * fx) * fy
         }
@@ -102,29 +105,36 @@ public final class PanoramaCover: @unchecked Sendable {
         var f = [Int](repeating: 0, count: 4)
         var w = [Int](repeating: 0, count: 4)
         var gap = w
+        // 隣り合う格子点では同じタイルを使うことが多い。欠損したタイルも覚える。
+        var left = -1
+        var top = -1
+        var current: SurfaceRaster.TileLayers?
         func read(_ k: Int, _ gx: Int, _ gy: Int) {
             f[k] = 0
             w[k] = 0
             gap[k] = 255
             if gy < 0 || gy >= worldPixels { return }
             // 経度 180° をまたぐときは反対側から読む。
-            let x = ((gx % worldPixels) + worldPixels) % worldPixels
-            let key = SurfaceTile(z: level.z, x: x / tilePixels, y: gy / tilePixels)
-            let layers: SurfaceRaster.TileLayers?
-            if let cached = loaded[key] {
-                layers = cached
-            } else {
-                layers = SurfaceRaster.tileWithParents(key, level: level, levels: levels) { t, zoom in
-                    if let cached = loaded[t] { return cached }
-                    let result = tile(t, zoom)
-                    loaded[t] = .some(result)
-                    return result
+            let x = (0..<worldPixels).contains(gx) ? gx : ((gx % worldPixels) + worldPixels) % worldPixels
+            if left < 0 || !(0..<tilePixels).contains(x - left) || !(0..<tilePixels).contains(gy - top) {
+                let key = SurfaceTile(z: level.z, x: x / tilePixels, y: gy / tilePixels)
+                if let cached = loaded[key] {
+                    current = cached
+                } else {
+                    current = SurfaceRaster.tileWithParents(key, level: level, levels: levels) { t, zoom in
+                        if let cached = loaded[t] { return cached }
+                        let result = tile(t, zoom)
+                        loaded[t] = .some(result)
+                        return result
+                    }
+                    loaded[key] = .some(current)
                 }
-                loaded[key] = .some(layers)
+                left = key.x * tilePixels
+                top = key.y * tilePixels
             }
-            guard let layers else { return }
+            guard let layers = current else { return }
             gap[k] = 0
-            let index = (gy - key.y * tilePixels) * tilePixels + (x - key.x * tilePixels)
+            let index = (gy - top) * tilePixels + x - left
             if let v = layers.forest, v.count == tilePixels * tilePixels { f[k] = Int(v[index]) }
             if let v = layers.water, v.count == tilePixels * tilePixels { w[k] = Int(v[index]) }
         }

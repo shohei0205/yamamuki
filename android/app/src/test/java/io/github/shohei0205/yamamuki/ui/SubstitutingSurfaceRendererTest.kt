@@ -21,6 +21,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
 class SubstitutingSurfaceRendererTest {
     private val frame = SurfaceFrame(36.5, 137.6, 10.0)
 
@@ -35,7 +36,6 @@ class SubstitutingSurfaceRendererTest {
         runBlocking { SubstitutingSurfaceRenderer(Fixed(map), Fixed(offline)) { connected }.render(frame) }
 
     @Test
-    @Config(sdk = [35], application = android.app.Application::class)
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun adjacentTilesInterpolateAcrossTheSharedEdge() {
         fun solid(color: Int) = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }

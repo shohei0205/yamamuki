@@ -17,6 +17,53 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TerrainPanoramaTest {
+    @Test
+    fun draftSpacingIncreasesSymmetricallyFromFrontToBack() {
+        val view = TerrainPanorama.previewView(350.0).copy(compactDraft = true)
+        assertEquals(0.08, view.degPerPx)
+        assertEquals(0.0, view.columnAngle(0.0))
+        assertEquals(180.0, view.columnAngle(780.0))
+        assertEquals(360.0, view.columnAngle(1560.0))
+        var previous = 0.0
+        for (i in 0 until 780) {
+            val angle = view.columnAngle(i.toDouble())
+            assertEquals(i.toDouble(), view.x(view.leftDeg + angle), 1e-6)
+            assertEquals(360.0, angle + view.columnAngle(1560.0 - i), 1e-10)
+            val step = view.columnAngle(i + 1.0) - angle
+            assertTrue(step >= previous - 1e-10)
+            previous = step
+        }
+        assertEquals(0.08, view.columnAngle(1.0), 1e-9)
+        assertTrue(previous < 1.0)
+        assertEquals(8.0, view.copy(compactDraft = false).columnAngle(100.0))
+    }
+
+    @Test
+    fun resumedRaysMatchFullTraversal() {
+        val base = PanoramaView(0.125, 8.0, -8.0, 355.0, 10.0)
+        for (altitude in listOf(eye, 1200.0, eye)) {
+            for (v in listOf(base, base.copy(bottomDeg = 1.0), base.copy(topDeg = -1.0))) {
+                fun draw(saved: Boolean) = IntArray(v.width * v.height).also {
+                    TerrainPanorama.render(grid, altitude, v, PanoramaPalette.VIEW, it, rememberRays = saved)
+                }
+                assertContentEquals(draw(false), draw(true))
+            }
+        }
+        assertEquals(1060, TerrainPanorama.distances.size)
+    }
+
+    @Test
+    fun shadeTablesMatchDirectColor() {
+        val p = PanoramaPalette(listOf(0.0 to 0x000000, 2550.0 to 0xFFFFFF), 0, 0, 0, shadeStrength = 0.5)
+        for (h in listOf(0.0, 4.9, 5.1, 100.5, 2549.0, 5000.0)) {
+            for (s in listOf(0.0, 0.7, 1.0, 1.6)) {
+                val c = ((h / 2550.0).coerceAtMost(1.0) * 255).roundToInt()
+                val lit = (c * (1 + (s - 1) * 0.5)).roundToInt().coerceAtMost(255)
+                assertEquals((0xFF shl 24) or (lit * 0x010101), p.surface(h, false, s, Double.NaN, 0.0, 0.0))
+            }
+        }
+    }
+
     /** 標高 100 m の平地の、北へ 10 km の所に高さ 1,100 m・裾の半径 3 km の円すいの山がある地形。 */
     private fun ground(east: Double, north: Double): Double = 100 + max(0.0, 1000 * (1 - hypot(east, north - 10) / 3))
 
@@ -29,6 +76,25 @@ class TerrainPanoramaTest {
         }
     })
     private val eye = TerrainPanorama.eyeAltitude(100.0)
+
+    @Test
+    fun eyeStaysFixedAtHaruna() {
+        // 榛名山の登録標高と地形 z11 での補間値。従来は足もとを下げても地面の中にいた。
+        val summit = 1218.51
+        val terrain = 1248.6484375
+        val flat = PanoramaGrid(listOf(PanoramaRing(1.0, 81)), listOf(FloatArray(81 * 81) { terrain.toFloat() }))
+        val eyeM = TerrainPanorama.eyeAltitude(summit, flat.heightAt(0.0, 0.0))
+        assertEquals(summit + TerrainPanorama.EYE_ABOVE_GROUND_M, eyeM)
+        val lowered = PanoramaFoot.lowered(flat, eyeM)
+        assertTrue(lowered.heightAt(0.0, 0.0) <= eyeM - 1.99)
+        assertEquals(terrain, lowered.heightAt(0.0, 0.25))
+        assertEquals(terrain + 40, PanoramaFoot.of(flat, eyeM).lower(terrain + 40, 0.05))
+        assertEquals(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, 1217.45))
+        assertEquals(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, Double.NaN))
+        assertEquals(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(null, terrain))
+        assertEquals(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(Double.NaN, terrain))
+        assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(null, Double.NaN))
+    }
 
     @Test
     fun heightsFromFinestRing() {
@@ -79,6 +145,57 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun skipUnusedSurfaceColors() {
+        val p = PanoramaPalette.VIEW
+        val reflected = p.blend(p.sea, p.skyHorizon, 0.4)
+        for (forest in listOf(0.0, 0.35, 1.0)) {
+            val land = p.blend(p.openStops.first().second, p.forestStops.first().second, forest)
+            for (water in listOf(0.0, 0.65, 1.0)) {
+                assertEquals(p.blend(land, reflected, water), p.surface(0.0, false, 1.0, forest, water, 0.4))
+            }
+        }
+        assertEquals(reflected, p.surface(0.0, true, 0.3, 0.0, 0.0, 0.4))
+        val map = 0xFF56789A.toInt()
+        assertEquals(map, p.draped(0, map, false, 1.0, 0.7))
+        assertEquals(map, p.draped(0, map, true, 0.3, 0.7))
+    }
+
+    @Test
+    fun sharedShadeMatchesFourHeights() {
+        val light = doubleArrayOf(0.3, -0.4, 0.8)
+        for (east in listOf(0.0, 0.123, 1.999, 2.01, 2.213, 19.99)) {
+            for (north in listOf(-0.721, 0.0, 9.367)) {
+                val s = grid.stepAt(east, north)
+                val dx = (grid.heightAt(east + s, north) - grid.heightAt(east - s, north)) / (2 * s * 1000)
+                val dy = (grid.heightAt(east, north + s) - grid.heightAt(east, north - s)) / (2 * s * 1000)
+                val lambert = (-dx * light[0] - dy * light[1] + light[2]) / kotlin.math.sqrt(dx * dx + dy * dy + 1)
+                val expected = if (lambert.isNaN()) 1.0 else (lambert / light[2]).coerceIn(0.0, 1.6)
+                assertEquals(expected, grid.shade(east, north, light))
+            }
+        }
+    }
+
+    @Test
+    fun heightAtEveryCornerAndJustOutside() {
+        val ring = PanoramaRing(1.0, 4)
+        val terrain = PanoramaGrid(listOf(ring), listOf(FloatArray(16) { it.toFloat() }))
+        assertEquals(0.0, terrain.heightAt(-1.0, 1.0))
+        assertEquals(3.0, terrain.heightAt(1.0, 1.0))
+        assertEquals(12.0, terrain.heightAt(-1.0, -1.0))
+        assertEquals(15.0, terrain.heightAt(1.0, -1.0))
+        assertTrue(terrain.heightAt(-1.00001, 1.0).isNaN())
+    }
+
+    @Test
+    fun interpolateInsideCellAndOnEdge() {
+        val grid = PanoramaGrid(listOf(PanoramaRing(1.0, 2)), listOf(floatArrayOf(10f, 50f, 90f, 130f)))
+        assertEquals(80.0, grid.heightAt(-0.5, -0.5))
+        assertEquals(60.0, grid.heightAt(0.5, 0.5))
+        assertEquals(70.0, grid.heightAt(-1.0, -0.5))
+        assertEquals(130.0, grid.heightAt(1.0, -1.0))
+    }
+
+    @Test
     fun missingNeighbourDoesNotLoseTheHeightOnAGridPoint() {
         // 中心の東隣の 1 点だけが求められない。中心の標高は、重みが 0 の東隣に関わらず求まる。
         val ring = PanoramaRing(1.0, 21)
@@ -108,8 +225,23 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun ridgeSurvivesWhenTheFarSlopeStartsInTheSameRow() {
+        // 手前の尾根は約 1.14°。奥の斜面が同じ行から見え始めても、列ごとに線が残る。
+        val grid = singleRing(4.0, 161) { _, north ->
+            if (north <= 1.0) 100 + 20 * north else 100 + maxOf(0.0, north - 2) * 80
+        }
+        val view = PanoramaView(0.25, 6.0, -1.0, -1.0, 2.0)
+        val white = PanoramaPalette(listOf(0.0 to 0xffffff), sea = 0xffffff, haze = 0xffffff, skyHorizon = 0, shadeStrength = 0.0)
+        val pixels = IntArray(view.width * view.height)
+        TerrainPanorama.render(grid, 100.0, view, white, pixels, 0, view.width)
+        for (x in 0 until view.width) {
+            assertTrue((pixels[20 * view.width + x] and 255) < 200, "x=$x")
+        }
+    }
+
+    @Test
     fun flatGroundHasOnlyTheSkylineLine() {
-        // 標高 100 m の平地では、空との境の 2 画素だけに線を引き、その下に余分な線を引かない。
+        // 標高 100 m の平地では、幅 2 画素の線が空との境の 3 行にまたがる。
         val flat = singleRing(20.0, 401) { _, _ -> 100.0 }
         val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000, shadeStrength = 0.0)
         val view = PanoramaView(degPerPx = 0.06, topDeg = 1.0, bottomDeg = -3.0)
@@ -119,7 +251,7 @@ class TerrainPanoramaTest {
         val column = (0 until view.height).map { image[it * view.width] and 0xFFFFFF }
         val top = column.indexOfFirst { it != 0 }
         val darkened = column.withIndex().filter { (y, c) -> y >= top && c != 0xFFFFFF }.map { it.index }
-        assertEquals(listOf(top, top + 1), darkened)
+        assertEquals(listOf(top, top + 1, top + 2), darkened)
     }
 
     @Test
@@ -188,12 +320,17 @@ class TerrainPanoramaTest {
     }
 
     @Test
-    fun previewIsCoarserOverTheSameArea() {
+    fun previewDrawingStopsShortOfCompletionUntilShown() {
+        assertEquals(0.8f, TerrainPanorama.previewDrawProgress(0f))
+        assertEquals(0.895f, TerrainPanorama.previewDrawProgress(0.5f), 1e-6f)
+        assertEquals(0.99f, TerrainPanorama.previewDrawProgress(1f), 1e-6f)
+    }
+
+    @Test
+    fun previewAndFullShareTerrainAndVerticalRange() {
         val k = TerrainPanorama.PREVIEW_COARSENESS.toDouble()
-        TerrainPanorama.RINGS.zip(TerrainPanorama.previewRings(TerrainPanorama.RINGS)).forEach { (full, preview) ->
-            assertEquals(full.halfKm, preview.halfKm)
-            assertEquals(full.stepKm * k, preview.stepKm, 1e-9)
-        }
+        val draft = TerrainPanorama.previewView(312.0).copy(topDeg = 36.0, bottomDeg = -27.0)
+        assertEquals(PanoramaView(topDeg = 36.0, bottomDeg = -27.0), TerrainPanorama.fullView(draft))
         assertEquals(PanoramaView().degPerPx * k, TerrainPanorama.PREVIEW_VIEW.degPerPx, 1e-12)
         assertEquals(PanoramaView().width / TerrainPanorama.PREVIEW_COARSENESS, TerrainPanorama.PREVIEW_VIEW.width)
     }
@@ -229,6 +366,21 @@ class TerrainPanoramaTest {
         assertEquals(138.0, p[9], 1e-9)
         assertEquals(hypot(10.0, 10.0), GeoMath.distanceKm(35.0, 138.0, p[0], p[1]), 1e-6)
         assertEquals(315.0, GeoMath.bearingDeg(35.0, 138.0, p[0], p[1]), 0.1)
+    }
+
+    @Test
+    fun ringPointsMatchDestinationAcrossDateLine() {
+        for (n in listOf(8, 9)) {
+            val ring = PanoramaRing(144.0, n)
+            val points = TerrainPanorama.ringPoints(36.3, 179.9, ring)
+            for (i in 0 until n * n) {
+                val east = i % n * ring.stepKm - ring.halfKm
+                val north = ring.halfKm - i / n * ring.stepKm
+                val (lat, lon) = GeoMath.destination(36.3, 179.9, hypot(east, north), Math.toDegrees(kotlin.math.atan2(east, north)))
+                assertEquals(lat, points[i * 2], 1e-10)
+                assertEquals(lon, points[i * 2 + 1], 1e-10)
+            }
+        }
     }
 
     @Test
@@ -296,8 +448,8 @@ class TerrainPanoramaTest {
             assertEquals(3, rings.size)
             assertEquals(km.toDouble(), PanoramaGrid(rings, rings.map { FloatArray(it.samples * it.samples) }).reachKm, 1e-9)
         }
-        // 下書きは同じ広さで、点を粗くする。
-        val preview = TerrainPanorama.previewRings(TerrainPanorama.rings(30))
+        // 下書きと本番に共通の格子。
+        val preview = TerrainPanorama.rings(30)
         assertEquals(listOf(4.0, 16.0, 30.0), preview.map { it.halfKm })
         // 遠い山は格子の外なので見えない。
         assertFalse(TerrainPanorama.isVisible(singleRing(30.0, 61) { _, _ -> 0.0 }, 100.0, 40.0, 0.0, 3000.0))
@@ -388,6 +540,47 @@ class TerrainPanoramaTest {
         // 現在地が分からないあいだは変えない。
         assertTrue(PanoramaOriginRule.left(true, null))
         assertFalse(PanoramaOriginRule.left(false, null))
+    }
+
+    @Test
+    fun previewRequiresSameViewpointAndDistance() {
+        val key = PanoramaPreviewKey(35.0, 139.0, null, 140)
+        assertEquals(key, key.copy())
+        assertNotEquals(key, key.copy(lat = 35.00001))
+        assertNotEquals(key, key.copy(lon = 139.00001))
+        assertNotEquals(key, key.copy(groundM = 0.0))
+        assertNotEquals(key, key.copy(distanceKm = 50))
+        val current = key.copy(gps = GpsAltitude(266.0, 5.0))
+        assertNotEquals(key, current)
+        assertNotEquals(current, key.copy(gps = GpsAltitude(266.0, 50.0)))
+    }
+
+    @Test
+    fun skylineMatchesMaximumAngleAtEveryPoint() {
+        // 北は山頂、南は平地。山頂より高い視点からの負の仰角も比べる。
+        for (altitude in listOf(eye, 1500.0)) {
+            val angles = TerrainPanorama.skylineAngles(grid, altitude, stepDeg = 180.0)
+            for ((i, direction) in listOf(1.0, -1.0).withIndex()) {
+                var best = Double.NEGATIVE_INFINITY
+                var d = TerrainPanorama.START_KM
+                while (d <= grid.reachKm) {
+                    best = max(best, GeoMath.elevationAngleDeg(altitude, grid.heightAt(0.0, d * direction), d))
+                    d += max(TerrainPanorama.MIN_STEP_KM, d * TerrainPanorama.STEP_RATIO)
+                }
+                assertEquals(best, angles[i], 1e-10)
+            }
+        }
+    }
+
+    @Test
+    fun skylineSectionsMatchFullCircle() {
+        val expected = TerrainPanorama.skylineAngles(grid, eye)
+        for (workers in 2..4) {
+            val parts = (0 until workers).flatMap { i ->
+                TerrainPanorama.skylineAngles(grid, eye, fromDeg = 360 * i / workers, untilDeg = 360 * (i + 1) / workers)
+            }
+            assertEquals(expected, parts)
+        }
     }
 
     @Test

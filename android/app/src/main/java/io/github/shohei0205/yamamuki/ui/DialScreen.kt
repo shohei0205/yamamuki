@@ -90,6 +90,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -175,13 +176,11 @@ import io.github.shohei0205.yamamuki.sensor.locationUpdates
 import io.github.shohei0205.yamamuki.sensor.magneticHeadingUpdates
 import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
-import android.util.Log
 import android.view.accessibility.AccessibilityManager
 import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.HeadingTurn
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -205,12 +204,6 @@ private val ATTRIBUTION_GAP = 12.dp
 
 /** 地表データのボタンに付ける、更新ありの印の色(赤)。 */
 private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
-
-/** 前回作った眺望を使い回す、作った地点からの距離(m)。3D→2D→3D と切り替えたときに作り直さない。 */
-private const val PANORAMA_REUSE_M = 30.0
-
-/** 最後に作った本番の眺望。[key] は地形・地表の版、[viewpointId] は検索した山(現在地から見たなら null)。 */
-private class CachedPanorama(val key: String, val viewpointId: String?, val image: PanoramaImage)
 
 /**
  * 双眼鏡(描画原点)の、2D/3D の切り替えの上端からの高さ。双眼鏡の白い丸(半径 23dp と影)と切り替えの間を
@@ -470,7 +463,7 @@ fun DialScreen(
     ).joinToString("|")
     val panoramaTone = PanoramaTone.of(state.settings.panoramaTime.at(rememberCurrentTimeOfDay()))
     val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
-    val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
+    val panoramaCache = remember { PanoramaCache() }
     val panoramaBuilder = remember(
         panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
         coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId,
@@ -493,13 +486,14 @@ fun DialScreen(
             withContext(NonCancellable) { panoramaBuilder?.close() }
         }
     }
-    var panoramaImage by remember(panoramaBuilder) { mutableStateOf<PanoramaImage?>(null) }
-    var panoramaFailed by remember(panoramaBuilder) { mutableStateOf(false) }
+    val panoramaModel = remember(panoramaBuilder, state.viewpoint?.id) { PanoramaModel(panoramaCache) }
+    val panoramaImage = panoramaModel.image
+    val panoramaFailed = panoramaModel.failed
     // 右下の「更新」を押した回数。押すたびに今の現在地から作り直す。
     var panoramaRequest by remember(panoramaBuilder) { mutableStateOf(0) }
-    // 作っている眺望を取り消す。作っていなければ null。
-    var panoramaCancel by remember(panoramaBuilder) { mutableStateOf<(() -> Unit)?>(null) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
+    val stopProgress = panoramaStopProgress(panoramaProgress)
+    val messageProgress = panoramaMessageProgress(stopProgress, panoramaImage != null)
     // 眺望の画面の幅に入れる方位の幅(°)。ピンチするまでは null で、眺望に合わせて決める(panoramaInitialFov)。
     var panoramaFov by rememberSaveable { mutableStateOf<Double?>(null) }
     // 拡大中に景色を上下にずらした角度(PanoramaAim.tiltDeg)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
@@ -521,7 +515,12 @@ fun DialScreen(
     val landscape = panorama && landscapeRequested
     BackHandler(enabled = landscape) { landscapeRequested = false }
     LandscapeEffect(landscape)
-    val panoramaHeading = panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading
+    // 左右移動のたびに画面全体を組み直さず、描画時に方位を読む。
+    val panoramaHeading = remember { { panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading } }
+    var panoramaDragging by remember { mutableStateOf(false) }
+    val panoramaPanning = panorama && (panoramaDragging || fling.panning)
+    SideEffect { panoramaBuilder?.panning = panoramaPanning }
+    val manualMode by remember { derivedStateOf { panoramaManualHeading != null } }
     LaunchedEffect(panorama) {
         if (!panorama) {
             panoramaReturnJob?.cancel()
@@ -537,68 +536,16 @@ fun DialScreen(
     val panoramaObserverKnown = state.observer != null
     val currentObserver by rememberUpdatedState(state.observer)
     val currentViewpoint by rememberUpdatedState(state.viewpoint)
-    val currentGpu by rememberUpdatedState(state.settings.hardwareAcceleration)
     // 設定の「眺望の距離」と、地面に貼る地図を変えたら作り直す。
     val panoramaDistanceKm = state.settings.panoramaDistanceKm
     LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest, panoramaDistanceKm, onlineSurface) {
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
-        // 「更新」を押したのでなく、前回と同じ視点(検索した山)・同じデータで、前回作った地点から 30m 以内なら、
-        // 作り直さずに前回の眺望を出す。
-        val cached = panoramaCache.value
-        if (panoramaRequest == 0 && cached != null && cached.key == currentPanoramaCacheKey &&
-            cached.viewpointId == currentViewpoint?.id &&
-            GeoMath.distanceKm(cached.image.latitude, cached.image.longitude, observer.latitude, observer.longitude) * 1000 <=
-            PANORAMA_REUSE_M
-        ) {
-            panoramaImage = cached.image
-            panoramaFailed = false
-            return@LaunchedEffect
-        }
-        val viewpointId = currentViewpoint?.id
-        val cacheKey = currentPanoramaCacheKey
-        var previewShown = false
-        var cancelled = false
-        val job = launch {
-            try {
-                // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
-                val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
-                val viewpoint = currentViewpoint
-                val gps = if (viewpoint == null) observer.gpsAltitude else null
-                val built = builder.build(observer.latitude, observer.longitude, viewpoint?.elevationM, gps, currentGpu, panoramaDistanceKm, map) { preview ->
-                    previewShown = true
-                    panoramaFailed = false
-                    panoramaImage = preview
-                }
-                // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
-                // 「地形データがありません」は出さない。
-                if (built != null) {
-                    panoramaImage = built
-                    panoramaCache.value = CachedPanorama(cacheKey, viewpointId, built)
-                } else if (previewShown) Log.w("DialScreen", "本番の眺望を作れなかったので、下書きを残します")
-                panoramaFailed = built == null && !previewShown
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("DialScreen", "眺望を作れませんでした\n${e.stackTraceToString()}")
-                // 下書きを出したあとなら、下書きを残し「地形データがありません」は出さない(タイルが壊れているなど)。
-                panoramaFailed = !previewShown
-            }
-        }
-        panoramaCancel = {
-            cancelled = true
-            job.cancel()
-        }
-        try {
-            job.join()
-        } finally {
-            panoramaCancel = null
-        }
-        // 右下のボタンで取り消したときは、下書きができていればそれで確定し、まだなら何も描かない(前の場所の眺望を残さない)。
-        // 「更新」を押すまで作り直さない。
-        if (cancelled) {
-            if (!previewShown) panoramaImage = null
-            panoramaFailed = false
+        val viewpoint = currentViewpoint
+        val gps = if (viewpoint == null) observer.gpsAltitude else null
+        panoramaModel.update(currentPanoramaCacheKey, viewpoint?.id, observer, refresh = panoramaRequest != 0) { onPreview ->
+            val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
+            builder.build(observer.latitude, observer.longitude, viewpoint?.elevationM, gps, panoramaDistanceKm, map, panoramaHeading(), onPreview)
         }
     }
 
@@ -669,13 +616,15 @@ fun DialScreen(
         verticalScale = panoramaExaggeration,
     )
     val currentPanoramaFrame by rememberUpdatedState(panoramaFrame)
-    val panoramaAim = panoramaFrame.fit(
-        PanoramaAim(
-            panoramaHeading,
-            (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov,
-            if (landscape) landscapeTilt else panoramaTilt,
-        ),
-    )
+    val shownFov = (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov
+    // 左右の操作にわずかな上下移動が混ざっても、描画時にだけ傾きを読む。
+    val readTilt = remember(landscape, shownFov, panoramaFrame) {
+        {
+            val tilt = if (landscape) landscapeTilt else panoramaTilt
+            val aim = panoramaFrame.fit(PanoramaAim(0.0, shownFov, tilt))
+            panoramaFrame.displayTilt(aim, fling.tiltPull)
+        }
+    }
 
     // 眺望の方位モードと手動モードを切り替える。
     val togglePanoramaMode: () -> Unit = toggle@{
@@ -685,7 +634,7 @@ fun DialScreen(
         val start = panoramaManualHeading
         if (start == null) {
             // 手動モードは、切り替えたときに見えている向き(ふだんは端末の向き)から始める。
-            panoramaManualHeading = panoramaHeading
+            panoramaManualHeading = panoramaHeading()
             panoramaReturnHeading = null
         } else {
             // 方位モードへは急に切り替えず、見ていた向きから端末の向きまで、近い方へ約 0.5 秒で回す(2D で現在地へ戻るときと同じ)。
@@ -758,6 +707,7 @@ fun DialScreen(
             .pointerInput(showSettings, showSearch, showSurfaceData, panorama, landscape) {
                 // 画面や表示を切り替えたら、慣性の動きは続けない。
                 fling.stop()
+                panoramaDragging = false
                 if (showSettings || showSearch || showSurfaceData) return@pointerInput
                 // 眺望では、ピンチで見える方位の幅を変える。手動モードでは、一本指で横にスワイプして向きを変える
                 // (地図を動かす手動位置モードは使わない)。拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
@@ -836,7 +786,10 @@ fun DialScreen(
                                     }
                                     pending += pan
                                     val started = !dragging && pending.getDistance() > viewConfiguration.touchSlop
-                                    if (started) dragging = true
+                                    if (started) {
+                                        dragging = true
+                                        panoramaDragging = true
+                                    }
                                     if (dragging) {
                                         val step = (if (started) pending else pan) / density.density
                                         swipe(step.x.toDouble(), step.y.toDouble())
@@ -845,6 +798,7 @@ fun DialScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        panoramaDragging = false
                         if (cancelled) fling.stop()
                         if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, dy -> swipe(dx, dy) }
                         if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom, pinchCenter, pinchCenter) }
@@ -975,10 +929,10 @@ fun DialScreen(
         if (panorama) PanoramaScene(
             image = panoramaImage,
             tone = panoramaTone,
-            headingDeg = panoramaHeading,
-            fovDeg = panoramaAim.fovDeg / fling.zoomPull.scale,
-            tiltDeg = panoramaFrame.displayTilt(panoramaAim, fling.tiltPull),
-            zoom = panoramaFrame.zoom(panoramaAim.fovDeg),
+            readHeading = panoramaHeading,
+            fovDeg = shownFov / fling.zoomPull.scale,
+            readTilt = readTilt,
+            zoom = panoramaFrame.zoom(shownFov),
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
             // 横画面プレビューでは、標高は左下の地点の札に出す。
@@ -988,7 +942,8 @@ fun DialScreen(
             textScale = state.settings.textScale,
             // 慣性の動きを止めるために触れただけのときは、山名のタップとみなさない(2D も同じ)。
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.id },
-            renderDetail = { panoramaImage, view -> panoramaBuilder?.renderDetail(panoramaImage, view, currentGpu) },
+            prepareDetail = { panoramaImage, target -> panoramaBuilder?.prefetch(panoramaImage, target) },
+            renderDetail = { panoramaImage, view, previous -> panoramaBuilder?.renderDetail(panoramaImage, view, previous) },
             bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),
             modifier = Modifier.fillMaxSize(),
@@ -1082,7 +1037,7 @@ fun DialScreen(
             // 横画面プレビューには、設定・検索・更新・2D/3D の切り替えなどのボタンを出さない。
             PanoramaPreviewOverlay(
                 bar = previewBar,
-                manual = panoramaManualHeading != null,
+                manual = manualMode,
                 onToggleMode = togglePanoramaMode,
                 onExit = { landscapeRequested = false },
                 statusTop = previewChrome.labelTop,
@@ -1091,8 +1046,8 @@ fun DialScreen(
                         message = if (headingAccuracyLow && compassHeading != null) stringResource(R.string.dial_heading_accuracy_low) else null,
                         labeled = true,
                     )
-                    if (panoramaProgress != null && (panoramaImage == null || panoramaImage?.preview == true)) {
-                        ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = panoramaProgress)
+                    if (messageProgress != null) {
+                        ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = messageProgress)
                     } else if (panoramaFailed && panoramaProgress == null) {
                         StatusLine(message = stringResource(R.string.panorama_no_terrain), labeled = true)
                     }
@@ -1149,9 +1104,8 @@ fun DialScreen(
                     PeakDataLabel(stringResource(R.string.dial_location_precise_enable), icon = Icons.Filled.LocationOn, onClick = requestPreciseLocation)
                 }
                 StatusLine(message = statusMessage(state, headingAvailable = compassHeading != null), labeled = mapShown || panorama, mapShown = mapShown)
-                // 下書きを出している間も、本番を作っていることを知らせる。山名の札(白)と見分けられるよう、青地に白い字で進み具合も出す。
-                if (panorama && panoramaProgress != null && (panoramaImage == null || panoramaImage?.preview == true)) {
-                    ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = panoramaProgress)
+                if (panorama && messageProgress != null) {
+                    ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = messageProgress)
                 } else if (panorama && panoramaFailed && panoramaProgress == null) {
                     StatusLine(message = stringResource(R.string.panorama_no_terrain), labeled = true)
                 }
@@ -1227,7 +1181,7 @@ fun DialScreen(
                 iconsShown = panoramaIconsShown,
                 // 左右の丸いボタンとの間を 4dp ずつあける。
                 maxWidth = canvasWidth.dp - (MAP_BUTTON_MARGIN + MAP_BUTTON_SIZE + 4.dp) * 2,
-                manual = panoramaManualHeading != null,
+                manual = manualMode,
                 // 2D にした直後の、消えていく途中のアイコンは押しても何もしない。
                 onOpenLandscape = { if (panorama) landscapeRequested = true },
                 onToggleMode = togglePanoramaMode,
@@ -1268,12 +1222,11 @@ fun DialScreen(
             }
             // 眺望では、作っているあいだは中止、検索した山から見ているときは現在地へ戻る、現在地から見ているときは「更新」にする。
             if (panorama) PanoramaActionButton(
-                progress = panoramaProgress,
+                progress = stopProgress,
                 searching = state.viewpoint != null,
-                enabled = if (panoramaProgress != null) panoramaCancel != null else state.viewpoint != null || state.gpsLocation != null,
+                enabled = if (stopProgress != null) panoramaModel.canCancel else state.viewpoint != null || state.gpsLocation != null,
                 onClick = {
-                    val cancel = panoramaCancel
-                    if (panoramaProgress != null) cancel?.invoke()
+                    if (stopProgress != null) panoramaModel.cancel()
                     else if (state.viewpoint != null) viewModel.leaveViewpoint { currentCompassHeading }
                     else panoramaRequest++
                 },
@@ -2112,6 +2065,11 @@ private fun StatusLine(
         ),
     )
 }
+
+// 下書きが出ると進捗は 100 % になり、本番を描いている間も通常のボタンに戻す。
+internal fun panoramaStopProgress(progress: Float?): Float? = progress?.takeIf { it < 1f }
+
+internal fun panoramaMessageProgress(progress: Float?, hasImage: Boolean): Float? = if (hasImage) null else progress
 
 /** 時間のかかる処理(眺望の作成)をしていることを、山名の札と見分けられるよう青地に白い字で出し、進み具合を輪で添える。 */
 @Composable

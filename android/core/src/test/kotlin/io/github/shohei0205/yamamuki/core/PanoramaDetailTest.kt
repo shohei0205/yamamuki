@@ -15,11 +15,116 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PanoramaDetailTest {
+    @Test
+    fun prefetchStaysOutsideViewAndFollowsMovement() {
+        val base = PanoramaView()
+        val v = PanoramaView(0.125, 4.0, -4.0, 356.0, 8.0)
+        val sides = PanoramaDetail.prefetch(base, null, v)
+        assertEquals(listOf(4.0, 354.5), sides.map { it.leftDeg })
+        assertEquals(listOf(12, 12), sides.map { it.width })
+        assertEquals(sides, PanoramaDetail.prefetch(base, v.copy(degPerPx = 0.25), v))
+        assertTrue(PanoramaDetail.prefetch(base, null, base).isEmpty())
+        val up = v.copy(topDeg = 5.0, bottomDeg = -3.0)
+        assertEquals(listOf(PanoramaDetail.ahead(base, v, up)!!), PanoramaDetail.prefetch(base, v, up))
+        assertTrue(PanoramaDetail.prefetch(base, v, up.copy(leftDeg = 358.0)).isEmpty())
+        val wide = v.copy(degPerPx = 0.005, spanDeg = 100.0)
+        assertTrue(PanoramaDetail.prefetch(base, null, wide).sumOf { it.width * it.height } <= PanoramaDetail.TILE_PIXELS / 4)
+    }
+
+    @Test
+    fun tilesAndLookAheadRespectPixelAlignment() {
+        val a = PanoramaView(0.125, 4.0, -4.0, 356.0, 8.0)
+        val b = a.copy(leftDeg = 358.0)
+        assertEquals(32 to 8, PanoramaDetail.tileOffset(a, PanoramaView(0.125, 3.0, 0.0, 0.0, 2.0)))
+        assertNull(PanoramaDetail.tileOffset(a, a.copy(leftDeg = 356.01)))
+        assertNull(PanoramaDetail.tileOffset(a, a.copy(degPerPx = 0.25)))
+        val side = assertNotNull(PanoramaDetail.ahead(PanoramaView(), a, b))
+        assertEquals(6.0, side.leftDeg)
+        assertEquals(16, side.width)
+        val up = a.copy(topDeg = 5.0, bottomDeg = -3.0)
+        val strip = assertNotNull(PanoramaDetail.ahead(PanoramaView(), a, up))
+        assertEquals(6.0, strip.topDeg)
+        assertEquals(8, strip.height)
+        assertNull(PanoramaDetail.ahead(up, a, up))
+        assertNull(PanoramaDetail.ahead(PanoramaView(), a, up.copy(leftDeg = 358.0)))
+    }
+
     private val base = PanoramaView()
 
     /** iPhone SE(750×1334 画素)で、方位の幅 [fov] 度を入れたときの画面。 */
     private fun screen(fov: Double, heading: Double = 100.0, width: Double = 750.0) =
         PanoramaScreen(width, heading, PanoramaScreen.pxPerDeg(width, fov), horizonY = 700.0)
+
+    @Test
+    fun stripAcrossNorth() {
+        val old = PanoramaView(0.5, leftDeg = 358.0, spanDeg = 20.0)
+        val next = old.copy(leftDeg = 2.0)
+        val right = assertNotNull(PanoramaDetail.update(old, next))
+        assertEquals(8, right.strips.single().view.width)
+        assertEquals(18.0, right.strips.single().view.leftDeg)
+        assertEquals(listOf(32, 8, 0), listOf(right.strips.single().x, right.oldX, right.newX))
+        val left = assertNotNull(PanoramaDetail.update(next, old))
+        assertEquals(358.0, left.strips.single().view.leftDeg)
+        assertEquals(listOf(0, 0, 8), listOf(left.strips.single().x, left.oldX, left.newX))
+        assertNull(PanoramaDetail.update(old, old))
+        assertNull(PanoramaDetail.update(old, next.copy(leftDeg = 2.1)))
+        assertNull(PanoramaDetail.update(old, next.copy(leftDeg = 18.0)))
+        assertNull(PanoramaDetail.update(old, next.copy(topDeg = 21.1)))
+        assertNull(PanoramaDetail.update(old, next.copy(degPerPx = 0.25)))
+    }
+
+    @Test
+    fun diagonalMovesReusePixelsInBothDirections() {
+        val old = PanoramaView(0.125, 5.0, -5.0, 30.0, 20.0)
+        val up = old.copy(topDeg = 6.0, bottomDeg = -4.0)
+        val diagonal = up.copy(leftDeg = 31.0)
+        assertEquals(2, assertNotNull(PanoramaDetail.update(diagonal, old)).strips.size)
+        assertEquals(2, assertNotNull(PanoramaDetail.update(old, diagonal)).strips.size)
+        assertNotNull(PanoramaDetail.update(old, up))
+        assertNotNull(PanoramaDetail.update(up, diagonal))
+    }
+
+    @Test
+    fun verticalStripHandlesClippedEdges() {
+        val old = PanoramaView(0.125, 5.0, -5.0, 30.0, 20.0)
+        val up = old.copy(topDeg = 6.0, bottomDeg = -3.0)
+        val top = assertNotNull(PanoramaDetail.update(old, up))
+        assertEquals(listOf(0, 8, 0, 8, 64), listOf(top.strips.single().y, top.strips.single().view.height, top.oldY, top.newY, top.copyHeight))
+        val bottom = assertNotNull(PanoramaDetail.update(up, old))
+        assertEquals(listOf(64, 16, 8, 0, 64), listOf(bottom.strips.single().y, bottom.strips.single().view.height, bottom.oldY, bottom.newY, bottom.copyHeight))
+        assertEquals(2, PanoramaDetail.padded(bottom.strips.single().view, old).firstRow)
+        assertEquals(18, PanoramaDetail.padded(bottom.strips.single().view, old).view.height)
+        assertNull(PanoramaDetail.update(old, up.copy(topDeg = 6.01)))
+        assertNull(PanoramaDetail.update(old, up.copy(bottomDeg = 5.0)))
+        assertEquals(2, assertNotNull(PanoramaDetail.update(old, up.copy(bottomDeg = -6.0))).strips.size)
+        val diagonal = assertNotNull(PanoramaDetail.update(old, up.copy(leftDeg = 31.0)))
+        assertEquals(listOf(8, 0, 0, 8, 152, 64), with(diagonal) {
+            listOf(oldX, oldY, newX, newY, copyWidth, copyHeight)
+        })
+        assertEquals(listOf(listOf(152, 0, 8, 72), listOf(0, 0, 152, 8)),
+            diagonal.strips.map { listOf(it.x, it.y, it.view.width, it.view.height) })
+    }
+
+    @Test
+    fun verticalPanKeepsColumnsWhenHeadingDrifts() {
+        val screen = PanoramaScreen(1600.0, 90.0, 1600.0 / 15, 1152.0)
+        val old = assertNotNull(PanoramaDetail.view(base, screen, 2560.0))
+        val next = assertNotNull(PanoramaDetail.view(base, screen.copy(headingDeg = 93.0, horizonY = 1472.0), 2560.0, old))
+        val strip = assertNotNull(PanoramaDetail.update(old, next))
+        assertEquals(old.leftDeg, next.leftDeg)
+        assertEquals(200, strip.strips.single().view.height)
+        assertEquals(old.width, strip.strips.single().view.width)
+    }
+
+    @Test
+    fun loadingUsesRequestedRidgeWidth() {
+        val zoom = screen(15.0)
+        val target = assertNotNull(PanoramaDetail.view(base, zoom, 1334.0))
+        assertEquals(2.0, PanoramaDetail.ridgeWidth(base, target, zoom), 1e-9)
+        assertEquals(PanoramaDetail.ridgeWidth(target, null, zoom), PanoramaDetail.ridgeWidth(base, target, zoom))
+        assertEquals(1.5, PanoramaDetail.ridgeWidth(base, null, screen(60.0)), 1e-9)
+        assertEquals(1.0, PanoramaDetail.ridgeWidth(base, null, screen(60.0, width = 300.0)))
+    }
 
     @Test
     fun drawsOnlyWhenMagnified() {
@@ -130,13 +235,5 @@ class PanoramaDetailTest {
         assertEquals(white, image[69 * part.width])
         assertNotEquals(white, image[70 * part.width])
         assertEquals(foot, image[79 * part.width])
-    }
-
-    @Test
-    fun gpuInputHasTheLeftBearing() {
-        val part = PanoramaView(0.5, 10.0, -10.0, leftDeg = 350.0, spanDeg = 30.0)
-        val input = PanoramaGpuInput(hills(), 0.0, part, PanoramaPalette.VIEW)
-        assertEquals(60, input.width)
-        assertEquals(350f, input.floats[7])
     }
 }

@@ -18,6 +18,8 @@ import kotlin.math.max
 class PanoramaTexture(val layers: List<Layer>, val shadeStrength: Double, val ridgeShade: Double = PanoramaPalette.VIEW.ridgeShade) {
     /** 中心から東西南北へ [halfKm] の正方形の画像。一辺 [size] 画素で、左上から行ごとに 0xAARRGGBB(透明度を掛けていない色)。 */
     class Layer(val halfKm: Double, val size: Int, val pixels: IntArray) {
+        internal val perKm = size / (2 * halfKm)
+
         init {
             require(size >= 2 && pixels.size == size * size) { "画像の大きさ ${pixels.size} が一辺 $size と合わない" }
         }
@@ -31,18 +33,37 @@ class PanoramaTexture(val layers: List<Layer>, val shadeStrength: Double, val ri
      * 視点から東へ [eastKm]・北へ [northKm] の地点の色(0xAARRGGBB)。その地点を含む最も狭い画像の、周りの 4 画素から求める。
      * 取れなかったタイルなどで透明なら、次に広い画像で求め直す。どの画像でも透明なら 0。
      */
-    fun colorAt(eastKm: Double, northKm: Double): Int {
+    fun colorAt(eastKm: Double, northKm: Double): Int = colorAt(eastKm, northKm, 0)
+
+    internal fun colorAt(eastKm: Double, northKm: Double, first: Int): Int {
         val r = max(abs(eastKm), abs(northKm))
-        for (layer in layers) {
+        for (index in first until layers.size) {
+            val layer = layers[index]
             if (r > layer.halfKm) continue
             val n = layer.size
-            val perKm = n / (2 * layer.halfKm)
+            val perKm = layer.perKm
             val gx = (eastKm + layer.halfKm) * perKm - 0.5
             val gy = (layer.halfKm - northKm) * perKm - 0.5
             val a = floor(gx).toInt().coerceIn(0, n - 2)
             val b = floor(gy).toInt().coerceIn(0, n - 2)
             val fx = (gx - a).coerceIn(0.0, 1.0)
             val fy = (gy - b).coerceIn(0.0, 1.0)
+            val i = b * n + a
+            val p0 = layer.pixels[i]
+            val p1 = layer.pixels[i + 1]
+            val p2 = layer.pixels[i + n]
+            val p3 = layer.pixels[i + n + 1]
+            // 4 点とも不透明なら透明度による重み付けと除算を省ける。
+            if ((p0 and p1 and p2 and p3) ushr 24 == 255) {
+                if (p0 == p1 && p0 == p2 && p0 == p3) return p0
+                val w0 = (1 - fx) * (1 - fy)
+                val w1 = fx * (1 - fy)
+                val w2 = (1 - fx) * fy
+                val w3 = fx * fy
+                fun channel(shift: Int) = ((p0 ushr shift and 255) * w0 + (p1 ushr shift and 255) * w1 +
+                    (p2 ushr shift and 255) * w2 + (p3 ushr shift and 255) * w3 + 0.5).toInt()
+                return (255 shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+            }
             var alpha = 0.0
             var red = 0.0
             var green = 0.0

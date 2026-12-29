@@ -93,8 +93,9 @@ class PanoramaTextureTest {
             return out[top * view.width] and 0xFF
         }
         val none = line(1.0)
-        assertEquals(none * 0.8, line(0.8).toDouble(), 1.0)
-        assertEquals(none * 0.55, line(0.55).toDouble(), 1.0)
+        // 約 4 km 先の稜線は通常の地表で 43%。写真でも同じ比率で薄くする。
+        assertEquals(none * (1 - 0.2 * 43 / 45), line(0.8).toDouble(), 1.0)
+        assertEquals(none * 0.57, line(0.55).toDouble(), 1.0)
         // 地図を貼ると薄く、写真ではさらに薄くする。
         val plain = PanoramaPalette.VIEW.ridgeShade
         assertTrue(OnlineSurface.entries.all { PanoramaTexture.ridgeShade(it) > plain })
@@ -111,22 +112,5 @@ class PanoramaTextureTest {
         assertTrue((1..view.width).all { pixels[pixels.size - it] == foot })
         assertEquals(foot, TerrainPanorama.footColor(pixels, view))
         assertEquals(red, pixels[(view.height - 1 - view.height / 16) * view.width])
-    }
-
-    @Test
-    fun gpuInputPutsTheMapAfterTheCover() {
-        val rings = listOf(PanoramaRing(1.0, 3), PanoramaRing(4.0, 5))
-        val grid = PanoramaGrid(rings, listOf(FloatArray(9), FloatArray(25)))
-        val texture = PanoramaTexture(listOf(layer(1.0, 2) { _, _ -> red }, layer(4.0, 3) { _, _ -> blue }), 0.25, 0.75)
-        val cover = PanoramaCover(rings, listOf(ByteArray(9), ByteArray(25)), listOf(ByteArray(9), ByteArray(25)))
-        for ((c, start) in listOf(null to 1, cover to 34)) {
-            val input = PanoramaGpuInput(grid, 0.0, PanoramaView(), PanoramaPalette.VIEW, c, texture)
-            assertEquals(2, input.ints[10])
-            assertContentEquals(intArrayOf(2, start, 3, start + 4), input.ints.copyOfRange(input.ints[11], input.ints.size))
-            assertContentEquals(floatArrayOf(1f, 4f), input.floats.copyOfRange(input.ints[12], input.floats.size))
-            assertEquals(0.75f, input.floats[5])
-            assertEquals(0.25f, input.floats[6])
-            assertEquals(start + 4 + 9, input.coverAndTextureSize)
-        }
     }
 }

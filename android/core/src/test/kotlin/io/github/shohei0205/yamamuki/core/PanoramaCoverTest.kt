@@ -17,6 +17,46 @@ class PanoramaCoverTest {
     )
 
     @Test
+    fun sharedWeightsKeepForestAndWaterSeparate() {
+        val cover = PanoramaCover(listOf(ring), listOf(ByteArray(25) { ((it % 5) * 50).toByte() }),
+            listOf(ByteArray(25) { (if (it / 5 == 3) 153 else 0).toByte() }))
+        cover.withCover(0.5, -0.5) { forest, water, _ ->
+            assertEquals(125.0 / 255, forest, 1e-12)
+            assertEquals(0.5, water, 1e-12)
+        }
+        cover.withCover(2.1, 0.0) { forest, water, _ ->
+            assertTrue(forest.isNaN())
+            assertEquals(0.0, water)
+        }
+    }
+
+    @Test
+    fun switchesBetweenPresentAndMissingTilesAcrossTheDateLine() {
+        val level = SurfaceLevel(2, 4)
+        val lat = SurfaceTiles.latitude(5.5 / 16)
+        val points = doubleArrayOf(lat, 180.0, lat, 179.0, lat, -135.0, lat, -180.0)
+        val calls = mutableListOf<SurfaceTile>()
+        val (forest, water) = PanoramaCover.sample(points, level, listOf(level)) { key, _ ->
+            calls += key
+            if (key.x == 3) SurfaceRaster.TileLayers(ByteArray(16) { 100 }, null, ByteArray(16) { 60 }) else null
+        }
+        assertEquals(listOf(50, 54, 0, 50), forest.map { it.toInt() })
+        assertEquals(listOf(30, 33, 0, 30), water.map { it.toInt() })
+        assertEquals(listOf(3, 0), calls.map { it.x })
+    }
+
+    @Test
+    fun preparedColorsFallBackOnlyAroundMissingTiles() = kotlinx.coroutines.runBlocking {
+        val grid = PanoramaGrid(listOf(ring), listOf(FloatArray(25)))
+        val gaps = ByteArray(25).also { it[18] = -1 }
+        val land = PanoramaCover(listOf(ring), listOf(ByteArray(25)), listOf(ByteArray(25)), listOf(gaps))
+        val colors = PanoramaMaterials.build(grid, land)
+        assertTrue(colors.color(-0.5, 0.5, 0.0, 0, null) != 0)
+        assertEquals(0, colors.color(0.5, -0.5, 0.0, 0, null))
+        land.withCover(0.5, -0.5) { _, _, gap -> assertEquals(0.25, gap) }
+    }
+
+    @Test
     fun samplesOffshoreWaterFromGrandparent() {
         val levels = (7..9).map { SurfaceLevel(it, 8) }
         val calls = mutableListOf<SurfaceTile>()
@@ -116,6 +156,21 @@ class PanoramaCoverTest {
     }
 
     @Test
+    fun missingTileGraduallyReplacesFullWaterColor() {
+        val water = ByteArray(25) { -1 }.also { it[13] = 0 }
+        val gaps = ByteArray(25).also { it[13] = -1 }
+        val cover = PanoramaCover(listOf(ring), listOf(ByteArray(25)), listOf(water), listOf(gaps))
+        fun color(x: Double) = cover.withCover(x, 0.0) { forest, wet, gap ->
+            assertEquals(1.0, wet)
+            PanoramaPalette.VIEW.surface(0.0, false, 1.0, forest, wet, 0.0, gap)
+        }
+        assertEquals(0xFF7FA3BE.toInt(), color(0.0))
+        assertEquals(0xFF8CABC1.toInt(), color(0.1))
+        assertEquals(0xFFA5BBC6.toInt(), color(0.3))
+        assertEquals(0xFFCCD4CE.toInt(), color(0.6))
+    }
+
+    @Test
     fun shadesAndHazesMissingTiles() {
         val p = PanoramaPalette(listOf(0.0 to 0), sea = 0, haze = 0, skyHorizon = 0, shadeStrength = 1.0)
         val shaded = p.surface(0.0, false, 0.5, 0.0, 0.0, 0.0, gap = 1.0)
@@ -142,8 +197,7 @@ class PanoramaCoverTest {
         val absent = PanoramaCover(listOf(ring), listOf(f), listOf(w), listOf(g))
         assertEquals(0xFFF4D8, bottom(absent))
         assertEquals(0xFFF4D8, bottom(absent, Float.NaN))
-        val grid = PanoramaGrid(listOf(ring), listOf(FloatArray(25)))
-        assertEquals(0xFF0000, PanoramaGpuInput(grid, 1.0, view, p, absent).cover.first())
+        absent.withCover(0.0, 0.0) { _, _, gap -> assertEquals(1.0, gap) }
         assertEquals(0xFFFFFF, bottom(null))
         assertEquals(0xFFFFFF, bottom(cover(0, 0)))
         assertEquals(0x0000FF, bottom(cover(0, 255)))

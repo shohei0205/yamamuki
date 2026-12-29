@@ -236,12 +236,6 @@ struct SurfaceDataForm: View {
                     }
                 }
                 if surface.panoramaOffered {
-                    Toggle(isOn: Binding(get: { settings.hardwareAcceleration }, set: { surface.setHardwareAcceleration($0) })) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(Strings.text("settings_hardware_acceleration"))
-                            Text(Strings.text("settings_hardware_acceleration_description")).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
                     Choice(
                         title: Strings.text("settings_panorama_distance"),
                         options: TerrainPanorama.distanceChoicesKm,

@@ -3,6 +3,23 @@
 
 import Foundation
 
+/// 同じ地形・地表データで作った下書きを再利用できる条件。
+public struct PanoramaPreviewKey: Equatable, Sendable {
+    let lat: Double
+    let lon: Double
+    let groundM: Double?
+    let distanceKm: Int
+    let gps: GpsAltitude?
+
+    public init(lat: Double, lon: Double, groundM: Double?, distanceKm: Int, gps: GpsAltitude? = nil) {
+        self.lat = lat
+        self.lon = lon
+        self.groundM = groundM
+        self.distanceKm = distanceKm
+        self.gps = gps
+    }
+}
+
 /// 眺望の標高の格子の 1 段。視点を中心にした一辺 2×`halfKm` の正方形に、`samples` × `samples` の点を置く。
 /// 点の位置は、視点からの距離と方位で決める(東へ e km・北へ n km の点は、方位 atan2(e, n) へ hypot(e, n) km 進んだ地点)。
 /// Android の PanoramaRing と同じ。
@@ -14,10 +31,11 @@ public struct PanoramaRing: Hashable, Sendable {
         precondition(halfKm > 0 && samples >= 2, "格子の段の大きさ \(halfKm) km・\(samples) 点が正しくない")
         self.halfKm = halfKm
         self.samples = samples
+        self.stepKm = halfKm * 2 / Double(samples - 1)
     }
 
     /// 点の間隔(km)。
-    public var stepKm: Double { halfKm * 2 / Double(samples - 1) }
+    public let stepKm: Double
 }
 
 /// 眺望の画像の範囲。方位は北(x = 0)から時計回りに 360° を、仰角は `topDeg`(y = 0)から `bottomDeg` までを、
@@ -53,6 +71,39 @@ public struct PanoramaView: Equatable, Sendable {
 /// (`TerrainPanorama.ringPoints` と同じ並び。求められない点は NaN)。足もとを下げた格子(`PanoramaFoot.lowered`)なら、下げ方を `foot` に持つ。
 /// Android の PanoramaGrid と同じ。
 public final class PanoramaGrid: @unchecked Sendable {
+    // 拡大時だけ、32 点ごとの最高仰角・最後に見えた距離・直前の仰角を記録する。
+    private let rayLock = NSLock()
+    private var rayEye = Double.nan
+    private var rays: [Double: [Double]] = [:]
+    private var order: [Double] = []
+    private var cursor = 0
+
+    func ray(_ bearing: Double, eye: Double) -> [Double]? {
+        rayLock.lock()
+        defer { rayLock.unlock() }
+        if rayEye != eye {
+            rays.removeAll()
+            order.removeAll()
+            cursor = 0
+            rayEye = eye
+        }
+        return rays[bearing]
+    }
+
+    func rememberRay(_ bearing: Double, eye: Double, ray: [Double]) {
+        rayLock.lock()
+        defer { rayLock.unlock() }
+        guard rayEye == eye, rays[bearing] == nil else { return }
+        if order.count == 4096 {
+            rays.removeValue(forKey: order[cursor])
+            order[cursor] = bearing
+            cursor = (cursor + 1) % order.count
+        } else {
+            order.append(bearing)
+        }
+        rays[bearing] = ray
+    }
+
     public let rings: [PanoramaRing]
     let heights: [[Float]]
     public let foot: PanoramaFoot?
@@ -84,12 +135,19 @@ public final class PanoramaGrid: @unchecked Sendable {
             let n = ring.samples
             let gx = (eastKm + ring.halfKm) / ring.stepKm
             let gy = (ring.halfKm - northKm) / ring.stepKm
-            let a = min(max(Int(gx.rounded(.down)), 0), n - 2)
-            let b = min(max(Int(gy.rounded(.down)), 0), n - 2)
+            // 段の内側では格子座標が負にならないので、整数への変換で切り捨てられる。
+            let a = min(Int(gx), n - 2)
+            let b = min(Int(gy), n - 2)
             let fx = gx - Double(a)
             let fy = gy - Double(b)
             let i = b * n + a
             let (sum, weight, missing) = heights[k].withUnsafeBufferPointer { h -> (Double, Double, Bool) in
+                // 格子の内側で 4 点とも標高があれば、点ごとの欠損判定と重みの判定を省く。
+                // 端や欠損のある場所では、下で重みが正の点だけを使って計算し直す。
+                if fx > 0 && fx < 1 && fy > 0 && fy < 1 {
+                    let value = interpolate(h, i, n, fx, fy)
+                    if !value.isNaN { return (value, 1, false) }
+                }
                 var sum = 0.0
                 var weight = 0.0
                 var missing = false
@@ -142,6 +200,83 @@ public final class PanoramaGrid: @unchecked Sendable {
         let r = max(abs(eastKm), abs(northKm))
         return (rings.first { r <= $0.halfKm } ?? rings[rings.count - 1]).stepKm
     }
+
+    /// 同じ方位を近くから順に調べ、一度外れた格子は次の距離で探し直さない。
+    func rayHeights(_ east: Double, _ north: Double, _ distances: [Double]) -> [Double] {
+        var result: [Double] = []
+        result.reserveCapacity(distances.count)
+        let extent = max(abs(east), abs(north))
+        let reach = reachKm
+        for (level, ring) in rings.enumerated() {
+            let n = ring.samples
+            heights[level].withUnsafeBufferPointer { h in
+                while result.count < distances.count {
+                    let d = distances[result.count]
+                    if d > reach || d * extent > ring.halfKm { break }
+                    let x = d * east, y = d * north
+                    let gx = (x + ring.halfKm) / ring.stepKm
+                    let gy = (ring.halfKm - y) / ring.stepKm
+                    let a = min(Int(gx), n - 2), b = min(Int(gy), n - 2)
+                    let fx = gx - Double(a), fy = gy - Double(b)
+                    let value = fx > 0 && fx < 1 && fy > 0 && fy < 1
+                        ? interpolate(h, b * n + a, n, fx, fy) : Double.nan
+                    // 格子の端や欠損がある場所は、通常の補間に任せる。
+                    result.append(value.isNaN ? heightAt(x, y) : value)
+                }
+            }
+        }
+        return result
+    }
+
+    private func interpolate(_ h: UnsafeBufferPointer<Float>, _ i: Int, _ n: Int, _ fx: Double, _ fy: Double) -> Double {
+        let w00 = (1 - fx) * (1 - fy)
+        let w10 = fx * (1 - fy)
+        let w01 = (1 - fx) * fy
+        let w11 = fx * fy
+        let value = Double(h[i]) * w00 + Double(h[i + 1]) * w10
+            + Double(h[i + n]) * w01 + Double(h[i + n + 1]) * w11
+        return value / (w00 + w10 + w01 + w11)
+    }
+
+    func lighting(_ dx: Double, _ dy: Double, _ light: (Double, Double, Double)) -> Double {
+        if dx.isNaN || dy.isNaN { return 1 }
+        let lambert = (-dx * light.0 - dy * light.1 + light.2) / (dx * dx + dy * dy + 1).squareRoot()
+        return min(max(lambert / light.2, 0), 1.6)
+    }
+
+    /// 東西南北の 4 点が同じ段に収まれば、段と格子の探索を 1 回で済ませる。
+    func shade(_ east: Double, _ north: Double, _ light: (Double, Double, Double)) -> Double {
+        let r = max(abs(east), abs(north))
+        let k = rings.firstIndex { r <= $0.halfKm } ?? (rings.count - 1)
+        let ring = rings[k]
+        let half = ring.halfKm
+        let s = ring.stepKm
+        let scale = 2 * s * 1000
+        if r + s < half && (k == 0 || r - s > rings[k - 1].halfKm) {
+            let n = ring.samples
+            let gx = (east + half) / s
+            let gy = (half - north) / s
+            let a = Int(gx)
+            let b = Int(gy)
+            let i = b * n + a
+            let fx = gx - Double(a)
+            let fy = gy - Double(b)
+            // 丸めで隣の区画に入る格子線の近くでは、従来どおり各点の位置から求める。
+            if fx > 1e-9, fx < 1 - 1e-9, fy > 1e-9, fy < 1 - 1e-9, a >= 1, a < n - 2, b >= 1, b < n - 2 {
+                let value = heights[k].withUnsafeBufferPointer { h -> Double? in
+                    let dx = interpolate(h, i + 1, n, (east + s + half) / s - Double(a + 1), fy)
+                        - interpolate(h, i - 1, n, (east - s + half) / s - Double(a - 1), fy)
+                    let dy = interpolate(h, i - n, n, fx, (half - (north + s)) / s - Double(b - 1))
+                        - interpolate(h, i + n, n, fx, (half - (north - s)) / s - Double(b + 1))
+                    return dx.isNaN || dy.isNaN ? nil : self.lighting(dx / scale, dy / scale, light)
+                }
+                if let value { return value }
+            }
+        }
+        let dx = (heightAt(east + s, north) - heightAt(east - s, north)) / scale
+        let dy = (heightAt(east, north + s) - heightAt(east, north - s)) / scale
+        return lighting(dx, dy, light)
+    }
 }
 
 /// GPS で測った標高(海抜, m)`altitudeM` と、その誤差の目安(m、約 68% の確からしさ)`accuracyM`。誤差が分からなければ nil。
@@ -171,13 +306,17 @@ public enum TerrainPanorama {
         PanoramaRing(halfKm: 48, samples: 321), PanoramaRing(halfKm: 144, samples: 289),
     ]
 
-    /// 下書き(作るのに時間のかかる端末で、先に出す粗い眺望)を、本番より何倍粗くするか。格子の点の間隔と画像の 1 画素の角度に掛ける。
-    /// 4 倍なら、PC での計算時間は本番の 2 割ほど(タイルを読む時間は点の数によらないので、1/16 にはならない)。
+    /// 下書きの画素の間隔だけに使う。標高の格子は本番と共通。
     public static let previewCoarseness = 4
 
-    /// `rings` と同じ広さで、点の間隔を `previewCoarseness` 倍にした下書きの段。
-    public static func previewRingsFor(_ rings: [PanoramaRing]) -> [PanoramaRing] {
-        rings.map { PanoramaRing(halfKm: $0.halfKm, samples: ($0.samples - 1) / previewCoarseness + 1) }
+    /// 地形の準備で 80 %、下書きの描画で 99 % まで進め、表示時に 100 % にする。
+    public static func previewDrawProgress(_ fraction: Double) -> Double {
+        0.8 + 0.19 * min(1, max(0, fraction))
+    }
+
+    /// 下書きと同じ上下の範囲で、北から全周を本番の解像度で描く。
+    public static func fullView(_ draft: PanoramaView) -> PanoramaView {
+        PanoramaView(topDeg: draft.topDeg, bottomDeg: draft.bottomDeg)
     }
 
     /// 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。
@@ -230,6 +369,18 @@ public enum TerrainPanorama {
     /// どれも同じ地点の色になり、足もとに縦縞の帯が出るので、もっと近くから細かく描く。
     static let drawStartKm = 0.005
     static let nearStepRatio = 0.2
+
+    // すべての方位で同じ距離をたどる。曲率と屈折の補正も先に求める。
+    static let distances: [Double] = {
+        var result: [Double] = []
+        var d = drawStartKm
+        while d <= maxDistanceKm {
+            result.append(d)
+            d += max(min(minStepKm, d * nearStepRatio), d * stepRatio)
+        }
+        return result
+    }()
+    static let drops = distances.map { GeoMath.dropM($0 * 1000) }
 
     /// 山頂の手前で、山頂より高い地形だけを隠すものとみなす範囲(距離に対する割合と最小、km)。
     private static let selfSlopeRatio = 0.03
@@ -305,14 +456,27 @@ public enum TerrainPanorama {
     ) {
         let n = ring.samples
         precondition(out.count == n * n * 2 && fromRow >= 0 && fromRow <= untilRow && untilRow <= n, "点の配列の大きさか行の範囲が正しくない")
+        // 球面上の移動先を東西・南北の成分から直接求める。左右の点は緯度が同じで、経度の差は逆符号。
+        let phi = lat * .pi / 180
+        let lambda = lon * .pi / 180
+        let s = sin(phi)
+        let c = cos(phi)
         for b in fromRow..<untilRow {
-            for a in 0..<n {
+            let north = ring.halfKm - Double(b) * ring.stepKm
+            for a in 0..<((n + 1) / 2) {
                 let east = Double(a) * ring.stepKm - ring.halfKm
-                let north = ring.halfKm - Double(b) * ring.stepKm
-                let p = GeoMath.destination(lat, lon, distanceKm: hypot(east, north), bearingDeg: atan2(east, north) * 180 / .pi)
-                let k = (b * n + a) * 2
-                out[k] = p.lat
-                out[k + 1] = p.lon
+                let d = sqrt(east * east + north * north)
+                let angle = d / GeoMath.earthRadiusKm
+                let scale = d == 0 ? 0 : sin(angle) / d
+                let cosAngle = cos(angle)
+                let sinLat = min(1, max(-1, s * cosAngle + c * scale * north))
+                let delta = atan2(east * scale * c, cosAngle - s * sinLat)
+                let i = (b * n + a) * 2
+                let j = (b * n + n - 1 - a) * 2
+                out[i] = asin(sinLat) * 180 / .pi
+                out[j] = out[i]
+                out[i + 1] = ((lambda + delta) * 180 / .pi + 540).truncatingRemainder(dividingBy: 360) - 180
+                out[j + 1] = ((lambda - delta) * 180 / .pi + 540).truncatingRemainder(dividingBy: 360) - 180
             }
         }
     }
@@ -326,7 +490,7 @@ public enum TerrainPanorama {
     /// 平らな面だけになるので作らない。
     public static func hasTerrain(_ grid: PanoramaGrid) -> Bool { grid.rings.indices.contains { grid.knownFraction($0) > 0 } }
 
-    /// 登録標高がなければ、描画する地面と同じく補間値の下限を 0 m にする。
+    /// 登録標高がないときだけ、最初に取得した地形の標高を使う。
     public static func eyeAltitude(_ groundM: Double?, terrainM: Double) -> Double {
         guard let groundM, groundM.isFinite else { return eyeAltitude(surfaceM(terrainM)) }
         return eyeAltitude(groundM)
@@ -371,7 +535,9 @@ public enum TerrainPanorama {
         fromX: Int = 0,
         untilX: Int? = nil,
         cover: PanoramaCover? = nil,
-        texture: PanoramaTexture? = nil
+        texture: PanoramaTexture? = nil,
+        rememberRays: Bool = false, sequence: PanoramaSequence.Frame? = nil, markRidges: Bool = false,
+        recordRidge: ((Int, Int) -> Void)? = nil
     ) {
         let width = view.width
         let height = view.height
@@ -385,53 +551,134 @@ public enum TerrainPanorama {
             let bearing = (view.leftDeg + (Double(x) + 0.5) * view.degPerPx) * .pi / 180
             let se = sin(bearing)
             let ce = cos(bearing)
+            // 方位ごとに正方形の段の境界までの距離を追う。手前から奥へ進むので段は戻らない。
+            let axis = max(abs(se), abs(ce))
+            var firstRing = 0
+            var firstLayer = 0
             // 描いた中で最も上の行。これより上はまだ空。
             var top = height
             // 今までに見上げた最も高い角度と、それを更新した(地形が手前の尾根に隠れていなかった)最後の距離。
             // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
             var maxAngle = -Double.infinity
             var lastVisibleKm = 0.0
+            var pendingY = -1.0
+            var pendingKm = 0.0
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = -Double.infinity
-            var d = drawStartKm
-            while d <= maxKm {
-                let raw = grid.heightAt(d * se, d * ce)
-                let angle = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: surfaceM(raw), distanceKm: d)
+            let column = sequence?.columns[x]
+            let cached = column == nil && rememberRays ? grid.ray(bearing, eye: eyeM) : nil
+            var recording: [Double] = []
+            let record = column == nil && rememberRays && cached == nil
+            if record { recording.reserveCapacity(distances.count / 32 * 3) }
+            var sample = 0
+            if let cached {
+                var i = 0
+                while i < cached.count && view.y(cached[i]) >= Double(height) { i += 3 }
+                if i > 0 {
+                    sample = i / 3 * 32
+                    maxAngle = cached[i - 3]
+                    lastVisibleKm = cached[i - 2]
+                    previousAngle = cached[i - 1]
+                    previousKm = distances[sample - 1]
+                }
+            }
+            if let column { sample = column.first(view, height) }
+            let end = column?.steps.count ?? distances.count
+            while sample < end {
+                let step = column?.steps[sample]
+                let k = step?.index ?? sample
+                let d = distances[k]
+                if d > maxKm { break }
+                let angle: Double
+                if let step {
+                    previousKm = k == 0 ? 0 : distances[k - 1]
+                    previousAngle = step.before
+                    angle = step.angle
+                } else {
+                    let raw = grid.heightAt(d * se, d * ce)
+                    angle = degrees(atan2(surfaceM(raw) - eyeM - drops[k], d * 1000))
+                }
                 if angle >= maxAngle {
                     let row = Int(view.y(angle).rounded(.down))
+                    // 奥の斜面が同じ行から見え始めたら、次の行に進むまで手前の尾根の高さを保つ。
+                    if top < height && pendingY < 0 {
+                        let ridge = step?.ridge ?? (d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio))
+                        if ridge {
+                            pendingY = view.y(maxAngle)
+                            pendingKm = lastVisibleKm
+                        }
+                    }
                     if row < top {
                         let start = max(row, 0)
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
-                        if top < height && d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio) {
-                            for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) }
+                        if pendingY >= 0 {
+                            let level = ridgeOpacity(pendingKm)
+                            recordRidge?(top, level)
+                            ridgeLine(out, x, width, height, top, pendingY, false, fadedShade(ridgeShade, level), markRidges)
+                            pendingY = -1.0
                         }
+                        let near = previousKm * axis
+                        while firstRing + 1 < grid.rings.count && near > grid.rings[firstRing].halfKm { firstRing += 1 }
+                        if let texture {
+                            while firstLayer + 1 < texture.layers.count && near > texture.layers[firstLayer].halfKm { firstLayer += 1 }
+                        }
+                        let neighbors = sequence?.neighbors
+                        // 両端の画素は斜面の外にはみ出し得る。内側だけ一定の増分で進める。
+                        let advance = sequence?.materials != nil && neighbors == nil && top - start >= 4 &&
+                            previousAngle.isFinite && angle > previousAngle
+                        let delta = advance ? (previousKm - d) * view.degPerPx / (angle - previousAngle) : 0
+                        let stepEast = delta * se
+                        let stepNorth = delta * ce
+                        var rowKm = d
+                        var east = d * se
+                        var north = d * ce
                         for r in start..<top {
+                            if let neighbors {
+                                let shared = neighbors.color(r)
+                                if shared != 0 {
+                                    out[r * width + x] = shared
+                                    continue
+                                }
+                            }
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
                             // 求め、その地点の色で塗る。
-                            var rowKm = d
                             var rowDeg = angle
-                            if previousAngle.isFinite && angle > previousAngle {
+                            if advance && r > start + 1 && r < top - 1 {
+                                rowDeg = view.topDeg - (Double(r) + 0.5) * view.degPerPx
+                                rowKm += delta
+                                east += stepEast
+                                north += stepNorth
+                            } else if previousAngle.isFinite && angle > previousAngle {
                                 rowDeg = min(max(view.topDeg - (Double(r) + 0.5) * view.degPerPx, previousAngle), angle)
                                 rowKm = previousKm + (d - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle)
+                                east = rowKm * se
+                                north = rowKm * ce
                             }
-                            let east = rowKm * se
-                            let north = rowKm * ce
+                            let map = texture?.colorAt(east, north, first: firstLayer) ?? 0
+                            if let prepared = sequence?.materials?.color(east, north, rowDeg, map, texture, first: firstRing), prepared != 0 {
+                                out[r * width + x] = palette.hazed(prepared, haze(rowKm))
+                                continue
+                            }
                             let rowRaw = grid.heightAt(east, north)
                             let ground = surfaceM(rowRaw)
-                            // 平野でも標高が負になることがあるため、水面の色は水域データだけで決める。
-                            let shade = rowRaw.isNaN ? 1.0 : shade(grid, east, north, light)
-                            var color = palette.surface(
-                                ground, sea: false, shade: shade,
-                                forest: cover?.forestAt(east, north) ?? .nan,
-                                water: cover?.waterAt(east, north) ?? 0,
-                                reflection: reflection(rowDeg),
-                                gap: cover?.gapAt(east, north) ?? 0
-                            )
-                            if let texture {
-                                color = palette.draped(color, map: texture.colorAt(east, north), sea: false, shade: shade,
-                                                       strength: texture.shadeStrength)
+                            // 水面は地表データだけで判定する。標高が負の平野もある。
+                            // 地図で完全に覆われる画素では、その下の地表の色を求めない。
+                            let shade = rowRaw.isNaN ? 1.0 : grid.shade(east, north, light)
+                            let color: UInt32
+                            if let texture, map >> 24 == 255 {
+                                color = palette.draped(0, map: map, sea: false, shade: shade, strength: texture.shadeStrength)
+                            } else {
+                                let land = cover?.valuesAt(east, north)
+                                let water = land?.water ?? 0
+                                let base = palette.surface(ground, sea: false, shade: shade, forest: land?.forest ?? .nan,
+                                                           water: water, reflection: water > 0 ? reflection(rowDeg) : 0, gap: land?.gap ?? 0)
+                                if let texture {
+                                    color = palette.draped(base, map: map, sea: false, shade: shade, strength: texture.shadeStrength)
+                                } else {
+                                    color = base
+                                }
                             }
                             out[r * width + x] = palette.hazed(color, haze(rowKm))
                         }
@@ -443,11 +690,19 @@ public enum TerrainPanorama {
                 }
                 previousKm = d
                 previousAngle = angle
-                d += max(min(minStepKm, d * nearStepRatio), d * stepRatio)
+                sample += 1
+                if record && sample % 32 == 0 {
+                    recording.append(maxAngle)
+                    recording.append(lastVisibleKm)
+                    recording.append(previousAngle)
+                }
             }
+            if record { grid.rememberRay(bearing, eye: eyeM, ray: recording) }
             // 空との境(稜線)にも線を引く。
             if top >= 1 && top < height {
-                for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) }
+                let level = ridgeOpacity(lastVisibleKm)
+                recordRidge?(top, level)
+                ridgeLine(out, x, width, height, top, view.y(maxAngle), true, fadedShade(ridgeShade, level), markRidges)
             }
         }
     }
@@ -667,53 +922,103 @@ public enum TerrainPanorama {
 
     /// 視点(目の高さ `eyeM` m)から方位 `stepDeg` 度ごとに、遠くへ向かって地形を見上げる角度の最大(稜線の見上げる角度)。
     /// 地形データがまったく無い方位は除く。
-    public static func skylineAngles(_ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1) -> [Double] {
+    public static func skylineAngles(
+        _ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1, fromDeg: Int = 0, untilDeg: Int = 360
+    ) -> [Double] {
         let maxKm = min(maxDistanceKm, grid.reachKm)
         var angles: [Double] = []
-        var bearingDeg = 0.0
-        while bearingDeg < 360 {
+        var bearingDeg = Double(fromDeg)
+        while bearingDeg < Double(untilDeg) {
             let bearing = bearingDeg * .pi / 180
             let se = sin(bearing)
             let ce = cos(bearing)
-            var best = -Double.infinity
+            // 距離が正なら傾きと仰角の大小は同じ。角度への変換は方位ごとに 1 回で済む。
+            var bestSlope = -Double.infinity
+            var bestKm = startKm
+            var bestHeight = 0.0
             var found = false
             var d = startKm
             while d <= maxKm {
                 let raw = grid.heightAt(d * se, d * ce)
                 if !raw.isNaN { found = true }
-                best = max(best, GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: surfaceM(raw), distanceKm: d))
+                let height = surfaceM(raw)
+                let meters = d * 1000
+                let slope = (height - eyeM - GeoMath.dropM(meters)) / meters
+                if slope > bestSlope {
+                    bestSlope = slope
+                    bestKm = d
+                    bestHeight = height
+                }
                 d += max(minStepKm, d * stepRatio)
             }
             // 地形データがまったく無い方位は数えない(海やデータの外は 0 m とみなすが、どこにも無ければ目安にならない)。
-            if found { angles.append(best) }
+            if found {
+                angles.append(GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: bestHeight, distanceKm: bestKm))
+            }
             bearingDeg += stepDeg
         }
         return angles
     }
 
-    private static func lightVector() -> (Double, Double, Double) {
+    static func lightVector() -> (Double, Double, Double) {
         let azimuth = lightAzimuth * .pi / 180
         let altitude = lightAltitude * .pi / 180
         return (sin(azimuth) * cos(altitude), cos(azimuth) * cos(altitude), sin(altitude))
     }
 
-    /// 地点の明るさ(平らな地面は 1)。斜面の向きは格子の点の間隔の幅で求める。
-    private static func shade(_ grid: PanoramaGrid, _ east: Double, _ north: Double, _ light: (Double, Double, Double)) -> Double {
-        let s = grid.stepAt(east, north)
-        let dx = (grid.heightAt(east + s, north) - grid.heightAt(east - s, north)) / (2 * s * 1000)
-        let dy = (grid.heightAt(east, north + s) - grid.heightAt(east, north - s)) / (2 * s * 1000)
-        if dx.isNaN || dy.isNaN { return 1 }
-        let lambert = (-dx * light.0 - dy * light.1 + light.2) / (dx * dx + dy * dy + 1).squareRoot()
-        return min(max(lambert / light.2, 0), 1.6)
+    // 10 m ごとの霞を補間し、画素ごとの指数関数を省く。最大距離の次の点まで用意する。
+    private static let hazeTable: [Double] = (0...(Int(maxDistanceKm * 100) + 1)).map {
+        1 - exp(-Double($0) / (100 * hazeKm))
     }
 
-    private static func haze(_ distanceKm: Double) -> Double { 1 - exp(-distanceKm / hazeKm) }
+    static func haze(_ distanceKm: Double) -> Double {
+        let x = distanceKm * 100
+        let i = Int(x)
+        return hazeTable[i] + (hazeTable[i + 1] - hazeTable[i]) * (x - Double(i))
+    }
 
     /// 水面に映る空の割合(0〜`maxReflection`)。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
     /// `angleDeg` は水面を見る角度(見下ろすと負)。
-    private static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
+    static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
 
-    private static func darken(_ color: UInt32, _ factor: Double) -> UInt32 {
+    // 通常の地表での黒の不透明度（%）。遠景でも線を残す。
+    static func ridgeOpacity(_ km: Double) -> Int {
+        let level: Double
+        if km <= 1 { return 45 }
+        else if km <= 10 { level = 45 - (km - 1) * 5 / 9 }
+        else if km <= 30 { level = 40 - (km - 10) / 2 }
+        else if km <= 50 { level = 30 - (km - 30) * 0.4 }
+        else if km <= 100 { level = 22 - (km - 50) * 0.2 }
+        else if km <= 140 { level = 12 - (km - 100) * 0.1 }
+        else { return 8 }
+        return Int(level.rounded())
+    }
+
+    static func fadedShade(_ shade: Double, _ level: Int) -> Double {
+        level == 45 ? shade : 1 - (1 - shade) * Double(level) / 45
+    }
+
+    // 先頭行の端数を 1/64 画素刻みで記録する。空との境では透明度が地面の被覆率を兼ねる。
+    static func ridgeLine(_ out: UnsafeMutableBufferPointer<UInt32>, _ x: Int, _ width: Int, _ height: Int,
+                          _ top: Int, _ y: Double, _ sky: Bool, _ shade: Double, _ mark: Bool) {
+        let q = max(0, min(63, Int(((y - Double(top)) * 64).rounded())))
+        let p = top * width + x
+        if mark {
+            out[p] = (0 &- out[p]) &+ (UInt32(q + (sky && q > 0 ? 63 : 0)) << 24)
+            return
+        }
+        if sky { out[p] = skyEdge(out[p], q) }
+        let part = (1 - shade) * Double(q) / 64
+        if top < height - 2 { out[p] = darken(out[p], sky ? shade : shade + part) }
+        if top + 1 < height - 2 { out[p + width] = darken(out[p + width], shade) }
+        if q != 0 && top + 2 < height - 2 { out[p + width * 2] = darken(out[p + width * 2], 1 - part) }
+    }
+
+    static func skyEdge(_ color: UInt32, _ q: Int) -> UInt32 {
+        (color & 0xffffff) | (UInt32((255 * (64 - q) + 32) / 64) << 24)
+    }
+
+    static func darken(_ color: UInt32, _ factor: Double) -> UInt32 {
         func c(_ shift: UInt32) -> UInt32 { UInt32(min(max((Double(color >> shift & 0xFF) * factor).rounded(), 0), 255)) }
         return (color & 0xFF00_0000) | c(16) << 16 | c(8) << 8 | c(0)
     }
@@ -724,6 +1029,7 @@ public enum TerrainPanorama {
 /// 海と水域は `sea` に、映り込む空の色 `skyHorizon` を混ぜる。空そのものは塗らない(`PanoramaTone`)。
 /// Android の PanoramaPalette と同じ。
 public struct PanoramaPalette: Sendable {
+    private let plain, openColors, forested, darkest, brightest: [UInt32]
     let stops: [(elevation: Double, rgb: UInt32)]
     let openStops: [(elevation: Double, rgb: UInt32)]
     let forestStops: [(elevation: Double, rgb: UInt32)]
@@ -751,6 +1057,11 @@ public struct PanoramaPalette: Sendable {
         self.skyHorizon = skyHorizon
         self.shadeStrength = shadeStrength
         self.ridgeShade = ridgeShade
+        darkest = (0..<256).map { Self.scale(UInt32($0), 1 - shadeStrength) & 255 }
+        brightest = (0..<256).map { Self.scale(UInt32($0), 1 + (1.6 - 1) * shadeStrength) & 255 }
+        plain = Self.colors(self.stops)
+        openColors = openStops == nil ? plain : Self.colors(self.openStops)
+        forested = forestStops == nil ? plain : Self.colors(self.forestStops)
     }
 
     /// 標高 `elevationM` の地面の色。`sea` なら海の色。`shade` は明るさ(平らで 1)、`haze` はかすみの割合(0〜1)。
@@ -771,23 +1082,57 @@ public struct PanoramaPalette: Sendable {
     func draped(_ base: UInt32, map: UInt32, sea isSea: Bool, shade: Double, strength: Double) -> UInt32 {
         let alpha = map >> 24
         if alpha == 0 { return base }
-        return Self.blend(base, isSea ? map : Self.scale(map, 1 + (shade - 1) * strength), Double(alpha) / 255)
+        let color = isSea ? map : Self.scale(map, 1 + (shade - 1) * strength)
+        return alpha == 255 ? color : Self.blend(base, color, Double(alpha) / 255)
     }
 
     /// かすませる前の地面の色。引数は `ground` と同じ。
     func surface(_ elevationM: Double, sea isSea: Bool, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0) -> UInt32 {
-        let waterColor = Self.blend(sea, skyHorizon, min(max(reflection, 0), 1))
-        if isSea { return waterColor }
-        let base = forest.isNaN
-            ? Self.elevationColor(stops, elevationM)
-            : Self.blend(Self.elevationColor(openStops, elevationM), Self.elevationColor(forestStops, elevationM), min(max(forest, 0), 1))
-        let gain = 1 + (shade - 1) * shadeStrength
-        let lit = Self.scale(base, gain)
-        let color = water > 0 ? Self.blend(lit, waterColor, min(water, 1)) : lit
-        return gap > 0 ? Self.blend(color, Self.scale(PanoramaCover.dialGroundRGB, gain), gap) : color
+        // 水がない地面では反射色、森林率が両端のときは使わない側の段彩を省く。
+        let waterColor = isSea || water > 0 ? Self.blend(sea, skyHorizon, min(max(reflection, 0), 1)) : 0
+        if isSea || (water >= 1 && gap <= 0) { return waterColor }
+        let base: UInt32
+        if forest.isNaN {
+            base = Self.elevationColor(stops, plain, elevationM)
+        } else if forest <= 0 {
+            base = Self.elevationColor(openStops, openColors, elevationM)
+        } else if forest >= 1 {
+            base = Self.elevationColor(forestStops, forested, elevationM)
+        } else {
+            base = Self.blend(Self.elevationColor(openStops, openColors, elevationM), Self.elevationColor(forestStops, forested, elevationM), forest)
+        }
+        let lit: UInt32
+        switch shade {
+        case 1: lit = base | 0xFF00_0000
+        case 0: lit = Self.shaded(base, darkest)
+        case 1.6: lit = Self.shaded(base, brightest)
+        default: lit = Self.scale(base, 1 + (shade - 1) * shadeStrength)
+        }
+        let color = water > 0 ? Self.blend(lit, waterColor, water) : lit
+        return gap > 0 ? Self.blend(color, Self.scale(PanoramaCover.dialGroundRGB, 1 + (shade - 1) * shadeStrength), gap) : color
     }
 
-    private static func elevationColor(_ stops: [(elevation: Double, rgb: UInt32)], _ elevationM: Double) -> UInt32 {
+    private static func shaded(_ rgb: UInt32, _ table: [UInt32]) -> UInt32 {
+        let red = table[Int((rgb >> 16) & 255)]
+        let green = table[Int((rgb >> 8) & 255)]
+        return 0xFF00_0000 | (red << 16) | (green << 8) | table[Int(rgb & 255)]
+    }
+
+    // 段彩の節が整数なら、1 m 区間の両端が同色のところは途中も同じ色になる。
+    private static func colors(_ stops: [(elevation: Double, rgb: UInt32)]) -> [UInt32] {
+        guard stops.allSatisfy({ $0.elevation == floor($0.elevation) }) else { return [] }
+        return (0...4096).map { exactColor(stops, Double($0)) }
+    }
+
+    private static func elevationColor(_ stops: [(elevation: Double, rgb: UInt32)], _ table: [UInt32], _ elevationM: Double) -> UInt32 {
+        if elevationM >= 0 && elevationM < Double(table.count - 1) {
+            let i = Int(elevationM)
+            if table[i] == table[i + 1] { return table[i] }
+        }
+        return exactColor(stops, elevationM)
+    }
+
+    private static func exactColor(_ stops: [(elevation: Double, rgb: UInt32)], _ elevationM: Double) -> UInt32 {
         if elevationM <= stops[0].elevation { return stops[0].rgb }
         for i in 1..<stops.count where elevationM <= stops[i].elevation {
             let lower = stops[i - 1]
