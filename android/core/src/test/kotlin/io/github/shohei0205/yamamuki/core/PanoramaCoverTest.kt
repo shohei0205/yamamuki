@@ -68,10 +68,24 @@ class PanoramaCoverTest {
         assertEquals(0.0, c.waterAt(0.3, -0.7), 1e-9)
         assertTrue(c.forestAt(3.0, 0.0).isNaN(), "格子の外")
         assertEquals(0.0, c.waterAt(3.0, 0.0), 1e-9)
-        // 水域の濃さは、薄い所(川の細い筋)を塗らず、濃い所を塗り切る。
+        // 水域の濃さは、0.15 以下の所を塗らず、濃い所を塗り切る。
         assertEquals(0.0, cover(0, 25).waterAt(0.0, 0.0), 1e-9)
         assertEquals(0.55, cover(0, 77).waterAt(0.0, 0.0), 0.01)
         assertEquals(1.0, cover(0, 130).waterAt(0.0, 0.0), 1e-9)
+    }
+
+    @Test
+    fun keepsFaintWaterBetweenGridPoints() {
+        // 木曽付近の z9/451/201 にある、濃さ 51 の細い筋と両岸の並び。
+        val water = byteArrayOf(0, 51, 34, 17, 51, 17, 17, 51, 17)
+        val river = PanoramaCover(listOf(PanoramaRing(1.0, 3)), listOf(ByteArray(9)), listOf(water))
+        for (y in listOf(-1.0, -0.5, 0.0, 0.5, 1.0)) {
+            assertTrue(river.waterAt(0.0, y) > 0.0)
+            assertEquals(0.0, river.waterAt(-1.0, y))
+            assertEquals(0.0, river.waterAt(1.0, y))
+        }
+        assertEquals(0.0, cover(0, 38).waterAt(0.0, 0.0))
+        assertTrue(cover(0, 68).waterAt(0.0, 0.0) in 0.3..0.4)
     }
 
     @Test

@@ -14,9 +14,14 @@ import kotlin.math.max
 class PanoramaCover(
     val rings: List<PanoramaRing>,
     internal val forest: List<ByteArray>,
-    internal val water: List<ByteArray>,
+    water: List<ByteArray>,
     internal val gaps: List<ByteArray> = forest.map { ByteArray(it.size) },
 ) {
+    // 格子点の薄い水域だけを補い、濃い水域と陸の間を補間した岸には補正を掛けない。
+    internal val water = water.map { row ->
+        ByteArray(row.size) { WATER_TABLE[row[it].toInt() and 0xFF] }
+    }
+
     /** 親もない画素の割合を、森林も水域もない陸地と区別して持つ。 */
     data class Samples(val forest: ByteArray, val water: ByteArray, val gaps: ByteArray)
 
@@ -71,6 +76,15 @@ class PanoramaCover(
         /** 岸のぼかしを抑えるため、水面色に切り替える濃さの幅を絞る。 */
         const val WATER_LOW = 0.27
         const val WATER_HIGH = 0.33
+
+        // 以前の 0.15〜0.45 のうち、中心までの薄い側を今の幅に合わせる。
+        private val WATER_TABLE = ByteArray(256) { i ->
+            val v = i / 255.0
+            val center = (WATER_LOW + WATER_HIGH) / 2
+            if (v > 0.15 && v < center) {
+                Math.round(255 * (WATER_LOW + (v - 0.15) * (center - WATER_LOW) / (center - 0.15))).toByte()
+            } else i.toByte()
+        }
 
         /**
          * 段 [ring] の地表を読むズームの段。画素の間隔が段の点の間隔以下の段のうち最も粗い段(どの段も粗いときは最も細かい段)。

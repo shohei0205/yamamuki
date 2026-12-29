@@ -20,6 +20,15 @@ public final class PanoramaCover: @unchecked Sendable {
     public static let waterLow = 0.27
     public static let waterHigh = 0.33
 
+    // 以前の 0.15〜0.45 のうち、中心までの薄い側を今の幅に合わせる。
+    private static let waterTable: [UInt8] = (0...255).map { i in
+        let v = Double(i) / 255
+        let center = (waterLow + waterHigh) / 2
+        guard v > 0.15 && v < center else { return UInt8(i) }
+        let adjusted = waterLow + (v - 0.15) * (center - waterLow) / (center - 0.15)
+        return UInt8((255 * adjusted).rounded())
+    }
+
     public init(rings: [PanoramaRing], forest: [[UInt8]], water: [[UInt8]], gaps: [[UInt8]]? = nil) {
         let gaps = gaps ?? forest.map { [UInt8](repeating: 0, count: $0.count) }
         precondition(!rings.isEmpty && rings.count == forest.count && rings.count == water.count && rings.count == gaps.count, "格子の段と地表の数が合わない")
@@ -29,7 +38,8 @@ public final class PanoramaCover: @unchecked Sendable {
         }
         self.rings = rings
         self.forest = forest
-        self.water = water
+        // 格子点の薄い水域だけを補い、濃い水域と陸の間を補間した岸には補正を掛けない。
+        self.water = water.map { row in row.map { Self.waterTable[Int($0)] } }
         self.gaps = gaps
     }
 

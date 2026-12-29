@@ -308,7 +308,7 @@ public enum TerrainPanorama {
     public static func surfaceM(_ rawM: Double) -> Double { rawM.isNaN || rawM < 0 ? 0 : rawM }
 
     /// `grid` で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が `minTerrainFraction` 以上なら作れる。
-    /// データの外(海外、収録の無い島など)は 一律 0 m とみなすので、そのまま作ると平らな面に山の札が並んでしまう。
+    /// データの外(海外、収録の無い島など)は一律 0 m とみなすので、そのまま作ると平らな面に山の札が並んでしまう。
     /// 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
     public static func hasTerrain(_ grid: PanoramaGrid) -> Bool { grid.knownFraction(0) >= minTerrainFraction }
 

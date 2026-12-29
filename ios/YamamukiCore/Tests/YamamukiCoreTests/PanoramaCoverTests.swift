@@ -12,6 +12,20 @@ final class PanoramaCoverTests: XCTestCase {
         PanoramaCover(rings: [ring], forest: [[UInt8](repeating: forest, count: 25)], water: [[UInt8](repeating: water, count: 25)])
     }
 
+    func testKeepsFaintWaterBetweenGridPoints() {
+        // 木曽付近の z9/451/201 にある、濃さ 51 の細い筋と両岸の並び。
+        let water: [UInt8] = [0, 51, 34, 17, 51, 17, 17, 51, 17]
+        let river = PanoramaCover(rings: [PanoramaRing(halfKm: 1, samples: 3)],
+                                  forest: [[UInt8](repeating: 0, count: 9)], water: [water])
+        for y in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+            XCTAssertGreaterThan(river.waterAt(0, y), 0)
+            XCTAssertEqual(river.waterAt(-1, y), 0)
+            XCTAssertEqual(river.waterAt(1, y), 0)
+        }
+        XCTAssertEqual(cover(forest: 0, water: 38).waterAt(0, 0), 0)
+        XCTAssertTrue((0.3...0.4).contains(cover(forest: 0, water: 68).waterAt(0, 0)))
+    }
+
     func testNarrowRiverKeepsItsCenterWithoutTintingTheBanks() {
         // 中央の列だけ水域の濃さが 0.4。岸へ向かって左右対称に薄くなる。
         let water: [UInt8] = (0..<25).map { $0 % 5 == 2 ? 102 : 0 }
@@ -79,7 +93,7 @@ final class PanoramaCoverTests: XCTestCase {
         XCTAssertEqual(c.waterAt(0.3, -0.7), 0, accuracy: 1e-9)
         XCTAssertTrue(c.forestAt(3, 0).isNaN, "格子の外")
         XCTAssertEqual(c.waterAt(3, 0), 0, accuracy: 1e-9)
-        // 水域の濃さは、薄い所(川の細い筋)を塗らず、濃い所を塗り切る。
+        // 水域の濃さは、0.15 以下の所を塗らず、濃い所を塗り切る。
         XCTAssertEqual(cover(forest: 0, water: 25).waterAt(0, 0), 0, accuracy: 1e-9)
         XCTAssertEqual(cover(forest: 0, water: 77).waterAt(0, 0), 0.55, accuracy: 0.01)
         XCTAssertEqual(cover(forest: 0, water: 130).waterAt(0, 0), 1, accuracy: 1e-9)
