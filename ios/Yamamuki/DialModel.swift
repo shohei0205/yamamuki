@@ -658,6 +658,8 @@ final class DialModel: ObservableObject {
             rangeKm = Double(after.initialRangeKm)
             if DialGeometry.fetchRadiusKm(rangeKm) > fetchedRadiusKm { fetch() }
         }
+        // 「眺望の距離」を延ばしたら、遠くの山も読み込む。
+        if after.panoramaDistanceKm != before.panoramaDistanceKm, fetchRadiusKm > fetchedRadiusKm { fetch() }
         // 自動の確認をオンにしたら、次にアプリを開くのを待たずに確かめる(前回から 30 日たっていなければ何もしない)。
         if after.autoCheckPeakData && !before.autoCheckPeakData { autoCheckPeakData() }
         if after.peakDataset != before.peakDataset { onDatasetChanged() }
@@ -1087,9 +1089,9 @@ final class DialModel: ObservableObject {
         return [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff].contains(e.code)
     }
 
-    /// 山を読み込む半径。眺望では見える遠さまで、方位盤では表示範囲に応じて。
+    /// 山を読み込む半径。眺望では「眺望の距離」まで、方位盤では表示範囲に応じて。
     private var fetchRadiusKm: Double {
-        panorama ? TerrainPanorama.maxDistanceKm : DialGeometry.fetchRadiusKm(rangeKm)
+        panorama ? Double(settings.panoramaDistanceKm) : DialGeometry.fetchRadiusKm(rangeKm)
     }
 
     /// [p] から見た山の一覧と、山頂にいるならその山を入れ直す。

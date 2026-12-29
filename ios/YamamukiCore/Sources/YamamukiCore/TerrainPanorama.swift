@@ -108,8 +108,15 @@ public final class PanoramaGrid: @unchecked Sendable {
     let heights: [[Float]]
     public let foot: PanoramaFoot?
     private let original: PanoramaGrid?
+    /// 格子の端より手前でも、これより遠く(km)は描かない(「眺望の距離」)。
+    let limitKm: Double
+    /// 地形を描き、山名を出す最も遠い距離(km)。
+    public let viewKm: Double
 
-    public init(rings: [PanoramaRing], heights: [[Float]], foot: PanoramaFoot? = nil, original: PanoramaGrid? = nil) {
+    public init(
+        rings: [PanoramaRing], heights: [[Float]], foot: PanoramaFoot? = nil, original: PanoramaGrid? = nil,
+        limitKm: Double = TerrainPanorama.maxDistanceKm
+    ) {
         precondition(!rings.isEmpty && rings.count == heights.count, "格子の段と標高の数が合わない")
         for k in rings.indices {
             precondition(heights[k].count == rings[k].samples * rings[k].samples, "\(k) 段目の標高の数が合わない")
@@ -119,6 +126,8 @@ public final class PanoramaGrid: @unchecked Sendable {
         self.heights = heights
         self.foot = foot
         self.original = original
+        self.limitKm = limitKm
+        viewKm = min(limitKm, rings[rings.count - 1].halfKm)
     }
 
     /// 格子の外側の端(km)。
@@ -206,7 +215,7 @@ public final class PanoramaGrid: @unchecked Sendable {
         var result: [Double] = []
         result.reserveCapacity(distances.count)
         let extent = max(abs(east), abs(north))
-        let reach = reachKm
+        let reach = viewKm
         for (level, ring) in rings.enumerated() {
             let n = ring.samples
             heights[level].withUnsafeBufferPointer { h in
@@ -320,15 +329,19 @@ public enum TerrainPanorama {
     }
 
     /// 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。
-    public static let distanceChoicesKm = [30, 50, 140]
+    public static let distanceChoicesKm = [30, 50, 140, 200]
 
     /// 眺望を描く最も遠い距離の既定(km)。`rings` の広さ。
     public static let defaultDistanceKm = 140
 
-    /// 最も遠い距離 `distanceKm` km までの眺望を作る格子の段。`maxDistanceKm` 以上なら `rings`。それより短ければ、
+    /// 200 km を選んだときの格子の段。`rings` の外側の段を、同じ 1 km おきのまま 204 km まで広げる。
+    private static let farRings = Array(rings.dropLast()) + [PanoramaRing(halfKm: 204, samples: 409)]
+
+    /// 最も遠い距離 `distanceKm` km までの眺望を作る格子の段。既定(`defaultDistanceKm`)なら `rings`、それより長ければ `farRings`。短ければ、
     /// `rings` の内側の 2 段(16 km まで)の外に、`distanceKm` km までの 1 段を置く(外側の 2 段の代わり)。Android と同じ。
     public static func ringsFor(distanceKm: Int) -> [PanoramaRing] {
-        if Double(distanceKm) >= maxDistanceKm { return rings }
+        if distanceKm > defaultDistanceKm { return farRings }
+        if distanceKm == defaultDistanceKm { return rings }
         let inner = Array(rings.prefix(2))
         return inner + [PanoramaRing(halfKm: max(Double(distanceKm), inner[inner.count - 1].halfKm + 4), samples: outerRingSamples)]
     }
@@ -339,8 +352,8 @@ public enum TerrainPanorama {
     /// 下書きの画像の範囲のもと。1 画素の角度を `previewCoarseness` 倍にする。
     public static let previewView = PanoramaView(degPerPx: PanoramaView().degPerPx * Double(previewCoarseness))
 
-    /// 眺望を描く最も遠い距離(km)。
-    public static let maxDistanceKm = 140.0
+    /// 設定で選べる最も遠い距離(km)。
+    public static let maxDistanceKm = 200.0
 
     /// 地面に立つ人の目の高さ(m)。
     public static let eyeHeightM = 1.6
@@ -542,7 +555,7 @@ public enum TerrainPanorama {
         let width = view.width
         let height = view.height
         precondition(out.count == width * height, "画像の大きさが合わない")
-        let maxKm = min(maxDistanceKm, grid.reachKm)
+        let maxKm = grid.viewKm
         let light = lightVector()
         let ridgeShade = texture?.ridgeShade ?? palette.ridgeShade
         // 範囲が空(fromX が untilX 以上)なら何も描かない(Android の until と同じ)。
@@ -744,7 +757,7 @@ public enum TerrainPanorama {
         targetM: Double,
         ray: inout PeakRay
     ) -> Double {
-        if distanceKm > min(maxDistanceKm, grid.reachKm) { return .nan }
+        if distanceKm > grid.viewKm { return .nan }
         let target = GeoMath.elevationAngleDeg(observerAltitudeM: eyeM, targetElevationM: targetM, distanceKm: distanceKm)
         let bearing = bearingDeg * .pi / 180
         let se = sin(bearing)
@@ -925,7 +938,7 @@ public enum TerrainPanorama {
     public static func skylineAngles(
         _ grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1, fromDeg: Int = 0, untilDeg: Int = 360
     ) -> [Double] {
-        let maxKm = min(maxDistanceKm, grid.reachKm)
+        let maxKm = grid.viewKm
         var angles: [Double] = []
         var bearingDeg = Double(fromDeg)
         while bearingDeg < Double(untilDeg) {

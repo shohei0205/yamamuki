@@ -49,7 +49,9 @@ class TerrainPanoramaTest {
                 assertContentEquals(draw(false), draw(true))
             }
         }
-        assertEquals(1060, TerrainPanorama.distances.size)
+        // 200 km まで延ばしても、140 km までにたどる地点は変わらない。
+        assertEquals(1060, TerrainPanorama.distances.count { it <= 140 })
+        assertEquals(1131, TerrainPanorama.distances.size)
     }
 
     @Test
@@ -437,10 +439,50 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun drawsAndNamesFarPeaksOnlyWithinTheChosenDistance() {
+        // 北へ 157 km(筑波山から富士山まで)に、標高 3,776 m の山を置く。
+        fun build(km: Int): PanoramaGrid {
+            val rings = TerrainPanorama.rings(km)
+            return PanoramaGrid(rings, rings.map { ring ->
+                FloatArray(ring.samples * ring.samples) {
+                    val east = it % ring.samples * ring.stepKm - ring.halfKm
+                    val north = ring.halfKm - it / ring.samples * ring.stepKm
+                    max(0.0, 3776 * (1 - hypot(east, north - 157) / 15)).toFloat()
+                }
+            }, limitKm = km.toDouble())
+        }
+        val eye = 880.0
+        val fuji = listOf(NearbyMountain(Mountain("fuji", "富士山", 0.0, 0.0, 3776.0), 157.0, 0.0))
+        val view = PanoramaView(degPerPx = 0.1, topDeg = 5.0, bottomDeg = -5.0, leftDeg = 359.0, spanDeg = 2.0)
+        for ((km, seen) in listOf(140 to false, 200 to true)) {
+            val grid = build(km)
+            assertEquals(km.toDouble(), grid.viewKm, 1e-9)
+            assertEquals(grid.viewKm, PanoramaFoot.lowered(grid, eye).viewKm, 1e-9)
+            assertEquals(if (seen) listOf("fuji") else emptyList(),
+                TerrainPanorama.visiblePeaks(grid, eye, fuji).map { it.peak.mountain.id })
+            // 山頂の少し下の行が、地面の色で塗られているか。
+            val row = view.y(GeoMath.elevationAngleDeg(eye, 3000.0, 157.0)).toInt()
+            val direct = IntArray(view.width * view.height)
+            TerrainPanorama.render(grid, eye, view, PanoramaPalette.VIEW, direct)
+            assertEquals(seen, direct[row * view.width + view.width / 2] != TerrainPanorama.SKY)
+            // 本番の描画に使う記録も、同じ距離で打ち切る。
+            val column = PanoramaSequence(grid, eye).prepare(view).columns[view.width / 2]
+            assertTrue(TerrainPanorama.distances[column.sample(column.count - 1)] <= km)
+            assertEquals(seen, column.angle(column.count - 1) > 0)
+        }
+    }
+
+    @Test
     fun ringsFollowTheChosenDistance() {
         // 既定(140 km)は今までの段のまま。
         assertEquals(TerrainPanorama.RINGS, TerrainPanorama.rings(TerrainPanorama.DEFAULT_DISTANCE_KM))
-        assertEquals(TerrainPanorama.DEFAULT_DISTANCE_KM, TerrainPanorama.DISTANCE_CHOICES_KM.last())
+        assertTrue(TerrainPanorama.DEFAULT_DISTANCE_KM in TerrainPanorama.DISTANCE_CHOICES_KM)
+        assertEquals(TerrainPanorama.MAX_DISTANCE_KM, TerrainPanorama.DISTANCE_CHOICES_KM.last().toDouble())
+        // 200 km は、外側の段だけを同じ間隔のまま広げる。
+        val far = TerrainPanorama.rings(200)
+        assertEquals(TerrainPanorama.RINGS.dropLast(1), far.dropLast(1))
+        assertEquals(TerrainPanorama.RINGS.last().stepKm, far.last().stepKm, 1e-9)
+        assertTrue(far.last().halfKm > 200)
         // 短くすると、内側の 2 段の外に、その距離までの 1 段だけを置く。
         for (km in listOf(30, 50)) {
             val rings = TerrainPanorama.rings(km)

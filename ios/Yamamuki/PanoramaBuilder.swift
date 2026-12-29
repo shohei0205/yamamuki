@@ -225,7 +225,7 @@ actor PanoramaBuilder {
             startCover(ring, points, nil)
         }
         if stop.isSet { return nil }
-        let measured = PanoramaGrid(rings: rings, heights: heights)
+        let measured = PanoramaGrid(rings: rings, heights: heights, limitKm: Double(distanceKm))
         // 眺望の届く範囲に地形データが無ければ(遠い沖、海外など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(measured) else { return nil }
         // 同じ地点では、地形の解像度が変わっても最初の視点を保つ。

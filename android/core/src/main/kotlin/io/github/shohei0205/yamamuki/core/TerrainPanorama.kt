@@ -87,13 +87,14 @@ data class PanoramaView(
 /**
  * 視点のまわりの標高(m)。近いほど細かい段([rings]、細かい順)を重ね、各段の点の標高を [heights] に持つ
  * ([TerrainPanorama.ringPoints] と同じ並び。求められない点は NaN)。足もとを下げた格子([PanoramaFoot.lowered])なら、下げ方を [foot] に、
- * 下げる前の格子を [original] に持つ。
+ * 下げる前の格子を [original] に持つ。格子の端より手前でも、[limitKm] km より遠くは描かない(「眺望の距離」)。
  */
 class PanoramaGrid(
     val rings: List<PanoramaRing>,
     internal val heights: List<FloatArray>,
     val foot: PanoramaFoot? = null,
     private val original: PanoramaGrid? = null,
+    val limitKm: Double = TerrainPanorama.MAX_DISTANCE_KM,
 ) {
     // 拡大時だけ、32 点ごとの最高仰角・最後に見えた距離・直前の仰角を保存する。
     // 1 方位は最大 33 組。4,096 方位で配列は約 3.1 MiB。
@@ -128,6 +129,9 @@ class PanoramaGrid(
 
     /** 格子の外側の端(km)。 */
     val reachKm: Double get() = rings.last().halfKm
+
+    /** 地形を描き、山名を出す最も遠い距離(km)。 */
+    val viewKm: Double = min(limitKm, rings.last().halfKm)
 
     /**
      * 視点から東へ [eastKm]・北へ [northKm] の地点の標高(m)。その地点を含む最も細かい段の、周りの 4 点から直線で求める。
@@ -210,7 +214,7 @@ class PanoramaGrid(
     /** 近くから順に標高を求める。方位が同じなら、いったん外れた格子には戻らない。 */
     internal fun rayHeights(east: Double, north: Double, distances: DoubleArray, out: DoubleArray): Int {
         val extent = max(abs(east), abs(north))
-        val reach = reachKm
+        val reach = viewKm
         var k = 0
         for (level in ringArray.indices) {
             val ring = ringArray[level]
@@ -315,17 +319,21 @@ object TerrainPanorama {
     fun fullView(draft: PanoramaView) = PanoramaView(topDeg = draft.topDeg, bottomDeg = draft.bottomDeg)
 
     /** 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。 */
-    val DISTANCE_CHOICES_KM = listOf(30, 50, 140)
+    val DISTANCE_CHOICES_KM = listOf(30, 50, 140, 200)
 
     /** 眺望を描く最も遠い距離の既定(km)。[RINGS] の広さ。 */
     const val DEFAULT_DISTANCE_KM = 140
 
+    /** 200 km を選んだときの格子の段。[RINGS] の外側の段を、同じ 1 km おきのまま 204 km まで広げる。 */
+    private val FAR_RINGS = RINGS.dropLast(1) + PanoramaRing(204.0, 409)
+
     /**
-     * 最も遠い距離 [distanceKm] km までの眺望を作る格子の段。[MAX_DISTANCE_KM] 以上なら [RINGS]。それより短ければ、
+     * 最も遠い距離 [distanceKm] km までの眺望を作る格子の段。既定([DEFAULT_DISTANCE_KM])なら [RINGS]、それより長ければ [FAR_RINGS]。短ければ、
      * [RINGS] の内側の 2 段(16 km まで)の外に、[distanceKm] km までの 1 段を置く(外側の 2 段の代わり)。
      */
     fun rings(distanceKm: Int): List<PanoramaRing> {
-        if (distanceKm >= MAX_DISTANCE_KM) return RINGS
+        if (distanceKm > DEFAULT_DISTANCE_KM) return FAR_RINGS
+        if (distanceKm == DEFAULT_DISTANCE_KM) return RINGS
         val inner = RINGS.take(2)
         return inner + PanoramaRing(max(distanceKm.toDouble(), inner.last().halfKm + 4), OUTER_RING_SAMPLES)
     }
@@ -340,8 +348,8 @@ object TerrainPanorama {
     fun previewView(headingDeg: Double) =
         PREVIEW_VIEW.copy(leftDeg = headingDeg, degPerPx = PREVIEW_VIEW.degPerPx / 3)
 
-    /** 眺望を描く最も遠い距離(km)。 */
-    const val MAX_DISTANCE_KM = 140.0
+    /** 設定で選べる最も遠い距離(km)。 */
+    const val MAX_DISTANCE_KM = 200.0
 
     /** 地面に立つ人の目の高さ(m)。 */
     const val EYE_HEIGHT_M = 1.6
@@ -542,7 +550,7 @@ object TerrainPanorama {
         val width = view.width
         val height = view.height
         require(out.size == width * height) { "画像の大きさが合わない" }
-        val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
+        val maxKm = grid.viewKm
         val light = lightVector()
         val ridgeShade = texture?.ridgeShade ?: palette.ridgeShade
         for (x in fromX until untilX) {
@@ -748,7 +756,7 @@ object TerrainPanorama {
         targetM: Double,
         ray: PeakRay,
     ): Double {
-        if (distanceKm > min(MAX_DISTANCE_KM, grid.reachKm)) return Double.NaN
+        if (distanceKm > grid.viewKm) return Double.NaN
         val target = GeoMath.elevationAngleDeg(eyeM, targetM, distanceKm)
         val bearing = Math.toRadians(bearingDeg)
         val se = sin(bearing)
@@ -904,7 +912,7 @@ object TerrainPanorama {
     fun skylineAngles(
         grid: PanoramaGrid, eyeM: Double, stepDeg: Double = 1.0, fromDeg: Int = 0, untilDeg: Int = 360,
     ): List<Double> {
-        val maxKm = min(MAX_DISTANCE_KM, grid.reachKm)
+        val maxKm = grid.viewKm
         val angles = ArrayList<Double>()
         var bearingDeg = fromDeg.toDouble()
         while (bearingDeg < untilDeg) {

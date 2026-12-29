@@ -279,7 +279,7 @@ final class PanoramaModel: ObservableObject {
         // 画面を描くスレッドとは別のところで計算する。山の一覧が変わって呼び直されたら、前の計算を途中でやめる。
         let firstHeading = visible.isEmpty ? headingDeg : nil
         let task = Task.detached(priority: .userInitiated) { [weak self] () async -> [PanoramaPeak] in
-            let reach = min(TerrainPanorama.maxDistanceKm, image.grid.reachKm)
+            let reach = image.grid.viewKm
             var front: [NearbyMountain] = []
             var rest: [NearbyMountain] = []
             for mountain in mountains {

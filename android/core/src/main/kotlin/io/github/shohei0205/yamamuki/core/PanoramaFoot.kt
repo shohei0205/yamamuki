@@ -86,7 +86,7 @@ class PanoramaFoot(val eyeM: Double, val targetM: Double?, private val keepBaseM
                 }
                 out
             }
-            return PanoramaGrid(grid.rings, heights, foot, grid)
+            return PanoramaGrid(grid.rings, heights, foot, grid, grid.limitKm)
         }
 
         /** 下げる範囲の端(km)。 */
