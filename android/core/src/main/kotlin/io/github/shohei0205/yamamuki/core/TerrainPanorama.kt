@@ -419,17 +419,23 @@ object TerrainPanorama {
     }
 
     /**
-     * 格子の標高 [rawM] を、眺望の地面の高さ(m)にする。海(0 m 未満)とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
+     * 格子の標高 [rawM] を、眺望の地面の高さ(m)にする。負の標高とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
      * 稜線の目安で同じ高さを使う。
      */
     fun surfaceM(rawM: Double): Double = if (rawM.isNaN() || rawM < 0) 0.0 else rawM
 
     /**
      * [grid] で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が [MIN_TERRAIN_FRACTION] 以上なら作れる。
-     * データの外(海外、収録の無い島など)は 0 m の海とみなして描くので、そのまま作ると海の上に山の札が並んでしまう。
+     * データの外(海外、収録の無い島など)は 一律 0 m とみなすので、そのまま作ると平らな面に山の札が並んでしまう。
      * 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
      */
     fun hasTerrain(grid: PanoramaGrid): Boolean = grid.knownFraction(0) >= MIN_TERRAIN_FRACTION
+
+    /** 登録標高がないときだけ、最初に取得した地形の標高を使う。 */
+    fun eyeAltitude(groundM: Double?, terrainM: Double): Double {
+        if (groundM == null || !groundM.isFinite()) return eyeAltitude(surfaceM(terrainM))
+        return eyeAltitude(groundM)
+    }
 
     /** 地面の高さ [groundM] に立つ人の視点の高さ(m、[EYE_ABOVE_GROUND_M] を足す)。地面が分からなければ 0 m に立つとみなす。 */
     fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
@@ -513,21 +519,21 @@ object TerrainPanorama {
                             val north = rowKm * ce
                             val rowRaw = grid.heightAt(east, north)
                             val ground = surfaceM(rowRaw)
-                            val sea = rowRaw.isNaN() || ground <= 0
+                            // 水面は地表データだけで判定する。標高が負の平野もある。
                             // 地図で完全に覆われる画素では、その下の地表の色を求めない。
                             val map = texture?.colorAt(east, north) ?: 0
-                            val shade = if (sea) 1.0 else grid.shade(east, north, light)
+                            val shade = if (rowRaw.isNaN()) 1.0 else grid.shade(east, north, light)
                             val color = if (texture != null && map ushr 24 == 255) {
-                                palette.draped(0, map, sea, shade, texture.shadeStrength)
+                                palette.draped(0, map, false, shade, texture.shadeStrength)
                             } else {
-                                val base = if (sea || cover == null) {
-                                    palette.surface(ground, sea, shade, Double.NaN, 0.0, if (sea) reflection(rowDeg) else 0.0)
+                                val base = if (cover == null) {
+                                    palette.surface(ground, false, shade, Double.NaN, 0.0, 0.0)
                                 } else {
                                     cover.withCover(east, north) { forest, water ->
                                         palette.surface(ground, false, shade, forest, water, if (water > 0) reflection(rowDeg) else 0.0)
                                     }
                                 }
-                                if (texture == null) base else palette.draped(base, map, sea, shade, texture.shadeStrength)
+                                if (texture == null) base else palette.draped(base, map, false, shade, texture.shadeStrength)
                             }
                             out[r * width + x] = palette.hazed(color, haze(rowKm))
                         }
@@ -851,7 +857,7 @@ object TerrainPanorama {
 /**
  * 眺望の色。地面は標高の段彩([stops]、標高(m)と 0xRRGGBB の組を低い順)に陰影を掛け、遠いほど [haze] に近づける。
  * 地表データがあるときは、森林でない地面を [openStops]、森林を [forestStops] の段彩で塗り、森林の割合で混ぜる。
- * 海(標高 0 m 以下・データの外)と水域は [sea] に、映り込む空の色 [skyHorizon] を混ぜる。空そのものは塗らない([PanoramaTone])。
+ * 海と水域は [sea] に、映り込む空の色 [skyHorizon] を混ぜる。空そのものは塗らない([PanoramaTone])。
  */
 class PanoramaPalette(
     internal val stops: List<Pair<Double, Int>>,

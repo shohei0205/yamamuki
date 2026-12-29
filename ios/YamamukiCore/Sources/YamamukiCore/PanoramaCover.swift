@@ -10,9 +10,9 @@ public final class PanoramaCover: @unchecked Sendable {
     let forest: [[UInt8]]
     let water: [[UInt8]]
 
-    /// 水面として塗り始める・塗り切る水域の濃さ(0〜1)。
-    public static let waterLow = 0.15
-    public static let waterHigh = 0.45
+    /// 岸の薄い水色が広がらないよう、水面色に切り替える濃さの幅を絞る。
+    public static let waterLow = 0.27
+    public static let waterHigh = 0.33
 
     public init(rings: [PanoramaRing], forest: [[UInt8]], water: [[UInt8]]) {
         precondition(!rings.isEmpty && rings.count == forest.count && rings.count == water.count, "格子の段と地表の数が合わない")

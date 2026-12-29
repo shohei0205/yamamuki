@@ -61,9 +61,9 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
     }
 
     companion object {
-        /** 水面として塗り始める・塗り切る水域の濃さ(0〜1)。 */
-        const val WATER_LOW = 0.15
-        const val WATER_HIGH = 0.45
+        /** 岸の薄い水色が広がらないよう、水面色に切り替える濃さの幅を絞る。 */
+        const val WATER_LOW = 0.27
+        const val WATER_HIGH = 0.33
 
         /**
          * 段 [ring] の地表を読むズームの段。画素の間隔が段の点の間隔以下の段のうち最も粗い段(どの段も粗いときは最も細かい段)。

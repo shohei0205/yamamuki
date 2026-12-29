@@ -90,6 +90,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -521,7 +522,12 @@ fun DialScreen(
     val landscape = panorama && landscapeRequested
     BackHandler(enabled = landscape) { landscapeRequested = false }
     LandscapeEffect(landscape)
-    val panoramaHeading = panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading
+    // 左右移動のたびに画面全体を組み直さず、描画時に方位を読む。
+    val panoramaHeading = remember { { panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading } }
+    var panoramaDragging by remember { mutableStateOf(false) }
+    val panoramaPanning = panorama && (panoramaDragging || fling.panning)
+    SideEffect { panoramaBuilder?.panning = panoramaPanning }
+    val manualMode by remember { derivedStateOf { panoramaManualHeading != null } }
     LaunchedEffect(panorama) {
         if (!panorama) {
             panoramaReturnJob?.cancel()
@@ -667,13 +673,15 @@ fun DialScreen(
         verticalScale = panoramaExaggeration,
     )
     val currentPanoramaFrame by rememberUpdatedState(panoramaFrame)
-    val panoramaAim = panoramaFrame.fit(
-        PanoramaAim(
-            panoramaHeading,
-            (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov,
-            if (landscape) landscapeTilt else panoramaTilt,
-        ),
-    )
+    val shownFov = (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov
+    // 左右の操作にわずかな上下移動が混ざっても、描画時にだけ傾きを読む。
+    val readTilt = remember(landscape, shownFov, panoramaFrame) {
+        {
+            val tilt = if (landscape) landscapeTilt else panoramaTilt
+            val aim = panoramaFrame.fit(PanoramaAim(0.0, shownFov, tilt))
+            panoramaFrame.displayTilt(aim, fling.tiltPull)
+        }
+    }
 
     // 眺望の方位モードと手動モードを切り替える。
     val togglePanoramaMode: () -> Unit = toggle@{
@@ -683,7 +691,7 @@ fun DialScreen(
         val start = panoramaManualHeading
         if (start == null) {
             // 手動モードは、切り替えたときに見えている向き(ふだんは端末の向き)から始める。
-            panoramaManualHeading = panoramaHeading
+            panoramaManualHeading = panoramaHeading()
             panoramaReturnHeading = null
         } else {
             // 方位モードへは急に切り替えず、見ていた向きから端末の向きまで、近い方へ約 0.5 秒で回す(2D で現在地へ戻るときと同じ)。
@@ -756,6 +764,7 @@ fun DialScreen(
             .pointerInput(showSettings, showSearch, showSurfaceData, panorama, landscape) {
                 // 画面や表示を切り替えたら、慣性の動きは続けない。
                 fling.stop()
+                panoramaDragging = false
                 if (showSettings || showSearch || showSurfaceData) return@pointerInput
                 // 眺望では、ピンチで見える方位の幅を変える。手動モードでは、一本指で横にスワイプして向きを変える
                 // (地図を動かす手動位置モードは使わない)。拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
@@ -834,7 +843,10 @@ fun DialScreen(
                                     }
                                     pending += pan
                                     val started = !dragging && pending.getDistance() > viewConfiguration.touchSlop
-                                    if (started) dragging = true
+                                    if (started) {
+                                        dragging = true
+                                        panoramaDragging = true
+                                    }
                                     if (dragging) {
                                         val step = (if (started) pending else pan) / density.density
                                         swipe(step.x.toDouble(), step.y.toDouble())
@@ -843,6 +855,7 @@ fun DialScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        panoramaDragging = false
                         if (cancelled) fling.stop()
                         if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, dy -> swipe(dx, dy) }
                         if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom, pinchCenter, pinchCenter) }
@@ -973,10 +986,10 @@ fun DialScreen(
         if (panorama) PanoramaScene(
             image = panoramaImage,
             tone = panoramaTone,
-            headingDeg = panoramaHeading,
-            fovDeg = panoramaAim.fovDeg / fling.zoomPull.scale,
-            tiltDeg = panoramaFrame.displayTilt(panoramaAim, fling.tiltPull),
-            zoom = panoramaFrame.zoom(panoramaAim.fovDeg),
+            readHeading = panoramaHeading,
+            fovDeg = shownFov / fling.zoomPull.scale,
+            readTilt = readTilt,
+            zoom = panoramaFrame.zoom(shownFov),
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
             // 横画面プレビューでは、標高は左下の地点の札に出す。
@@ -1080,7 +1093,7 @@ fun DialScreen(
             // 横画面プレビューには、設定・検索・更新・2D/3D の切り替えなどのボタンを出さない。
             PanoramaPreviewOverlay(
                 bar = previewBar,
-                manual = panoramaManualHeading != null,
+                manual = manualMode,
                 onToggleMode = togglePanoramaMode,
                 onExit = { landscapeRequested = false },
                 statusTop = previewChrome.labelTop,
@@ -1225,7 +1238,7 @@ fun DialScreen(
                 iconsShown = panoramaIconsShown,
                 // 左右の丸いボタンとの間を 4dp ずつあける。
                 maxWidth = canvasWidth.dp - (MAP_BUTTON_MARGIN + MAP_BUTTON_SIZE + 4.dp) * 2,
-                manual = panoramaManualHeading != null,
+                manual = manualMode,
                 // 2D にした直後の、消えていく途中のアイコンは押しても何もしない。
                 onOpenLandscape = { if (panorama) landscapeRequested = true },
                 onToggleMode = togglePanoramaMode,

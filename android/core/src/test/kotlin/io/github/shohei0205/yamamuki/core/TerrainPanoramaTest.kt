@@ -57,6 +57,25 @@ class TerrainPanoramaTest {
     private val eye = TerrainPanorama.eyeAltitude(100.0)
 
     @Test
+    fun eyeStaysFixedAtHaruna() {
+        // 榛名山の登録標高と地形 z11 での補間値。従来は足もとを下げても地面の中にいた。
+        val summit = 1218.51
+        val terrain = 1248.6484375
+        val flat = PanoramaGrid(listOf(PanoramaRing(1.0, 81)), listOf(FloatArray(81 * 81) { terrain.toFloat() }))
+        val eyeM = TerrainPanorama.eyeAltitude(summit, flat.heightAt(0.0, 0.0))
+        assertEquals(summit + TerrainPanorama.EYE_ABOVE_GROUND_M, eyeM)
+        val lowered = PanoramaFoot.lowered(flat, eyeM)
+        assertTrue(lowered.heightAt(0.0, 0.0) <= eyeM - 1.99)
+        assertEquals(terrain, lowered.heightAt(0.0, 0.25))
+        assertEquals(terrain + 40, PanoramaFoot.of(flat, eyeM).lower(terrain + 40, 0.05))
+        assertEquals(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, 1217.45))
+        assertEquals(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, Double.NaN))
+        assertEquals(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(null, terrain))
+        assertEquals(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(Double.NaN, terrain))
+        assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(null, Double.NaN))
+    }
+
+    @Test
     fun heightsFromFinestRing() {
         assertEquals(100.0, grid.heightAt(0.5, -1.0), 1e-3)
         assertEquals(1100.0, grid.heightAt(0.0, 10.0), 1.0)

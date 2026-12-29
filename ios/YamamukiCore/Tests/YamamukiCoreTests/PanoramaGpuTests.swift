@@ -50,14 +50,14 @@ final class PanoramaGpuTests: XCTestCase {
     }
 
     #if canImport(Metal)
-    /// 山と谷・海・データの外のある地形を、CPU と Metal で描き比べる。GPU は単精度で計算するので、稜線の境目など
+    /// 山と谷・低地・データの外のある地形を、CPU と Metal で描き比べる。GPU は単精度で計算するので、稜線の境目など
     /// ごく一部の画素だけ違ってよい。
     func testMetalDrawsLikeCpu() throws {
         guard let renderer = PanoramaGpuRenderer.make() else { throw XCTSkip("Metal を使えない環境") }
         let rings = [PanoramaRing(halfKm: 4, samples: 161), PanoramaRing(halfKm: 40, samples: 401)]
         func ground(_ e: Double, _ n: Double) -> Float {
             if e < -30 { return .nan }  // データの外
-            if n < -25 { return -5 }  // 海
+            if n < -25 { return -5 }  // 低地
             let hills: Double = 900 * sin(e / 3) * cos(n / 5)
             let slope: Double = 1 - hypot(e - 8, n - 20) / 6
             let mountain: Double = max(0, 2500 * slope)

@@ -47,6 +47,25 @@ final class TerrainPanoramaTests: XCTestCase {
     })
     private let eye = TerrainPanorama.eyeAltitude(100)
 
+    func testEyeStaysFixedAtHaruna() {
+        // 榛名山の登録標高と地形 z11 での補間値。従来は足もとを下げても地面の中にいた。
+        let summit = 1218.51
+        let terrain = 1248.6484375
+        let flat = PanoramaGrid(rings: [PanoramaRing(halfKm: 1, samples: 81)],
+                                heights: [[Float](repeating: Float(terrain), count: 81 * 81)])
+        let eyeM = TerrainPanorama.eyeAltitude(summit, terrainM: flat.heightAt(0, 0))
+        XCTAssertEqual(eyeM, summit + TerrainPanorama.eyeAboveGroundM)
+        let lowered = PanoramaFoot.lowered(flat, eyeM: eyeM)
+        XCTAssertLessThanOrEqual(lowered.heightAt(0, 0), eyeM - 1.99)
+        XCTAssertEqual(lowered.heightAt(0, 0.25), terrain)
+        XCTAssertEqual(PanoramaFoot.of(flat, eyeM: eyeM).lower(terrain + 40, distanceKm: 0.05), terrain + 40)
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, terrainM: 1217.45))
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(summit), TerrainPanorama.eyeAltitude(summit, terrainM: .nan))
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(nil, terrainM: terrain))
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(terrain), TerrainPanorama.eyeAltitude(.nan, terrainM: terrain))
+        XCTAssertEqual(TerrainPanorama.eyeAboveGroundM, TerrainPanorama.eyeAltitude(nil, terrainM: .nan))
+    }
+
     func testHeightsFromFinestRing() {
         XCTAssertEqual(grid.heightAt(0.5, -1), 100, accuracy: 1e-3)
         XCTAssertEqual(grid.heightAt(0, 10), 1100, accuracy: 1)

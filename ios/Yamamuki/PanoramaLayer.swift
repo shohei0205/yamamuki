@@ -81,6 +81,7 @@ actor PanoramaBuilder {
         tiles.insert(tile, at: 0)
     }
 
+    private var initialTerrain: (lat: Double, lon: Double, height: Double)?
     private var lastPreview: (key: PanoramaPreviewKey, image: PanoramaImage)?
 
     /// 眺望の格子の段を、その場で計算したときの視点と標高、地表の濃さ(読んでいれば)。
@@ -306,7 +307,15 @@ actor PanoramaBuilder {
         let measured = PanoramaGrid(rings: rings, heights: heights)
         // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(measured) else { return nil }
-        let eyeM = TerrainPanorama.eyeAltitude(groundM ?? measured.heightAt(0, 0))
+        // 同じ地点では、地形の解像度が変わっても最初の視点を保つ。
+        let terrainM: Double
+        if let initialTerrain, initialTerrain.lat == lat, initialTerrain.lon == lon {
+            terrainM = initialTerrain.height
+        } else {
+            terrainM = measured.heightAt(0, 0)
+            initialTerrain = (lat, lon, terrainM)
+        }
+        let eyeM = TerrainPanorama.eyeAltitude(groundM, terrainM: terrainM)
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         let grid = PanoramaFoot.lowered(measured, eyeM: eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。
@@ -1041,6 +1050,7 @@ struct PanoramaSceneView: View {
                 Canvas { context, size in
                     draw(&context, size: size, labels: labels)
                 }
+                .clipped() // 拡大してもステータスバーの裏に地形を描かない。
                 .onChange(of: image != nil && labelState.tracker.animating) { labelsAnimating = $0 }
                 .onAppear { labelsAnimating = image != nil && labelState.tracker.animating }
             }
