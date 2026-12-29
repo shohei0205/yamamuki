@@ -9,10 +9,13 @@ public final class PanoramaSequence: @unchecked Sendable {
     public let eyeM: Double
     private let cache = NSCache<NSNumber, Column>()
 
-    public init(grid: PanoramaGrid, eyeM: Double) {
+    public init(grid: PanoramaGrid, eyeM: Double, cover: PanoramaCover? = nil, texture: PanoramaTexture? = nil) {
+        self.cover = cover
+        self.texture = texture
         self.grid = grid
         self.eyeM = eyeM
-        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.totalCostLimit = 12 * 1024 * 1024
+        strips.totalCostLimit = 12 * 1024 * 1024
     }
 
     struct Sample: Sendable {
@@ -39,26 +42,118 @@ public final class PanoramaSequence: @unchecked Sendable {
 
     public struct Frame: Sendable {
         let columns: [Column]
+    }
 
-        /// 列の開始位置に続けて、各区間の両端の仰角と距離を並べる。負の距離は尾根の境目を表す。
-        public func pack(_ view: PanoramaView) -> [Float] {
-            let distances = TerrainPanorama.distances
-            var out = [Float](repeating: 0, count: columns.count + 1)
-            for (x, col) in columns.enumerated() {
-                out[x] = Float((out.count - columns.count - 1) / 4)
-                let end = min(col.steps.count, col.first(view, 0) + 1)
-                for i in col.first(view, view.height)..<end {
-                    let step = col.steps[i]
-                    let k = step.index
-                    out.append(Float(step.angle))
-                    out.append(k == 0 ? -1e30 : Float(step.before))
-                    out.append(Float(step.ridge ? -distances[k] : distances[k]))
-                    out.append(k == 0 ? 0 : Float(distances[k - 1]))
+    private let strips = NSCache<NSNumber, Strip>()
+    public let cover: PanoramaCover?
+    public let texture: PanoramaTexture?
+
+    final class Strip: Sendable {
+        let top: Double
+        let step: Double
+        let values: [UInt32]
+
+        init(_ view: PanoramaView, _ values: [UInt32]) {
+            top = view.topDeg
+            step = view.degPerPx
+            self.values = values
+        }
+
+        func offset(_ view: PanoramaView) -> Int? {
+            guard step == view.degPerPx else { return nil }
+            let shift = (top - view.topDeg) / step
+            let row = Int(shift.rounded())
+            return abs(shift - Double(row)) < 1e-7 && row < values.count && row > -view.height ? row : nil
+        }
+    }
+
+    struct Slice: Sendable {
+        let strip: Strip
+        let first: Int
+    }
+
+    public struct Colors: Sendable {
+        let slices: [Slice]
+        let height: Int
+        public let shade: Double
+
+        // 空は 0、通常は負、稜線の先頭は正。符号付きで扱うと絶対値が 2 の 24 乗以下に収まる。
+        public func pack() -> [Float] {
+            var out = [Float](repeating: 0, count: slices.count * height)
+            for (x, slice) in slices.enumerated() {
+                for y in 0..<height {
+                    out[y * slices.count + x] = Float(Int32(bitPattern: slice.strip.values[slice.first + y]))
                 }
             }
-            out[columns.count] = Float((out.count - columns.count - 1) / 4)
             return out
         }
+
+        public func draw(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int) {
+            for x in from..<until {
+                let slice = slices[x]
+                var previous = false
+                for y in 0..<height {
+                    let code = Int32(bitPattern: slice.strip.values[slice.first + y])
+                    let ridge = code > 0 && y > 0
+                    var value = UInt32(bitPattern: -abs(code))
+                    if y < height - 2 {
+                        if ridge { value = TerrainPanorama.darken(value, shade) }
+                        if previous { value = TerrainPanorama.darken(value, shade) }
+                    }
+                    out[y * slices.count + x] = value
+                    previous = ridge
+                }
+            }
+        }
+    }
+
+    public func colors(_ view: PanoramaView, workers: Int = 1) -> Colors {
+        var result = [[Slice]](repeating: [], count: workers)
+        result.withUnsafeMutableBufferPointer { buffer in
+            let parts = buffer
+            DispatchQueue.concurrentPerform(iterations: workers) { i in
+                let range = (view.width * i / workers)..<(view.width * (i + 1) / workers)
+                parts[i] = range.map { self.slice(view, $0) }
+            }
+        }
+        return Colors(slices: result.flatMap { $0 }, height: view.height, shade: texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
+    }
+
+    private func slice(_ view: PanoramaView, _ x: Int) -> Slice {
+        let direction = view.leftDeg + (Double(x) + 0.5) * view.degPerPx
+        let key = NSNumber(value: Int64((Heading.normalize(direction) * 1e9).rounded()) % 360_000_000_000)
+        let old = strips.object(forKey: key)
+        let offset = old?.offset(view)
+        if let old, let offset, offset >= 0 && offset + view.height <= old.values.count {
+            return Slice(strip: old, first: offset)
+        }
+        let frame = Frame(columns: [column(direction)])
+        var values = [UInt32](repeating: 0, count: view.height)
+        func fill(_ first: Int, _ end: Int) {
+            if first >= end { return }
+            // 稜線の開始を判定するため、上に 1 行余分に含める。
+            let start = max(0, first - 1)
+            let v = PanoramaView(degPerPx: view.degPerPx, topDeg: view.topDeg - Double(start) * view.degPerPx,
+                                 bottomDeg: view.topDeg - Double(end) * view.degPerPx,
+                                 leftDeg: view.leftDeg + Double(x) * view.degPerPx, spanDeg: view.degPerPx)
+            var data = [UInt32](repeating: 0, count: end - start)
+            data.withUnsafeMutableBufferPointer {
+                TerrainPanorama.render(grid, eyeM: eyeM, view: v, palette: .view, into: $0, cover: cover,
+                                       texture: texture, sequence: frame, markRidges: true)
+            }
+            if end - start == view.height { values = data }
+            else { values.replaceSubrange(first..<end, with: data.dropFirst(first - start)) }
+        }
+        if let old, let offset {
+            let first = max(0, 1 - offset)
+            let end = min(view.height, old.values.count - offset)
+            if first < end { values.replaceSubrange(first..<end, with: old.values[(first + offset)..<(end + offset)]) }
+            fill(0, first)
+            fill(end, view.height)
+        } else { fill(0, view.height) }
+        let strip = Strip(view, values)
+        strips.setObject(strip, forKey: key, cost: 160 + values.capacity * 4)
+        return Slice(strip: strip, first: 0)
     }
 
     public func prepare(_ view: PanoramaView, workers: Int = 1) -> Frame {

@@ -15,6 +15,25 @@ final class PanoramaSequenceTests: XCTestCase {
         for x in 0..<4 { XCTAssertTrue(full.columns[1 + 3 * x] === part.columns[x]) }
     }
 
+    func testStripsMatchAfterPanningCroppingAndChangingScale() {
+        let grid = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 81 * 81)])
+        let seq = PanoramaSequence(grid: grid, eyeM: 105)
+        for (step, top, bottom) in [(0.125, 12.0, -12.0), (0.125, 14, -10), (0.125, 12, -12),
+                                    (0.125, 1.125, -3), (0.125, 1.0625, -12), (0.375, 12, -12), (0.125, 0.125, 0)] {
+            let v = PanoramaView(degPerPx: step, topDeg: top, bottomDeg: bottom, leftDeg: 353, spanDeg: 14)
+            let expected = TerrainPanorama.render(grid, eyeM: 105, view: v, palette: .view)
+            let colors = seq.colors(v, workers: 3)
+            var actual = [UInt32](repeating: 0, count: expected.count)
+            actual.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
+            XCTAssertEqual(expected, actual)
+            let packed = colors.pack()
+            for i in packed.indices {
+                let slice = colors.slices[i % v.width]
+                XCTAssertEqual(slice.strip.values[slice.first + i / v.width], UInt32(bitPattern: Int32(packed[i])))
+            }
+        }
+    }
+
     func testHiddenValleyAndTransparentMapMatchDirectRendering() {
         let heights: [Float] = (0..<(81 * 81)).map { i in
             switch i / 81 {
@@ -35,8 +54,6 @@ final class PanoramaSequenceTests: XCTestCase {
         let frame = sequence.prepare(view, workers: 3)
         for (top, bottom) in [(12.0, -12.0), (5, -12), (12, 8)] {
             let v = PanoramaView(degPerPx: 0.125, topDeg: top, bottomDeg: bottom, leftDeg: 353, spanDeg: 14)
-            let packed = frame.pack(v)
-            XCTAssertEqual(packed.count, v.width + 1 + Int(packed[v.width]) * 4)
             for texture in [nil, map] {
                 let expected = TerrainPanorama.render(grid, eyeM: 105, view: v, palette: .view, cover: cover, texture: texture)
                 var actual = [UInt32](repeating: 0, count: expected.count)
@@ -45,6 +62,10 @@ final class PanoramaSequenceTests: XCTestCase {
                                            cover: cover, texture: texture, sequence: frame)
                 }
                 XCTAssertEqual(expected, actual)
+                let colors = PanoramaSequence(grid: grid, eyeM: 105, cover: cover, texture: texture).colors(v, workers: 3)
+                actual.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
+                XCTAssertEqual(expected, actual)
+                XCTAssertEqual(colors.pack().count, actual.count)
             }
         }
     }

@@ -458,6 +458,7 @@ object TerrainPanorama {
         texture: PanoramaTexture? = null,
         rememberRays: Boolean = false,
         sequence: PanoramaSequence.Frame? = null,
+        markRidges: Boolean = false,
     ) {
         val width = view.width
         val height = view.height
@@ -517,7 +518,8 @@ object TerrainPanorama {
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         val ridge = column?.ridge(sample) ?: (d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO))
                         if (top < height && ridge) {
-                            for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
+                            if (markRidges) out[top * width + x] = -out[top * width + x]
+                            else for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
                         }
                         for (r in start until top) {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
@@ -569,7 +571,8 @@ object TerrainPanorama {
             if (recording != null) grid.rememberRay(bearing, eyeM, recording.copyOf(sample / 32 * 3))
             // 空との境(稜線)にも線を引く。
             if (top in 1 until height) {
-                for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
+                if (markRidges) out[top * width + x] = -out[top * width + x]
+                else for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
             }
         }
     }
@@ -861,7 +864,7 @@ object TerrainPanorama {
      */
     private fun reflection(angleDeg: Double): Double = MAX_REFLECTION * exp(-max(0.0, -angleDeg) / REFLECTION_DEG)
 
-    private fun darken(color: Int, factor: Double): Int {
+    internal fun darken(color: Int, factor: Double): Int {
         fun c(shift: Int) = ((color shr shift and 0xFF) * factor).roundToInt().coerceIn(0, 255)
         return (color and 0xFF000000.toInt()) or (c(16) shl 16) or (c(8) shl 8) or c(0)
     }

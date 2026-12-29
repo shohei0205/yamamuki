@@ -22,6 +22,8 @@ public struct PanoramaTexture: Sendable {
         }
     }
 
+    /// 同じ地図を参照している間だけ、生成した地表色を使う。
+    public let id = UUID()
     public let layers: [Layer]
     /// 地図に掛ける地形の陰影の強さ(0 で陰影なし)。もとから陰影のある地図では弱くする。
     public let shadeStrength: Double

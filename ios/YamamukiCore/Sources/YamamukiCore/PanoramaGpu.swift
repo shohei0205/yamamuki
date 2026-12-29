@@ -27,6 +27,20 @@ public struct PanoramaGpuInput: Sendable {
 
     fileprivate let scene = UUID()
 
+    /// 地表色を生成済みのときは、格子と地図を転送しない。
+    public init(view: PanoramaView, ridgeShade: Double) {
+        width = view.width
+        height = view.height
+        ints = [Int32](repeating: 0, count: Self.intHeader)
+        floats = [Float](repeating: 0, count: Self.floatHeader)
+        heights = [0]
+        cover = [0]
+        texture = nil
+        ints[0] = Int32(width)
+        ints[1] = Int32(height)
+        floats[5] = Float(ridgeShade)
+    }
+
     /// 同じ眺望で範囲だけを変える。標高・地表・地図の配列を作り直さない。
     public func changingView(_ view: PanoramaView) -> Self {
         var next = self
@@ -160,6 +174,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
         var packed = input.floats
         var offset: Int32 = 0
         if let sequence {
+            guard sequence.count == out.count else { return false }
             offset = Int32(packed.count)
             packed.append(contentsOf: sequence)
         }
@@ -409,6 +424,22 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             int width = I[0];
             int height = I[1];
             if (x >= width) return;
+            if (sequenceOffset != 0) {
+                bool previous = false;
+                for (int y = 0; y < height; y++) {
+                    int p = y * width + x;
+                    float code = F[sequenceOffset + p];
+                    uint value = uint(-int(abs(code)));
+                    bool ridge = y > 0 && code > 0.0;
+                    if (y < height - 2) {
+                        if (ridge) value = pack(roundc(rgbu(value) * F[5]));
+                        if (previous) value = pack(roundc(rgbu(value) * F[5]));
+                    }
+                    previous = ridge;
+                    P[p] = value;
+                }
+                return;
+            }
             float topDeg = F[0];
             float degPerPx = F[1];
             float eyeM = F[2];
@@ -425,31 +456,13 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             float previousKm = 0.0;
             float previousAngle = -1.0e30;
             float dist = START_KM;
-            int k = 0;
-            int end = 0;
-            if (sequenceOffset != 0) {
-                int base = sequenceOffset + width + 1;
-                k = base + 4 * int(F[sequenceOffset + x]);
-                end = base + 4 * int(F[sequenceOffset + x + 1]);
-            }
-            while (sequenceOffset == 0 ? dist <= maxKm : k < end) {
-                float angle;
-                bool ridge;
-                if (sequenceOffset != 0) {
-                    angle = F[k];
-                    previousAngle = F[k + 1];
-                    dist = abs(F[k + 2]);
-                    ridge = F[k + 2] < 0.0;
-                    previousKm = F[k + 3];
-                    k += 4;
-                } else {
-                    float raw = heightAt(d, dist * se, dist * ce);
-                    float g = (missing(raw) || raw < 0.0) ? 0.0 : raw;
-                    float dm = dist * 1000.0;
-                    float drop = dm * dm / (2.0 * EARTH_RADIUS_M) * (1.0 - REFRACTION);
-                    angle = atan2(g - eyeM - drop, dm) * 180.0 / M_PI_F;
-                    ridge = dist - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO);
-                }
+            while (dist <= maxKm) {
+                float raw = heightAt(d, dist * se, dist * ce);
+                float g = (missing(raw) || raw < 0.0) ? 0.0 : raw;
+                float dm = dist * 1000.0;
+                float drop = dm * dm / (2.0 * EARTH_RADIUS_M) * (1.0 - REFRACTION);
+                float angle = atan2(g - eyeM - drop, dm) * 180.0 / M_PI_F;
+                bool ridge = dist - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO);
                 if (angle >= maxAngle) {
                     int row = int(floor(clamp((topDeg - angle) / degPerPx, -1.0, float(height) + 1.0)));
                     if (row < top) {

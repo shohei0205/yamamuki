@@ -536,7 +536,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     ): IntArray = coroutineScope {
         val width = view.width
         val pixels = IntArray(width * view.height)
-        // 見通しのよい平野では遠くまでほぼ全ての区間が残る。360° 分の転送用配列を同時に持たない。
+        // 見通しのよい平野では遠くまでほぼ全ての区間が残る。360° 分の色と転送用配列を同時に持たない。
         if (prepare && width > 1200) {
             for (x in 0 until width step 1200) {
                 ensureActive()
@@ -554,27 +554,29 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         val started = SystemClock.elapsedRealtime()
         val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_PANORAMA_WORKERS)
         val frame = if (prepare) {
-            val sequence = geometry?.takeIf { it.grid === grid && it.eyeM == eyeM }
-                ?: PanoramaSequence(grid, eyeM).also { geometry = it }
+            val sequence = geometry?.takeIf { it.grid === grid && it.eyeM == eyeM && it.cover === cover && it.texture === texture }
+                ?: PanoramaSequence(grid, eyeM, cover, texture).also { geometry = it }
             val parts = (0 until workers).map { i ->
                 async {
                     val from = width * i / workers
                     val until = width * (i + 1) / workers
-                    if (panning) withContext(background) { sequence.prepare(view, from, until) }
-                    else sequence.prepare(view, from, until)
+                    if (panning) withContext(background) { sequence.colors(view, from, until) }
+                    else sequence.colors(view, from, until)
                 }
             }.awaitAll()
-            sequence.join(parts)
+            sequence.combine(parts)
         } else null
         val onGpu = if (gpu && !panning) {
             val cached = gpuInput
-            val input = if (cached != null && gpuGrid.get() === grid) {
+            val input = if (frame != null) {
+                PanoramaGpuInput(view, texture?.ridgeShade ?: PanoramaPalette.VIEW.ridgeShade)
+            } else if (cached != null && gpuGrid.get() === grid) {
                 PanoramaGpuInput(cached, view)
             } else {
                 PanoramaGpuInput(grid, eyeM, view, PanoramaPalette.VIEW, cover, texture)
             }
-            val drawn = renderOnGpu(input, pixels, frame?.pack(view))
-            gpuGrid = java.lang.ref.WeakReference(grid)
+            val drawn = renderOnGpu(input, pixels, frame?.pack())
+            gpuGrid = java.lang.ref.WeakReference(if (frame == null) grid else null)
             gpuInput = if (drawn) input else null
             drawn
         } else false
@@ -594,7 +596,8 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                         val from = next.getAndAdd(batch)
                         if (from >= width) break
                         val until = minOf(width, from + batch)
-                        fun renderColumns() = TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels, from, until, cover, texture, sequence = frame)
+                        fun renderColumns() = frame?.draw(pixels, from, until)
+                            ?: TerrainPanorama.render(grid, eyeM, view, PanoramaPalette.VIEW, pixels, from, until, cover, texture)
                         if (moving) withContext(background) { renderColumns() } else renderColumns()
                         onProgress(done.addAndGet(until - from).toFloat() / width)
                     }

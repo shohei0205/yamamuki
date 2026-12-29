@@ -29,6 +29,20 @@ class PanoramaGpuInput {
     val cover: IntArray
     val texture: PanoramaTexture?
 
+    /** 色を生成済みなら、格子・地表・地図は転送せず、未使用のバッファには 1 要素だけ渡す。 */
+    constructor(view: PanoramaView, ridgeShade: Double) {
+        width = view.width
+        height = view.height
+        ints = IntArray(INT_HEADER)
+        ints[0] = width
+        ints[1] = height
+        floats = FloatArray(FLOAT_HEADER)
+        floats[5] = ridgeShade.toFloat()
+        heights = floatArrayOf(0f)
+        cover = intArrayOf(0)
+        texture = null
+    }
+
     /** 同じ眺望で範囲だけを変える。標高・地表・地図の配列を作り直さない。 */
     constructor(source: PanoramaGpuInput, view: PanoramaView) {
         width = view.width
@@ -108,7 +122,7 @@ class PanoramaGpuInput {
     }
 }
 
-/** 眺望を描く OpenGL ES 3.1 のコンピュートシェーダー。1 つのスレッドが画像の 1 列を、[TerrainPanorama.render] と同じ手順で描く。 */
+/** 眺望を描く OpenGL ES 3.1 のコンピュートシェーダー。下書きは列ごとに描き、本番は画素ごとに稜線を重ねる。 */
 object PanoramaGpuShader {
     /** 1 つのワークグループのスレッドの数(列の数)。 */
     const val LOCAL_SIZE = 64
@@ -358,40 +372,18 @@ uint paintRow(int r, float se, float ce, float previousAngle, float previousKm, 
     return pack(blend(color, rgb(I[8]), haze));
 }
 
-// 0 は下書き。正なら F の末尾に列ごとの開始位置と斜面が続く。
+// 正なら F の末尾に地表色が並ぶ。符号で稜線の先頭を表す。
 uniform int sequenceOffset;
-int segment(int lo, int hi, int r) {
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / 8) * 4;
-        if ((F[0] - F[mid]) / F[1] >= float(r + 1)) lo = mid + 4;
-        else hi = mid;
-    }
-    return lo;
-}
-
-void fromSequence(int x, int y, int width, int height, float se, float ce) {
-    int base = sequenceOffset + width + 1;
-    int a = base + 4 * int(F[sequenceOffset + x]);
-    int end = base + 4 * int(F[sequenceOffset + x + 1]);
-    int k = segment(a, end, y);
-    int pixel = y * width + x;
-    if (k >= end) {
-        P[pixel] = 0u;
-        return;
-    }
-    uint value = paintRow(y, se, ce, F[k + 1], F[k + 3], F[k], abs(F[k + 2]));
-    // 元の列描画と同じく、奥の斜面が現れる境目と空との境目の下 2 行に線を入れる。
+void fromSequence(int x, int y, int width, int height) {
+    int p = y * width + x;
+    int i = sequenceOffset + p;
+    float code = F[i];
+    uint value = uint(-int(abs(code)));
     if (y < height - 2) {
-        for (int dy = 0; dy < 2; dy++) {
-            int row = y - dy;
-            if (row <= 0) break;
-            if ((F[0] - F[k]) / F[1] < float(row)) continue;
-            k = segment(k + 4, end, row - 1);
-            if (k == end || F[k + 2] < 0.0) value = pack(roundc(rgbu(value) * F[5]));
-            if (k == end) break;
-        }
+        if (y > 0 && code > 0.0) value = pack(roundc(rgbu(value) * F[5]));
+        if (y > 1 && F[i - width] > 0.0) value = pack(roundc(rgbu(value) * F[5]));
     }
-    P[pixel] = value;
+    P[p] = value;
 }
 
 void main() {
@@ -399,20 +391,19 @@ void main() {
     int width = I[0];
     int height = I[1];
     if (x >= width) return;
+    if (sequenceOffset != 0) {
+        int y = int(gl_WorkGroupID.y) * 8 + int(gl_LocalInvocationID.x) / 8;
+        if (y < height) fromSequence(x, y, width, height);
+        return;
+    }
     float topDeg = F[0];
     float degPerPx = F[1];
     float eyeM = F[2];
     float maxKm = F[3];
 
-
     float bearing = radians(F[7] + (float(x) + 0.5) * degPerPx);
     float se = sin(bearing);
     float ce = cos(bearing);
-    if (sequenceOffset != 0) {
-        int y = int(gl_WorkGroupID.y) * 8 + int(gl_LocalInvocationID.x) / 8;
-        if (y < height) fromSequence(x, y, width, height, se, ce);
-        return;
-    }
     // 下書きは列をたどってすぐに描く。
     for (int y = 0; y < height; y++) P[y * width + x] = 0u;
     int top = height;

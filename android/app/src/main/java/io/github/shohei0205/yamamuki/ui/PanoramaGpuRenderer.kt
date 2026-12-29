@@ -40,7 +40,7 @@ class PanoramaGpuRenderer : AutoCloseable {
 
     /** [input] の眺望を [out](幅 × 高さ、0xAARRGGBB)に描く。描けたら true。 */
     fun render(input: PanoramaGpuInput, out: IntArray, sequence: FloatArray? = null): Boolean {
-        if (out.size != input.width * input.height) {
+        if (out.size != input.width * input.height || (sequence != null && sequence.size != out.size)) {
             Log.w(TAG, "画像の大きさが合わないので、GPU で描きません")
             return false
         }
@@ -156,7 +156,7 @@ class PanoramaGpuRenderer : AutoCloseable {
         if (sequence == null) {
             GLES31.glDispatchCompute((input.width + PanoramaGpuShader.LOCAL_SIZE - 1) / PanoramaGpuShader.LOCAL_SIZE, 1, 1)
         } else {
-            // 同じ方位の区間を近くの画素で共有しやすいよう、64 スレッドを 8 × 8 画素に割り当てる。
+            // 隣り合う地表色をまとめて読むため、64 スレッドを 8 × 8 画素に割り当てる。
             GLES31.glDispatchCompute((input.width + 7) / 8, (input.height + 7) / 8, 1)
         }
         GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)

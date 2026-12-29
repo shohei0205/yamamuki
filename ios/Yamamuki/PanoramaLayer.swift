@@ -494,10 +494,12 @@ actor PanoramaBuilder {
             }
             return pixels
         }
-        let frame: PanoramaSequence.Frame?
+        let frame: PanoramaSequence.Colors?
         if prepare {
-            if geometry?.grid !== grid || geometry?.eyeM != eyeM { geometry = PanoramaSequence(grid: grid, eyeM: eyeM) }
-            frame = geometry?.prepare(view, workers: min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers))
+            if geometry?.grid !== grid || geometry?.eyeM != eyeM || geometry?.cover !== cover || geometry?.texture?.id != texture?.id {
+                geometry = PanoramaSequence(grid: grid, eyeM: eyeM, cover: cover, texture: texture)
+            }
+            frame = geometry?.colors(view, workers: min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers))
         } else {
             frame = nil
         }
@@ -505,14 +507,16 @@ actor PanoramaBuilder {
         var onGpu = false
         if gpu, let renderer = gpuRendererIfAvailable() {
             let input: PanoramaGpuInput
-            if gpuGrid === grid, let gpuInput {
+            if let frame {
+                input = PanoramaGpuInput(view: view, ridgeShade: frame.shade)
+            } else if gpuGrid === grid, let gpuInput {
                 input = gpuInput.changingView(view)
             } else {
                 input = PanoramaGpuInput(grid: grid, eyeM: eyeM, view: view, palette: .view, cover: cover, texture: texture)
             }
-            gpuGrid = grid
+            gpuGrid = frame == nil ? grid : nil
             gpuInput = input
-            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0, sequence: frame?.pack(view)) }
+            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0, sequence: frame?.pack()) }
             if !onGpu {
                 Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
                 gpuInput = nil
@@ -534,8 +538,12 @@ actor PanoramaBuilder {
                         let from = next.add(batch) - batch
                         if from >= width { break }
                         let until = min(width, from + batch)
-                        TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
-                            fromX: from, untilX: until, cover: cover, texture: texture, sequence: frame)
+                        if let frame {
+                            frame.draw(out, from: from, until: until)
+                        } else {
+                            TerrainPanorama.render(grid, eyeM: eyeM, view: view, palette: .view, into: out,
+                                                   fromX: from, untilX: until, cover: cover, texture: texture)
+                        }
                         progress(0.8 + 0.2 * Double(rendered.add(until - from)) / Double(width))
                     }
                 }

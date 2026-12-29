@@ -480,7 +480,7 @@ public enum TerrainPanorama {
         untilX: Int? = nil,
         cover: PanoramaCover? = nil,
         texture: PanoramaTexture? = nil,
-        rememberRays: Bool = false, sequence: PanoramaSequence.Frame? = nil
+        rememberRays: Bool = false, sequence: PanoramaSequence.Frame? = nil, markRidges: Bool = false
     ) {
         let width = view.width
         let height = view.height
@@ -544,7 +544,8 @@ public enum TerrainPanorama {
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         let ridge = step?.ridge ?? (d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio))
                         if top < height && ridge {
-                            for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) }
+                            if markRidges { out[top * width + x] = 0 &- out[top * width + x] }
+                            else { for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) } }
                         }
                         for r in start..<top {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
@@ -597,7 +598,8 @@ public enum TerrainPanorama {
             if record { grid.rememberRay(bearing, eye: eyeM, ray: recording) }
             // 空との境(稜線)にも線を引く。
             if top >= 1 && top < height {
-                for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) }
+                if markRidges { out[top * width + x] = 0 &- out[top * width + x] }
+                else { for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) } }
             }
         }
     }
@@ -867,7 +869,7 @@ public enum TerrainPanorama {
     /// `angleDeg` は水面を見る角度(見下ろすと負)。
     private static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
 
-    private static func darken(_ color: UInt32, _ factor: Double) -> UInt32 {
+    static func darken(_ color: UInt32, _ factor: Double) -> UInt32 {
         func c(_ shift: UInt32) -> UInt32 { UInt32(min(max((Double(color >> shift & 0xFF) * factor).rounded(), 0), 255)) }
         return (color & 0xFF00_0000) | c(16) << 16 | c(8) << 8 | c(0)
     }

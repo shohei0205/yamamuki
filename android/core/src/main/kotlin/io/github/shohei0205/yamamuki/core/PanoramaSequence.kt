@@ -8,55 +8,132 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
 
 /**
  * 視点から見える斜面を方位ごとに記録する。画素の高さやテクスチャには依存しない。
- * 格子や目の高さが変われば作り直し、同じ方位なら拡大率や地図を変えても再利用する。
+ * 格子・目の高さ・地表・地図が変われば作り直す。色は仰角の刻みが合う範囲だけ使い回す。
  */
-class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double) {
+class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: PanoramaCover? = null, val texture: PanoramaTexture? = null) {
     private val cache = LinkedHashMap<Long, Column>(128, 0.75f, true)
     private var bytes = 0
 
     /** 画面の左右に並ぶ列。各列の中には距離と角度だけを持ち、行番号は描くときに求める。 */
-    class Frame internal constructor(internal val columns: Array<Column>) {
-        /** GPU には画面の高さに交わる部分だけ送る。列の始まりの後に、各区間を 4 要素ずつ並べる。 */
-        fun pack(view: PanoramaView): FloatArray {
-            val starts = IntArray(columns.size)
-            val ends = IntArray(columns.size)
-            var size = columns.size + 1
-            for ((x, col) in columns.withIndex()) {
-                starts[x] = col.first(view, view.height)
-                ends[x] = min(col.count, col.first(view, 0) + 1)
-                size += 4 * (ends[x] - starts[x])
+    class Frame internal constructor(internal val columns: Array<Column>)
+
+    // 通常の不透明色は負の Int、稜線の先頭は符号を反転した正の値、空は 0。
+    // RGB を含む絶対値は 2 の 24 乗以下なので、GPU に Float で渡しても欠けない。
+    internal class Strip(val top: Double, val step: Double, val values: IntArray) {
+        fun offset(view: PanoramaView): Int? {
+            if (step != view.degPerPx) return null
+            val shift = (top - view.topDeg) / step
+            val row = shift.roundToInt()
+            return row.takeIf { abs(shift - it) < 1e-7 && it < values.size && it > -view.height }
+        }
+    }
+
+    internal class Slice(val strip: Strip, val first: Int)
+
+    class Colors internal constructor(internal val slices: Array<Slice>, val height: Int, private val shade: Double) {
+        fun pack(): FloatArray {
+            val data = FloatArray(slices.size * height)
+            for ((x, slice) in slices.withIndex()) {
+                for (y in 0 until height) data[y * slices.size + x] = slice.strip.values[slice.first + y].toFloat()
             }
-            val out = FloatArray(size)
-            var p = columns.size + 1
-            for ((x, col) in columns.withIndex()) {
-                out[x] = ((p - columns.size - 1) / 4).toFloat()
-                for (i in starts[x] until ends[x]) {
-                    val k = col.sample(i)
-                    out[p++] = col.angle(i).toFloat()
-                    out[p++] = if (k == 0) -1e30f else col.before(i).toFloat()
-                    val d = TerrainPanorama.distances[k].toFloat()
-                    out[p++] = if (col.ridge(i)) -d else d
-                    out[p++] = if (k == 0) 0f else TerrainPanorama.distances[k - 1].toFloat()
+            return data
+        }
+
+        fun draw(out: IntArray, from: Int = 0, until: Int = slices.size) {
+            val width = slices.size
+            for (x in from until until) {
+                val slice = slices[x]
+                val data = slice.strip.values
+                var previous = false
+                var p = x
+                for (y in 0 until height) {
+                    val code = data[slice.first + y]
+                    val ridge = code > 0 && y > 0
+                    var value = -abs(code)
+                    if (y < height - 2) {
+                        if (ridge) value = TerrainPanorama.darken(value, shade)
+                        if (previous) value = TerrainPanorama.darken(value, shade)
+                    }
+                    out[p] = value
+                    previous = ridge
+                    p += width
                 }
             }
-            out[columns.size] = ((p - columns.size - 1) / 4).toFloat()
-            return out
+        }
+    }
+
+    /** 色は仰角の間隔が揃うときだけ再利用する。上下に動かしたら欠けた部分だけ生成する。 */
+    fun colors(view: PanoramaView, from: Int = 0, until: Int = view.width): Colors {
+        val columns = prepare(view, from, until).columns
+        val slices = Array(columns.size) { i ->
+            val column = columns[i]
+            val old = column.strip
+            val offset = old?.offset(view)
+            if (offset != null && offset >= 0 && offset + view.height <= old.values.size) {
+                return@Array Slice(old, offset)
+            }
+            val values = IntArray(view.height)
+            val one = Frame(arrayOf(column))
+            fun fill(first: Int, end: Int) {
+                if (first >= end) return
+                // 稜線の開始を判定するため、上に 1 行余分に含める。
+                val start = max(0, first - 1)
+                val v = view.copy(leftDeg = view.leftDeg + (from + i) * view.degPerPx, spanDeg = view.degPerPx,
+                    topDeg = view.topDeg - start * view.degPerPx, bottomDeg = view.topDeg - end * view.degPerPx)
+                val buffer = if (start == 0 && end == view.height) values else IntArray(end - start)
+                TerrainPanorama.render(grid, eyeM, v, PanoramaPalette.VIEW, buffer, cover = cover, texture = texture,
+                    sequence = one, markRidges = true)
+                if (buffer !== values) buffer.copyInto(values, first, first - start)
+            }
+            if (offset == null) fill(0, view.height)
+            else {
+                // 以前の先頭行には、直上の斜面との境界の情報がない。
+                val first = max(0, 1 - offset)
+                val end = min(view.height, old.values.size - offset)
+                if (first < end) old.values.copyInto(values, first, first + offset, end + offset)
+                fill(0, first)
+                fill(end, view.height)
+            }
+            val strip = Strip(view.topDeg, view.degPerPx, values)
+            synchronized(cache) {
+                if (cache[column.key] === column) {
+                    bytes -= column.storage
+                    column.strip = strip
+                    bytes += column.storage
+                    trim()
+                }
+            }
+            Slice(strip, 0)
+        }
+        return Colors(slices, view.height, texture?.ridgeShade ?: PanoramaPalette.VIEW.ridgeShade)
+    }
+
+    fun combine(parts: List<Colors>) = Colors(parts.flatMap { it.slices.asList() }.toTypedArray(),
+        parts.first().height, texture?.ridgeShade ?: PanoramaPalette.VIEW.ridgeShade)
+
+    private fun trim() {
+        while (bytes > 24 * 1024 * 1024) {
+            val it = cache.values.iterator()
+            bytes -= it.next().storage
+            it.remove()
         }
     }
 
     /** 直前の点が尾根に隠れていても、その仰角を残す。別の斜面をつないで地図を引き伸ばさないため。 */
-    internal class Column(val angles: DoubleArray, val samples: ShortArray) {
+    internal class Column(val key: Long, val angles: DoubleArray, val samples: ShortArray) {
         val count get() = samples.size
         fun sample(i: Int) = abs(samples[i].toInt()) - 1
         fun ridge(i: Int) = samples[i] < 0
         fun angle(i: Int) = angles[2 * i]
         fun before(i: Int) = angles[2 * i + 1]
-        val storage get() = 160 + count * 18
+        @Volatile var strip: Strip? = null
+        val storage get() = 208 + count * 18 + (strip?.values?.size ?: 0) * 4
 
         fun first(view: PanoramaView, row: Int): Int {
             var lo = 0
@@ -117,14 +194,10 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double) {
                     }
                     previousHeight = dh
                 }
-                val col = Column(angles.copyOf(2 * n), samples.copyOf(n))
+                val col = Column(key, angles.copyOf(2 * n), samples.copyOf(n))
                 synchronized(cache) {
                     bytes += col.storage - (cache.put(key, col)?.storage ?: 0)
-                    while (bytes > 24 * 1024 * 1024) {
-                        val it = cache.values.iterator()
-                        bytes -= it.next().storage
-                        it.remove()
-                    }
+                    trim()
                 }
                 col
             }
