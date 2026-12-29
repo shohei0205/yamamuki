@@ -165,6 +165,7 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
     }
     private var scaleX = 0f
     private var scaleY = 0f
+    private var cachedThickness = 0f
     private val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
         alpha = ((1 - (texture?.ridgeShade ?: PanoramaPalette.VIEW.ridgeShade)) * 255).roundToInt()
     }
@@ -196,10 +197,9 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
         return (row + closest) / 128f
     }
 
-    private fun mask(left: Int, top: Int, sx: Float, sy: Float): Bitmap {
+    private fun mask(left: Int, top: Int, sx: Float, sy: Float, thickness: Float): Bitmap {
         val key = (left.toLong() shl 32) or top.toLong()
         masks.get(key)?.let { return it }
-        val thickness = max(1f, 2f * sy)
         var alpha: ByteArray? = null
         for (x in 0 until SIDE) {
             val source = (left + x + 0.5f) / sx
@@ -231,18 +231,19 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
         return result
     }
 
-    fun draw(canvas: android.graphics.Canvas, left: Float, top: Float, sx: Float, sy: Float, width: Float) {
+    fun draw(canvas: android.graphics.Canvas, left: Float, top: Float, sx: Float, sy: Float, width: Float, thickness: Float) {
         if (sx <= 0 || sy <= 0 || left >= width || left + lines.width * sx <= 0) return
-        if (scaleX != sx || scaleY != sy) {
+        if (scaleX != sx || scaleY != sy || cachedThickness != thickness) {
             masks.evictAll()
             scaleX = sx
             scaleY = sy
+            cachedThickness = thickness
         }
         val right = min(width - left, lines.width * sx)
         val bottom = min(canvas.height - top, lines.height * sy)
         for (x in max(0, (-left / SIDE).toInt()) * SIDE until kotlin.math.ceil(right).toInt() step SIDE) {
             for (y in max(0, (-top / SIDE).toInt()) * SIDE until kotlin.math.ceil(bottom).toInt() step SIDE) {
-                val bitmap = mask(x, y, sx, sy)
+                val bitmap = mask(x, y, sx, sy, thickness)
                 if (bitmap !== empty) canvas.drawBitmap(bitmap, x + left, y + top, paint)
             }
         }
@@ -1095,6 +1096,7 @@ fun PanoramaScene(
             drawHeadingTape(chrome, headingDeg, altitudeM, screen.fovDeg, tapeMeasurer, tapeStyles, tapeTexts, tone.dark)
             return@Canvas
         }
+        val ridgeWidth = PanoramaDetail.ridgeWidth(view, detailView.value, screen).toFloat()
         val scale = pxPerDeg * view.degPerPx
         // 上下移動だけで高さが 1 画素変わって線のキャッシュが無効にならないよう、高さを先に丸める。
         fun drawnHeight(v: PanoramaView) = ((v.topDeg - v.bottomDeg) * pxPerDeg * screen.verticalScale).roundToInt()
@@ -1122,7 +1124,7 @@ fun PanoramaScene(
                 for (turn in -1..1) {
                     val left = screen.x(view.leftDeg) + turn * fullWidth
                     strokes.draw(drawContext.canvas.nativeCanvas, left.toFloat(), top.toFloat(), scale.toFloat(),
-                        (bottom - top).toFloat() / view.height, size.width)
+                        (bottom - top).toFloat() / view.height, size.width, ridgeWidth)
                 }
             }
         }
@@ -1153,7 +1155,7 @@ fun PanoramaScene(
             }
             clipRect(left.toFloat(), t.toFloat(), (left + d.view.spanDeg * pxPerDeg).toFloat(), b.toFloat()) {
                 d.strokes?.draw(drawContext.canvas.nativeCanvas, left.toFloat(), t.toFloat(), (d.view.degPerPx * pxPerDeg).toFloat(),
-                    (b - t).toFloat() / d.view.height, size.width)
+                    (b - t).toFloat() / d.view.height, size.width, ridgeWidth)
             }
         }
         // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。

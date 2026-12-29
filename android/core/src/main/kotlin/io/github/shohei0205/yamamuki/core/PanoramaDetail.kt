@@ -16,6 +16,10 @@ import kotlin.math.round
  * 描き直すのは画像だけで、時間のかかる標高の格子は眺望を作ったときのものを使う。
  */
 object PanoramaDetail {
+    /** 読み込み中も完成後と同じ太さにするため、要求した画像の縦 2 画素分を使う。 */
+    fun ridgeWidth(base: PanoramaView, requested: PanoramaView?, screen: PanoramaScreen): Double =
+        max(1.0, 2 * (requested ?: base).degPerPx * screen.pxPerDeg * screen.verticalScale)
+
     /** 描画済みのタイルに対象の全画素が収まるときの読み出し位置。北をまたぐ場合にも対応する。 */
     fun tileOffset(tile: PanoramaView, target: PanoramaView): Pair<Int, Int>? {
         val step = tile.degPerPx

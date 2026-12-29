@@ -111,6 +111,16 @@ final class PanoramaDetailTests: XCTestCase {
         XCTAssertEqual(strip.strips[0].view.width, old.width)
     }
 
+    func testLoadingUsesRequestedRidgeWidth() throws {
+        let zoom = screen(15)
+        let target = try XCTUnwrap(PanoramaDetail.view(base: base, screen: zoom, heightPx: 1334))
+        let loading = PanoramaDetail.ridgeWidth(base: base, requested: target, screen: zoom)
+        XCTAssertEqual(loading, 2, accuracy: 1e-9)
+        XCTAssertEqual(loading, PanoramaDetail.ridgeWidth(base: target, requested: nil, screen: zoom))
+        XCTAssertEqual(PanoramaDetail.ridgeWidth(base: base, requested: nil, screen: screen(60)), 1.5, accuracy: 1e-9)
+        XCTAssertEqual(PanoramaDetail.ridgeWidth(base: base, requested: nil, screen: screen(60, width: 300)), 1)
+    }
+
     func testDrawsOnlyWhenMagnified() {
         XCTAssertNil(PanoramaDetail.view(base: base, screen: screen(60), heightPx: 1334), "360° の画像で足りる")
         XCTAssertNil(PanoramaDetail.view(base: base, screen: screen(31), heightPx: 1334))

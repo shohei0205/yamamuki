@@ -6,6 +6,11 @@ import Foundation
 /// 眺望を拡大したときに、画面に見えている範囲だけを画面の細かさで描き直して、360° の画像に重ねるための範囲を決める。
 /// 描き直すのは画像だけで、時間のかかる標高の格子は眺望を作ったときのものを使う。Android の PanoramaDetail と同じ。
 public enum PanoramaDetail {
+    /// 読み込み中も完成後と同じ太さにするため、要求した画像の縦 2 画素分を使う。
+    public static func ridgeWidth(base: PanoramaView, requested: PanoramaView?, screen: PanoramaScreen, displayScale: Double = 1) -> Double {
+        max(1 / displayScale, 2 * (requested ?? base).degPerPx * screen.pxPerDeg * screen.verticalScale)
+    }
+
     public static let tilePixels = 4 * 1024 * 1024
 
     /// 対象の全画素がタイルに収まるときの読み出し位置。

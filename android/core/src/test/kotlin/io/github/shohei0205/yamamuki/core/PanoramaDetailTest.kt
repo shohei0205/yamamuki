@@ -118,6 +118,16 @@ class PanoramaDetailTest {
     }
 
     @Test
+    fun loadingUsesRequestedRidgeWidth() {
+        val zoom = screen(15.0)
+        val target = assertNotNull(PanoramaDetail.view(base, zoom, 1334.0))
+        assertEquals(2.0, PanoramaDetail.ridgeWidth(base, target, zoom), 1e-9)
+        assertEquals(PanoramaDetail.ridgeWidth(target, null, zoom), PanoramaDetail.ridgeWidth(base, target, zoom))
+        assertEquals(1.5, PanoramaDetail.ridgeWidth(base, null, screen(60.0)), 1e-9)
+        assertEquals(1.0, PanoramaDetail.ridgeWidth(base, null, screen(60.0, width = 300.0)))
+    }
+
+    @Test
     fun drawsOnlyWhenMagnified() {
         assertNull(PanoramaDetail.view(base, screen(60.0), 1334.0), "360° の画像で足りる")
         assertNull(PanoramaDetail.view(base, screen(31.0), 1334.0))

@@ -77,13 +77,12 @@ struct PanoramaStrokes {
         }
     }
 
-    func draw(_ context: GraphicsContext, _ rect: CGRect, _ width: CGFloat, _ scale: CGFloat) {
+    func draw(_ context: GraphicsContext, _ rect: CGRect, _ width: CGFloat, _ thickness: CGFloat) {
         let sx = rect.width / CGFloat(lines.width)
         let sy = rect.height / CGFloat(lines.height)
         guard sx > 0 && sy > 0 else { return }
         var layer = context
         layer.clip(to: Path(rect))
-        let thickness = max(1 / scale, 2 * sy)
         layer.translateBy(x: rect.minX, y: rect.minY + thickness / 2)
         layer.scaleBy(x: sx, y: sy)
         for (index, path) in paths.enumerated() {
@@ -1354,6 +1353,7 @@ struct PanoramaSceneView: View {
         }
         guard let image else { return }
         let screen = screen(size)
+        let ridgeWidth = PanoramaDetail.ridgeWidth(base: view, requested: detailView(size), screen: screen, displayScale: Double(displayScale))
         let scale = screen.pxPerDeg * view.degPerPx
         let top = CGFloat(screen.y(view.topDeg)).rounded()
         let bottom = CGFloat(screen.y(view.bottomDeg)).rounded()
@@ -1389,13 +1389,13 @@ struct PanoramaSceneView: View {
             if let strokes = image.strokes {
                 for turn in -1...1 {
                     let left = screen.x(view.leftDeg) + Double(turn) * fullWidth
-                    strokes.draw(base, CGRect(x: left, y: top, width: fullWidth, height: bottom - top), size.width, displayScale)
+                    strokes.draw(base, CGRect(x: left, y: top, width: fullWidth, height: bottom - top), size.width, CGFloat(ridgeWidth))
                 }
             }
             // 拡大しているときは、細かく描き直した範囲を重ねる。
             if let detail, let detailArea {
                 context.draw(context.resolve(Image(decorative: detail.image, scale: 1).resizable().interpolation(.low)), in: detailArea)
-                detail.strokes?.draw(context, detailArea, size.width, displayScale)
+                detail.strokes?.draw(context, detailArea, size.width, CGFloat(ridgeWidth))
             }
             // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
             // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。
