@@ -66,11 +66,11 @@ struct DialView: View {
     @State private var buttonsBottomInset: CGFloat = 0
     /// 下部中央の 2D/3D の切り替えの高さ。出していなければ 0。
     @State private var viewModeHeight: CGFloat = 0
-    /// 今の時(0〜23、端末の時計)。眺望の時間帯を「自動」にしているときに使う。
-    @State private var currentHour = Calendar.current.component(.hour, from: Date())
+    /// 今の時間帯(日本時間)。眺望の時間帯を「自動」にしているときに使う。
+    @State private var currentTimeOfDay = TimeOfDay.at(Date())
 
     /// 眺望の時間帯ごとの見た目。
-    private var panoramaTone: PanoramaTone { .of(model.settings.panoramaTime.at(hour: currentHour)) }
+    private var panoramaTone: PanoramaTone { .of(model.settings.panoramaTime.at(currentTimeOfDay)) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -456,7 +456,7 @@ struct DialView: View {
         // 1 分ごとと、アプリに戻ったときに確かめ直す。
         .task(id: scenePhase) {
             while scenePhase == .active, !Task.isCancelled {
-                currentHour = Calendar.current.component(.hour, from: Date())
+                currentTimeOfDay = TimeOfDay.at(Date())
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
         }

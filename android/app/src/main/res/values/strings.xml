@@ -148,7 +148,7 @@
     <string name="settings_panorama_distance_description">3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。</string>
     <string name="settings_panorama_distance_km">%1$dkm</string>
     <string name="settings_panorama_time">眺望の時間帯</string>
-    <string name="settings_panorama_time_description">3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、端末の時刻に合わせて変わります。</string>
+    <string name="settings_panorama_time_description">3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、東経135度を基準に、日本時間と季節に合わせて変わります。</string>
     <string name="settings_panorama_time_auto">自動</string>
     <string name="settings_panorama_time_morning">朝</string>
     <string name="settings_panorama_time_day">昼</string>

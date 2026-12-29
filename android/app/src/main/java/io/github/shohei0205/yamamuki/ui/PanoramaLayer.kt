@@ -12,7 +12,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +84,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainElevation
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.TerrainSurfaceCache
+import io.github.shohei0205.yamamuki.core.TimeOfDay
 import io.github.shohei0205.yamamuki.core.displayTags
 import io.github.shohei0205.yamamuki.core.seenFrom
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
@@ -109,7 +109,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.LocalTime
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -839,20 +839,20 @@ private fun DrawScope.drawSky(screen: PanoramaScreen, tone: PanoramaTone, height
     }
 }
 
-/** 今の時(0〜23、端末の時計)。1 分ごとと、アプリに戻ったときに確かめ直す。 */
+/** 今の時間帯(日本時間)。1 分ごとと、アプリに戻ったときに確かめ直す。 */
 @Composable
-internal fun rememberCurrentHour(): Int {
-    var hour by remember { mutableIntStateOf(LocalTime.now().hour) }
+internal fun rememberCurrentTimeOfDay(): TimeOfDay {
+    var time by remember { mutableStateOf(TimeOfDay.at(Instant.now())) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner) {
         owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                hour = LocalTime.now().hour
+                time = TimeOfDay.at(Instant.now())
                 delay(60_000)
             }
         }
     }
-    return hour
+    return time
 }
 
 /** 幅 [widthPx]・高さ [heightPx] の画面に [image] の眺望を出すときの位置。 */
