@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import io.github.shohei0205.yamamuki.core.GpsAltitude
 import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.PanoramaDetail
 import io.github.shohei0205.yamamuki.core.PanoramaFoot
@@ -90,7 +91,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
 
     /**
      * 緯度 [lat]・経度 [lon] の眺望を作る。目の高さは、地面の標高 [groundM](山頂から見るときはその標高)に人の背丈を足す。
-     * [groundM] が null なら格子の地面の高さを使う。地形データが無い・使えるレベルが無ければ null。
+     * [groundM] が null なら地形と GPS の標高から地面の高さを決める。地形データが無い・使えるレベルが無ければ null。
      * 本番の地形が全段そろったら下書きを作って
      * [onPreview] に渡し、そのあと本番の眺望を作って返す。
      * [distanceKm] km より遠くは描かない(短いほど早く作れる。[TerrainPanorama.rings])。
@@ -101,6 +102,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         lat: Double,
         lon: Double,
         groundM: Double?,
+        gps: GpsAltitude?,
         distanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
         map: PanoramaMap? = null,
         previewHeading: Double = 0.0,
@@ -114,11 +116,11 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 val mapScope = CoroutineScope(coroutineContext + Job(coroutineContext.job))
                 try {
                     val mapLoaded = map?.start(mapScope, lat, lon, rings.last().halfKm)
-                    val key = PanoramaPreviewKey(lat, lon, groundM, distanceKm)
+                    val key = PanoramaPreviewKey(lat, lon, groundM, distanceKm, gps)
                     val cached = lastPreview?.takeIf { it.first == key && it.second.view.leftDeg == previewHeading }?.second
                     lastPreview = null
                     val draft = cached
-                        ?: buildPreview(lat, lon, groundM, rings, TerrainPanorama.previewView(previewHeading))
+                        ?: buildPreview(lat, lon, groundM, gps, rings, TerrainPanorama.previewView(previewHeading))
                         ?: return@withContext null
                     withContext(Dispatchers.Main) {
                         setProgress(1f)
@@ -146,6 +148,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         lat: Double,
         lon: Double,
         groundM: Double?,
+        gps: GpsAltitude?,
         rings: List<PanoramaRing>,
         base: PanoramaView,
     ): PanoramaImage? = coroutineScope {
@@ -250,13 +253,13 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             out
         }
         val measured = PanoramaGrid(rings, heights)
-        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        // 眺望の届く範囲に地形データが無ければ(遠い沖、海外など)、作れなかったことにする。
         if (!TerrainPanorama.hasTerrain(measured)) return@coroutineScope null
         ensureActive()
         // 同じ地点では、地形の解像度が変わっても最初の視点を保つ。
         val terrainM = initialTerrain?.takeIf { it.first == lat && it.second == lon }?.third
             ?: measured.heightAt(0.0, 0.0).also { initialTerrain = Triple(lat, lon, it) }
-        val eyeM = TerrainPanorama.eyeAltitude(groundM, terrainM)
+        val eyeM = TerrainPanorama.eyeAltitude(groundM, TerrainPanorama.observerGroundM(terrainM, gps))
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         val grid = PanoramaFoot.lowered(measured, eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。

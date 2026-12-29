@@ -49,19 +49,19 @@ actor PanoramaBuilder {
     }
 
     /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
-    /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
+    /// `groundM` が nil なら地形と GPS の標高から地面の高さを決める。地形データが無い(眺望の届く範囲に無い)・使えるレベルが無い・
     /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
     /// 本番の格子が全段そろってから下書きを描く。
     /// `distanceKm` km より遠くは描かない
     /// (短いほど早く作れる。`TerrainPanorama.ringsFor(distanceKm:)`)。
     func buildPreview(
-        lat: Double, lon: Double, groundM: Double?,
+        lat: Double, lon: Double, groundM: Double?, gps: GpsAltitude?,
         distanceKm: Int = TerrainPanorama.defaultDistanceKm, progress: @escaping @Sendable (Double) -> Void
     ) async -> PanoramaImage? {
         // 並行に計算しているスレッドからも取り消しが分かるよう、旗に移す(Android は行ごとに ensureActive する)。
         let stop = StopFlag()
         return await withTaskCancellationHandler {
-            await self.buildNow(lat: lat, lon: lon, groundM: groundM, distanceKm: distanceKm,
+            await self.buildNow(lat: lat, lon: lon, groundM: groundM, gps: gps, distanceKm: distanceKm,
                                 stop: stop, progress: progress)
         } onCancel: {
             stop.set()
@@ -117,13 +117,13 @@ actor PanoramaBuilder {
     }
 
     private func buildNow(
-        lat: Double, lon: Double, groundM: Double?, distanceKm: Int, stop: StopFlag,
+        lat: Double, lon: Double, groundM: Double?, gps: GpsAltitude?, distanceKm: Int, stop: StopFlag,
         progress: @escaping @Sendable (Double) -> Void
     ) async -> PanoramaImage? {
         if source == nil { source = try? TerrainTileSource(file: file, datasetId: datasetId) }
         guard let source, let store = source.store else { return nil }
         let meshes = TerrainSurfaceCache()
-        let key = PanoramaPreviewKey(lat: lat, lon: lon, groundM: groundM, distanceKm: distanceKm)
+        let key = PanoramaPreviewKey(lat: lat, lon: lon, groundM: groundM, distanceKm: distanceKm, gps: gps)
         if let cached = lastPreview, cached.key == key, !stop.isSet {
             return cached.image
         }
@@ -225,7 +225,7 @@ actor PanoramaBuilder {
         }
         if stop.isSet { return nil }
         let measured = PanoramaGrid(rings: rings, heights: heights)
-        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        // 眺望の届く範囲に地形データが無ければ(遠い沖、海外など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(measured) else { return nil }
         // 同じ地点では、地形の解像度が変わっても最初の視点を保つ。
         let terrainM: Double
@@ -235,7 +235,7 @@ actor PanoramaBuilder {
             terrainM = measured.heightAt(0, 0)
             initialTerrain = (lat, lon, terrainM)
         }
-        let eyeM = TerrainPanorama.eyeAltitude(groundM, terrainM: terrainM)
+        let eyeM = TerrainPanorama.eyeAltitude(groundM, terrainM: TerrainPanorama.observerGroundM(terrainM: terrainM, gps: gps))
         // 足もとの地形が景色を遮らないように下げる。描画・稜線の目安・山の見え方のどれも、下げた同じ格子を使う。
         let grid = PanoramaFoot.lowered(measured, eyeM: eyeM)
         // 稜線の見上げる角度は、地平線の位置の目安と、急な斜面の山頂が切れないような画像の上端に使う。

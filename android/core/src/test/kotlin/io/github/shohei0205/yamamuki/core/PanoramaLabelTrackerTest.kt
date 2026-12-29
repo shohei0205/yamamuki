@@ -234,4 +234,54 @@ class PanoramaLabelTrackerTest {
         assertFalse(tracker.isShown("a"))
         assertTrue(at(700, 98.0).isEmpty())
     }
+
+    @Test
+    fun slidesLabelOffSummitOfNewPeak() {
+        val tracker = PanoramaLabelTracker()
+        val front = PanoramaLabels.Candidate(310.0, 195.0, 80.0, 20.0, 205.0)
+        val back = PanoramaLabels.Candidate(300.0, 175.0, 80.0, 20.0, 185.0)
+        fun at(ms: Long, vararg peaks: Pair<String, PanoramaLabels.Candidate>) =
+            tracker.update(ms, peaks.map { it.first }, peaks.map { it.second }, width, 15, 0, edgeMargin = 8.0)
+                .associate { peaks[it.index].first to it.bottom }
+        at(0, "front" to front)
+        assertEquals(195.0, at(300, "front" to front).getValue("front"))
+        // 奥の山が出る前は動かさず、出るときに、その山頂を隠さない段へ滑らせて、あとは止まる。
+        var ms = 400L
+        while (ms < 6000) {
+            at(ms, "front" to front, "back" to back)
+            ms += 16
+        }
+        val settled = at(6000, "front" to front, "back" to back)
+        assertEquals(setOf("front", "back"), settled.keys)
+        assertTrue(settled.getValue("front") - 20 > 185 || settled.getValue("front") < 185)
+        assertFalse(tracker.animating)
+        assertEquals(settled, at(9000, "front" to front, "back" to back))
+    }
+
+    /** 山が多いときに向きを変えて止めたら、札も止まる。山頂を隠さない所へ動かす処理が、場所を空ける処理などと取り合って、動き続けないこと。 */
+    @Test
+    fun settlesAfterTurningStops() {
+        for ((count, seed) in listOf(20 to 169, 20 to 218, 30 to 96, 30 to 118, 30 to 250, 40 to 31, 40 to 49, 40 to 131)) {
+            // 両 OS で同じ並びになるよう、乱数は自前で作る。
+            var state = seed * 7919L + count
+            fun random(): Double {
+                state = (state * 1103515245 + 12345) and 0x7fffffff
+                return (state shr 8) / 8388608.0
+            }
+            val peaks = (0 until count).map { Triple(random() * 900 - 150, 200 + random() * 100, 40 + random() * 60) }
+            val speed = (random() - 0.5) * 0.1
+            val tracker = PanoramaLabelTracker()
+            var ms = 0L
+            while (ms < 24_600) {
+                val moved = speed * minOf(ms, 9600L)
+                tracker.update(
+                    ms, peaks.indices.map { "$it" },
+                    peaks.map { (x, peakY, w) -> PanoramaLabels.Candidate(x + moved, peakY - 10, w, 23.0, peakY) },
+                    844.0, 15, 0, 8.0, minTop = 100.0, maxBottom = 330.0,
+                )
+                ms += 16
+            }
+            assertFalse(tracker.animating, "$count peaks, seed $seed")
+        }
+    }
 }

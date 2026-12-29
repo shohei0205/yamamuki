@@ -11,6 +11,7 @@ import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.core.DialGeometry
 import io.github.shohei0205.yamamuki.core.GeoMath
+import io.github.shohei0205.yamamuki.core.GpsAltitude
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.HeadingTurn
 import io.github.shohei0205.yamamuki.core.InstalledPeakData
@@ -57,8 +58,10 @@ data class GeoPoint(
     val longitude: Double,
     /** GPS の高さ(楕円体高)。磁気偏角の計算に使う。 */
     val altitudeM: Double = 0.0,
-    /** 標高(海抜)。求められないときは null。 */
+    /** 標高(海抜)。求められないときは null。現在地では、高さの無い位置が届いたときに前の標高を引き継ぐので、表示だけに使う。 */
     val mslAltitudeM: Double? = null,
+    /** この位置と一緒に測った標高。3D の視点の高さに使う。前の位置からは引き継がない。 */
+    val gpsAltitude: GpsAltitude? = null,
 )
 
 data class DialUiState(
@@ -282,7 +285,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onLocation(newPoint: GeoPoint) {
         // GPS とネットワーク位置が交互に届くと、高さを持たない位置で標高の表示が消えたり出たりする。
-        // 高さが無い位置では直前の標高を引き継ぐ。
+        // 高さが無い位置では直前の標高を引き継ぐ(表示だけ。gpsAltitude は引き継がない)。
         val point = if (newPoint.mslAltitudeM == null) {
             newPoint.copy(mslAltitudeM = _state.value.gpsLocation?.mslAltitudeM)
         } else {

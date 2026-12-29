@@ -515,14 +515,17 @@ final class TerrainPanoramaTests: XCTestCase {
     }
 
     func testPreviewRequiresSameViewpointAndDistance() {
-        func key(lat: Double = 35, lon: Double = 139, groundM: Double? = nil, distanceKm: Int = 140) -> PanoramaPreviewKey {
-            PanoramaPreviewKey(lat: lat, lon: lon, groundM: groundM, distanceKm: distanceKm)
+        func key(lat: Double = 35, lon: Double = 139, groundM: Double? = nil, distanceKm: Int = 140, gps: GpsAltitude? = nil) -> PanoramaPreviewKey {
+            PanoramaPreviewKey(lat: lat, lon: lon, groundM: groundM, distanceKm: distanceKm, gps: gps)
         }
         XCTAssertEqual(key(), key())
         XCTAssertNotEqual(key(), key(lat: 35.00001))
         XCTAssertNotEqual(key(), key(lon: 139.00001))
         XCTAssertNotEqual(key(), key(groundM: 0))
         XCTAssertNotEqual(key(), key(distanceKm: 50))
+        let current = key(gps: GpsAltitude(altitudeM: 266, accuracyM: 5))
+        XCTAssertNotEqual(key(), current)
+        XCTAssertNotEqual(current, key(gps: GpsAltitude(altitudeM: 266, accuracyM: 50)))
     }
 
     func testSkylineMatchesMaximumAngleAtEveryPoint() {
@@ -562,18 +565,46 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.skylineDeg(empty, eyeM: eye).isNaN)
     }
 
-    func testNeedsTerrainAroundViewer() {
+    func testNeedsTerrainWithinReach() {
         XCTAssertTrue(TerrainPanorama.hasTerrain(grid))
-        // 一番内側の段がすべてデータの外(海外など)なら、眺望を作らない。
-        let ring = PanoramaRing(halfKm: 2, samples: 11)
-        func withKnown(_ count: Int) -> PanoramaGrid {
-            PanoramaGrid(rings: [ring], heights: [(0..<121).map { $0 < count ? 100 : .nan }])
+        let rings = [PanoramaRing(halfKm: 2, samples: 11), PanoramaRing(halfKm: 20, samples: 11)]
+        func heights(_ known: Int) -> [Float] { (0..<121).map { $0 < known ? 100 : .nan } }
+        func withKnown(_ near: Int, _ far: Int) -> PanoramaGrid {
+            PanoramaGrid(rings: rings, heights: [heights(near), heights(far)])
         }
-        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(0)))
-        // 海岸のように 2 割以上に標高があれば作る。
-        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(24)))
-        XCTAssertTrue(TerrainPanorama.hasTerrain(withKnown(25)))
-        XCTAssertEqual(withKnown(25).knownFraction(0), 25.0 / 121, accuracy: 1e-12)
+        // どの段もデータの外(遠い沖、海外など)なら、眺望を作らない。
+        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(0, 0)))
+        // 船の上のように視点のまわりが海だけでも、遠くに陸があれば作る。
+        XCTAssertTrue(TerrainPanorama.hasTerrain(withKnown(0, 1)))
+        XCTAssertTrue(TerrainPanorama.hasTerrain(withKnown(1, 0)))
+        XCTAssertEqual(withKnown(25, 0).knownFraction(0), 25.0 / 121, accuracy: 1e-12)
+    }
+
+    func testSeesPeakFromTheSea() {
+        // 視点のまわり 8 km は標高が分からない(海)。北 15 km に、標高 1,000 m の円すいの島がある。
+        func islandHeights(_ ring: PanoramaRing) -> [Float] {
+            var out: [Float] = []
+            for b in 0..<ring.samples {
+                let north: Double = ring.halfKm - Double(b) * ring.stepKm - 15
+                for a in 0..<ring.samples {
+                    let east: Double = Double(a) * ring.stepKm - ring.halfKm
+                    let h: Double = 1000 - (east * east + north * north).squareRoot() * 250
+                    out.append(h > 0 ? Float(h) : Float.nan)
+                }
+            }
+            return out
+        }
+        let rings = [PanoramaRing(halfKm: 4, samples: 41), PanoramaRing(halfKm: 40, samples: 161)]
+        let sea = PanoramaGrid(rings: rings, heights: rings.map(islandHeights))
+        XCTAssertTrue(TerrainPanorama.hasTerrain(sea))
+        let eyeM = TerrainPanorama.eyeAltitude(nil, terrainM: TerrainPanorama.observerGroundM(terrainM: sea.heightAt(0, 0), gps: GpsAltitude(altitudeM: 12, accuracyM: 5)))
+        XCTAssertEqual(eyeM, TerrainPanorama.eyeAboveGroundM)
+        // 海岸の近くの海は補間で標高が負になることがある。視点が海面の下に入らないようにする。
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(nil, terrainM: -16), TerrainPanorama.eyeAboveGroundM)
+        let lowered = PanoramaFoot.lowered(sea, eyeM: eyeM)
+        let island = NearbyMountain(mountain: Mountain(id: "island", name: "island", latitude: 0, longitude: 0, elevationM: 1000),
+                                    distanceKm: 15, bearingDeg: 0)
+        XCTAssertEqual(TerrainPanorama.visiblePeaks(lowered, eyeM: eyeM, peaks: [island]).count, 1)
     }
 
     func testStopsCheckingPeaksWhenCancelled() {
@@ -676,5 +707,43 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(placed([120]).map(\.pointer), [true])
         XCTAssertEqual(placed([119, 119, 119]).map(\.pointer), [false, false, true])
         XCTAssertEqual(placed([20]).map(\.pointer), [false])
+    }
+
+    func testObserverUsesGpsAltitudeOnlyWhenClearlyHigher() {
+        // 日和田山の山頂近く(低精細の地形では 179 m、GPS では 266 m)と、上空。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 179, gps: GpsAltitude(altitudeM: 266, accuracyM: 5)), 266)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 1500, accuracyM: 5)), 1500)
+        // 差が小さい・GPS の方が低い・GPS の標高が分からないときは、地形の標高。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 230, accuracyM: 5)), 230)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 229.9, accuracyM: 5)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 100, accuracyM: 5)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: nil), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: .nan, accuracyM: 5)), 200)
+        // 誤差が大きければ、その 2 倍以上高いときだけ使う。誤差が分からなければ使わない。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 279, accuracyM: 40)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 280, accuracyM: 40)), 280)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 1500, accuracyM: nil)), 200)
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: 200, gps: GpsAltitude(altitudeM: 1500, accuracyM: -1)), 200)
+        // 海(0 m 未満)とデータの外は 0 m と比べる。
+        XCTAssertEqual(TerrainPanorama.observerGroundM(terrainM: .nan, gps: GpsAltitude(altitudeM: 40, accuracyM: 5)), 40)
+        XCTAssertTrue(TerrainPanorama.observerGroundM(terrainM: .nan, gps: GpsAltitude(altitudeM: 10, accuracyM: 5)).isNaN)
+    }
+
+    func testLabelsDoNotHideOtherSummits() {
+        // 手前の低い山(0)の札が、奥の高い山(1)の山頂(300, 185)にちょうど重なる。
+        let candidates = [
+            PanoramaLabels.Candidate(x: 310, bottom: 195, width: 80, height: 20, peakY: 205),
+            PanoramaLabels.Candidate(x: 300, bottom: 175, width: 80, height: 20, peakY: 185),
+        ]
+        let summits = candidates.map { PanoramaLabels.Summit(x: $0.x, y: $0.peakY) }
+        let plain = PanoramaLabels.place(candidates, widthPx: 600, maxCount: 5, minTop: 0)
+        XCTAssertEqual(plain.first?.bottom, 195)
+        // 1 段上げて山頂を見せる。奥の山の札は、それを避けてさらに上へ置く。
+        let clear = PanoramaLabels.place(candidates, widthPx: 600, maxCount: 5, minTop: 0, summits: summits)
+        XCTAssertEqual(clear.map(\.index), [0, 1])
+        XCTAssertEqual(clear.map(\.bottom), [171, 127])
+        // 隠さずに置ける所が無ければ、隠れても札を出す。
+        let low = PanoramaLabels.place([candidates[0]], widthPx: 600, maxCount: 5, minTop: 170, maxBottom: 200, summits: summits)
+        XCTAssertEqual(low.map(\.bottom), [195])
     }
 }

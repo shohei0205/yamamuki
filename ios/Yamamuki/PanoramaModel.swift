@@ -51,6 +51,8 @@ final class PanoramaModel: ObservableObject {
         var longitude: Double?
         /// 山頂から見るときの標高。
         var groundM: Double?
+        /// 現在地から眺望を作り始めたときの GPS 標高。変化だけでは作り直さない。
+        var gps: GpsAltitude?
         /// 検索した山の ID。山が変わったら作り直す。
         var viewpointId: String?
         /// 「更新」を押した回数。押すたびに作り直す。
@@ -167,7 +169,7 @@ final class PanoramaModel: ObservableObject {
         }
         defer { map?.cancel() }
         var built = await run {
-            await builder.buildPreview(lat: lat, lon: lon, groundM: request.groundM,
+            await builder.buildPreview(lat: lat, lon: lon, groundM: request.groundM, gps: request.gps,
                                 distanceKm: request.distanceKm) { value in
                 Task { @MainActor [weak self] in
                     if self?.generation == current, let now = self?.progress { self?.progress = max(now, value) }
@@ -381,6 +383,7 @@ struct PanoramaDriver: View {
             latitude: observer?.latitude,
             longitude: observer?.longitude,
             groundM: model.viewpoint?.elevationM,
+            gps: model.viewpoint == nil ? observer?.gpsAltitude : nil,
             viewpointId: model.viewpoint?.id,
             refresh: refresh,
             distanceKm: model.settings.panoramaDistanceKm,

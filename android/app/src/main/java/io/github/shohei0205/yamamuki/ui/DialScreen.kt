@@ -169,11 +169,11 @@ import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.core.degreeText
 import io.github.shohei0205.yamamuki.core.distanceText
 import io.github.shohei0205.yamamuki.core.elevationText
+import io.github.shohei0205.yamamuki.sensor.gpsAltitude
 import io.github.shohei0205.yamamuki.sensor.headingAccuracyLowUpdates
 import io.github.shohei0205.yamamuki.sensor.isOnWifi
 import io.github.shohei0205.yamamuki.sensor.locationUpdates
 import io.github.shohei0205.yamamuki.sensor.magneticHeadingUpdates
-import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
 import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.view.accessibility.AccessibilityManager
@@ -382,8 +382,8 @@ fun DialScreen(
         if (!hasPermission) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             locationUpdates(context, precision.locationIntervalMs).collect {
-                val msl = withContext(Dispatchers.IO) { mslAltitudeM(context, it) }
-                viewModel.onLocation(GeoPoint(it.latitude, it.longitude, it.altitude, msl))
+                val gps = withContext(Dispatchers.IO) { gpsAltitude(context, it) }
+                viewModel.onLocation(GeoPoint(it.latitude, it.longitude, it.altitude, gps?.altitudeM, gps))
             }
         }
     }
@@ -542,9 +542,10 @@ fun DialScreen(
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
         val viewpoint = currentViewpoint
+        val gps = if (viewpoint == null) observer.gpsAltitude else null
         panoramaModel.update(currentPanoramaCacheKey, viewpoint?.id, observer, refresh = panoramaRequest != 0) { onPreview ->
             val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
-            builder.build(observer.latitude, observer.longitude, viewpoint?.elevationM, panoramaDistanceKm, map, panoramaHeading(), onPreview)
+            builder.build(observer.latitude, observer.longitude, viewpoint?.elevationM, gps, panoramaDistanceKm, map, panoramaHeading(), onPreview)
         }
     }
 
