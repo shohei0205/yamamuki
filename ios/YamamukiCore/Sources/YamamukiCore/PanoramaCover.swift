@@ -84,22 +84,29 @@ public final class PanoramaCover: @unchecked Sendable {
         var loaded: [SurfaceTile: SurfaceRaster.TileLayers?] = [:]
         var f = [Int](repeating: 0, count: 4)
         var w = [Int](repeating: 0, count: 4)
+        // 隣り合う格子点では同じタイルを使うことが多い。欠損したタイルも覚える。
+        var left = -1
+        var top = -1
+        var current: SurfaceRaster.TileLayers?
         func read(_ k: Int, _ gx: Int, _ gy: Int) {
             f[k] = 0
             w[k] = 0
             if gy < 0 || gy >= worldPixels { return }
             // 経度 180° をまたぐときは反対側から読む。
-            let x = ((gx % worldPixels) + worldPixels) % worldPixels
-            let key = SurfaceTile(z: level.z, x: x / tilePixels, y: gy / tilePixels)
-            let layers: SurfaceRaster.TileLayers?
-            if let cached = loaded[key] {
-                layers = cached
-            } else {
-                layers = tile(key)
-                loaded[key] = .some(layers)
+            let x = (0..<worldPixels).contains(gx) ? gx : ((gx % worldPixels) + worldPixels) % worldPixels
+            if left < 0 || !(0..<tilePixels).contains(x - left) || !(0..<tilePixels).contains(gy - top) {
+                let key = SurfaceTile(z: level.z, x: x / tilePixels, y: gy / tilePixels)
+                if let cached = loaded[key] {
+                    current = cached
+                } else {
+                    current = tile(key)
+                    loaded[key] = .some(current)
+                }
+                left = key.x * tilePixels
+                top = key.y * tilePixels
             }
-            guard let layers else { return }
-            let index = (gy - key.y * tilePixels) * tilePixels + (x - key.x * tilePixels)
+            guard let layers = current else { return }
+            let index = (gy - top) * tilePixels + x - left
             if let v = layers.forest, v.count == tilePixels * tilePixels { f[k] = Int(v[index]) }
             if let v = layers.water, v.count == tilePixels * tilePixels { w[k] = Int(v[index]) }
         }

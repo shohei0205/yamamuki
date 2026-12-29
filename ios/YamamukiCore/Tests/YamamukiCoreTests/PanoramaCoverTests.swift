@@ -35,6 +35,22 @@ final class PanoramaCoverTests: XCTestCase {
         }
     }
 
+    func testSwitchesBetweenPresentAndMissingTilesAcrossTheDateLine() {
+        let level = SurfaceLevel(z: 2, tilePixels: 4)
+        let lat = SurfaceTiles.latitude(5.5 / 16)
+        let points = [lat, 180, lat, 179, lat, -135, lat, -180]
+        var calls: [SurfaceTile] = []
+        let (forest, water) = PanoramaCover.sample(points, level: level) { key in
+            calls.append(key)
+            guard key.x == 3 else { return nil }
+            return SurfaceRaster.TileLayers(forest: [UInt8](repeating: 100, count: 16), hillshade: nil,
+                                            water: [UInt8](repeating: 60, count: 16))
+        }
+        XCTAssertEqual(forest, [50, 54, 0, 50])
+        XCTAssertEqual(water, [30, 33, 0, 30])
+        XCTAssertEqual(calls.map { $0.x }, [3, 0])
+    }
+
     func testSamplesTilePixels() {
         // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
         let level = SurfaceLevel(z: 2, tilePixels: 4)

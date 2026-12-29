@@ -39,6 +39,23 @@ class PanoramaGpuRenderer : AutoCloseable {
     /** 準備できたら true、できなかった・描画に失敗したら false。まだ準備していなければ null。専用のスレッドだけが読み書きする。 */
     private var ready: Boolean? = null
 
+    /** 標高の計算中に専用スレッドで初期化する。描画は同じキューで初期化の完了を待つ。 */
+    fun prepare() {
+        executor.submit { ensureReady() }
+    }
+
+    private fun ensureReady(): Boolean {
+        if (ready == null) {
+            ready = try {
+                setUp()
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "GPU の準備ができないので、CPU で描きます", e)
+                fail()
+            }
+        }
+        return ready == true
+    }
+
     /** [input] の眺望を [out](幅 × 高さ、0xAARRGGBB)に描く。描けたら true。 */
     fun render(input: PanoramaGpuInput, out: IntArray, ridges: List<PanoramaSequence.Ridges>? = null): Boolean {
         if (out.size != input.width * input.height) {
@@ -48,8 +65,7 @@ class PanoramaGpuRenderer : AutoCloseable {
         val count = ridges?.sumOf { it.size } ?: 0
         if (ridges != null && count == 0) return true
         return executor.submit<Boolean> {
-            if (ready == null) ready = setUp()
-            if (ready != true) return@submit false
+            if (!ensureReady()) return@submit false
             val drawn = try {
                 draw(input, out, ridges, count)
             } catch (e: RuntimeException) {

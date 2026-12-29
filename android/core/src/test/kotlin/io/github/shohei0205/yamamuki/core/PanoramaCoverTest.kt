@@ -31,6 +31,21 @@ class PanoramaCoverTest {
     }
 
     @Test
+    fun switchesBetweenPresentAndMissingTilesAcrossTheDateLine() {
+        val level = SurfaceLevel(2, 4)
+        val lat = SurfaceTiles.latitude(5.5 / 16)
+        val points = doubleArrayOf(lat, 180.0, lat, 179.0, lat, -135.0, lat, -180.0)
+        val calls = mutableListOf<SurfaceTile>()
+        val (forest, water) = PanoramaCover.sample(points, level) { key ->
+            calls += key
+            if (key.x == 3) SurfaceRaster.TileLayers(ByteArray(16) { 100 }, null, ByteArray(16) { 60 }) else null
+        }
+        assertEquals(listOf(50, 54, 0, 50), forest.map { it.toInt() })
+        assertEquals(listOf(30, 33, 0, 30), water.map { it.toInt() })
+        assertEquals(listOf(3, 0), calls.map { it.x })
+    }
+
+    @Test
     fun samplesTilePixels() {
         // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
         val level = SurfaceLevel(2, 4)

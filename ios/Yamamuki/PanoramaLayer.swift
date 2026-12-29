@@ -120,6 +120,7 @@ actor PanoramaBuilder {
     /// 眺望を GPU で描く準備。最初に GPU で描くときに作る。使えない・描けなかったら、それからは CPU で描く。
     private var gpuRenderer: PanoramaGpuRenderer?
     private var gpuUnavailable = false
+    private var preparingGpu: Task<PanoramaGpuRenderer?, Never>?
     private var geometry: PanoramaSequence?
     private weak var gpuGrid: PanoramaGrid?
     private var gpuInput: PanoramaGpuInput?
@@ -261,6 +262,9 @@ actor PanoramaBuilder {
                 return cached.image
             }
             lastPreview = nil
+            if gpu && !gpuUnavailable && gpuRenderer == nil && preparingGpu == nil {
+                preparingGpu = Task.detached(priority: .userInitiated) { PanoramaGpuRenderer.make() }
+            }
         }
         tiles.removeAll()
         let full = TerrainPanorama.ringsFor(distanceKm: distanceKm)
@@ -295,12 +299,14 @@ actor PanoramaBuilder {
             guard cached[k] == nil, let from = ringSources[ring] else { return nil }
             return PanoramaRingShift.of(ring, fromLat: from.lat, fromLon: from.lon, toLat: lat, toLon: lon)
         }
-        // 下書きは同じタイルを待つ行が多いので、段ごとに分担する。地表とキャッシュは内側から順に処理する。
-        var drafts: [Int: Task<RingData?, Never>] = [:]
-        if preview && rings.count <= workers {
-            for (k, ring) in rings.enumerated() where cached[k] == nil && shifts[k] == nil {
+        // 下書きは全段、本番は最初の段ができた後に残りの段を分担する。
+        var sampling: [Int: Task<RingData?, Never>] = [:]
+        func startRings(from first: Int) {
+            guard rings.count - first <= workers else { return }
+            for k in first..<rings.count where cached[k] == nil && shifts[k] == nil {
+                let ring = rings[k]
                 let level = levels[k]
-                drafts[k] = Task.detached(priority: .userInitiated) {
+                sampling[k] = Task.detached(priority: .userInitiated) {
                     Self.sampleRing(lat: lat, lon: lon, ring: ring, level: level, store: store,
                                     meshes: meshes, workers: 1, stop: stop) {
                         progress(0.8 * Double(counter.increment()) / totalRows)
@@ -308,9 +314,11 @@ actor PanoramaBuilder {
                 }
             }
         }
-        defer { for task in drafts.values { task.cancel() } }
+        if preview { startRings(from: 0) }
+        defer { for task in sampling.values { task.cancel() } }
         for (k, ring) in rings.enumerated() {
             if stop.isSet { return nil }
+            if !preview && k == 1 { startRings(from: 1) }
             let n = ring.samples
             if let from = cached[k] {
                 heights.append(from.heights)
@@ -343,8 +351,8 @@ actor PanoramaBuilder {
                 continue
             }
             let result: RingData?
-            if let draft = drafts[k] {
-                result = await draft.value
+            if let task = sampling[k] {
+                result = await task.value
             } else if k == 0, let ready = pending, ready.lat == lat, ready.lon == lon, ready.ring == ring {
                 pending = nil
                 result = await withTaskCancellationHandler {
@@ -426,6 +434,14 @@ actor PanoramaBuilder {
         }
         let width = view.width
         let height = view.height
+        if preview && gpu, let task = preparingGpu {
+            let renderer = await task.value
+            if preparingGpu == task {
+                preparingGpu = nil
+                setRenderer(renderer)
+            }
+            if stop.isSet { return nil }
+        }
         let lines = preview ? nil : PanoramaSequence.Lines(view)
         guard var pixels = draw(grid: grid, eyeM: eyeM, view: view, cover: cover, texture: loadedMap?.texture, gpu: gpu, stop: stop,
                                 prepare: !preview, lines: lines, progress: progress) else { return nil }
@@ -662,16 +678,18 @@ actor PanoramaBuilder {
     /// GPU で描く準備。初めて呼ばれたときに作る。使えなければ nil。
     private func gpuRendererIfAvailable() -> PanoramaGpuRenderer? {
         if gpuUnavailable { return nil }
-        if gpuRenderer == nil {
-            gpuRenderer = PanoramaGpuRenderer.make()
-            if let gpuRenderer {
-                Self.logger.info("GPU で眺望を描きます: \(gpuRenderer.deviceName, privacy: .public)")
-            } else {
-                Self.logger.error("GPU を使えないので、眺望は CPU で描きます")
-                gpuUnavailable = true
-            }
-        }
+        if gpuRenderer == nil { setRenderer(PanoramaGpuRenderer.make()) }
         return gpuRenderer
+    }
+
+    private func setRenderer(_ renderer: PanoramaGpuRenderer?) {
+        gpuRenderer = renderer
+        if let gpuRenderer {
+            Self.logger.info("GPU で眺望を描きます: \(gpuRenderer.deviceName, privacy: .public)")
+        } else {
+            Self.logger.error("GPU を使えないので、眺望は CPU で描きます")
+            gpuUnavailable = true
+        }
     }
 
     /// 作り終えた(本番まで作った・途中でやめた)ら呼ぶ。補間の準備を捨てる。

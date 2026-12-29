@@ -359,6 +359,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                     val renderPreview: suspend () -> PanoramaImage = if (cached != null) {
                         { setProgress(PREVIEW_SHARE); cached }
                     } else {
+                        if (gpu && gpuRenderer == null) gpuRenderer = PanoramaGpuRenderer().also { it.prepare() }
                         prepareLocked(lat, lon, groundM, draftRings, TerrainPanorama.PREVIEW_VIEW, 0f, PREVIEW_SHARE,
                             preview = true, meshes = meshes, gpu = gpu) ?: return@withContext null
                     }
@@ -424,8 +425,8 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 readCover(lat, ring, points, shift, from)
             }
         }
-        // 下書きは同じタイルを待つ行が多いので、別の段も同時に進める。本番は 1 段ずつ処理する。
-        val dispatcher = if (preview) Dispatchers.Default.limitedParallelism(workers) else Dispatchers.Default
+        // タイルの準備を待つ間に別の段も進める。全段で同じ並列数の上限を使う。
+        val dispatcher = Dispatchers.Default.limitedParallelism(workers)
         suspend fun sample(k: Int, ring: PanoramaRing): Pair<DoubleArray, FloatArray> = coroutineScope {
             // CPU で下書きを描くときは、最初の段を 1 並列にして本番の標高計算との競合を減らす。
             val rowWorkers = when {
@@ -472,12 +473,18 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 PanoramaRingShift.of(ring, from.lat, from.lon, lat, lon)?.let { shift -> from to shift }
             }
         }
-        val pending = rings.mapIndexed { k, ring ->
-            if (preview && exact[k] == null && shifts[k] == null) async { sample(k, ring) } else null
+        // 下書きの描画中は本番の最初の段だけを進め、残りの段はその後に並行して作る。
+        val pending = arrayOfNulls<Deferred<Pair<DoubleArray, FloatArray>>>(rings.size)
+        fun startRings(first: Int) {
+            for (k in first until rings.size) {
+                if (exact[k] == null && shifts[k] == null) pending[k] = async { sample(k, rings[k]) }
+            }
         }
+        if (preview) startRings(0)
         // 結果は内側から順に受け取り、地表の読み込みとキャッシュの更新は従来の順を保つ。
         val heights = rings.mapIndexed { k, ring ->
             val n = ring.samples
+            if (!preview && k == 1) startRings(1)
             val cached = exact[k]
             if (cached != null) {
                 ensureActive()

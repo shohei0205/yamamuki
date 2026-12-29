@@ -90,16 +90,24 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
             val loaded = HashMap<SurfaceTile, SurfaceRaster.TileLayers?>()
             val f = IntArray(4)
             val w = IntArray(4)
+            // 隣り合う格子点では同じタイルを使うことが多い。欠損したタイルも覚える。
+            var left = -1L
+            var top = -1L
+            var current: SurfaceRaster.TileLayers? = null
             fun read(k: Int, gx: Long, gy: Long) {
                 f[k] = 0
                 w[k] = 0
                 if (gy < 0 || gy >= worldPixels) return
                 // 経度 180° をまたぐときは反対側から読む。
-                val x = Math.floorMod(gx, worldPixels)
-                val key = SurfaceTile(level.z, (x / tilePixels).toInt(), (gy / tilePixels).toInt())
-                val layers = if (loaded.containsKey(key)) loaded[key] else tile(key).also { loaded[key] = it }
-                layers ?: return
-                val index = (gy - key.y.toLong() * tilePixels).toInt() * tilePixels + (x - key.x.toLong() * tilePixels).toInt()
+                val x = if (gx in 0 until worldPixels) gx else Math.floorMod(gx, worldPixels)
+                if (left < 0 || x - left !in 0 until tilePixels.toLong() || gy - top !in 0 until tilePixels.toLong()) {
+                    val key = SurfaceTile(level.z, (x / tilePixels).toInt(), (gy / tilePixels).toInt())
+                    current = if (loaded.containsKey(key)) loaded[key] else tile(key).also { loaded[key] = it }
+                    left = key.x.toLong() * tilePixels
+                    top = key.y.toLong() * tilePixels
+                }
+                val layers = current ?: return
+                val index = ((gy - top) * tilePixels + x - left).toInt()
                 layers.forest?.takeIf { it.size == tilePixels * tilePixels }?.let { f[k] = it[index].toInt() and 0xFF }
                 layers.water?.takeIf { it.size == tilePixels * tilePixels }?.let { w[k] = it[index].toInt() and 0xFF }
             }
