@@ -20,7 +20,7 @@ import kotlin.math.sin
  * 半径の 2 割を引いた高さを中央値の代わりに使う。
  */
 class PanoramaFoot(val eyeM: Double, val targetM: Double?, private val keepBaseM: Double = eyeM) {
-    /** 視点から [distanceKm] km の地点の標高 [heightM] m を、下げたあとの標高。陸(0 m より上)は海の高さまでは下げない。 */
+    /** 視点から [distanceKm] km の地点の標高 [heightM] m を、下げたあとの標高。もとの標高が正なら 0 m までは下げない。 */
     fun lower(heightM: Double, distanceKm: Double): Double {
         val t = ((distanceKm * 1000 - RADIUS_M) / RADIUS_M).coerceIn(0.0, 1.0)
         val rise = ((heightM - keepBaseM - KEEP_START_M) / (KEEP_FULL_M - KEEP_START_M)).coerceIn(0.0, 1.0)
@@ -48,7 +48,7 @@ class PanoramaFoot(val eyeM: Double, val targetM: Double?, private val keepBaseM
         private const val MIN_DIRECTIONS = 4
         private const val FALLBACK_RATIO = 0.2
 
-        /** 海岸の陸が、下げたせいで海(0 m 以下)の色にならないように残す標高(m)。 */
+        /** 標高が正の地点で、足もとを下げるときに残す高さ(m)。 */
         private const val MIN_LAND_M = 0.1
 
         private fun clampTarget(eyeM: Double, referenceM: Double) = referenceM.coerceIn(eyeM - DEPTH_M, eyeM - CLEARANCE_M)

@@ -316,17 +316,21 @@ object TerrainPanorama {
     }
 
     /**
-     * 格子の標高 [rawM] を、眺望の地面の高さ(m)にする。海(0 m 未満)とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
+     * 格子の標高 [rawM] を、眺望の地面の高さ(m)にする。負の標高とデータの外(NaN)は 0 m とみなす。描画・山の見え方・
      * 稜線の目安で同じ高さを使う。
      */
     fun surfaceM(rawM: Double): Double = if (rawM.isNaN() || rawM < 0) 0.0 else rawM
 
     /**
      * [grid] で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が [MIN_TERRAIN_FRACTION] 以上なら作れる。
-     * データの外(海外、収録の無い島など)は 0 m の海とみなして描くので、そのまま作ると海の上に山の札が並んでしまう。
+     * データの外(海外、収録の無い島など)は一律 0 m とみなすので、そのまま作ると平らな面に山の札が並んでしまう。
      * 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
      */
     fun hasTerrain(grid: PanoramaGrid): Boolean = grid.knownFraction(0) >= MIN_TERRAIN_FRACTION
+
+    /** 登録標高がなければ、描画する地面と同じく補間値の下限を 0 m にする。 */
+    fun eyeAltitude(groundM: Double?, terrainM: Double): Double =
+        eyeAltitude(groundM?.takeIf { it.isFinite() } ?: surfaceM(terrainM))
 
     /** 地面の高さ [groundM] に立つ人の視点の高さ(m、[EYE_ABOVE_GROUND_M] を足す)。地面が分からなければ 0 m に立つとみなす。 */
     fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
@@ -394,16 +398,17 @@ object TerrainPanorama {
                             val north = rowKm * ce
                             val rowRaw = grid.heightAt(east, north)
                             val ground = surfaceM(rowRaw)
-                            val sea = rowRaw.isNaN() || ground <= 0
-                            val shade = shade(grid, east, north, light)
+                            // 平野でも標高が負になることがあるため、水面の色は水域データだけで決める。
+                            val shade = if (rowRaw.isNaN()) 1.0 else shade(grid, east, north, light)
                             var color = palette.surface(
-                                ground, sea, shade,
+                                ground, false, shade,
                                 forest = cover?.forestAt(east, north) ?: Double.NaN,
                                 water = cover?.waterAt(east, north) ?: 0.0,
+                                gap = cover?.gapAt(east, north) ?: 0.0,
                                 reflection = reflection(rowDeg),
                             )
                             if (texture != null) {
-                                color = palette.draped(color, texture.colorAt(east, north), sea, shade, texture.shadeStrength)
+                                color = palette.draped(color, texture.colorAt(east, north), false, shade, texture.shadeStrength)
                             }
                             out[r * width + x] = palette.hazed(color, haze(rowKm))
                         }
@@ -718,7 +723,7 @@ object TerrainPanorama {
 /**
  * 眺望の色。地面は標高の段彩([stops]、標高(m)と 0xRRGGBB の組を低い順)に陰影を掛け、遠いほど [haze] に近づける。
  * 地表データがあるときは、森林でない地面を [openStops]、森林を [forestStops] の段彩で塗り、森林の割合で混ぜる。
- * 海(標高 0 m 以下・データの外)と水域は [sea] に、映り込む空の色 [skyHorizon] を混ぜる。空そのものは塗らない([PanoramaTone])。
+ * 海と水域は [sea] に、映り込む空の色 [skyHorizon] を混ぜる。空そのものは塗らない([PanoramaTone])。
  */
 class PanoramaPalette(
     internal val stops: List<Pair<Double, Int>>,
@@ -767,7 +772,7 @@ class PanoramaPalette(
     }
 
     /** かすませる前の地面の色。引数は [ground] と同じ。 */
-    internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double): Int {
+    internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0.0): Int {
         val waterColor = blend(this.sea, skyHorizon, reflection.coerceIn(0.0, 1.0))
         if (sea) return waterColor
         val base = if (forest.isNaN()) {
@@ -775,8 +780,10 @@ class PanoramaPalette(
         } else {
             blend(elevationColor(openStops, elevationM), elevationColor(forestStops, elevationM), forest.coerceIn(0.0, 1.0))
         }
-        val lit = scale(base, 1 + (shade - 1) * shadeStrength)
-        return if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
+        val gain = 1 + (shade - 1) * shadeStrength
+        val lit = scale(base, gain)
+        val color = if (water > 0) blend(lit, waterColor, water.coerceIn(0.0, 1.0)) else lit
+        return if (gap > 0) blend(color, scale(PanoramaCover.DIAL_GROUND_RGB, gain), gap) else color
     }
 
     private fun elevationColor(stops: List<Pair<Double, Int>>, elevationM: Double): Int {
