@@ -177,7 +177,7 @@ enum ObserverStyle: String, Codable, CaseIterable {
 
 /// 眺望の見た目の時間帯。設定画面ではこの順に並ぶ。
 enum PanoramaTime: String, Codable, CaseIterable {
-    /// 端末の時刻に合わせる。
+    /// 日本時間の今の時間帯に合わせる。
     case auto
     case morning, day, evening, night
 
@@ -191,10 +191,10 @@ enum PanoramaTime: String, Codable, CaseIterable {
         }
     }
 
-    /// 端末の時刻が `hour` 時のときに使う時間帯。
-    func at(hour: Int) -> TimeOfDay {
+    /// 今の時間帯が `now` のときに使う時間帯。
+    func at(_ now: TimeOfDay) -> TimeOfDay {
         switch self {
-        case .auto: return .at(hour: hour)
+        case .auto: return now
         case .morning: return .morning
         case .day: return .day
         case .evening: return .evening

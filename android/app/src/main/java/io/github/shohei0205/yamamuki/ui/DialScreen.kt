@@ -468,7 +468,7 @@ fun DialScreen(
         coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId, state.settings.panoramaDistanceKm,
         onlineSurface?.id,
     ).joinToString("|")
-    val panoramaTone = PanoramaTone.of(state.settings.panoramaTime.at(rememberCurrentHour()))
+    val panoramaTone = PanoramaTone.of(state.settings.panoramaTime.at(rememberCurrentTimeOfDay()))
     val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
     val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
     val panoramaBuilder = remember(

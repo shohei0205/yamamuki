@@ -7,11 +7,38 @@ import XCTest
 final class PanoramaToneTests: XCTestCase {
     private func brightness(_ color: UInt32) -> Int { Int((color >> 16) & 0xFF) + Int((color >> 8) & 0xFF) + Int(color & 0xFF) }
 
-    func testHourChoosesTimeOfDay() {
-        let expected: [(Int, TimeOfDay)] = [
-            (0, .night), (4, .night), (5, .morning), (8, .morning), (9, .day), (15, .day), (16, .evening), (18, .evening), (19, .night), (23, .night),
+    /// 季節ごとに、朝・昼・夕・夜が始まる時刻と、その 1 分前を日本時間で確かめる。
+    func testSeasonChoosesTimeOfDay() throws {
+        let expected: [(dates: [String], starts: [String])] = [
+            (["03-01", "05-31"], ["05:00", "08:00", "17:00", "19:00"]),
+            (["06-01", "08-31"], ["04:30", "07:00", "17:30", "19:30"]),
+            (["09-01", "11-30"], ["05:30", "08:00", "16:00", "18:00"]),
+            (["12-01", "02-28"], ["06:30", "09:00", "15:30", "17:30"]),
         ]
-        for (hour, time) in expected { XCTAssertEqual(TimeOfDay.at(hour: hour), time, "\(hour) 時") }
+        let order: [TimeOfDay] = [.night, .morning, .day, .evening, .night]
+        let parser = ISO8601DateFormatter()
+        for (dates, starts) in expected {
+            for date in dates {
+                func japan(_ time: String) throws -> Date { try XCTUnwrap(parser.date(from: "2026-\(date)T\(time):00+09:00")) }
+                for (i, start) in starts.enumerated() {
+                    let at = try japan(start)
+                    XCTAssertEqual(TimeOfDay.at(at.addingTimeInterval(-60)), order[i], "\(date) \(start) の 1 分前")
+                    XCTAssertEqual(TimeOfDay.at(at), order[i + 1], "\(date) \(start)")
+                }
+                XCTAssertEqual(TimeOfDay.at(try japan("00:00")), .night, "\(date) 0 時")
+                XCTAssertEqual(TimeOfDay.at(try japan("23:59")), .night, "\(date) 23 時 59 分")
+            }
+        }
+    }
+
+    /// 端末のタイムゾーンが日本でなくても、月と時刻は日本時間で見る。
+    func testTimeOfDayUsesJapanTime() throws {
+        let saved = NSTimeZone.default
+        defer { NSTimeZone.default = saved }
+        NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        // 日本では 6 月 1 日 4 時 45 分(夏の朝)。UTC ではまだ 5 月 31 日。
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-05-31T19:45:00Z"))
+        XCTAssertEqual(TimeOfDay.at(date), .morning)
     }
 
     func testDayKeepsOriginalColors() {

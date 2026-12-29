@@ -3,6 +3,8 @@
 
 package io.github.shohei0205.yamamuki.core
 
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.roundToInt
@@ -12,12 +14,42 @@ enum class TimeOfDay {
     MORNING, DAY, EVENING, NIGHT;
 
     companion object {
-        /** 端末の時計の [hour] 時(0〜23)の時間帯。朝は 5〜8 時台、昼は 9〜15 時台、夕は 16〜18 時台、夜は 19〜4 時台。季節では変えない。 */
-        fun at(hour: Int): TimeOfDay = when (hour) {
-            in 5..8 -> MORNING
-            in 9..15 -> DAY
-            in 16..18 -> EVENING
-            else -> NIGHT
+        /** 日本時間。夏時間は無い。 */
+        private val JAPAN = ZoneOffset.ofHours(9)
+
+        /**
+         * 日時 [instant] の時間帯。端末の地域や眺望の地点によらず、日本時間の月と時刻で選ぶ。
+         * 季節ごとの区切りは、東経 135 度の日の出・日の入りに合わせたおおよその時刻([DaypartStarts])。
+         */
+        fun at(instant: Instant): TimeOfDay {
+            val japan = instant.atOffset(JAPAN)
+            val starts = DaypartStarts.of(japan.monthValue)
+            val minute = japan.hour * 60 + japan.minute
+            return when {
+                minute < starts.morning -> NIGHT
+                minute < starts.day -> MORNING
+                minute < starts.evening -> DAY
+                minute < starts.night -> EVENING
+                else -> NIGHT
+            }
+        }
+    }
+}
+
+/** 季節ごとの、朝・昼・夕・夜の始まり(0 時からの分)。 */
+private enum class DaypartStarts(val morning: Int, val day: Int, val evening: Int, val night: Int) {
+    SPRING(5 * 60, 8 * 60, 17 * 60, 19 * 60),
+    SUMMER(4 * 60 + 30, 7 * 60, 17 * 60 + 30, 19 * 60 + 30),
+    AUTUMN(5 * 60 + 30, 8 * 60, 16 * 60, 18 * 60),
+    WINTER(6 * 60 + 30, 9 * 60, 15 * 60 + 30, 17 * 60 + 30);
+
+    companion object {
+        /** [month] 月(1〜12)の季節の区切り。 */
+        fun of(month: Int): DaypartStarts = when (month) {
+            in 3..5 -> SPRING
+            in 6..8 -> SUMMER
+            in 9..11 -> AUTUMN
+            else -> WINTER
         }
     }
 }

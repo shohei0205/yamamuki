@@ -131,7 +131,7 @@ enum class ObserverStyle(@StringRes val label: Int) {
     POINT(R.string.settings_observer_style_point),
 }
 
-/** 眺望の見た目の時間帯。設定画面ではこの順に並ぶ。[time] は決まった時間帯で、端末の時刻に合わせるなら null。 */
+/** 眺望の見た目の時間帯。設定画面ではこの順に並ぶ。[time] は決まった時間帯で、日本時間の今の時間帯に合わせるなら null。 */
 enum class PanoramaTime(@StringRes val label: Int, private val time: TimeOfDay?) {
     AUTO(R.string.settings_panorama_time_auto, null),
     MORNING(R.string.settings_panorama_time_morning, TimeOfDay.MORNING),
@@ -139,8 +139,8 @@ enum class PanoramaTime(@StringRes val label: Int, private val time: TimeOfDay?)
     EVENING(R.string.settings_panorama_time_evening, TimeOfDay.EVENING),
     NIGHT(R.string.settings_panorama_time_night, TimeOfDay.NIGHT);
 
-    /** 端末の時刻が [hour] 時のときに使う時間帯。 */
-    fun at(hour: Int): TimeOfDay = time ?: TimeOfDay.at(hour)
+    /** 今の時間帯が [now] のときに使う時間帯。 */
+    fun at(now: TimeOfDay): TimeOfDay = time ?: now
 }
 
 /** 手動位置モードでの、二本指の拡大・縮小と回転のしかた。設定画面ではこの順に並ぶ。 */
