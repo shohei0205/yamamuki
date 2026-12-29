@@ -290,7 +290,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             out
         }
         val measured = PanoramaGrid(rings, heights)
-        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        // 眺望の届く範囲に地形データがまったく無ければ(遠い沖、海外など)、作れなかったことにする。
         if (!TerrainPanorama.hasTerrain(measured)) return@coroutineScope null
         ensureActive()
         val cover = readCover(lat, lon, rings, ringPoints, shifts)

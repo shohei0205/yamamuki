@@ -85,7 +85,7 @@ actor PanoramaBuilder {
 
     /// 緯度 `lat`・経度 `lon` の眺望を作る。目の高さは、地面の標高 `groundM`(山頂から見るときはその標高)に人の背丈を足す。
     /// `groundM` が nil なら格子の地面の高さを使う。ただし、GPS の標高 `gpsM` がそれよりはっきり高ければ `gpsM` を使う
-    /// (`TerrainPanorama.observerGroundM(terrainM:gpsM:)`)。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
+    /// (`TerrainPanorama.observerGroundM(terrainM:gpsM:)`)。地形データが無い(眺望の届く範囲に無い)・使えるレベルが無い・
     /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
     /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRingsFor(_:)`・`previewView`)を作る。
     /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。`distanceKm` km より遠くは描かない
@@ -199,7 +199,7 @@ actor PanoramaBuilder {
         }
         if stop.isSet { return nil }
         let measured = PanoramaGrid(rings: rings, heights: heights)
-        // 視点のまわりに地形データが無ければ(海外、収録の無い島など)、作れなかったことにする。
+        // 眺望の届く範囲に地形データがまったく無ければ(遠い沖、海外など)、作れなかったことにする。
         guard TerrainPanorama.hasTerrain(measured) else { return nil }
         let cover = readCover(lat: lat, lon: lon, rings: rings, ringPoints: ringPoints, shifts: shifts)
         if stop.isSet { return nil }

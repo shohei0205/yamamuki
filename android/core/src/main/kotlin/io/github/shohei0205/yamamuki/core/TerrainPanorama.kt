@@ -213,9 +213,6 @@ object TerrainPanorama {
     /** GPS の標高が地形データよりこれだけ(m)以上高ければ、視点に GPS の標高を使う([observerGroundM])。 */
     const val GPS_RISE_M = 30.0
 
-    /** 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。 */
-    const val MIN_TERRAIN_FRACTION = 0.2
-
     /** たどり始める距離(km)と、距離に対する 1 歩の割合。 */
     internal const val START_KM = 0.03
 
@@ -325,14 +322,17 @@ object TerrainPanorama {
     fun surfaceM(rawM: Double): Double = if (rawM.isNaN() || rawM < 0) 0.0 else rawM
 
     /**
-     * [grid] で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が [MIN_TERRAIN_FRACTION] 以上なら作れる。
-     * データの外(海外、収録の無い島など)は 0 m の海とみなして描くので、そのまま作ると海の上に山の札が並んでしまう。
-     * 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
+     * [grid] で眺望を作れるか。どれかの段に、標高の分かる点(陸)が 1 つでもあれば作れる。標高の分からない所は 0 m の海として描くので、
+     * 船の上や海の上空のように、視点のまわりが海だけでもよい。眺望の届く範囲に陸がまったく無い所(遠い沖、海外)では、
+     * 何も無い海だけになるので作らない。
      */
-    fun hasTerrain(grid: PanoramaGrid): Boolean = grid.knownFraction(0) >= MIN_TERRAIN_FRACTION
+    fun hasTerrain(grid: PanoramaGrid): Boolean = grid.rings.indices.any { grid.knownFraction(it) > 0 }
 
-    /** 地面の高さ [groundM] に立つ人の視点の高さ(m、[EYE_ABOVE_GROUND_M] を足す)。地面が分からなければ 0 m に立つとみなす。 */
-    fun eyeAltitude(groundM: Double?): Double = (groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
+    /**
+     * 地面の高さ [groundM] に立つ人の視点の高さ(m、[EYE_ABOVE_GROUND_M] を足す)。地面が分からないときと、0 m より低いとき
+     * (海岸の近くの海は補間で負になることがある)は、描く海面([surfaceM])に合わせて 0 m に立つとみなす。
+     */
+    fun eyeAltitude(groundM: Double?): Double = surfaceM(groundM?.takeIf { it.isFinite() } ?: 0.0) + EYE_ABOVE_GROUND_M
 
     /**
      * 現在地から見るときの、視点の地面の高さ(m)。ふだんは地形データの標高 [terrainM] を使う。GPS の標高(海抜)[gpsM] がそれより

@@ -205,9 +205,6 @@ public enum TerrainPanorama {
     /// GPS の標高が地形データよりこれだけ(m)以上高ければ、視点に GPS の標高を使う(`observerGroundM(terrainM:gpsM:)`)。
     public static let gpsRiseM = 30.0
 
-    /// 眺望を作るのに要る、一番内側の段の点のうち標高の分かる点の割合。
-    public static let minTerrainFraction = 0.2
-
     /// たどり始める距離(km)と、距離に対する 1 歩の割合。
     static let startKm = 0.03
     /// 地図を貼った眺望の下端をなじませる行の数を、画像の高さのこの数分の 1 にする(`fadeFoot`)。
@@ -310,14 +307,15 @@ public enum TerrainPanorama {
     /// 稜線の目安で同じ高さを使う。
     public static func surfaceM(_ rawM: Double) -> Double { rawM.isNaN || rawM < 0 ? 0 : rawM }
 
-    /// `grid` で眺望を作れるか。一番内側の段(視点のまわり)の点のうち、標高の分かる点が `minTerrainFraction` 以上なら作れる。
-    /// データの外(海外、収録の無い島など)は 0 m の海とみなして描くので、そのまま作ると海の上に山の札が並んでしまう。
-    /// 海岸では視点の点が海でも陸の点があるので、視点の点だけでは決めない。
-    public static func hasTerrain(_ grid: PanoramaGrid) -> Bool { grid.knownFraction(0) >= minTerrainFraction }
+    /// `grid` で眺望を作れるか。どれかの段に、標高の分かる点(陸)が 1 つでもあれば作れる。標高の分からない所は 0 m の海として描くので、
+    /// 船の上や海の上空のように、視点のまわりが海だけでもよい。眺望の届く範囲に陸がまったく無い所(遠い沖、海外)では、
+    /// 何も無い海だけになるので作らない。
+    public static func hasTerrain(_ grid: PanoramaGrid) -> Bool { grid.rings.indices.contains { grid.knownFraction($0) > 0 } }
 
-    /// 地面の高さ `groundM` に立つ人の視点の高さ(m、`eyeAboveGroundM` を足す)。地面が分からなければ 0 m に立つとみなす。
+    /// 地面の高さ `groundM` に立つ人の視点の高さ(m、`eyeAboveGroundM` を足す)。地面が分からないときと、0 m より低いとき
+    /// (海岸の近くの海は補間で負になることがある)は、描く海面(`surfaceM(_:)`)に合わせて 0 m に立つとみなす。
     public static func eyeAltitude(_ groundM: Double?) -> Double {
-        if let groundM, groundM.isFinite { return groundM + eyeAboveGroundM }
+        if let groundM, groundM.isFinite { return surfaceM(groundM) + eyeAboveGroundM }
         return eyeAboveGroundM
     }
 

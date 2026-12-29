@@ -402,16 +402,47 @@ class TerrainPanoramaTest {
     }
 
     @Test
-    fun needsTerrainAroundViewer() {
+    fun needsTerrainWithinReach() {
         assertTrue(TerrainPanorama.hasTerrain(grid))
-        // 一番内側の段がすべてデータの外(海外など)なら、眺望を作らない。
-        val ring = PanoramaRing(2.0, 11)
-        fun withKnown(count: Int) = PanoramaGrid(listOf(ring), listOf(FloatArray(121) { if (it < count) 100f else Float.NaN }))
-        assertFalse(TerrainPanorama.hasTerrain(withKnown(0)))
-        // 海岸のように 2 割以上に標高があれば作る。
-        assertFalse(TerrainPanorama.hasTerrain(withKnown(24)))
-        assertTrue(TerrainPanorama.hasTerrain(withKnown(25)))
-        assertEquals(25.0 / 121, withKnown(25).knownFraction(0), 1e-12)
+        val rings = listOf(PanoramaRing(2.0, 11), PanoramaRing(20.0, 11))
+        fun withKnown(near: Int, far: Int) =
+            PanoramaGrid(rings, listOf(near, far).map { count -> FloatArray(121) { if (it < count) 100f else Float.NaN } })
+        // どの段もデータの外(遠い沖、海外など)なら、眺望を作らない。
+        assertFalse(TerrainPanorama.hasTerrain(withKnown(0, 0)))
+        // 船の上のように視点のまわりが海だけでも、遠くに陸があれば作る。
+        assertTrue(TerrainPanorama.hasTerrain(withKnown(0, 1)))
+        assertTrue(TerrainPanorama.hasTerrain(withKnown(1, 0)))
+        assertEquals(25.0 / 121, withKnown(25, 0).knownFraction(0), 1e-12)
+    }
+
+    @Test
+    fun seesPeakFromTheSea() {
+        // 視点のまわり 8 km は標高が分からない(海)。北 15 km に、標高 1,000 m の円すいの島がある。
+        val rings = listOf(PanoramaRing(4.0, 41), PanoramaRing(40.0, 161))
+        val sea = PanoramaGrid(rings, rings.map { ring ->
+            FloatArray(ring.samples * ring.samples) { i ->
+                val east = i % ring.samples * ring.stepKm - ring.halfKm
+                val north = ring.halfKm - i / ring.samples * ring.stepKm
+                val h = 1000 - kotlin.math.hypot(east, north - 15) * 250
+                if (h > 0) h.toFloat() else Float.NaN
+            }
+        })
+        assertTrue(TerrainPanorama.hasTerrain(sea))
+        val eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(sea.heightAt(0.0, 0.0), 12.0))
+        assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, eyeM)
+        // 海岸の近くの海は補間で標高が負になることがある。視点が海面の下に入らないようにする。
+        assertEquals(TerrainPanorama.EYE_ABOVE_GROUND_M, TerrainPanorama.eyeAltitude(-16.0))
+        val lowered = PanoramaFoot.lowered(sea, eyeM)
+        val island = NearbyMountain(Mountain("island", "island", 0.0, 0.0, 1000.0), 15.0, 0.0)
+        assertEquals(1, TerrainPanorama.visiblePeaks(lowered, eyeM, listOf(island)).size)
+        // 足もとの標高が分からなくても、画像の範囲は決まり、島は空に、手前は海として描かれる。
+        val view = TerrainPanorama.fitView(
+            TerrainPanorama.skylineAngles(lowered, eyeM), PanoramaView(degPerPx = 0.5), TerrainPanorama.footBottomDeg(sea, lowered, eyeM))
+        val pixels = IntArray(view.width * view.height)
+        TerrainPanorama.render(lowered, eyeM, view, PanoramaPalette.VIEW, pixels)
+        assertTrue(pixels[view.y(2.0).toInt() * view.width] != TerrainPanorama.SKY)
+        assertEquals(TerrainPanorama.SKY, pixels[view.y(2.0).toInt() * view.width + view.width / 2])
+        assertTrue((0 until view.width).all { pixels[(view.height - 1) * view.width + it] != TerrainPanorama.SKY })
     }
 
     @Test

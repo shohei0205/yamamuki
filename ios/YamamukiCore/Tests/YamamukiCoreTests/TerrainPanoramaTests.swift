@@ -397,18 +397,46 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.skylineDeg(empty, eyeM: eye).isNaN)
     }
 
-    func testNeedsTerrainAroundViewer() {
+    func testNeedsTerrainWithinReach() {
         XCTAssertTrue(TerrainPanorama.hasTerrain(grid))
-        // 一番内側の段がすべてデータの外(海外など)なら、眺望を作らない。
-        let ring = PanoramaRing(halfKm: 2, samples: 11)
-        func withKnown(_ count: Int) -> PanoramaGrid {
-            PanoramaGrid(rings: [ring], heights: [(0..<121).map { $0 < count ? 100 : .nan }])
+        let rings = [PanoramaRing(halfKm: 2, samples: 11), PanoramaRing(halfKm: 20, samples: 11)]
+        func heights(_ known: Int) -> [Float] { (0..<121).map { $0 < known ? 100 : .nan } }
+        func withKnown(_ near: Int, _ far: Int) -> PanoramaGrid {
+            PanoramaGrid(rings: rings, heights: [heights(near), heights(far)])
         }
-        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(0)))
-        // 海岸のように 2 割以上に標高があれば作る。
-        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(24)))
-        XCTAssertTrue(TerrainPanorama.hasTerrain(withKnown(25)))
-        XCTAssertEqual(withKnown(25).knownFraction(0), 25.0 / 121, accuracy: 1e-12)
+        // どの段もデータの外(遠い沖、海外など)なら、眺望を作らない。
+        XCTAssertFalse(TerrainPanorama.hasTerrain(withKnown(0, 0)))
+        // 船の上のように視点のまわりが海だけでも、遠くに陸があれば作る。
+        XCTAssertTrue(TerrainPanorama.hasTerrain(withKnown(0, 1)))
+        XCTAssertTrue(TerrainPanorama.hasTerrain(withKnown(1, 0)))
+        XCTAssertEqual(withKnown(25, 0).knownFraction(0), 25.0 / 121, accuracy: 1e-12)
+    }
+
+    func testSeesPeakFromTheSea() {
+        // 視点のまわり 8 km は標高が分からない(海)。北 15 km に、標高 1,000 m の円すいの島がある。
+        func islandHeights(_ ring: PanoramaRing) -> [Float] {
+            var out: [Float] = []
+            for b in 0..<ring.samples {
+                let north: Double = ring.halfKm - Double(b) * ring.stepKm - 15
+                for a in 0..<ring.samples {
+                    let east: Double = Double(a) * ring.stepKm - ring.halfKm
+                    let h: Double = 1000 - (east * east + north * north).squareRoot() * 250
+                    out.append(h > 0 ? Float(h) : Float.nan)
+                }
+            }
+            return out
+        }
+        let rings = [PanoramaRing(halfKm: 4, samples: 41), PanoramaRing(halfKm: 40, samples: 161)]
+        let sea = PanoramaGrid(rings: rings, heights: rings.map(islandHeights))
+        XCTAssertTrue(TerrainPanorama.hasTerrain(sea))
+        let eyeM = TerrainPanorama.eyeAltitude(TerrainPanorama.observerGroundM(terrainM: sea.heightAt(0, 0), gpsM: 12))
+        XCTAssertEqual(eyeM, TerrainPanorama.eyeAboveGroundM)
+        // 海岸の近くの海は補間で標高が負になることがある。視点が海面の下に入らないようにする。
+        XCTAssertEqual(TerrainPanorama.eyeAltitude(-16), TerrainPanorama.eyeAboveGroundM)
+        let lowered = PanoramaFoot.lowered(sea, eyeM: eyeM)
+        let island = NearbyMountain(mountain: Mountain(id: "island", name: "island", latitude: 0, longitude: 0, elevationM: 1000),
+                                    distanceKm: 15, bearingDeg: 0)
+        XCTAssertEqual(TerrainPanorama.visiblePeaks(lowered, eyeM: eyeM, peaks: [island]).count, 1)
     }
 
     func testStopsCheckingPeaksWhenCancelled() {
