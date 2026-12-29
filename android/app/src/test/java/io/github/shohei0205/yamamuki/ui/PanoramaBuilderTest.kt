@@ -39,9 +39,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
 class PanoramaBuilderTest {
     @Test
-    @Config(sdk = [35], application = android.app.Application::class)
     fun panoramaReadsLatestDirectionAndTiltWithoutRecomposition() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
