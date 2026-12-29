@@ -64,9 +64,10 @@ public final class PanoramaCover: @unchecked Sendable {
     }
 
     /// `points`(`TerrainPanorama.ringPoints` の緯度経度の並び)の森林と水域の濃さ(0〜255)を、`level` のタイルの周りの
-    /// 4 画素から直線で求める。データの無いタイルの画素は 0 とみなす。`tile` は 1 枚のタイルにつき 1 回だけ呼ぶ。
+    /// 4 画素から直線で求める。欠けたタイルは最も近い親で補い、親もなければ 0 とみなす。`tile` は 1 枚のタイルにつき 1 回だけ呼ぶ。
     public static func sample(
-        _ points: [Double], level: SurfaceLevel, tile: (SurfaceTile) -> SurfaceRaster.TileLayers?
+        _ points: [Double], level: SurfaceLevel, levels: [SurfaceLevel],
+        tile: (SurfaceTile, SurfaceLevel) -> SurfaceRaster.TileLayers?
     ) -> (forest: [UInt8], water: [UInt8]) {
         let count = points.count / 2
         var forest = [UInt8](repeating: 0, count: count)
@@ -87,7 +88,12 @@ public final class PanoramaCover: @unchecked Sendable {
             if let cached = loaded[key] {
                 layers = cached
             } else {
-                layers = tile(key)
+                layers = SurfaceRaster.tileWithParents(key, level: level, levels: levels) { t, zoom in
+                    if let cached = loaded[t] { return cached }
+                    let result = tile(t, zoom)
+                    loaded[t] = .some(result)
+                    return result
+                }
                 loaded[key] = .some(layers)
             }
             guard let layers else { return }

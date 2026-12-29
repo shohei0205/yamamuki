@@ -399,7 +399,9 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             rings.mapIndexed { k, ring ->
                 val level = PanoramaCover.level(source.levels, ring, lat) ?: return null
                 val read = { points: DoubleArray ->
-                    PanoramaCover.sample(points, level) { tile -> source.tile(tile, level, hillshade = false) }
+                    PanoramaCover.sample(points, level, source.levels) { tile, zoom ->
+                        source.tile(tile, zoom, hillshade = false)
+                    }
                 }
                 val shift = shifts[k]
                 val from = ringSources[ring]

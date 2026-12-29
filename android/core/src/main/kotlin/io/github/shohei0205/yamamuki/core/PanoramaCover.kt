@@ -69,11 +69,14 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
 
         /**
          * [points]([TerrainPanorama.ringPoints] の緯度経度の並び)の森林と水域の濃さ(0〜255)を、[level] のタイルの周りの
-         * 4 画素から直線で求める。データの無いタイルの画素は 0 とみなす。[tile] は 1 枚のタイルにつき 1 回だけ呼ぶ。
+         * 4 画素から直線で求める。欠けたタイルは最も近い親で補い、親もなければ 0 とみなす。[tile] は 1 枚のタイルにつき 1 回だけ呼ぶ。
          *
          * @return 森林と水域の濃さの組。
          */
-        fun sample(points: DoubleArray, level: SurfaceLevel, tile: (SurfaceTile) -> SurfaceRaster.TileLayers?): Pair<ByteArray, ByteArray> {
+        fun sample(
+            points: DoubleArray, level: SurfaceLevel, levels: List<SurfaceLevel>,
+            tile: (SurfaceTile, SurfaceLevel) -> SurfaceRaster.TileLayers?,
+        ): Pair<ByteArray, ByteArray> {
             val count = points.size / 2
             val forest = ByteArray(count)
             val water = ByteArray(count)
@@ -90,7 +93,11 @@ class PanoramaCover(val rings: List<PanoramaRing>, internal val forest: List<Byt
                 // 経度 180° をまたぐときは反対側から読む。
                 val x = Math.floorMod(gx, worldPixels)
                 val key = SurfaceTile(level.z, (x / tilePixels).toInt(), (gy / tilePixels).toInt())
-                val layers = if (loaded.containsKey(key)) loaded[key] else tile(key).also { loaded[key] = it }
+                val layers = if (loaded.containsKey(key)) loaded[key] else {
+                    SurfaceRaster.tileWithParents(key, level, levels) { t, zoom ->
+                        if (loaded.containsKey(t)) loaded[t] else tile(t, zoom).also { loaded[t] = it }
+                    }.also { loaded[key] = it }
+                }
                 layers ?: return
                 val index = (gy - key.y.toLong() * tilePixels).toInt() * tilePixels + (x - key.x.toLong() * tilePixels).toInt()
                 layers.forest?.takeIf { it.size == tilePixels * tilePixels }?.let { f[k] = it[index].toInt() and 0xFF }

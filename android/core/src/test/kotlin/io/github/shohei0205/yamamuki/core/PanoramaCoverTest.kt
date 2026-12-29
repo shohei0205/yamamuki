@@ -17,6 +17,19 @@ class PanoramaCoverTest {
     )
 
     @Test
+    fun samplesOffshoreWaterFromGrandparent() {
+        val levels = (7..9).map { SurfaceLevel(it, 8) }
+        val calls = mutableListOf<SurfaceTile>()
+        val (_, water) = PanoramaCover.sample(doubleArrayOf(33.1, 134.17), levels.last(), levels) { t, zoom ->
+            calls += t
+            assertEquals(t.z, zoom.z)
+            if (t.z == 7) SurfaceRaster.TileLayers(null, null, ByteArray(64) { -1 }) else null
+        }
+        assertEquals(listOf(SurfaceTile(9, 446, 206), SurfaceTile(8, 223, 103), SurfaceTile(7, 111, 51)), calls)
+        assertEquals(255, water.single().toInt() and 0xFF)
+    }
+
+    @Test
     fun samplesTilePixels() {
         // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
         val level = SurfaceLevel(2, 4)
@@ -30,7 +43,7 @@ class PanoramaCoverTest {
         // 世界全体の画素(16 × 16)の中心の緯度経度。
         fun point(px: Int, py: Int) = doubleArrayOf(SurfaceTiles.latitude((py + 0.5) / 16), SurfaceTiles.longitude((px + 0.5) / 16))
         val points = point(9, 6) + point(10, 7) + point(1, 1)
-        val (forest, water) = PanoramaCover.sample(points, level, provide)
+        val (forest, water) = PanoramaCover.sample(points, level, listOf(level)) { t, _ -> provide(t) }
         assertEquals(listOf(60, 120, 0), forest.map { it.toInt() and 0xFF })
         assertEquals(listOf(160, 240, 0), water.map { it.toInt() and 0xFF })
         // 同じタイルは 1 回だけ読む。

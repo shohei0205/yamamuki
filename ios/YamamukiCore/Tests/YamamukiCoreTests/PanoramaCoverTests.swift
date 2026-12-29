@@ -23,6 +23,21 @@ final class PanoramaCoverTests: XCTestCase {
         }
     }
 
+    func testSamplesOffshoreWaterFromGrandparent() {
+        let levels = (7...9).map { SurfaceLevel(z: $0, tilePixels: 8) }
+        var calls: [SurfaceTile] = []
+        let (_, water) = PanoramaCover.sample([33.1, 134.17], level: levels[2], levels: levels) { t, zoom in
+            calls.append(t)
+            XCTAssertEqual(t.z, zoom.z)
+            guard t.z == 7 else { return nil }
+            return SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: [UInt8](repeating: 255, count: 64))
+        }
+        XCTAssertEqual(calls, [
+            SurfaceTile(z: 9, x: 446, y: 206), SurfaceTile(z: 8, x: 223, y: 103), SurfaceTile(z: 7, x: 111, y: 51),
+        ])
+        XCTAssertEqual(water, [255])
+    }
+
     func testSamplesTilePixels() {
         // z2・一辺 4 画素のタイル(2, 1) だけがあり、森林は画素の列の番号×60、水域は行の番号×80。
         let level = SurfaceLevel(z: 2, tilePixels: 4)
@@ -37,7 +52,7 @@ final class PanoramaCoverTests: XCTestCase {
             [SurfaceTiles.latitude((Double(py) + 0.5) / 16), SurfaceTiles.longitude((Double(px) + 0.5) / 16)]
         }
         let points = point(9, 6) + point(10, 7) + point(1, 1)
-        let (forest, water) = PanoramaCover.sample(points, level: level) { t in
+        let (forest, water) = PanoramaCover.sample(points, level: level, levels: [level]) { t, _ in
             calls.append(t)
             return t == SurfaceTile(z: 2, x: 2, y: 1) ? layers : nil
         }

@@ -324,7 +324,9 @@ actor PanoramaBuilder {
         for (k, ring) in rings.enumerated() {
             guard let level = PanoramaCover.level(surfaceSource.levels, ring: ring, lat: lat) else { return nil }
             func read(_ points: [Double]) -> (forest: [UInt8], water: [UInt8]) {
-                PanoramaCover.sample(points, level: level) { surfaceSource.tile($0, level: level, hillshade: false) }
+                PanoramaCover.sample(points, level: level, levels: surfaceSource.levels) { tile, zoom in
+                    surfaceSource.tile(tile, level: zoom, hillshade: false)
+                }
             }
             // 標高を前の計算から写した段は、地表も前に読んだ濃さを写し、前の格子の外になる点だけ読む。
             if let shift = shifts[k], let from = ringSources[ring], let oldForest = from.forest, let oldWater = from.water {
