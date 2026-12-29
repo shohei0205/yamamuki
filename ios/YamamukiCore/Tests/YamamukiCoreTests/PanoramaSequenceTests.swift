@@ -5,6 +5,37 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaSequenceTests: XCTestCase {
+    func testFractionalRidgesKeepSkyAlphaAndMoveWithTerrain() {
+        let view = PanoramaView(degPerPx: 1, topDeg: 5, bottomDeg: -4, spanDeg: 1)
+        var encoded = [UInt32](repeating: .max, count: 9)
+        encoded[0] = 0
+        encoded.withUnsafeMutableBufferPointer {
+            TerrainPanorama.ridgeLine($0, 0, 1, 9, 1, 1.75, true, 0.5, true)
+            TerrainPanorama.ridgeLine($0, 0, 1, 9, 4, 4.25, false, 0.5, true)
+        }
+        let slice = PanoramaSequence.Slice(strip: .init(view, encoded), first: 0)
+        let frame = PanoramaSequence.Colors(slices: [slice], height: 9, shade: 0.5)
+        let lines = PanoramaSequence.Lines(view)
+        var pixels = [UInt32](repeating: 0, count: 9)
+        pixels.withUnsafeMutableBufferPointer { lines.terrain(frame, $0, from: 0, until: 1) }
+        XCTAssertEqual(lines.rows(0), [112, 272])
+        XCTAssertEqual(pixels[1], 0x40ffffff)
+        XCTAssertEqual(pixels[4], .max)
+        let shifted = PanoramaSequence.Lines(view)
+        shifted.copy(lines, 0, 2, 0, 1, 1, 7)
+        XCTAssertEqual(shifted.rows(0), [208])
+        pixels.withUnsafeMutableBufferPointer { frame.draw($0, from: 0, until: 1) }
+        var sparse = [UInt32](repeating: 0, count: 9)
+        sparse.withUnsafeMutableBufferPointer { out in
+            let part = frame.collectRidges(out, from: 0, until: 1)
+            let shaded = part.codes.map { TerrainPanorama.darken(UInt32(bitPattern: -Int32($0)), 0.5) }
+            shaded.withUnsafeBufferPointer { part.apply(to: out, pixels: $0.baseAddress!) }
+        }
+        XCTAssertEqual(pixels, sparse)
+        XCTAssertEqual(pixels[1], 0x40808080)
+        XCTAssertEqual(pixels[4...6].map { $0 & 255 }, [159, 128, 223])
+    }
+
     private let ring = PanoramaRing(halfKm: 4, samples: 81)
 
     func testSparseRidgesMatchCpuWithOverlapsAndCroppedColumns() {

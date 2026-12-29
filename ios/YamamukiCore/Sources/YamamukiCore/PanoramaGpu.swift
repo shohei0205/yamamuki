@@ -421,11 +421,19 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
         }
 
         // 稜線の線。いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
-        void darkenRows(thread const Data& d, device uint* P, int x, int width, int top, int height) {
-            float factor = d.F[5];
-            for (int r = top; r < min(top + 2, height - 2); r++) {
+        void darkenRows(thread const Data& d, device uint* P, int x, int width, int top, int height, float y, bool skyEdge) {
+            float f = clamp(floor((y - float(top)) * 64.0 + 0.5), 0.0, 63.0) / 64.0;
+            for (int r = top; r < min(top + 3, height); r++) {
                 int i = r * width + x;
-                P[i] = pack(roundc(rgbu(P[i]) * factor));
+                float weight = r == top ? (skyEdge ? 1.0 : 1.0 - f) : (r == top + 1 ? 1.0 : f);
+                if (r < height - 2 && weight > 0.0) {
+                    float factor = 1.0 - (1.0 - d.F[5]) * weight;
+                    P[i] = pack(roundc(rgbu(P[i]) * factor));
+                }
+                if (skyEdge && r == top) {
+                    uint alpha = uint(255.0 * (1.0 - f) + 0.5);
+                    P[i] = (P[i] & 0xffffffu) | (alpha << 24);
+                }
             }
         }
 
@@ -480,7 +488,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                     if (row < top) {
                         int start = max(row, 0);
                         if (top < height && ridge) {
-                            darkenRows(d, P, x, width, top, height);
+                            darkenRows(d, P, x, width, top, height, (topDeg - maxAngle) / degPerPx, false);
                         }
                         for (int r = start; r < top; r++) {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で求め、
@@ -526,7 +534,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                 previousAngle = angle;
                 dist += max(min(MIN_STEP_KM, dist * NEAR_STEP_RATIO), dist * STEP_RATIO);
             }
-            if (top >= 1 && top < height) darkenRows(d, P, x, width, top, height);
+            if (top >= 1 && top < height) darkenRows(d, P, x, width, top, height, (topDeg - maxAngle) / degPerPx, true);
         }
         """
     }

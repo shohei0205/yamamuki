@@ -549,8 +549,7 @@ public enum TerrainPanorama {
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         let ridge = step?.ridge ?? (d - lastVisibleKm > max(ridgeMinKm, lastVisibleKm * ridgeRatio))
                         if top < height && ridge {
-                            if markRidges { out[top * width + x] = 0 &- out[top * width + x] }
-                            else { for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) } }
+                            ridgeLine(out, x, width, height, top, view.y(maxAngle), false, ridgeShade, markRidges)
                         }
                         let near = previousKm * axis
                         while firstRing + 1 < grid.rings.count && near > grid.rings[firstRing].halfKm { firstRing += 1 }
@@ -633,8 +632,7 @@ public enum TerrainPanorama {
             if record { grid.rememberRay(bearing, eye: eyeM, ray: recording) }
             // 空との境(稜線)にも線を引く。
             if top >= 1 && top < height {
-                if markRidges { out[top * width + x] = 0 &- out[top * width + x] }
-                else { for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) } }
+                ridgeLine(out, x, width, height, top, view.y(maxAngle), true, ridgeShade, markRidges)
             }
         }
     }
@@ -912,6 +910,26 @@ public enum TerrainPanorama {
     /// 水面に映る空の割合(0〜`maxReflection`)。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
     /// `angleDeg` は水面を見る角度(見下ろすと負)。
     static func reflection(_ angleDeg: Double) -> Double { maxReflection * exp(-max(0, -angleDeg) / reflectionDeg) }
+
+    // 先頭行の端数を 1/64 画素刻みで記録する。空との境では透明度が地面の被覆率を兼ねる。
+    static func ridgeLine(_ out: UnsafeMutableBufferPointer<UInt32>, _ x: Int, _ width: Int, _ height: Int,
+                          _ top: Int, _ y: Double, _ sky: Bool, _ shade: Double, _ mark: Bool) {
+        let q = max(0, min(63, Int(((y - Double(top)) * 64).rounded())))
+        let p = top * width + x
+        if mark {
+            out[p] = (0 &- out[p]) &+ (UInt32(q + (sky && q > 0 ? 63 : 0)) << 24)
+            return
+        }
+        if sky { out[p] = skyEdge(out[p], q) }
+        let part = (1 - shade) * Double(q) / 64
+        if top < height - 2 { out[p] = darken(out[p], sky ? shade : shade + part) }
+        if top + 1 < height - 2 { out[p + width] = darken(out[p + width], shade) }
+        if q != 0 && top + 2 < height - 2 { out[p + width * 2] = darken(out[p + width * 2], 1 - part) }
+    }
+
+    static func skyEdge(_ color: UInt32, _ q: Int) -> UInt32 {
+        (color & 0xffffff) | (UInt32((255 * (64 - q) + 32) / 64) << 24)
+    }
 
     static func darken(_ color: UInt32, _ factor: Double) -> UInt32 {
         func c(_ shift: UInt32) -> UInt32 { UInt32(min(max((Double(color >> shift & 0xFF) * factor).rounded(), 0), 255)) }

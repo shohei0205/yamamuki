@@ -10,6 +10,33 @@ import kotlin.test.assertSame
 import kotlin.test.assertNotSame
 
 class PanoramaSequenceTest {
+    @Test
+    fun fractionalRidgesKeepSkyAlphaAndMoveWithTerrain() {
+        val encoded = IntArray(9) { -1 }
+        encoded[0] = 0
+        TerrainPanorama.ridgeLine(encoded, 0, 1, 9, 1, 1.75, true, 0.5, true)
+        TerrainPanorama.ridgeLine(encoded, 0, 1, 9, 4, 4.25, false, 0.5, true)
+        val strip = PanoramaSequence.Strip(0.0, 0.1, encoded)
+        val frame = PanoramaSequence.Colors(arrayOf(PanoramaSequence.Slice(strip, 0)), 9, 0.5)
+        val lines = PanoramaSequence.Lines(1, 9)
+        val pixels = IntArray(9)
+        lines.terrain(frame, pixels, 0, 1)
+        assertContentEquals(intArrayOf(112, 272), lines.rows(0))
+        assertEquals(0x40ffffff, pixels[1])
+        assertEquals(-1, pixels[4])
+        val shifted = PanoramaSequence.Lines(1, 9)
+        shifted.copy(lines, 0, 2, 0, 1, 1, 7)
+        assertContentEquals(intArrayOf(208), shifted.rows(0))
+        frame.draw(pixels)
+        val sparse = IntArray(9)
+        val part = frame.collectRidges(sparse, 0, 1)
+        val shaded = part.codes.take(part.size).map { TerrainPanorama.darken(-it.toInt(), 0.5) }.toIntArray()
+        part.applyTo(sparse, shaded, 0)
+        assertContentEquals(pixels, sparse)
+        assertEquals(0x40808080, pixels[1])
+        assertEquals(listOf(159, 128, 223), pixels.slice(4..6).map { it and 255 })
+    }
+
     private val ring = PanoramaRing(4.0, 81)
     private val grid = PanoramaGrid(listOf(ring), listOf(FloatArray(81 * 81) { i ->
         when (i / 81) {

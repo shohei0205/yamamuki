@@ -33,6 +33,7 @@ struct PanoramaImage {
     var mapOnly = false
     /// 地面に貼った地図の種類。貼っていなければ nil。
     var map: OnlineSurface?
+    var strokes: PanoramaStrokes?
 }
 
 /// 拡大したときに、画面に見えている範囲(`view`)だけを細かく描き直した画像。360° の画像(`PanoramaImage`)に重ねる。
@@ -40,6 +41,55 @@ struct PanoramaDetailImage {
     let image: CGImage
     let data: Data
     let view: PanoramaView
+    var strokes: PanoramaStrokes?
+}
+
+/// 表示倍率に関係なく画面の 2 画素幅で線を重ねる。
+struct PanoramaStrokes {
+    let lines: PanoramaSequence.Lines
+    let opacity: Double
+    private let paths: [Path]
+
+    init(_ source: PanoramaSequence.Lines, _ texture: PanoramaTexture?) {
+        lines = source
+        opacity = 1 - (texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
+        func side(_ x: Int, _ row: Int) -> CGFloat {
+            var closest = row
+            var distance = 65
+            if x >= 0 && x < source.width {
+                for other in source.rows(x) where abs(other - row) < distance {
+                    closest = other
+                    distance = abs(other - row)
+                }
+            }
+            return CGFloat(row + closest) / 128
+        }
+        paths = stride(from: 0, to: source.width, by: 128).map { first in
+            var path = Path()
+            for x in first..<min(first + 128, source.width) {
+                for row in source.rows(x) {
+                    path.move(to: CGPoint(x: CGFloat(x), y: side(x - 1, row)))
+                    path.addLine(to: CGPoint(x: CGFloat(x + 1), y: side(x + 1, row)))
+                }
+            }
+            return path
+        }
+    }
+
+    func draw(_ context: GraphicsContext, _ rect: CGRect, _ width: CGFloat, _ scale: CGFloat) {
+        let sx = rect.width / CGFloat(lines.width)
+        let sy = rect.height / CGFloat(lines.height)
+        guard sx > 0 && sy > 0 else { return }
+        var layer = context
+        layer.clip(to: Path(rect))
+        layer.translateBy(x: rect.minX, y: rect.minY + 1 / scale)
+        layer.scaleBy(x: sx, y: sy)
+        for (index, path) in paths.enumerated() {
+            let left = rect.minX + CGFloat(index * 128) * sx
+            if left > width || left + 128 * sx < 0 { continue }
+            layer.stroke(path, with: .color(.black.opacity(opacity)), lineWidth: 2 / (sy * scale))
+        }
+    }
 }
 
 /// 地形データ(gsi-terrain)の SQLite から、視点の眺望の画像を作る。SQLite は最初に作るときに開く。
@@ -70,6 +120,7 @@ actor PanoramaBuilder {
         let view: PanoramaView
         let pixels: [UInt32]
         let first: Int
+        let lines: PanoramaSequence.Lines
     }
     private var tiles: [Tile] = []
     private var tileOwner: UUID?
@@ -114,7 +165,7 @@ actor PanoramaBuilder {
     /// `groundM` が nil なら格子の地面の高さを使う。地形データが無い(視点のまわりに無い)・使えるレベルが無い・
     /// タイルを読めない・取り消されたら nil。`progress` には進み具合(0〜1)を、計算しているスレッドから渡す。
     /// `preview` なら、先に見せる粗い下書き(`TerrainPanorama.previewRingsFor(_:)`・`previewView`)を作る。
-    /// `gpu` なら、画像を GPU で描く(使えなければ CPU で描く)。`distanceKm` km より遠くは描かない
+    /// `gpu` なら、下書きを GPU で描く(使えなければ CPU で描く)。`distanceKm` km より遠くは描かない
     /// (短いほど早く作れる。`TerrainPanorama.ringsFor(distanceKm:)`)。
     /// `map` があれば、地面にその地図を貼る。取れなければ(圏外など)、地表データの色で描く。
     func build(
@@ -365,8 +416,9 @@ actor PanoramaBuilder {
         }
         let width = view.width
         let height = view.height
+        let lines = preview ? nil : PanoramaSequence.Lines(view)
         guard var pixels = draw(grid: grid, eyeM: eyeM, view: view, cover: cover, texture: loadedMap?.texture, gpu: gpu, stop: stop,
-                                prepare: !preview, progress: progress) else { return nil }
+                                prepare: !preview, lines: lines, progress: progress) else { return nil }
         if loadedMap != nil { TerrainPanorama.fadeFoot(&pixels, view: view) }
         if stop.isSet { return nil }
         var chunks: [CGImage] = []
@@ -382,7 +434,8 @@ actor PanoramaBuilder {
         let image = PanoramaImage(chunks: chunks, view: view, grid: grid, eyeM: eyeM, latitude: lat, longitude: lon,
                              skylineDeg: TerrainPanorama.skylineDeg(skyline), highestDeg: skyline.max() ?? .nan, footColor: TerrainPanorama.footColor(pixels, view: view),
                              cover: cover, texture: loadedMap?.texture, preview: preview,
-                             mapOnly: loadedMap?.complete == true, map: loadedMap?.surface)
+                             mapOnly: loadedMap?.complete == true, map: loadedMap?.surface,
+                             strokes: lines.map { PanoramaStrokes($0, loadedMap?.texture) })
         // 移動に合わせて補間した格子や、地表を読み込めなかった画像は次回作り直す。
         if preview, map == nil, coverReader == nil || cover != nil, !gpu || gpuInput != nil,
            rings.allSatisfy({ exact($0) != nil }) {
@@ -402,14 +455,15 @@ actor PanoramaBuilder {
         let (area, first) = PanoramaDetail.padded(target, base: panorama.view)
         let base = panorama.view
         let foot = panorama.footColor
+        let lines = PanoramaSequence.Lines(area)
         let worker = Task.detached(priority: .background) { () -> [UInt32]? in
-            guard var pixels = sequence.prefetch(area), !Task.isCancelled else { return nil }
+            guard var pixels = sequence.prefetch(area, lines: lines), !Task.isCancelled else { return nil }
             if sequence.texture != nil { TerrainPanorama.fadeFoot(&pixels, view: area, base: base, foot: foot) }
             return pixels
         }
         let pixels = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
         guard let pixels, needed(), geometry === sequence else { return }
-        saveTile(Tile(view: target, pixels: pixels, first: first))
+        saveTile(Tile(view: target, pixels: pixels, first: first, lines: lines))
     }
 
     /// 眺望 `panorama` のうち `view` の範囲だけを、眺望を作ったときの格子から細かく描き直す(`PanoramaDetail`)。
@@ -423,10 +477,15 @@ actor PanoramaBuilder {
                 tileGpu = gpu
             }
             let change = previous.flatMap { PanoramaDetail.update(old: $0.view, next: view, gpu: gpu) }
-            func render(_ target: PanoramaView) -> ([UInt32], Int)? {
+            let lines = PanoramaSequence.Lines(view)
+            if let update = change, let old = previous?.strokes {
+                lines.copy(old.lines, update.oldX, update.oldY, update.newX, update.newY, update.copyWidth, update.copyHeight)
+            }
+            func render(_ target: PanoramaView, _ dx: Int = 0, _ dy: Int = 0) -> ([UInt32], Int)? {
                 if previous == nil || change != nil || !gpu {
                     for tile in tiles {
                         guard let (x, y) = PanoramaDetail.tileOffset(tile.view, target: target) else { continue }
+                        lines.copy(tile.lines, x, tile.first + y, dx, dy, target.width, target.height)
                         if tile.view.width == target.width { return (tile.pixels, tile.first + y) }
                         var part: [UInt32] = []
                         part.reserveCapacity(target.width * target.height)
@@ -439,13 +498,15 @@ actor PanoramaBuilder {
                     }
                 }
                 let (area, firstRow) = PanoramaDetail.padded(target, base: panorama.view)
+                let added = PanoramaSequence.Lines(area)
                 guard var part = draw(grid: panorama.grid, eyeM: panorama.eyeM, view: area, cover: panorama.cover, texture: panorama.texture,
-                                      gpu: gpu, stop: stop, prepare: true) else { return nil }
+                                      gpu: gpu, stop: stop, prepare: true, lines: added) else { return nil }
+                lines.copy(added, 0, firstRow, dx, dy, target.width, target.height)
                 if panorama.texture != nil {
                     TerrainPanorama.fadeFoot(&part, view: area, base: panorama.view, foot: panorama.footColor)
                 }
                 if stop.isSet { return nil }
-                saveTile(Tile(view: target, pixels: part, first: firstRow))
+                saveTile(Tile(view: target, pixels: part, first: firstRow, lines: added))
                 return (part, firstRow)
             }
             // CGImage と同じデータを参照し、重なる部分はそのまま写す。
@@ -464,7 +525,7 @@ actor PanoramaBuilder {
                 }
                 for strip in update.strips {
                     let target = strip.view
-                    guard let (part, firstRow) = render(target) else { return nil }
+                    guard let (part, firstRow) = render(target, strip.x, strip.y) else { return nil }
                     joined.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
                         part.withUnsafeBytes { pixels in
                             for y in 0..<target.height {
@@ -483,16 +544,17 @@ actor PanoramaBuilder {
                     Data(bytes: $0.baseAddress!.advanced(by: firstRow * view.width), count: view.width * view.height * 4)
                 }
             }
-            return Self.makeImage(data, width: view.width, height: view.height).map { PanoramaDetailImage(image: $0, data: data, view: view) }
+            return Self.makeImage(data, width: view.width, height: view.height).map { PanoramaDetailImage(image: $0, data: data, view: view, strokes: PanoramaStrokes(lines, panorama.texture)) }
         } onCancel: {
             stop.set()
         }
     }
 
-    /// `view` の範囲の画像(0xAARRGGBB)を描く。`gpu` なら GPU で描き、使えなければ CPU で並行に描く。取り消されたら nil。
+    /// `view` の範囲の画像(0xAARRGGBB)を描く。`gpu` が有効でも、稜線を分けるときは CPU で描く。取り消されたら nil。
     private func draw(
         grid: PanoramaGrid, eyeM: Double, view: PanoramaView, cover: PanoramaCover?, texture: PanoramaTexture?, gpu: Bool, stop: StopFlag,
-        prepare: Bool = false, progress: @escaping @Sendable (Double) -> Void = { _ in }
+        prepare: Bool = false, lines: PanoramaSequence.Lines? = nil, lineOffset: Int = 0,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) -> [UInt32]? {
         if stop.isSet { return nil }
         let width = view.width
@@ -506,7 +568,7 @@ actor PanoramaBuilder {
                 let part = PanoramaView(degPerPx: view.degPerPx, topDeg: view.topDeg, bottomDeg: view.bottomDeg,
                                         leftDeg: view.leftDeg + Double(x) * view.degPerPx, spanDeg: Double(count) * view.degPerPx)
                 guard let data = draw(grid: grid, eyeM: eyeM, view: part, cover: cover, texture: texture,
-                                      gpu: gpu, stop: stop, prepare: true) else { return nil }
+                                      gpu: gpu, stop: stop, prepare: true, lines: lines, lineOffset: x) else { return nil }
                 for y in 0..<height {
                     let start = y * width + x
                     pixels.replaceSubrange(start..<(start + count), with: data[(y * count)..<((y + 1) * count)])
@@ -525,6 +587,17 @@ actor PanoramaBuilder {
             frame = nil
         }
         if stop.isSet { return nil }
+        if let frame, let lines {
+            let n = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers)
+            pixels.withUnsafeMutableBufferPointer { buffer in
+                let out = buffer
+                DispatchQueue.concurrentPerform(iterations: n) { i in
+                    lines.terrain(frame, out, from: width * i / n, until: width * (i + 1) / n, offset: lineOffset)
+                }
+            }
+            progress(1)
+            return pixels
+        }
         var onGpu = false
         if gpu, let renderer = gpuRendererIfAvailable() {
             let input: PanoramaGpuInput
@@ -642,7 +715,7 @@ actor PanoramaBuilder {
         }
     }
 
-    /// 0xAARRGGBB の画素を CGImage にする。空は透明(`TerrainPanorama.sky`)、ほかは不透明なので、色に透明度を掛け直さなくてよい。
+    /// 0xAARRGGBB の画素を CGImage にする。空との境は半透明で、RGB には透明度を掛けていない。
     private static func makeImage(_ pixels: [UInt32], width: Int, height: Int) -> CGImage? {
         makeImage(pixels.withUnsafeBufferPointer { Data(buffer: $0) }, width: width, height: height)
     }
@@ -650,7 +723,7 @@ actor PanoramaBuilder {
     private static func makeImage(_ data: Data, width: Int, height: Int) -> CGImage? {
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         // 0xAARRGGBB を下位のバイトから並べると、青・緑・赤・透明度の順になる。
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.first.rawValue
         return CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
@@ -737,7 +810,7 @@ final class PanoramaModel: ObservableObject {
         var viewpointId: String?
         /// 「更新」を押した回数。押すたびに作り直す。
         var refresh = 0
-        /// 画像を GPU で描く(設定のハードウェアアクセラレーション)。変えても作り直さず、次に作るときから使う。
+        /// 下書きを GPU で描く(設定のハードウェアアクセラレーション)。変えても作り直さず、次に作るときから使う。
         var gpu = false
         /// 眺望を描く最も遠い距離(km、設定の「眺望の距離」)。変えたら作り直す。
         var distanceKm = TerrainPanorama.defaultDistanceKm
@@ -1311,9 +1384,16 @@ struct PanoramaSceneView: View {
                 }
                 chunkStart += chunk.width
             }
+            if let strokes = image.strokes {
+                for turn in -1...1 {
+                    let left = screen.x(view.leftDeg) + Double(turn) * fullWidth
+                    strokes.draw(base, CGRect(x: left, y: top, width: fullWidth, height: bottom - top), size.width, displayScale)
+                }
+            }
             // 拡大しているときは、細かく描き直した範囲を重ねる。
             if let detail, let detailArea {
                 context.draw(context.resolve(Image(decorative: detail.image, scale: 1).resizable().interpolation(.low)), in: detailArea)
+                detail.strokes?.draw(context, detailArea, size.width, displayScale)
             }
             // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
             // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。

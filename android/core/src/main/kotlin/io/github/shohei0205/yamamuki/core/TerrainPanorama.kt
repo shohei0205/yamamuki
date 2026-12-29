@@ -522,8 +522,7 @@ object TerrainPanorama {
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
                         val ridge = column?.ridge(sample) ?: (d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO))
                         if (top < height && ridge) {
-                            if (markRidges) out[top * width + x] = -out[top * width + x]
-                            else for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
+                            ridgeLine(out, x, width, height, top, view.y(maxAngle), false, ridgeShade, markRidges)
                         }
                         val near = previousKm * axis
                         while (firstRing + 1 < grid.rings.size && near > grid.rings[firstRing].halfKm) firstRing++
@@ -606,8 +605,7 @@ object TerrainPanorama {
             if (recording != null) grid.rememberRay(bearing, eyeM, recording.copyOf(sample / 32 * 3))
             // 空との境(稜線)にも線を引く。
             if (top in 1 until height) {
-                if (markRidges) out[top * width + x] = -out[top * width + x]
-                else for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
+                ridgeLine(out, x, width, height, top, view.y(maxAngle), true, ridgeShade, markRidges)
             }
         }
     }
@@ -905,6 +903,24 @@ object TerrainPanorama {
      * [angleDeg] は水面を見る角度(見下ろすと負)。
      */
     internal fun reflection(angleDeg: Double): Double = MAX_REFLECTION * exp(-max(0.0, -angleDeg) / REFLECTION_DEG)
+
+    // 先頭行の端数を 1/64 画素刻みで記録する。空との境では透明度が地面の被覆率を兼ねる。
+    internal fun ridgeLine(out: IntArray, x: Int, width: Int, height: Int, top: Int, y: Double,
+                           sky: Boolean, shade: Double, mark: Boolean) {
+        val q = ((y - top) * 64).roundToInt().coerceIn(0, 63)
+        val p = top * width + x
+        if (mark) {
+            out[p] = -out[p] + ((q + if (sky && q > 0) 63 else 0) shl 24)
+            return
+        }
+        if (sky) out[p] = skyEdge(out[p], q)
+        if (top < height - 2) out[p] = darken(out[p], if (sky) shade else shade + (1 - shade) * q / 64)
+        if (top + 1 < height - 2) out[p + width] = darken(out[p + width], shade)
+        if (q != 0 && top + 2 < height - 2) out[p + width * 2] = darken(out[p + width * 2], 1 - (1 - shade) * q / 64)
+    }
+
+    internal fun skyEdge(color: Int, q: Int): Int =
+        (color and 0xffffff) or (((255 * (64 - q) + 32) / 64) shl 24)
 
     internal fun darken(color: Int, factor: Double): Int {
         fun c(shift: Int) = ((color shr shift and 0xFF) * factor).roundToInt().coerceIn(0, 255)

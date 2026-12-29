@@ -205,7 +205,7 @@ class TerrainPanoramaTest {
 
     @Test
     fun flatGroundHasOnlyTheSkylineLine() {
-        // 標高 100 m の平地では、空との境の 2 画素だけに線を引き、その下に余分な線を引かない。
+        // 標高 100 m の平地では、幅 2 画素の線が空との境の 3 行にまたがる。
         val flat = singleRing(20.0, 401) { _, _ -> 100.0 }
         val white = PanoramaPalette(listOf(0.0 to 0xFFFFFF), sea = 0xFFFFFF, haze = 0xFFFFFF, skyHorizon = 0x000000, shadeStrength = 0.0)
         val view = PanoramaView(degPerPx = 0.06, topDeg = 1.0, bottomDeg = -3.0)
@@ -215,7 +215,7 @@ class TerrainPanoramaTest {
         val column = (0 until view.height).map { image[it * view.width] and 0xFFFFFF }
         val top = column.indexOfFirst { it != 0 }
         val darkened = column.withIndex().filter { (y, c) -> y >= top && c != 0xFFFFFF }.map { it.index }
-        assertEquals(listOf(top, top + 1), darkened)
+        assertEquals(listOf(top, top + 1, top + 2), darkened)
     }
 
     @Test

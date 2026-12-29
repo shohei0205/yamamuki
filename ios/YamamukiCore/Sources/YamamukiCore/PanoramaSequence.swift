@@ -107,7 +107,65 @@ public final class PanoramaSequence: @unchecked Sendable {
         var codes: [Float] = []
 
         func apply(to out: UnsafeMutableBufferPointer<UInt32>, pixels: UnsafePointer<UInt32>) {
-            for i in positions.indices { out[positions[i]] = pixels[i] }
+            for i in positions.indices {
+                let p = positions[i]
+                out[p] = (out[p] & 0xff000000) | (pixels[i] & 0xffffff)
+            }
+        }
+    }
+
+    /// 1/64 行単位の線の位置。生成中は列ごとに別々の担当が書き、完成後は読み取りだけに使う。
+    public final class Lines: @unchecked Sendable {
+        private final class Rows { var values: [Int] = [] }
+        private let columns: [Rows]
+        public let width: Int
+        public let height: Int
+        public init(_ view: PanoramaView) {
+            width = view.width
+            height = view.height
+            columns = (0..<view.width).map { _ in Rows() }
+        }
+
+        public func rows(_ x: Int) -> [Int] { columns[x].values }
+
+        public func copy(_ source: Lines, _ sx: Int, _ sy: Int, _ dx: Int, _ dy: Int, _ w: Int, _ h: Int) {
+            for i in 0..<w {
+                let input = source.rows(sx + i)
+                let dest = columns[dx + i]
+                if sy == 0 && dy == 0 && h == height && h == source.height {
+                    dest.values = input
+                    continue
+                }
+                let merge = !dest.values.isEmpty
+                for row in input where row >= sy * 64 && row < (sy + h) * 64 {
+                    dest.values.append(row + (dy - sy) * 64)
+                }
+                if merge { dest.values.sort() }
+            }
+        }
+
+        public func terrain(_ frame: Colors, _ pixels: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int,
+                            offset: Int = 0, firstX: Int = 0) {
+            let stride = pixels.count / height
+            for x in from..<until {
+                let slice = frame.slices[x]
+                var rows: [Int] = []
+                var p = firstX + x
+                for y in 0..<height {
+                    let code = Int32(bitPattern: slice.strip.values[slice.first + y])
+                    if code <= 0 {
+                        pixels[p] = UInt32(bitPattern: code)
+                    } else {
+                        let edge = Int((code - 1) >> 24)
+                        let q = edge >= 64 ? edge - 63 : edge
+                        let color = UInt32(bitPattern: -(((code - 1) & 0xffffff) + 1))
+                        pixels[p] = edge >= 64 && y > 0 ? TerrainPanorama.skyEdge(color, q) : color
+                        if y > 0 && y < height - 2 { rows.append(y * 64 + q) }
+                    }
+                    p += stride
+                }
+                columns[offset + x].values = rows
+            }
         }
     }
 
@@ -116,12 +174,12 @@ public final class PanoramaSequence: @unchecked Sendable {
         let height: Int
         public let shade: Double
 
-        // 空は 0、通常は負、稜線の先頭は正。符号付きで扱うと絶対値が 2 の 24 乗以下に収まる。
-        func pack() -> [Float] {
-            var out = [Float](repeating: 0, count: slices.count * height)
+        // 正の値から 1 を引いた上位 7 ビットに、空との境かどうかと先頭行の端数を持つ。
+        func pack() -> [Double] {
+            var out = [Double](repeating: 0, count: slices.count * height)
             for (x, slice) in slices.enumerated() {
                 for y in 0..<height {
-                    out[y * slices.count + x] = Float(Int32(bitPattern: slice.strip.values[slice.first + y]))
+                    out[y * slices.count + x] = Double(Int32(bitPattern: slice.strip.values[slice.first + y]))
                 }
             }
             return out
@@ -131,44 +189,52 @@ public final class PanoramaSequence: @unchecked Sendable {
         func collectRidges(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int) -> Ridges {
             let width = slices.count
             precondition(out.count == width * height)
-            var result = Ridges()
-            for x in from..<until {
-                let slice = slices[x]
-                var previous = false
-                for y in 0..<height {
-                    let code = Int32(bitPattern: slice.strip.values[slice.first + y])
-                    let ridge = code > 0 && y > 0
-                    let value = -abs(code)
-                    let p = y * width + x
-                    out[p] = UInt32(bitPattern: value)
-                    if (ridge || previous) && y < height - 2 {
-                        result.positions.append(p)
-                        result.codes.append(Float(ridge && previous ? value : -value))
-                    }
-                    previous = ridge
-                }
-            }
-            return result
+            return write(out, from, until, 0, true)
         }
 
         public func draw(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int, firstX: Int = 0) {
+            _ = write(out, from, until, firstX, false)
+        }
+
+        private func write(_ out: UnsafeMutableBufferPointer<UInt32>, _ from: Int, _ until: Int,
+                           _ firstX: Int, _ gpu: Bool) -> Ridges {
             let width = out.count / height
             precondition(firstX >= 0 && firstX + until <= width)
+            var result = Ridges()
             for x in from..<until {
                 let slice = slices[x]
-                var previous = false
+                var previous = -1
+                var tail = 0
                 for y in 0..<height {
                     let code = Int32(bitPattern: slice.strip.values[slice.first + y])
-                    let ridge = code > 0 && y > 0
-                    var value = UInt32(bitPattern: -abs(code))
-                    if y < height - 2 {
-                        if ridge { value = TerrainPanorama.darken(value, shade) }
-                        if previous { value = TerrainPanorama.darken(value, shade) }
+                    let p = y * width + firstX + x
+                    if code <= 0 && previous < 0 && tail == 0 {
+                        out[p] = UInt32(bitPattern: code)
+                        continue
                     }
-                    out[y * width + firstX + x] = value
-                    previous = ridge
+                    let edge = code > 0 && y > 0 ? Int((code - 1) >> 24) : -1
+                    let q = edge >= 64 ? edge - 63 : max(0, edge)
+                    var value = UInt32(bitPattern: code > 0 ? -(((code - 1) & 0xffffff) + 1) : code)
+                    if edge >= 64 { value = TerrainPanorama.skyEdge(value, q) }
+                    if y < height - 2 {
+                        let full = edge >= 0 && (edge >= 64 || q == 0)
+                        if edge >= 0 && !full { value = TerrainPanorama.darken(value, shade + (1 - shade) * Double(q) / 64) }
+                        if gpu && tail == 0 && (full || previous >= 0) {
+                            let rgb = Int32(bitPattern: value | 0xff000000)
+                            result.positions.append(p)
+                            result.codes.append(Float(full && previous >= 0 ? rgb : -rgb))
+                        } else {
+                            if full { value = TerrainPanorama.darken(value, shade) }
+                            if previous >= 0 { value = TerrainPanorama.darken(value, shade) }
+                            if tail > 0 { value = TerrainPanorama.darken(value, 1 - (1 - shade) * Double(tail) / 64) }
+                        }
+                    }
+                    out[p] = value
+                    tail = previous >= 64 ? previous - 63 : max(0, previous)
+                    previous = edge
                 }
             }
+            return result
         }
     }
 
@@ -185,14 +251,17 @@ public final class PanoramaSequence: @unchecked Sendable {
     }
 
     /// 先読みでは画面の描画を待たせないよう、少しずつ 1 スレッドで生成する。
-    public func prefetch(_ view: PanoramaView) -> [UInt32]? {
+    public func prefetch(_ view: PanoramaView, lines: Lines? = nil) -> [UInt32]? {
         var pixels = [UInt32](repeating: 0, count: view.width * view.height)
         for start in stride(from: 0, to: view.width, by: 16) {
             if Task.isCancelled { return nil }
             let range = start..<min(view.width, start + 16)
             let band = Colors(slices: slices(view, range), height: view.height,
                               shade: texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
-            pixels.withUnsafeMutableBufferPointer { band.draw($0, from: 0, until: range.count, firstX: start) }
+            pixels.withUnsafeMutableBufferPointer {
+                if let lines { lines.terrain(band, $0, from: 0, until: range.count, offset: start, firstX: start) }
+                else { band.draw($0, from: 0, until: range.count, firstX: start) }
+            }
         }
         return pixels
     }

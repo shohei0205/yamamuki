@@ -185,7 +185,7 @@ final class TerrainPanoramaTests: XCTestCase {
     }
 
     func testFlatGroundHasOnlyTheSkylineLine() {
-        // 標高 100 m の平地では、空との境の 2 画素だけに線を引き、その下に余分な線を引かない。
+        // 標高 100 m の平地では、幅 2 画素の線が空との境の 3 行にまたがる。
         let flat = singleRing(20, 401) { _, _ in 100 }
         let white = PanoramaPalette([(0, 0xFFFFFF)], sea: 0xFFFFFF, haze: 0xFFFFFF, skyHorizon: 0x000000,
                                     shadeStrength: 0)
@@ -197,7 +197,7 @@ final class TerrainPanoramaTests: XCTestCase {
         let column = (0..<view.height).map { image[$0 * view.width] & 0xFFFFFF }
         let top = column.firstIndex { $0 != 0 }!
         let darkened = column.enumerated().filter { $0.offset >= top && $0.element != 0xFFFFFF }.map(\.offset)
-        XCTAssertEqual(darkened, [top, top + 1])
+        XCTAssertEqual(darkened, [top, top + 1, top + 2])
     }
 
     func testRidgeLineIsNotDrawnOnTheBottomRows() {

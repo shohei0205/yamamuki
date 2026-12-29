@@ -50,7 +50,7 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
     }
 
     // 通常の不透明色は負の Int、稜線の先頭は符号を反転した正の値、空は 0。
-    // RGB を含む絶対値は 2 の 24 乗以下なので、GPU に Float で渡しても欠けない。
+    // 正の値から 1 を引いた上位 7 ビットに、空との境かどうかと先頭行の端数を持つ。
     internal class Strip(val top: Double, val step: Double, val values: IntArray) {
         fun offset(view: PanoramaView): Int? {
             if (step != view.degPerPx) return null
@@ -80,7 +80,61 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
         }
 
         fun applyTo(out: IntArray, pixels: IntArray, offset: Int) {
-            for (i in 0 until size) out[positions[i]] = pixels[offset + i]
+            for (i in 0 until size) {
+                val p = positions[i]
+                out[p] = (out[p] and -0x1000000) or (pixels[offset + i] and 0xffffff)
+            }
+        }
+    }
+
+    /** 地形画像とは別に保持する線の位置。1/64 行を単位とし、画像の差分と同じ範囲を写す。 */
+    class Lines(val width: Int, val height: Int) {
+        private val columns = Array(width) { IntArray(0) }
+        fun rows(x: Int): IntArray = columns[x]
+
+        fun copy(source: Lines, sx: Int, sy: Int, dx: Int, dy: Int, w: Int, h: Int) {
+            for (i in 0 until w) {
+                val input = source.columns[sx + i]
+                val old = columns[dx + i]
+                if (sy == 0 && dy == 0 && h == height && h == source.height) {
+                    columns[dx + i] = input
+                    continue
+                }
+                val first = input.indexOfFirst { it >= sy * 64 }
+                if (first < 0) continue
+                var end = first
+                while (end < input.size && input[end] < (sy + h) * 64) end++
+                val result = old.copyOf(old.size + end - first)
+                for (j in first until end) result[old.size + j - first] = input[j] + (dy - sy) * 64
+                if (old.isNotEmpty()) result.sort()
+                columns[dx + i] = result
+            }
+        }
+
+        /** 列の担当範囲は重ならない。地表色には空との境の透明度だけを反映する。 */
+        fun terrain(frame: Colors, pixels: IntArray, from: Int, until: Int, offset: Int = 0, firstX: Int = 0) {
+            val stride = pixels.size / height
+            for (x in from until until) {
+                val slice = frame.slices[x]
+                var rows = IntArray(8)
+                var count = 0
+                var p = firstX + x
+                for (y in 0 until height) {
+                    val code = slice.strip.values[slice.first + y]
+                    if (code <= 0) pixels[p] = code else {
+                        val edge = (code - 1) ushr 24
+                        val q = if (edge >= 64) edge - 63 else edge
+                        val color = -(((code - 1) and 0xffffff) + 1)
+                        pixels[p] = if (edge >= 64 && y > 0) TerrainPanorama.skyEdge(color, q) else color
+                        if (y > 0 && y < height - 2) {
+                            if (count == rows.size) rows = rows.copyOf(count * 2)
+                            rows[count++] = y * 64 + q
+                        }
+                    }
+                    p += stride
+                }
+                columns[offset + x] = rows.copyOf(count)
+            }
         }
     }
 
@@ -90,52 +144,58 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
             val width = slices.size
             require(out.size == width * height)
             val ridges = Ridges(max(16, (until - from) * 4))
-            for (x in from until until) {
-                val slice = slices[x]
-                val data = slice.strip.values
-                var previous = false
-                var p = x
-                for (y in 0 until height) {
-                    val code = data[slice.first + y]
-                    val ridge = code > 0 && y > 0
-                    val value = -abs(code)
-                    out[p] = value
-                    if ((ridge || previous) && y < height - 2) {
-                        ridges.add(p, if (ridge && previous) value else -value)
-                    }
-                    previous = ridge
-                    p += width
-                }
-            }
+            write(out, from, until, 0, ridges)
             return ridges
         }
 
-        internal fun pack(): FloatArray {
-            val data = FloatArray(slices.size * height)
+        internal fun pack(): DoubleArray {
+            val data = DoubleArray(slices.size * height)
             for ((x, slice) in slices.withIndex()) {
-                for (y in 0 until height) data[y * slices.size + x] = slice.strip.values[slice.first + y].toFloat()
+                for (y in 0 until height) data[y * slices.size + x] = slice.strip.values[slice.first + y].toDouble()
             }
             return data
         }
 
         fun draw(out: IntArray, from: Int = 0, until: Int = slices.size, firstX: Int = 0) {
+            write(out, from, until, firstX, null)
+        }
+
+        private fun write(out: IntArray, from: Int, until: Int, firstX: Int, ridges: Ridges?) {
             val width = out.size / height
             require(firstX >= 0 && firstX + until <= width)
             for (x in from until until) {
                 val slice = slices[x]
                 val data = slice.strip.values
-                var previous = false
+                var previous = -1
+                var tail = 0
                 var p = firstX + x
                 for (y in 0 until height) {
                     val code = data[slice.first + y]
-                    val ridge = code > 0 && y > 0
-                    var value = -abs(code)
+                    if (code <= 0 && previous < 0 && tail == 0) {
+                        out[p] = code
+                        p += width
+                        continue
+                    }
+                    val edge = if (code > 0 && y > 0) (code - 1) ushr 24 else -1
+                    val q = if (edge >= 64) edge - 63 else max(0, edge)
+                    var value = if (code > 0) -(((code - 1) and 0xffffff) + 1) else code
+                    if (edge >= 64) value = TerrainPanorama.skyEdge(value, q)
                     if (y < height - 2) {
-                        if (ridge) value = TerrainPanorama.darken(value, shade)
-                        if (previous) value = TerrainPanorama.darken(value, shade)
+                        // 端数のある行は CPU で調整し、全幅が線に入る部分だけ GPU に渡す。
+                        val full = edge >= 0 && (edge >= 64 || q == 0)
+                        if (edge >= 0 && !full) value = TerrainPanorama.darken(value, shade + (1 - shade) * q / 64)
+                        if (ridges != null && tail == 0 && (full || previous >= 0)) {
+                            val rgb = value or -0x1000000
+                            ridges.add(p, if (full && previous >= 0) rgb else -rgb)
+                        } else {
+                            if (full) value = TerrainPanorama.darken(value, shade)
+                            if (previous >= 0) value = TerrainPanorama.darken(value, shade)
+                            if (tail > 0) value = TerrainPanorama.darken(value, 1 - (1 - shade) * tail / 64)
+                        }
                     }
                     out[p] = value
-                    previous = ridge
+                    tail = if (previous >= 64) previous - 63 else max(0, previous)
+                    previous = edge
                     p += width
                 }
             }
