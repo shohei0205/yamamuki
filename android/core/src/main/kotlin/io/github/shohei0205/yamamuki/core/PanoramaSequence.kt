@@ -92,6 +92,30 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
         private val columns = Array(width) { IntArray(0) }
         fun rows(x: Int): IntArray = columns[x]
 
+        // 両端で線の向きが続く短い切れ目だけを補う。差分更新用の元の列は変えない。
+        fun joinedRows(): Array<IntArray> {
+            val result = columns.copyOf()
+            fun nearest(x: Int, y: Int): Int? = columns[x].minByOrNull { abs(it - y) }
+            for (x in 1 until width - 3) for (y in columns[x]) {
+                if (result[x + 1].any { abs(it - y) <= 64 }) continue
+                val before = nearest(x - 1, y) ?: continue
+                val slope = y - before
+                if (abs(slope) > 64) continue
+                for (step in 2..minOf(4, width - 2 - x)) {
+                    val end = nearest(x + step, y + slope * step) ?: continue
+                    val delta = end - y
+                    if (abs(delta - slope * step) > 64 || abs(delta) > 64 * step) continue
+                    val after = nearest(x + step + 1, end) ?: break
+                    if (abs(after - end) > 64 || abs((after - end) * step - delta) > 64) break
+                    fun row(i: Int) = y + delta * i / step
+                    if ((1 until step).any { i -> result[x + i].any { abs(it - row(i)) <= 64 } }) break
+                    for (i in 1 until step) result[x + i] = result[x + i] + row(i)
+                    break
+                }
+            }
+            return result
+        }
+
         fun copy(source: Lines, sx: Int, sy: Int, dx: Int, dy: Int, w: Int, h: Int) {
             for (i in 0 until w) {
                 val input = source.columns[sx + i]

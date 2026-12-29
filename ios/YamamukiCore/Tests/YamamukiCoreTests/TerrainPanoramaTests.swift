@@ -184,6 +184,22 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertTrue(TerrainPanorama.isVisible(slope, eyeM: eyeM, distanceKm: 1, bearingDeg: 0, targetM: 120), "山頂の手前の自分の斜面")
     }
 
+    func testRidgeSurvivesWhenTheFarSlopeStartsInTheSameRow() {
+        // 手前の尾根は約 1.14°。奥の斜面が同じ行から見え始めても、列ごとに線が残る。
+        let grid = singleRing(4, 161) { _, north in
+            north <= 1 ? 100 + 20 * north : 100 + max(0, north - 2) * 80
+        }
+        let view = PanoramaView(degPerPx: 0.25, topDeg: 6, bottomDeg: -1, leftDeg: -1, spanDeg: 2)
+        let white = PanoramaPalette([(0, 0xffffff)], sea: 0xffffff, haze: 0xffffff, skyHorizon: 0, shadeStrength: 0)
+        var pixels = [UInt32](repeating: 0, count: view.width * view.height)
+        pixels.withUnsafeMutableBufferPointer {
+            TerrainPanorama.render(grid, eyeM: 100, view: view, palette: white, into: $0, fromX: 0, untilX: view.width)
+        }
+        for x in 0..<view.width {
+            XCTAssertLessThan(pixels[20 * view.width + x] & 255, 200)
+        }
+    }
+
     func testFlatGroundHasOnlyTheSkylineLine() {
         // 標高 100 m の平地では、幅 2 画素の線が空との境の 3 行にまたがる。
         let flat = singleRing(20, 401) { _, _ in 100 }

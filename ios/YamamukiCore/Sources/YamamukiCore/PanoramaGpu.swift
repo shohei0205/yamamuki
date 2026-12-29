@@ -473,6 +473,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             int top = height;
             float maxAngle = -1.0e30;
             float lastVisibleKm = 0.0;
+            float pendingY = -1.0;
             float previousKm = 0.0;
             float previousAngle = -1.0e30;
             float dist = START_KM;
@@ -485,10 +486,14 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
                 bool ridge = dist - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO);
                 if (angle >= maxAngle) {
                     int row = int(floor(clamp((topDeg - angle) / degPerPx, -1.0, float(height) + 1.0)));
+                    if (top < height && pendingY < 0.0 && ridge) {
+                        pendingY = (topDeg - maxAngle) / degPerPx;
+                    }
                     if (row < top) {
                         int start = max(row, 0);
-                        if (top < height && ridge) {
-                            darkenRows(d, P, x, width, top, height, (topDeg - maxAngle) / degPerPx, false);
+                        if (pendingY >= 0.0) {
+                            darkenRows(d, P, x, width, top, height, pendingY, false);
+                            pendingY = -1.0;
                         }
                         for (int r = start; r < top; r++) {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で求め、

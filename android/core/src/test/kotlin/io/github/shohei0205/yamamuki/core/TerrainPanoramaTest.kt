@@ -204,6 +204,21 @@ class TerrainPanoramaTest {
     }
 
     @Test
+    fun ridgeSurvivesWhenTheFarSlopeStartsInTheSameRow() {
+        // 手前の尾根は約 1.14°。奥の斜面が同じ行から見え始めても、列ごとに線が残る。
+        val grid = singleRing(4.0, 161) { _, north ->
+            if (north <= 1.0) 100 + 20 * north else 100 + maxOf(0.0, north - 2) * 80
+        }
+        val view = PanoramaView(0.25, 6.0, -1.0, -1.0, 2.0)
+        val white = PanoramaPalette(listOf(0.0 to 0xffffff), sea = 0xffffff, haze = 0xffffff, skyHorizon = 0, shadeStrength = 0.0)
+        val pixels = IntArray(view.width * view.height)
+        TerrainPanorama.render(grid, 100.0, view, white, pixels, 0, view.width)
+        for (x in 0 until view.width) {
+            assertTrue((pixels[20 * view.width + x] and 255) < 200, "x=$x")
+        }
+    }
+
+    @Test
     fun flatGroundHasOnlyTheSkylineLine() {
         // 標高 100 m の平地では、幅 2 画素の線が空との境の 3 行にまたがる。
         val flat = singleRing(20.0, 401) { _, _ -> 100.0 }

@@ -11,6 +11,28 @@ import kotlin.test.assertNotSame
 
 class PanoramaSequenceTest {
     @Test
+    fun joinsOnlyShortGapsBetweenAlignedRidges() {
+        fun joined(vararg heights: Int): List<Int> {
+            val slices = heights.map { y ->
+                val data = IntArray(10) { -1 }
+                if (y > 0) data[y] = 1
+                PanoramaSequence.Slice(PanoramaSequence.Strip(0.0, 0.1, data), 0)
+            }
+            val lines = PanoramaSequence.Lines(heights.size, 10)
+            val frame = PanoramaSequence.Colors(slices.toTypedArray(), 10, 0.5)
+            lines.terrain(frame, IntArray(heights.size * 10), 0, heights.size)
+            val result = lines.joinedRows()
+            assertEquals(0, lines.rows(2).size)
+            return result.map { it.singleOrNull() ?: 0 }
+        }
+        assertEquals(listOf(64, 128, 192, 256, 320), joined(1, 2, 0, 4, 5))
+        assertEquals(192, joined(3, 3, 0, 0, 0, 3, 3)[3])
+        assertEquals(0, joined(3, 3, 0, 0, 0, 0, 3, 3)[3])
+        assertEquals(0, joined(1, 2, 0, 4, 3)[2])
+        assertEquals(0, joined(1, 1, 0, 5, 5)[2])
+    }
+
+    @Test
     fun fractionalRidgesKeepSkyAlphaAndMoveWithTerrain() {
         val encoded = IntArray(9) { -1 }
         encoded[0] = 0

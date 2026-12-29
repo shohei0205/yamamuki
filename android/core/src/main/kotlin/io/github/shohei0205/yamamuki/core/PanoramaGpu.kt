@@ -409,6 +409,7 @@ void main() {
     int top = height;
     float maxAngle = -1.0e30;
     float lastVisibleKm = 0.0;
+    float pendingY = -1.0;
     float previousKm = 0.0;
     float previousAngle = -1.0e30;
     float d = START_KM;
@@ -420,10 +421,14 @@ void main() {
         float angle = degrees(atan(g - eyeM - drop, dm));
         if (angle >= maxAngle) {
             int row = int(floor(clamp((topDeg - angle) / degPerPx, -1.0, float(height) + 1.0)));
+            if (top < height && pendingY < 0.0 && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
+                pendingY = (topDeg - maxAngle) / degPerPx;
+            }
             if (row < top) {
                 int start = max(row, 0);
-                if (top < height && d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO)) {
-                    darkenRows(x, width, top, height, (topDeg - maxAngle) / degPerPx, false);
+                if (pendingY >= 0.0) {
+                    darkenRows(x, width, top, height, pendingY, false);
+                    pendingY = -1.0;
                 }
                 for (int r = start; r < top; r++) {
                     P[r * width + x] = paintRow(r, se, ce, previousAngle, previousKm, angle, d);

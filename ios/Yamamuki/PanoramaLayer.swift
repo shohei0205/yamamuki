@@ -44,7 +44,7 @@ struct PanoramaDetailImage {
     var strokes: PanoramaStrokes?
 }
 
-/// 表示倍率に関係なく画面の 2 画素幅で線を重ねる。
+/// 地形画像の 2 行分の太さで線を重ねる。
 struct PanoramaStrokes {
     let lines: PanoramaSequence.Lines
     let opacity: Double
@@ -53,11 +53,12 @@ struct PanoramaStrokes {
     init(_ source: PanoramaSequence.Lines, _ texture: PanoramaTexture?) {
         lines = source
         opacity = 1 - (texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
+        let joined = source.joinedRows()
         func side(_ x: Int, _ row: Int) -> CGFloat {
             var closest = row
             var distance = 65
             if x >= 0 && x < source.width {
-                for other in source.rows(x) where abs(other - row) < distance {
+                for other in joined[x] where abs(other - row) < distance {
                     closest = other
                     distance = abs(other - row)
                 }
@@ -67,7 +68,7 @@ struct PanoramaStrokes {
         paths = stride(from: 0, to: source.width, by: 128).map { first in
             var path = Path()
             for x in first..<min(first + 128, source.width) {
-                for row in source.rows(x) {
+                for row in joined[x] {
                     path.move(to: CGPoint(x: CGFloat(x), y: side(x - 1, row)))
                     path.addLine(to: CGPoint(x: CGFloat(x + 1), y: side(x + 1, row)))
                 }
@@ -82,12 +83,13 @@ struct PanoramaStrokes {
         guard sx > 0 && sy > 0 else { return }
         var layer = context
         layer.clip(to: Path(rect))
-        layer.translateBy(x: rect.minX, y: rect.minY + 1 / scale)
+        let thickness = max(1 / scale, 2 * sy)
+        layer.translateBy(x: rect.minX, y: rect.minY + thickness / 2)
         layer.scaleBy(x: sx, y: sy)
         for (index, path) in paths.enumerated() {
             let left = rect.minX + CGFloat(index * 128) * sx
             if left > width || left + 128 * sx < 0 { continue }
-            layer.stroke(path, with: .color(.black.opacity(opacity)), lineWidth: 2 / (sy * scale))
+            layer.stroke(path, with: .color(.black.opacity(opacity)), lineWidth: thickness / sy)
         }
     }
 }

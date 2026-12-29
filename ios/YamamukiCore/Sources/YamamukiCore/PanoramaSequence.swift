@@ -128,6 +128,35 @@ public final class PanoramaSequence: @unchecked Sendable {
 
         public func rows(_ x: Int) -> [Int] { columns[x].values }
 
+        // 両端で線の向きが続く短い切れ目だけを補う。差分更新用の元の列は変えない。
+        public func joinedRows() -> [[Int]] {
+            var result = columns.map { $0.values }
+            guard width >= 5 else { return result }
+            func nearest(_ x: Int, _ y: Int) -> Int? {
+                rows(x).min { abs($0 - y) < abs($1 - y) }
+            }
+            for x in 1..<(width - 3) {
+                for y in rows(x) {
+                    if result[x + 1].contains(where: { abs($0 - y) <= 64 }) { continue }
+                    guard let before = nearest(x - 1, y) else { continue }
+                    let slope = y - before
+                    if abs(slope) > 64 { continue }
+                    for step in 2...min(4, width - 2 - x) {
+                        guard let end = nearest(x + step, y + slope * step) else { continue }
+                        let delta = end - y
+                        if abs(delta - slope * step) > 64 || abs(delta) > 64 * step { continue }
+                        guard let after = nearest(x + step + 1, end) else { break }
+                        if abs(after - end) > 64 || abs((after - end) * step - delta) > 64 { break }
+                        func row(_ i: Int) -> Int { y + delta * i / step }
+                        if (1..<step).contains(where: { i in result[x + i].contains { abs($0 - row(i)) <= 64 } }) { break }
+                        for i in 1..<step { result[x + i].append(row(i)) }
+                        break
+                    }
+                }
+            }
+            return result
+        }
+
         public func copy(_ source: Lines, _ sx: Int, _ sy: Int, _ dx: Int, _ dy: Int, _ w: Int, _ h: Int) {
             for i in 0..<w {
                 let input = source.rows(sx + i)

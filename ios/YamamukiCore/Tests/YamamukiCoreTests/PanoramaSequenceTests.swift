@@ -5,6 +5,29 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaSequenceTests: XCTestCase {
+    func testJoinsOnlyShortGapsBetweenAlignedRidges() {
+        func joined(_ heights: [Int]) -> [Int] {
+            let view = PanoramaView(degPerPx: 1, topDeg: 5, bottomDeg: -5, spanDeg: Double(heights.count))
+            let slices = heights.map { y -> PanoramaSequence.Slice in
+                var data = [UInt32](repeating: .max, count: 10)
+                if y > 0 { data[y] = 1 }
+                return .init(strip: .init(view, data), first: 0)
+            }
+            let lines = PanoramaSequence.Lines(view)
+            let frame = PanoramaSequence.Colors(slices: slices, height: 10, shade: 0.5)
+            var pixels = [UInt32](repeating: 0, count: heights.count * 10)
+            pixels.withUnsafeMutableBufferPointer { lines.terrain(frame, $0, from: 0, until: heights.count) }
+            let result = lines.joinedRows()
+            XCTAssertTrue(lines.rows(2).isEmpty)
+            return result.map { $0.first ?? 0 }
+        }
+        XCTAssertEqual(joined([1, 2, 0, 4, 5]), [64, 128, 192, 256, 320])
+        XCTAssertEqual(joined([3, 3, 0, 0, 0, 3, 3])[3], 192)
+        XCTAssertEqual(joined([3, 3, 0, 0, 0, 0, 3, 3])[3], 0)
+        XCTAssertEqual(joined([1, 2, 0, 4, 3])[2], 0)
+        XCTAssertEqual(joined([1, 1, 0, 5, 5])[2], 0)
+    }
+
     func testFractionalRidgesKeepSkyAlphaAndMoveWithTerrain() {
         let view = PanoramaView(degPerPx: 1, topDeg: 5, bottomDeg: -4, spanDeg: 1)
         var encoded = [UInt32](repeating: .max, count: 9)

@@ -155,7 +155,7 @@ class PanoramaImage(
     val strokes: PanoramaStrokes? = null,
 )
 
-/** 線の座標だけを事前に作る。表示時には見えている区間を画面の 2 画素幅で描く。 */
+/** 線の座標だけを事前に作る。表示時には見えている区間を地形画像の 2 行分の太さで描く。 */
 class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTexture?) {
     private val starts = IntArray(lines.width + 1)
     private val points: FloatArray
@@ -170,22 +170,23 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
     }
 
     init {
-        for (x in 0 until lines.width) starts[x + 1] = starts[x] + lines.rows(x).size * 2
+        val joined = lines.joinedRows()
+        for (x in 0 until lines.width) starts[x + 1] = starts[x] + joined[x].size * 2
         points = FloatArray(starts.last())
         for (x in 0 until lines.width) {
             var p = starts[x]
-            for (row in lines.rows(x)) {
-                points[p++] = side(x - 1, row)
-                points[p++] = side(x + 1, row)
+            for (row in joined[x]) {
+                points[p++] = side(joined, x - 1, row)
+                points[p++] = side(joined, x + 1, row)
             }
         }
     }
 
     // 隣の列で 1 行以内の線だけ、列の境で高さをそろえる。
-    private fun side(x: Int, row: Int): Float {
+    private fun side(joined: Array<IntArray>, x: Int, row: Int): Float {
         var closest = row
         var distance = 65
-        if (x in 0 until lines.width) for (other in lines.rows(x)) {
+        if (x in 0 until lines.width) for (other in joined[x]) {
             val delta = kotlin.math.abs(other - row)
             if (delta < distance) {
                 closest = other
@@ -198,6 +199,7 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
     private fun mask(left: Int, top: Int, sx: Float, sy: Float): Bitmap {
         val key = (left.toLong() shl 32) or top.toLong()
         masks.get(key)?.let { return it }
+        val thickness = max(1f, 2f * sy)
         var alpha: ByteArray? = null
         for (x in 0 until SIDE) {
             val source = (left + x + 0.5f) / sx
@@ -208,12 +210,12 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
             while (i < starts[col + 1]) {
                 val y = (points[i] + (points[i + 1] - points[i]) * f) * sy - top
                 i += 2
-                if (y <= -2 || y >= SIDE) continue
-                val row = kotlin.math.floor(y).toInt()
-                val tail = ((y - row) * 255).roundToInt()
+                val end = y + thickness
+                if (end <= 0 || y >= SIDE) continue
                 val data = alpha ?: ByteArray(SIDE * SIDE).also { alpha = it }
-                for (r in max(0, row)..min(SIDE - 1, row + 2)) {
-                    val coverage = when (r - row) { 0 -> 255 - tail; 1 -> 255; else -> tail }
+                // タイルの境をまたぐ線も、各行と重なる部分の長さで濃さを決める。
+                for (r in max(0, y.toInt()) until min(SIDE, kotlin.math.ceil(end).toInt())) {
+                    val coverage = ((min(end, r + 1f) - max(y, r.toFloat())) * 255).roundToInt()
                     val p = r * SIDE + x
                     if (coverage > (data[p].toInt() and 255)) data[p] = coverage.toByte()
                 }
@@ -1094,8 +1096,10 @@ fun PanoramaScene(
             return@Canvas
         }
         val scale = pxPerDeg * view.degPerPx
-        val top = screen.y(view.topDeg)
-        val bottom = screen.y(view.bottomDeg)
+        // 上下移動だけで高さが 1 画素変わって線のキャッシュが無効にならないよう、高さを先に丸める。
+        fun drawnHeight(v: PanoramaView) = ((v.topDeg - v.bottomDeg) * pxPerDeg * screen.verticalScale).roundToInt()
+        val top = screen.y(view.topDeg).roundToInt()
+        val bottom = top + drawnHeight(view)
         val fullWidth = 360 * pxPerDeg
         val drawChunks = {
             var chunkStart = 0
@@ -1106,12 +1110,10 @@ fun PanoramaScene(
                     val right = left + chunk.width * scale
                     if (right < 0 || left > size.width) continue
                     val widthPx = (right - left).toFloat()
-                    val t = top.roundToInt()
-                    val b = bottom.roundToInt()
-                    drawTerrainChunk(chunk, left.toFloat(), widthPx, t, b, terrainPaint)
+                    drawTerrainChunk(chunk, left.toFloat(), widthPx, top, bottom, terrainPaint)
                     // 画像の下より下は、いちばん下の行を引き伸ばして足元の地面にする(その上に一様な色を重ねて縦縞を消す)。
-                    if (b < groundBottom) {
-                        drawTerrainChunk(chunk, left.toFloat(), widthPx, b, groundBottom.roundToInt() + 1, terrainPaint, lastRow = true)
+                    if (bottom < groundBottom) {
+                        drawTerrainChunk(chunk, left.toFloat(), widthPx, bottom, groundBottom.roundToInt() + 1, terrainPaint, lastRow = true)
                     }
                 }
                 chunkStart += chunk.width
@@ -1119,15 +1121,16 @@ fun PanoramaScene(
             image.strokes?.let { strokes ->
                 for (turn in -1..1) {
                     val left = screen.x(view.leftDeg) + turn * fullWidth
-                    strokes.draw(drawContext.canvas.nativeCanvas, left.toFloat(), top.roundToInt().toFloat(), scale.toFloat(),
-                        ((bottom - top) / view.height).toFloat(), size.width)
+                    strokes.draw(drawContext.canvas.nativeCanvas, left.toFloat(), top.toFloat(), scale.toFloat(),
+                        (bottom - top).toFloat() / view.height, size.width)
                 }
             }
         }
         val detailArea = detail?.let { d ->
             val left = screen.x(d.view.leftDeg + d.view.spanDeg / 2) - d.view.spanDeg / 2 * pxPerDeg
-            Rect(left.toFloat(), screen.y(d.view.topDeg).roundToInt().toFloat(),
-                (left + d.view.width * d.view.degPerPx * pxPerDeg).toFloat(), screen.y(d.view.bottomDeg).roundToInt().toFloat())
+            val t = screen.y(d.view.topDeg).roundToInt()
+            Rect(left.toFloat(), t.toFloat(),
+                (left + d.view.width * d.view.degPerPx * pxPerDeg).toFloat(), (t + drawnHeight(d.view)).toFloat())
         }
         // 細かく描き直した画像の空も透明なので、重ねる所には粗い画像を描かない(粗い稜線が空に透けて見えるため)。
         if (detailArea == null) {
@@ -1139,7 +1142,7 @@ fun PanoramaScene(
         detail?.let { d ->
             val left = screen.x(d.view.leftDeg + d.view.spanDeg / 2) - d.view.spanDeg / 2 * pxPerDeg
             val t = screen.y(d.view.topDeg).roundToInt()
-            val b = screen.y(d.view.bottomDeg).roundToInt()
+            val b = t + drawnHeight(d.view)
             var x = 0
             for (chunk in d.chunks) {
                 val l = (left + x * d.view.degPerPx * pxPerDeg).toFloat()
@@ -1150,7 +1153,7 @@ fun PanoramaScene(
             }
             clipRect(left.toFloat(), t.toFloat(), (left + d.view.spanDeg * pxPerDeg).toFloat(), b.toFloat()) {
                 d.strokes?.draw(drawContext.canvas.nativeCanvas, left.toFloat(), t.toFloat(), (d.view.degPerPx * pxPerDeg).toFloat(),
-                    ((screen.y(d.view.bottomDeg) - screen.y(d.view.topDeg)) / d.view.height).toFloat(), size.width)
+                    (b - t).toFloat() / d.view.height, size.width)
             }
         }
         // 画像の下端から [FOOT_FADE] のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。

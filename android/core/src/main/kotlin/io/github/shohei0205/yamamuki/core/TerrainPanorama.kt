@@ -481,6 +481,7 @@ object TerrainPanorama {
             // 稜線の判定は、画素の行に丸める前の角度で行う(同じ行に留まるあいだも距離を進める)。
             var maxAngle = Double.NEGATIVE_INFINITY
             var lastVisibleKm = 0.0
+            var pendingY = -1.0
             // 1 つ手前の点の距離と、見上げる角度(手前の尾根に隠れていてもよい)。
             var previousKm = 0.0
             var previousAngle = Double.NEGATIVE_INFINITY
@@ -516,13 +517,18 @@ object TerrainPanorama {
                 }
                 if (angle >= maxAngle) {
                     val row = floor(view.y(angle)).toInt()
+                    // 奥の斜面が同じ行から見え始めたら、次の行に進むまで手前の尾根の高さを保つ。
+                    if (top < height && pendingY < 0) {
+                        val ridge = column?.ridge(sample) ?: (d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO))
+                        if (ridge) pendingY = view.y(maxAngle)
+                    }
                     if (row < top) {
                         val start = max(row, 0)
                         // 手前の尾根の上端に線を引く(尾根に隠れていた区間が長く、奥の地面との距離が大きく離れているとき)。
                         // いちばん下の行は画面で下へ引き伸ばして足もとを塗り、そのとき 1 つ上の行の色も混ざることがあるので、下の 2 行には線を引かない(線のある列だけが縦の筋になるため)。
-                        val ridge = column?.ridge(sample) ?: (d - lastVisibleKm > max(RIDGE_MIN_KM, lastVisibleKm * RIDGE_RATIO))
-                        if (top < height && ridge) {
-                            ridgeLine(out, x, width, height, top, view.y(maxAngle), false, ridgeShade, markRidges)
+                        if (pendingY >= 0) {
+                            ridgeLine(out, x, width, height, top, pendingY, false, ridgeShade, markRidges)
+                            pendingY = -1.0
                         }
                         val near = previousKm * axis
                         while (firstRing + 1 < grid.rings.size && near > grid.rings[firstRing].halfKm) firstRing++
