@@ -14,6 +14,7 @@ import android.opengl.GLES31
 import android.util.Log
 import io.github.shohei0205.yamamuki.core.PanoramaGpuInput
 import io.github.shohei0205.yamamuki.core.PanoramaGpuShader
+import io.github.shohei0205.yamamuki.core.PanoramaSequence
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
@@ -30,7 +31,7 @@ class PanoramaGpuRenderer : AutoCloseable {
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
-    private var sequenceOffset = -1
+    private var ridgeCount = -1
     private val buffers = IntArray(5)
     private var uploaded: FloatArray? = null
     private var pixelBytes = 0
@@ -39,16 +40,18 @@ class PanoramaGpuRenderer : AutoCloseable {
     private var ready: Boolean? = null
 
     /** [input] の眺望を [out](幅 × 高さ、0xAARRGGBB)に描く。描けたら true。 */
-    fun render(input: PanoramaGpuInput, out: IntArray, sequence: FloatArray? = null): Boolean {
-        if (out.size != input.width * input.height || (sequence != null && sequence.size != out.size)) {
+    fun render(input: PanoramaGpuInput, out: IntArray, ridges: List<PanoramaSequence.Ridges>? = null): Boolean {
+        if (out.size != input.width * input.height) {
             Log.w(TAG, "画像の大きさが合わないので、GPU で描きません")
             return false
         }
+        val count = ridges?.sumOf { it.size } ?: 0
+        if (ridges != null && count == 0) return true
         return executor.submit<Boolean> {
             if (ready == null) ready = setUp()
             if (ready != true) return@submit false
             val drawn = try {
-                draw(input, out, sequence)
+                draw(input, out, ridges, count)
             } catch (e: RuntimeException) {
                 Log.w(TAG, "GPU で眺望を描けませんでした\n${e.stackTraceToString()}")
                 false
@@ -121,20 +124,20 @@ class PanoramaGpuRenderer : AutoCloseable {
             Log.w(TAG, "GPU を使えないので、眺望は CPU で描きます: シェーダーをつなげません: ${GLES31.glGetProgramInfoLog(program)}")
             return fail()
         }
-        sequenceOffset = GLES31.glGetUniformLocation(program, "sequenceOffset")
-        if (sequenceOffset < 0) return fail()
+        ridgeCount = GLES31.glGetUniformLocation(program, "ridgeCount")
+        if (ridgeCount < 0) return fail()
         GLES31.glGenBuffers(buffers.size, buffers, 0)
         Log.i(TAG, "GPU で眺望を描きます: ${GLES31.glGetString(GLES31.GL_RENDERER)} / OpenGL ES ${major[0]}.${minor[0]}")
         return true
     }
 
-    private fun draw(input: PanoramaGpuInput, out: IntArray, sequence: FloatArray?): Boolean {
+    private fun draw(input: PanoramaGpuInput, out: IntArray, ridges: List<PanoramaSequence.Ridges>?, count: Int): Boolean {
         GLES31.glUseProgram(program)
         upload(PanoramaGpuShader.BINDING_INTS, input.ints.size * 4) { it.asIntBuffer().put(input.ints) }
-        GLES31.glUniform1i(sequenceOffset, if (sequence == null) 0 else input.floats.size)
-        upload(PanoramaGpuShader.BINDING_FLOATS, (input.floats.size + (sequence?.size ?: 0)) * 4) {
+        GLES31.glUniform1i(ridgeCount, count)
+        upload(PanoramaGpuShader.BINDING_FLOATS, (input.floats.size + count) * 4) {
             val buffer = it.asFloatBuffer().put(input.floats)
-            if (sequence != null) buffer.put(sequence)
+            ridges?.forEach { part -> buffer.put(part.codes, 0, part.size) }
         }
         // 標高の配列は眺望ごとに作り、同じ眺望の範囲を変えたときだけ共有する。
         if (uploaded !== input.heights) {
@@ -145,7 +148,7 @@ class PanoramaGpuRenderer : AutoCloseable {
             }
             uploaded = input.heights
         }
-        val size = out.size * 4
+        val size = (if (ridges == null) out.size else count) * 4
         val pixels = buffers[PanoramaGpuShader.BINDING_PIXELS]
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, pixels)
         if (pixelBytes < size) {
@@ -153,20 +156,22 @@ class PanoramaGpuRenderer : AutoCloseable {
             pixelBytes = size
         }
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, PanoramaGpuShader.BINDING_PIXELS, pixels)
-        if (sequence == null) {
-            GLES31.glDispatchCompute((input.width + PanoramaGpuShader.LOCAL_SIZE - 1) / PanoramaGpuShader.LOCAL_SIZE, 1, 1)
-        } else {
-            // 隣り合う地表色をまとめて読むため、64 スレッドを 8 × 8 画素に割り当てる。
-            GLES31.glDispatchCompute((input.width + 7) / 8, (input.height + 7) / 8, 1)
-        }
+        val threads = if (ridges == null) input.width else count
+        GLES31.glDispatchCompute((threads + PanoramaGpuShader.LOCAL_SIZE - 1) / PanoramaGpuShader.LOCAL_SIZE, 1, 1)
         GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
         val mapped = GLES31.glMapBufferRange(GLES31.GL_SHADER_STORAGE_BUFFER, 0, size, GLES31.GL_MAP_READ_BIT) as? ByteBuffer
         if (mapped == null) {
             Log.w(TAG, "GPU で描いた眺望を読めません: GL のエラー ${GLES31.glGetError()}")
             return false
         }
-        mapped.order(ByteOrder.nativeOrder()).asIntBuffer().get(out)
-        GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
+        val result = if (ridges == null) out else IntArray(count)
+        mapped.order(ByteOrder.nativeOrder()).asIntBuffer().get(result)
+        if (!GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)) return false
+        var offset = 0
+        ridges?.forEach { part ->
+            part.applyTo(out, result, offset)
+            offset += part.size
+        }
         val error = GLES31.glGetError()
         if (error != GLES31.GL_NO_ERROR) {
             Log.w(TAG, "GPU で眺望を描けませんでした: GL のエラー $error")

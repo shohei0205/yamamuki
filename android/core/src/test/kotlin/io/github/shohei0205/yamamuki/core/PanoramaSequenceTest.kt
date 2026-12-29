@@ -21,6 +21,33 @@ class PanoramaSequenceTest {
     }))
 
     @Test
+    fun sparseRidgesMatchCpuWithOverlapsAndCroppedColumns() {
+        val color = 0xff8090a0.toInt()
+        fun slice(values: IntArray) = PanoramaSequence.Slice(PanoramaSequence.Strip(0.0, 0.1, values), 1)
+        val ridge = slice(intArrayOf(0, -color, -color, -color, color, -color, -color))
+        val plain = slice(intArrayOf(0, 0, 0, color, color, color, color))
+        val frame = PanoramaSequence.Colors(arrayOf(ridge, plain, ridge), 6, 0.55)
+        val expected = IntArray(18)
+        val actual = IntArray(18)
+        frame.draw(expected)
+        val parts = (0..2).map { frame.collectRidges(actual, it, it + 1) }
+        assertEquals(listOf(3, 0, 3), parts.map { it.size })
+        val shaded = parts.flatMap { part ->
+            assertEquals(part.size, part.codes.take(part.size).count { it != 0f })
+            part.codes.take(part.size).map { code ->
+                val once = TerrainPanorama.darken(-kotlin.math.abs(code.toInt()), 0.55)
+                if (code < 0) TerrainPanorama.darken(once, 0.55) else once
+            }
+        }.toIntArray()
+        var offset = 0
+        for (part in parts) {
+            part.applyTo(actual, shaded, offset)
+            offset += part.size
+        }
+        assertContentEquals(expected, actual)
+    }
+
+    @Test
     fun hazeMatchesExponentialAtEdgesAndBetweenSamples() {
         for (km in listOf(0.0, 0.005, 1.234, 45.0, 139.999, 140.0)) {
             assertEquals(1 - kotlin.math.exp(-km / TerrainPanorama.HAZE_KM), TerrainPanorama.haze(km), 7e-9)

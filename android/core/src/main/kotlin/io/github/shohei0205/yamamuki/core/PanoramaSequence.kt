@@ -62,8 +62,55 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
 
     internal class Slice(val strip: Strip, val first: Int)
 
+    /** GPU には稜線で暗くする画素だけを渡す。負なら直上にも稜線があり、同じ色を 2 回暗くする。 */
+    class Ridges internal constructor(capacity: Int) {
+        private var positions = IntArray(capacity)
+        var codes = FloatArray(capacity)
+            private set
+        var size = 0
+            private set
+
+        internal fun add(position: Int, code: Int) {
+            if (size == positions.size) {
+                positions = positions.copyOf(size * 2)
+                codes = codes.copyOf(size * 2)
+            }
+            positions[size] = position
+            codes[size++] = code.toFloat()
+        }
+
+        fun applyTo(out: IntArray, pixels: IntArray, offset: Int) {
+            for (i in 0 until size) out[positions[i]] = pixels[offset + i]
+        }
+    }
+
     class Colors internal constructor(internal val slices: Array<Slice>, val height: Int, private val shade: Double) {
-        fun pack(): FloatArray {
+        /** 各担当列の地表色を直接書き、稜線だけを転送順に集める。 */
+        fun collectRidges(out: IntArray, from: Int = 0, until: Int = slices.size): Ridges {
+            val width = slices.size
+            require(out.size == width * height)
+            val ridges = Ridges(max(16, (until - from) * 4))
+            for (x in from until until) {
+                val slice = slices[x]
+                val data = slice.strip.values
+                var previous = false
+                var p = x
+                for (y in 0 until height) {
+                    val code = data[slice.first + y]
+                    val ridge = code > 0 && y > 0
+                    val value = -abs(code)
+                    out[p] = value
+                    if ((ridge || previous) && y < height - 2) {
+                        ridges.add(p, if (ridge && previous) value else -value)
+                    }
+                    previous = ridge
+                    p += width
+                }
+            }
+            return ridges
+        }
+
+        internal fun pack(): FloatArray {
             val data = FloatArray(slices.size * height)
             for ((x, slice) in slices.withIndex()) {
                 for (y in 0 until height) data[y * slices.size + x] = slice.strip.values[slice.first + y].toFloat()

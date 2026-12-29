@@ -604,7 +604,12 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             } else {
                 PanoramaGpuInput(grid, eyeM, view, PanoramaPalette.VIEW, cover, texture)
             }
-            val drawn = renderOnGpu(input, pixels, frame?.pack())
+            val ridges = frame?.let { colors ->
+                (0 until workers).map { i ->
+                    async { colors.collectRidges(pixels, width * i / workers, width * (i + 1) / workers) }
+                }.awaitAll()
+            }
+            val drawn = renderOnGpu(input, pixels, ridges)
             gpuGrid = java.lang.ref.WeakReference(if (frame == null) grid else null)
             gpuInput = if (drawn) input else null
             drawn
@@ -638,10 +643,10 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
     }
 
     /** [input] の眺望を GPU で [pixels] に描く。GPU を使えない・描けなかったら false(CPU で描き直す)。 */
-    private fun renderOnGpu(input: PanoramaGpuInput, pixels: IntArray, sequence: FloatArray?): Boolean {
+    private fun renderOnGpu(input: PanoramaGpuInput, pixels: IntArray, ridges: List<PanoramaSequence.Ridges>?): Boolean {
         val renderer = gpuRenderer ?: PanoramaGpuRenderer().also { gpuRenderer = it }
         return try {
-            renderer.render(input, pixels, sequence)
+            renderer.render(input, pixels, ridges)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

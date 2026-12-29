@@ -7,6 +7,33 @@ import XCTest
 final class PanoramaSequenceTests: XCTestCase {
     private let ring = PanoramaRing(halfKm: 4, samples: 81)
 
+    func testSparseRidgesMatchCpuWithOverlapsAndCroppedColumns() {
+        let color: UInt32 = 0xff8090a0
+        let marker = 0 &- color
+        func slice(_ values: [UInt32]) -> PanoramaSequence.Slice {
+            .init(strip: .init(PanoramaView(degPerPx: 0.1), values), first: 1)
+        }
+        let ridge = slice([0, marker, marker, marker, color, marker, marker])
+        let plain = slice([0, 0, 0, color, color, color, color])
+        let frame = PanoramaSequence.Colors(slices: [ridge, plain, ridge], height: 6, shade: 0.55)
+        var expected = [UInt32](repeating: 0, count: 18)
+        var actual = expected
+        expected.withUnsafeMutableBufferPointer { frame.draw($0, from: 0, until: 3) }
+        actual.withUnsafeMutableBufferPointer { out in
+            for x in 0..<3 {
+                let part = frame.collectRidges(out, from: x, until: x + 1)
+                XCTAssertEqual(part.codes.count, x == 1 ? 0 : 3)
+                if part.codes.isEmpty { continue }
+                let shaded = part.codes.map { code -> UInt32 in
+                    let once = TerrainPanorama.darken(UInt32(bitPattern: -abs(Int32(code))), 0.55)
+                    return code < 0 ? TerrainPanorama.darken(once, 0.55) : once
+                }
+                shaded.withUnsafeBufferPointer { part.apply(to: out, pixels: $0.baseAddress!) }
+            }
+        }
+        XCTAssertEqual(actual, expected)
+    }
+
     func testHazeMatchesExponentialAtEdgesAndBetweenSamples() {
         for km in [0.0, 0.005, 1.234, 45.0, 139.999, 140.0] {
             XCTAssertEqual(1 - exp(-km / TerrainPanorama.hazeKm), TerrainPanorama.haze(km), accuracy: 7e-9)

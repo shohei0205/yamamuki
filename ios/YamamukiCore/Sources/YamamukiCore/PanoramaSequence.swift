@@ -101,13 +101,23 @@ public final class PanoramaSequence: @unchecked Sendable {
         let first: Int
     }
 
+    /// 稜線で暗くする画素だけを転送する。負の値は直上にも稜線があるので 2 回暗くする。
+    struct Ridges: Sendable {
+        var positions: [Int] = []
+        var codes: [Float] = []
+
+        func apply(to out: UnsafeMutableBufferPointer<UInt32>, pixels: UnsafePointer<UInt32>) {
+            for i in positions.indices { out[positions[i]] = pixels[i] }
+        }
+    }
+
     public struct Colors: Sendable {
         let slices: [Slice]
         let height: Int
         public let shade: Double
 
         // 空は 0、通常は負、稜線の先頭は正。符号付きで扱うと絶対値が 2 の 24 乗以下に収まる。
-        public func pack() -> [Float] {
+        func pack() -> [Float] {
             var out = [Float](repeating: 0, count: slices.count * height)
             for (x, slice) in slices.enumerated() {
                 for y in 0..<height {
@@ -115,6 +125,30 @@ public final class PanoramaSequence: @unchecked Sendable {
                 }
             }
             return out
+        }
+
+        /// 各担当列の地表色を直接書き、稜線だけを転送順に集める。
+        func collectRidges(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int) -> Ridges {
+            let width = slices.count
+            precondition(out.count == width * height)
+            var result = Ridges()
+            for x in from..<until {
+                let slice = slices[x]
+                var previous = false
+                for y in 0..<height {
+                    let code = Int32(bitPattern: slice.strip.values[slice.first + y])
+                    let ridge = code > 0 && y > 0
+                    let value = -abs(code)
+                    let p = y * width + x
+                    out[p] = UInt32(bitPattern: value)
+                    if (ridge || previous) && y < height - 2 {
+                        result.positions.append(p)
+                        result.codes.append(Float(ridge && previous ? value : -value))
+                    }
+                    previous = ridge
+                }
+            }
+            return result
         }
 
         public func draw(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int, firstX: Int = 0) {

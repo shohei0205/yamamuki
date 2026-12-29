@@ -537,7 +537,8 @@ actor PanoramaBuilder {
             }
             gpuGrid = frame == nil ? grid : nil
             gpuInput = input
-            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0, sequence: frame?.pack()) }
+            let workers = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), Self.maxWorkers)
+            onGpu = pixels.withUnsafeMutableBufferPointer { renderer.render(input, into: $0, frame: frame, workers: workers) }
             if !onGpu {
                 Self.logger.error("GPU で眺望を描けないので、CPU で描きます")
                 gpuInput = nil

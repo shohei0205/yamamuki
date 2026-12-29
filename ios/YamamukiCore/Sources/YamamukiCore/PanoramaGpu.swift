@@ -156,7 +156,7 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
     }
 
     /// `input` の眺望を `out`(幅 × 高さ、0xAARRGGBB)に描く。描けたら true。並行に呼んでもよい。
-    public func render(_ input: PanoramaGpuInput, into out: UnsafeMutableBufferPointer<UInt32>, sequence: [Float]? = nil) -> Bool {
+    public func render(_ input: PanoramaGpuInput, into out: UnsafeMutableBufferPointer<UInt32>, frame: PanoramaSequence.Colors? = nil, workers: Int = 1) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         precondition(out.count == input.width * input.height, "画像の大きさが合わない")
@@ -168,32 +168,51 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             guard let heights = buffer(input.heights), let cover = coverBuffer(input) else { return false }
             uploaded = (input.scene, heights, cover)
         }
-        if (output?.length ?? 0) < out.count * 4 {
-            output = device.makeBuffer(length: out.count * 4, options: .storageModeShared)
+        var parts = [PanoramaSequence.Ridges]()
+        if let frame {
+            let n = max(1, min(workers, input.width))
+            parts = Array(repeating: PanoramaSequence.Ridges(), count: n)
+            parts.withUnsafeMutableBufferPointer { buffer in
+                let results = buffer
+                DispatchQueue.concurrentPerform(iterations: n) { i in
+                    results[i] = frame.collectRidges(out, from: i * input.width / n, until: (i + 1) * input.width / n)
+                }
+            }
+        }
+        let count = parts.reduce(0) { $0 + $1.codes.count }
+        if frame != nil && count == 0 { return true }
+        let bytes = (frame == nil ? out.count : count) * 4
+        if (output?.length ?? 0) < bytes {
+            output = device.makeBuffer(length: bytes, options: .storageModeShared)
         }
         var packed = input.floats
-        var offset: Int32 = 0
-        if let sequence {
-            guard sequence.count == out.count else { return false }
-            offset = Int32(packed.count)
-            packed.append(contentsOf: sequence)
-        }
+        var ridgeCount = Int32(count)
+        for part in parts { packed.append(contentsOf: part.codes) }
         guard let ints = buffer(input.ints), let floats = buffer(packed), let uploaded, let pixels = output,
               let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder()
         else { return false }
         encoder.setComputePipelineState(pipeline)
         for (i, b) in [ints, floats, uploaded.heights, uploaded.cover, pixels].enumerated() { encoder.setBuffer(b, offset: 0, index: i) }
-        encoder.setBytes(&offset, length: MemoryLayout<Int32>.size, index: 5)
+        encoder.setBytes(&ridgeCount, length: MemoryLayout<Int32>.size, index: 5)
         let perGroup = min(64, pipeline.maxTotalThreadsPerThreadgroup)
+        let threads = frame == nil ? input.width : count
         encoder.dispatchThreadgroups(
-            MTLSize(width: (input.width + perGroup - 1) / perGroup, height: 1, depth: 1),
+            MTLSize(width: (threads + perGroup - 1) / perGroup, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: perGroup, height: 1, depth: 1)
         )
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()
         guard commands.status == .completed else { return false }
-        memcpy(out.baseAddress!, pixels.contents(), out.count * 4)
+        if frame == nil {
+            memcpy(out.baseAddress!, pixels.contents(), bytes)
+        } else {
+            var source = pixels.contents().assumingMemoryBound(to: UInt32.self)
+            for part in parts {
+                part.apply(to: out, pixels: source)
+                source = source.advanced(by: part.codes.count)
+            }
+        }
         return true
     }
 
@@ -416,30 +435,23 @@ public final class PanoramaGpuRenderer: @unchecked Sendable {
             device const float* H [[buffer(2)]],
             device const uint* C [[buffer(3)]],
             device uint* P [[buffer(4)]],
-            constant int& sequenceOffset [[buffer(5)]],
+            constant int& ridgeCount [[buffer(5)]],
             uint gid [[thread_position_in_grid]]
         ) {
             Data d = { I, F, H, C };
             int x = int(gid);
             int width = I[0];
             int height = I[1];
-            if (x >= width) return;
-            if (sequenceOffset != 0) {
-                bool previous = false;
-                for (int y = 0; y < height; y++) {
-                    int p = y * width + x;
-                    float code = F[sequenceOffset + p];
-                    uint value = uint(-int(abs(code)));
-                    bool ridge = y > 0 && code > 0.0;
-                    if (y < height - 2) {
-                        if (ridge) value = pack(roundc(rgbu(value) * F[5]));
-                        if (previous) value = pack(roundc(rgbu(value) * F[5]));
-                    }
-                    previous = ridge;
-                    P[p] = value;
-                }
+            if (ridgeCount > 0) {
+                if (x >= ridgeCount) return;
+                float code = F[FH + x];
+                uint value = uint(-int(abs(code)));
+                value = pack(roundc(rgbu(value) * F[5]));
+                if (code < 0.0) value = pack(roundc(rgbu(value) * F[5]));
+                P[x] = value;
                 return;
             }
+            if (x >= width) return;
             float topDeg = F[0];
             float degPerPx = F[1];
             float eyeM = F[2];

@@ -372,30 +372,22 @@ uint paintRow(int r, float se, float ce, float previousAngle, float previousKm, 
     return pack(blend(color, rgb(I[8]), haze));
 }
 
-// 正なら F の末尾に地表色が並ぶ。符号で稜線の先頭を表す。
-uniform int sequenceOffset;
-void fromSequence(int x, int y, int width, int height) {
-    int p = y * width + x;
-    int i = sequenceOffset + p;
-    float code = F[i];
-    uint value = uint(-int(abs(code)));
-    if (y < height - 2) {
-        if (y > 0 && code > 0.0) value = pack(roundc(rgbu(value) * F[5]));
-        if (y > 1 && F[i - width] > 0.0) value = pack(roundc(rgbu(value) * F[5]));
-    }
-    P[p] = value;
-}
-
+// 本番は稜線の色だけを受け取り、同じ順序で返す。
+uniform int ridgeCount;
 void main() {
-    int x = sequenceOffset == 0 ? int(gl_GlobalInvocationID.x) : int(gl_WorkGroupID.x) * 8 + int(gl_LocalInvocationID.x) % 8;
+    int x = int(gl_GlobalInvocationID.x);
+    if (ridgeCount > 0) {
+        if (x >= ridgeCount) return;
+        float code = F[FH + x];
+        uint value = uint(-int(abs(code)));
+        value = pack(roundc(rgbu(value) * F[5]));
+        if (code < 0.0) value = pack(roundc(rgbu(value) * F[5]));
+        P[x] = value;
+        return;
+    }
     int width = I[0];
     int height = I[1];
     if (x >= width) return;
-    if (sequenceOffset != 0) {
-        int y = int(gl_WorkGroupID.y) * 8 + int(gl_LocalInvocationID.x) / 8;
-        if (y < height) fromSequence(x, y, width, height);
-        return;
-    }
     float topDeg = F[0];
     float degPerPx = F[1];
     float eyeM = F[2];
