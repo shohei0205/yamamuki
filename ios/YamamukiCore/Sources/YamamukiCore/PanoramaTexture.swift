@@ -13,11 +13,13 @@ public struct PanoramaTexture: Sendable {
         public let halfKm: Double
         public let size: Int
         public let pixels: [UInt32]
+        let perKm: Double
 
         public init(halfKm: Double, size: Int, pixels: [UInt32]) {
             precondition(size >= 2 && pixels.count == size * size, "画像の大きさが合わない")
             self.halfKm = halfKm
             self.size = size
+            self.perKm = Double(size) / (2 * halfKm)
             self.pixels = pixels
         }
     }
@@ -40,18 +42,43 @@ public struct PanoramaTexture: Sendable {
     /// 視点から東へ `eastKm`・北へ `northKm` の地点の色(0xAARRGGBB)。その地点を含む最も狭い画像の、周りの 4 画素から求める。
     /// 取れなかったタイルなどで透明なら、次に広い画像で求め直す。どの画像でも透明なら 0。
     public func colorAt(_ eastKm: Double, _ northKm: Double) -> UInt32 {
+        colorAt(eastKm, northKm, first: 0)
+    }
+
+    func colorAt(_ eastKm: Double, _ northKm: Double, first: Int) -> UInt32 {
         let r = max(abs(eastKm), abs(northKm))
-        for index in layers.indices {
+        for index in first..<layers.count {
             let halfKm = layers[index].halfKm
             if r > halfKm { continue }
             let n = layers[index].size
-            let perKm = Double(n) / (2 * halfKm)
+            let perKm = layers[index].perKm
             let gx = (eastKm + halfKm) * perKm - 0.5
             let gy = (halfKm - northKm) * perKm - 0.5
             let a = min(max(Int(gx.rounded(.down)), 0), n - 2)
             let b = min(max(Int(gy.rounded(.down)), 0), n - 2)
             let fx = min(max(gx - Double(a), 0), 1)
             let fy = min(max(gy - Double(b), 0), 1)
+            let i = b * n + a
+            let pixels = layers[index].pixels
+            let p0 = pixels[i]
+            let p1 = pixels[i + 1]
+            let p2 = pixels[i + n]
+            let p3 = pixels[i + n + 1]
+            // 4 点とも不透明なら透明度による重み付けと除算を省ける。
+            if (p0 & p1 & p2 & p3) >> 24 == 255 {
+                if p0 == p1 && p0 == p2 && p0 == p3 { return p0 }
+                let w0 = (1 - fx) * (1 - fy)
+                let w1 = fx * (1 - fy)
+                let w2 = (1 - fx) * fy
+                let w3 = fx * fy
+                func channel(_ shift: Int) -> UInt32 {
+                    var sum = Double((p0 >> shift) & 255) * w0 + Double((p1 >> shift) & 255) * w1
+                    sum += Double((p2 >> shift) & 255) * w2
+                    sum += Double((p3 >> shift) & 255) * w3
+                    return UInt32(sum + 0.5)
+                }
+                return 0xff000000 | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+            }
             var alpha = 0.0
             var red = 0.0
             var green = 0.0

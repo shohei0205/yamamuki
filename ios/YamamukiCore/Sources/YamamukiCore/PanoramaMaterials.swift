@@ -7,6 +7,7 @@ import Foundation
 struct PanoramaMaterials: Sendable {
     private struct Level: Sendable {
         let ring: PanoramaRing
+        let perKm: Double
         let innerKm: Double
         let shade: [Float]
         let land: [UInt32]?
@@ -54,20 +55,21 @@ struct PanoramaMaterials: Sendable {
                 land?[i] = (rgb & 0xffffff) | (UInt32(water?[i] ?? 0) << 24)
             }
         }
-        return Level(ring: ring, innerKm: k == 0 ? -1 : grid.rings[k - 1].halfKm, shade: shade, land: land)
+        return Level(ring: ring, perKm: 1 / ring.stepKm, innerKm: k == 0 ? -1 : grid.rings[k - 1].halfKm, shade: shade, land: land)
     }
 
     /// 段の境界や欠測点の周りでは、画素の位置で計算し直す。
-    func color(_ east: Double, _ north: Double, _ angle: Double, _ map: UInt32, _ texture: PanoramaTexture?) -> UInt32 {
+    func color(_ east: Double, _ north: Double, _ angle: Double, _ map: UInt32, _ texture: PanoramaTexture?, first: Int = 0) -> UInt32 {
         let r = max(abs(east), abs(north))
-        for level in levels {
+        for index in first..<levels.count {
+            let level = levels[index]
             let ring = level.ring
             if r > ring.halfKm { continue }
             let s = ring.stepKm
             if r + s >= ring.halfKm || (level.innerKm >= 0 && r - s <= level.innerKm) { return 0 }
             let n = ring.samples
-            let x = (east + ring.halfKm) / s
-            let y = (ring.halfKm - north) / s
+            let x = (east + ring.halfKm) * level.perKm
+            let y = (ring.halfKm - north) * level.perKm
             let i = Int(y) * n + Int(x)
             let fx = x - Double(Int(x))
             let fy = y - Double(Int(y))

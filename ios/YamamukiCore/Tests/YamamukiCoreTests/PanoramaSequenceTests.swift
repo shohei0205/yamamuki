@@ -7,6 +7,33 @@ import XCTest
 final class PanoramaSequenceTests: XCTestCase {
     private let ring = PanoramaRing(halfKm: 4, samples: 81)
 
+    func testHazeMatchesExponentialAtEdgesAndBetweenSamples() {
+        for km in [0.0, 0.005, 1.234, 45.0, 139.999, 140.0] {
+            XCTAssertEqual(1 - exp(-km / TerrainPanorama.hazeKm), TerrainPanorama.haze(km), accuracy: 7e-9)
+        }
+    }
+
+    func testLongSlopesKeepMapPositionsAcrossLayers() {
+        let h = [Float](repeating: 100, count: 81 * 81)
+        let flat = PanoramaGrid(rings: [PanoramaRing(halfKm: 1, samples: 81), ring], heights: [h, h])
+        let v = PanoramaView(degPerPx: 0.05, topDeg: 1, bottomDeg: -25, leftDeg: 44, spanDeg: 2)
+        var layers: [PanoramaTexture.Layer] = []
+        for (k, half) in [0.1, 1.0, 4.0].enumerated() {
+            let base: UInt32 = 0xff000000 | (UInt32(k) << 16)
+            let pixels = (0..<256).map { base | (UInt32($0) << 8) }
+            layers.append(.init(halfKm: half, size: 16, pixels: pixels))
+        }
+        let map = PanoramaTexture(layers: layers, shadeStrength: 0.6)
+        func draw(_ sequence: PanoramaSequence) -> [UInt32] {
+            var pixels = [UInt32](repeating: 0, count: v.width * v.height)
+            let colors = sequence.colors(v)
+            pixels.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
+            return pixels
+        }
+        XCTAssertEqual(draw(PanoramaSequence(grid: flat, eyeM: 125, texture: map)),
+                       draw(.prepared(grid: flat, eyeM: 125, cover: nil, texture: map)))
+    }
+
     func testMapOnlyNeedsLandAtTransparentPixels() {
         let v = PanoramaView(degPerPx: 0.125, topDeg: 4, bottomDeg: -8, leftDeg: 353, spanDeg: 14)
         let heights = (0..<(81 * 81)).map { 95 + Float($0 % 5) }

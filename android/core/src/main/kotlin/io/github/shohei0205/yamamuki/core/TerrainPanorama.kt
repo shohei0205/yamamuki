@@ -471,6 +471,10 @@ object TerrainPanorama {
             val bearing = Math.toRadians(view.leftDeg + (x + 0.5) * view.degPerPx)
             val se = sin(bearing)
             val ce = cos(bearing)
+            // 方位ごとに正方形の段の境界までの距離を追う。手前から奥へ進むので段は戻らない。
+            val axis = max(abs(se), abs(ce))
+            var firstRing = 0
+            var firstLayer = 0
             // 描いた中で最も上の行。これより上はまだ空。
             var top = height
             // 今までに見上げた最も高い角度と、それを更新した(地形が手前の尾根に隠れていなかった)最後の距離。
@@ -521,7 +525,21 @@ object TerrainPanorama {
                             if (markRidges) out[top * width + x] = -out[top * width + x]
                             else for (r in top until min(top + 2, height - 2)) out[r * width + x] = darken(out[r * width + x], ridgeShade)
                         }
+                        val near = previousKm * axis
+                        while (firstRing + 1 < grid.rings.size && near > grid.rings[firstRing].halfKm) firstRing++
+                        if (texture != null) {
+                            while (firstLayer + 1 < texture.layers.size && near > texture.layers[firstLayer].halfKm) firstLayer++
+                        }
                         val neighbors = sequence?.neighbors
+                        // 両端の画素は斜面の外にはみ出し得る。内側だけ一定の増分で進める。
+                        val advance = sequence?.materials != null && neighbors == null && top - start >= 4 &&
+                            previousAngle.isFinite() && angle > previousAngle
+                        val step = if (advance) (previousKm - d) * view.degPerPx / (angle - previousAngle) else 0.0
+                        val stepEast = step * se
+                        val stepNorth = step * ce
+                        var rowKm = d
+                        var east = d * se
+                        var north = d * ce
                         for (r in start until top) {
                             if (neighbors != null) {
                                 val shared = neighbors.color(r)
@@ -532,16 +550,20 @@ object TerrainPanorama {
                             }
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
                             // 求め、その地点の色で塗る。
-                            var rowKm = d
                             var rowDeg = angle
-                            if (previousAngle.isFinite() && angle > previousAngle) {
+                            if (advance && r > start + 1 && r < top - 1) {
+                                rowDeg = view.topDeg - (r + 0.5) * view.degPerPx
+                                rowKm += step
+                                east += stepEast
+                                north += stepNorth
+                            } else if (previousAngle.isFinite() && angle > previousAngle) {
                                 rowDeg = (view.topDeg - (r + 0.5) * view.degPerPx).coerceIn(previousAngle, angle)
                                 rowKm = previousKm + (d - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle)
+                                east = rowKm * se
+                                north = rowKm * ce
                             }
-                            val east = rowKm * se
-                            val north = rowKm * ce
-                            val map = texture?.colorAt(east, north) ?: 0
-                            val prepared = sequence?.materials?.color(east, north, rowDeg, map, texture) ?: 0
+                            val map = texture?.colorAt(east, north, firstLayer) ?: 0
+                            val prepared = sequence?.materials?.color(east, north, rowDeg, map, texture, firstRing) ?: 0
                             if (prepared != 0) {
                                 out[r * width + x] = palette.hazed(prepared, haze(rowKm))
                                 continue
@@ -869,7 +891,14 @@ object TerrainPanorama {
         return doubleArrayOf(sin(azimuth) * cos(altitude), cos(azimuth) * cos(altitude), sin(altitude))
     }
 
-    private fun haze(distanceKm: Double): Double = 1 - exp(-distanceKm / HAZE_KM)
+    // 10 m ごとの霞を補間し、画素ごとの指数関数を省く。最大距離の次の点まで用意する。
+    private val hazeTable = DoubleArray((MAX_DISTANCE_KM * 100).toInt() + 2) { 1 - exp(-it / (100 * HAZE_KM)) }
+
+    internal fun haze(distanceKm: Double): Double {
+        val x = distanceKm * 100
+        val i = x.toInt()
+        return hazeTable[i] + (hazeTable[i + 1] - hazeTable[i]) * (x - i)
+    }
 
     /**
      * 水面に映る空の割合(0〜[MAX_REFLECTION])。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。

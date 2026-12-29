@@ -21,6 +21,27 @@ class PanoramaSequenceTest {
     }))
 
     @Test
+    fun hazeMatchesExponentialAtEdgesAndBetweenSamples() {
+        for (km in listOf(0.0, 0.005, 1.234, 45.0, 139.999, 140.0)) {
+            assertEquals(1 - kotlin.math.exp(-km / TerrainPanorama.HAZE_KM), TerrainPanorama.haze(km), 7e-9)
+        }
+    }
+
+    @Test
+    fun longSlopesKeepMapPositionsAcrossLayers() = kotlinx.coroutines.runBlocking {
+        val flat = PanoramaGrid(listOf(PanoramaRing(1.0, 81), ring), List(2) { FloatArray(81 * 81) { 100f } })
+        val view = PanoramaView(0.05, 1.0, -25.0, 44.0, 2.0)
+        val map = PanoramaTexture(listOf(0.1, 1.0, 4.0).mapIndexed { k, half ->
+            PanoramaTexture.Layer(half, 16, IntArray(256) { 0xff000000.toInt() or (k shl 16) or (it shl 8) })
+        }, 0.6)
+        val expected = IntArray(view.width * view.height)
+        val actual = IntArray(expected.size)
+        PanoramaSequence(flat, 125.0, null, map).colors(view).draw(expected)
+        PanoramaSequence.prepared(flat, 125.0, null, map).colors(view).draw(actual)
+        assertContentEquals(expected, actual)
+    }
+
+    @Test
     fun mapOnlyNeedsLandAtTransparentPixels() = kotlinx.coroutines.runBlocking {
         val view = PanoramaView(0.125, 4.0, -8.0, 353.0, 14.0)
         val cover = PanoramaCover(listOf(ring), listOf(ByteArray(81 * 81) { it.toByte() }),

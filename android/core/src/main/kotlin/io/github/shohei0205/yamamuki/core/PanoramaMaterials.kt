@@ -14,7 +14,9 @@ import kotlinx.coroutines.ensureActive
 /** 視点の補正後の格子から作る陰影と地表色。水面の境界と反射は画素ごとに求める。 */
 internal class PanoramaMaterials private constructor(private val levels: Array<Level>) {
     private class Level(val ring: PanoramaRing, val innerKm: Double, val shade: FloatArray, val land: IntArray?,
-                        val cover: PanoramaCover?)
+                        val cover: PanoramaCover?) {
+        val perKm = 1.0 / ring.stepKm
+    }
 
     companion object {
         suspend fun build(grid: PanoramaGrid, cover: PanoramaCover?, prepareLand: Boolean = true): PanoramaMaterials = coroutineScope {
@@ -53,16 +55,17 @@ internal class PanoramaMaterials private constructor(private val levels: Array<L
     }
 
     /** 段の境界や欠測点の周りは 0 を返し、従来の標高補間と陰影計算を使う。 */
-    fun color(east: Double, north: Double, angle: Double, map: Int, texture: PanoramaTexture?): Int {
+    fun color(east: Double, north: Double, angle: Double, map: Int, texture: PanoramaTexture?, first: Int = 0): Int {
         val r = max(abs(east), abs(north))
-        for (level in levels) {
+        for (index in first until levels.size) {
+            val level = levels[index]
             val ring = level.ring
             if (r > ring.halfKm) continue
             val s = ring.stepKm
             if (r + s >= ring.halfKm || (level.innerKm >= 0 && r - s <= level.innerKm)) return 0
             val n = ring.samples
-            val x = (east + ring.halfKm) / s
-            val y = (ring.halfKm - north) / s
+            val x = (east + ring.halfKm) * level.perKm
+            val y = (ring.halfKm - north) * level.perKm
             val i = y.toInt() * n + x.toInt()
             val fx = x - x.toInt()
             val fy = y - y.toInt()

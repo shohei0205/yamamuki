@@ -495,6 +495,10 @@ public enum TerrainPanorama {
             let bearing = (view.leftDeg + (Double(x) + 0.5) * view.degPerPx) * .pi / 180
             let se = sin(bearing)
             let ce = cos(bearing)
+            // 方位ごとに正方形の段の境界までの距離を追う。手前から奥へ進むので段は戻らない。
+            let axis = max(abs(se), abs(ce))
+            var firstRing = 0
+            var firstLayer = 0
             // 描いた中で最も上の行。これより上はまだ空。
             var top = height
             // 今までに見上げた最も高い角度と、それを更新した(地形が手前の尾根に隠れていなかった)最後の距離。
@@ -548,7 +552,21 @@ public enum TerrainPanorama {
                             if markRidges { out[top * width + x] = 0 &- out[top * width + x] }
                             else { for r in stride(from: top, to: min(top + 2, height - 2), by: 1) { out[r * width + x] = darken(out[r * width + x], ridgeShade) } }
                         }
+                        let near = previousKm * axis
+                        while firstRing + 1 < grid.rings.count && near > grid.rings[firstRing].halfKm { firstRing += 1 }
+                        if let texture {
+                            while firstLayer + 1 < texture.layers.count && near > texture.layers[firstLayer].halfKm { firstLayer += 1 }
+                        }
                         let neighbors = sequence?.neighbors
+                        // 両端の画素は斜面の外にはみ出し得る。内側だけ一定の増分で進める。
+                        let advance = sequence?.materials != nil && neighbors == nil && top - start >= 4 &&
+                            previousAngle.isFinite && angle > previousAngle
+                        let delta = advance ? (previousKm - d) * view.degPerPx / (angle - previousAngle) : 0
+                        let stepEast = delta * se
+                        let stepNorth = delta * ce
+                        var rowKm = d
+                        var east = d * se
+                        var north = d * ce
                         for r in start..<top {
                             if let neighbors {
                                 let shared = neighbors.color(r)
@@ -559,16 +577,20 @@ public enum TerrainPanorama {
                             }
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
                             // 求め、その地点の色で塗る。
-                            var rowKm = d
                             var rowDeg = angle
-                            if previousAngle.isFinite && angle > previousAngle {
+                            if advance && r > start + 1 && r < top - 1 {
+                                rowDeg = view.topDeg - (Double(r) + 0.5) * view.degPerPx
+                                rowKm += delta
+                                east += stepEast
+                                north += stepNorth
+                            } else if previousAngle.isFinite && angle > previousAngle {
                                 rowDeg = min(max(view.topDeg - (Double(r) + 0.5) * view.degPerPx, previousAngle), angle)
                                 rowKm = previousKm + (d - previousKm) * (rowDeg - previousAngle) / (angle - previousAngle)
+                                east = rowKm * se
+                                north = rowKm * ce
                             }
-                            let east = rowKm * se
-                            let north = rowKm * ce
-                            let map = texture?.colorAt(east, north) ?? 0
-                            if let prepared = sequence?.materials?.color(east, north, rowDeg, map, texture), prepared != 0 {
+                            let map = texture?.colorAt(east, north, first: firstLayer) ?? 0
+                            if let prepared = sequence?.materials?.color(east, north, rowDeg, map, texture, first: firstRing), prepared != 0 {
                                 out[r * width + x] = palette.hazed(prepared, haze(rowKm))
                                 continue
                             }
@@ -876,7 +898,16 @@ public enum TerrainPanorama {
         return (sin(azimuth) * cos(altitude), cos(azimuth) * cos(altitude), sin(altitude))
     }
 
-    private static func haze(_ distanceKm: Double) -> Double { 1 - exp(-distanceKm / hazeKm) }
+    // 10 m ごとの霞を補間し、画素ごとの指数関数を省く。最大距離の次の点まで用意する。
+    private static let hazeTable: [Double] = (0...(Int(maxDistanceKm * 100) + 1)).map {
+        1 - exp(-Double($0) / (100 * hazeKm))
+    }
+
+    static func haze(_ distanceKm: Double) -> Double {
+        let x = distanceKm * 100
+        let i = Int(x)
+        return hazeTable[i] + (hazeTable[i + 1] - hazeTable[i]) * (x - Double(i))
+    }
 
     /// 水面に映る空の割合(0〜`maxReflection`)。見下ろす角度が浅い(遠い)水面ほど空を映して明るく、足もとの水面は暗い。
     /// `angleDeg` は水面を見る角度(見下ろすと負)。
