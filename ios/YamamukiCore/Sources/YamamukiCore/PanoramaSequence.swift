@@ -54,6 +54,17 @@ public final class PanoramaSequence: @unchecked Sendable {
         var materials: PanoramaMaterials?
     }
 
+    /// 同じ斜面の上下、または隣の列の色が近いときだけ中間色を使う。
+    static func midpoint(_ a: UInt32, _ b: UInt32) -> UInt32 {
+        guard a >= 0xff000000 && b >= 0xff000000 else { return 0 }
+        if a == b { return a }
+        func difference(_ shift: Int) -> Int {
+            abs(Int((a >> shift) & 255) - Int((b >> shift) & 255))
+        }
+        if difference(0) > 12 || difference(8) > 12 || difference(16) > 12 { return 0 }
+        return (a & b) + (((a ^ b) & 0xfefefe) >> 1)
+    }
+
     struct Neighbors: Sendable {
         let left: Slice
         let right: Slice
@@ -63,13 +74,7 @@ public final class PanoramaSequence: @unchecked Sendable {
         func color(_ row: Int) -> UInt32 {
             let a = left.strip.values[left.first + first + row]
             let b = right.strip.values[right.first + first + row]
-            guard a >= 0xff000000 && b >= 0xff000000 else { return 0 }
-            if a == b { return a }
-            func difference(_ shift: Int) -> Int {
-                abs(Int((a >> shift) & 255) - Int((b >> shift) & 255))
-            }
-            if difference(0) > 12 || difference(8) > 12 || difference(16) > 12 { return 0 }
-            return (a & b) + (((a ^ b) & 0xfefefe) >> 1)
+            return PanoramaSequence.midpoint(a, b)
         }
     }
 

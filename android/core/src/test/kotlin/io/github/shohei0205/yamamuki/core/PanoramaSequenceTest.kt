@@ -21,6 +21,28 @@ class PanoramaSequenceTest {
     }))
 
     @Test
+    fun verticalInterpolationPreservesSkyAndThinMapLines() = kotlinx.coroutines.runBlocking {
+        val flat = PanoramaGrid(listOf(ring), listOf(FloatArray(81 * 81) { 100f }))
+        val view = PanoramaView(0.04, 1.0, -23.0, 359.8, 0.4)
+        val map = PanoramaTexture(listOf(PanoramaTexture.Layer(1.0, 128, IntArray(128 * 128) {
+            if (it / 128 == 57) 0xff102030.toInt() else 0xffe0e0e0.toInt()
+        })), 0.6)
+        for (texture in listOf(null, map)) {
+            val expected = IntArray(view.width * view.height)
+            val actual = IntArray(expected.size)
+            PanoramaSequence(flat, 125.0, null, texture).colors(view).draw(expected)
+            PanoramaSequence.prepared(flat, 125.0, null, texture).colors(view).draw(actual)
+            for (i in actual.indices) {
+                assertEquals(expected[i] ushr 24, actual[i] ushr 24)
+                for (shift in 0..16 step 8) {
+                    val delta = (actual[i] ushr shift and 255) - (expected[i] ushr shift and 255)
+                    kotlin.test.assertTrue(kotlin.math.abs(delta) <= 1)
+                }
+            }
+        }
+    }
+
+    @Test
     fun hazeMatchesExponentialAtEdgesAndBetweenSamples() {
         for (km in listOf(0.0, 0.005, 1.234, 45.0, 139.999, 140.0)) {
             assertEquals(1 - kotlin.math.exp(-km / TerrainPanorama.HAZE_KM), TerrainPanorama.haze(km), 7e-9)

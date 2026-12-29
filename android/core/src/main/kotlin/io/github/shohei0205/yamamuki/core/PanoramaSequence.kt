@@ -20,6 +20,16 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
     private var materials: PanoramaMaterials? = null
 
     companion object {
+        /** 同じ斜面の上下、または隣の列の色が近いときだけ中間色を使う。 */
+        internal fun midpoint(a: Int, b: Int): Int {
+            if (a >= 0 || b >= 0) return 0
+            if (a == b) return a
+            if (abs((a and 255) - (b and 255)) > 12 ||
+                abs((a shr 8 and 255) - (b shr 8 and 255)) > 12 ||
+                abs((a shr 16 and 255) - (b shr 16 and 255)) > 12) return 0
+            return (a and b) + (((a xor b) and 0xfefefe) ushr 1)
+        }
+
         /** 本番と拡大・先読みで同じ陰影と地表色を使う。全段の計算が終わってから公開する。 */
         suspend fun prepared(grid: PanoramaGrid, eyeM: Double, cover: PanoramaCover?, texture: PanoramaTexture?): PanoramaSequence {
             val sequence = PanoramaSequence(grid, eyeM, cover, texture)
@@ -40,12 +50,7 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
         fun color(row: Int): Int {
             val a = left.strip.values[left.first + first + row]
             val b = right.strip.values[right.first + first + row]
-            if (a >= 0 || b >= 0) return 0
-            if (a == b) return a
-            if (abs((a and 255) - (b and 255)) > 12 ||
-                abs((a shr 8 and 255) - (b shr 8 and 255)) > 12 ||
-                abs((a shr 16 and 255) - (b shr 16 and 255)) > 12) return 0
-            return (a and b) + (((a xor b) and 0xfefefe) ushr 1)
+            return midpoint(a, b)
         }
     }
 

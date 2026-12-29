@@ -7,6 +7,30 @@ import XCTest
 final class PanoramaSequenceTests: XCTestCase {
     private let ring = PanoramaRing(halfKm: 4, samples: 81)
 
+    func testVerticalInterpolationPreservesSkyAndThinMapLines() {
+        let flat = PanoramaGrid(rings: [ring], heights: [[Float](repeating: 100, count: 81 * 81)])
+        let v = PanoramaView(degPerPx: 0.04, topDeg: 1, bottomDeg: -23, leftDeg: 359.8, spanDeg: 0.4)
+        let pixels: [UInt32] = (0..<(128 * 128)).map { $0 / 128 == 57 ? 0xff102030 : 0xffe0e0e0 }
+        let map = PanoramaTexture(layers: [.init(halfKm: 1, size: 128, pixels: pixels)], shadeStrength: 0.6)
+        func draw(_ sequence: PanoramaSequence) -> [UInt32] {
+            var result = [UInt32](repeating: 0, count: v.width * v.height)
+            let colors = sequence.colors(v)
+            result.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
+            return result
+        }
+        for texture in [nil, map] {
+            let expected = draw(PanoramaSequence(grid: flat, eyeM: 125, texture: texture))
+            let actual = draw(.prepared(grid: flat, eyeM: 125, cover: nil, texture: texture))
+            for i in actual.indices {
+                XCTAssertEqual(expected[i] >> 24, actual[i] >> 24)
+                for shift in [0, 8, 16] {
+                    let delta = Int((actual[i] >> shift) & 255) - Int((expected[i] >> shift) & 255)
+                    XCTAssertLessThanOrEqual(abs(delta), 1)
+                }
+            }
+        }
+    }
+
     func testHazeMatchesExponentialAtEdgesAndBetweenSamples() {
         for km in [0.0, 0.005, 1.234, 45.0, 139.999, 140.0] {
             XCTAssertEqual(1 - exp(-km / TerrainPanorama.hazeKm), TerrainPanorama.haze(km), accuracy: 7e-9)

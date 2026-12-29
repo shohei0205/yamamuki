@@ -562,12 +562,35 @@ public enum TerrainPanorama {
                         let advance = sequence?.materials != nil && neighbors == nil && top - start >= 4 &&
                             previousAngle.isFinite && angle > previousAngle
                         let delta = advance ? (previousKm - d) * view.degPerPx / (angle - previousAngle) : 0
-                        let stepEast = delta * se
-                        let stepNorth = delta * ce
+                        // 元の格子や地図の細い線を飛び越さないよう、縦に十分引き伸ばされた部分だけを補間する。
+                        var vertical = advance && -delta <= grid.rings[firstRing].stepKm * 0.05
+                        if vertical, let texture {
+                            let layer = texture.layers[firstLayer]
+                            vertical = -delta * layer.perKm <= 0.25 && d * axis <= layer.halfKm
+                        }
+                        let rowStride = vertical ? 2 : 1
+                        let stepEast = delta * Double(rowStride) * se
+                        let stepNorth = delta * Double(rowStride) * ce
                         var rowKm = d
                         var east = d * se
                         var north = d * ce
-                        for r in start..<top {
+                        // 先に 1 行おきに描き、間の行は上下の色が離れているときだけ計算する。
+                        let split = vertical ? start + (top - start + 1) / 2 : top
+                        var uniform = true
+                        var firstMap: UInt32 = 0
+                        for i in start..<top {
+                            let middle = i >= split
+                            let r = !vertical ? i : (middle ? start + 1 + (i - split) * 2 : start + (i - start) * 2)
+                            if middle && uniform && r + 1 < top {
+                                let above = out[(r - 1) * width + x]
+                                let below = out[(r + 1) * width + x]
+                                // 地図の文字や細線を保つため、地図は上下が同色のときに限る。
+                                let shared = texture != nil && above != below ? 0 : PanoramaSequence.midpoint(above, below)
+                                if shared != 0 {
+                                    out[r * width + x] = shared
+                                    continue
+                                }
+                            }
                             if let neighbors {
                                 let shared = neighbors.color(r)
                                 if shared != 0 {
@@ -578,9 +601,9 @@ public enum TerrainPanorama {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
                             // 求め、その地点の色で塗る。
                             var rowDeg = angle
-                            if advance && r > start + 1 && r < top - 1 {
+                            if advance && !middle && r > start + rowStride && r < top - 1 {
                                 rowDeg = view.topDeg - (Double(r) + 0.5) * view.degPerPx
-                                rowKm += delta
+                                rowKm += delta * Double(rowStride)
                                 east += stepEast
                                 north += stepNorth
                             } else if previousAngle.isFinite && angle > previousAngle {
@@ -590,6 +613,10 @@ public enum TerrainPanorama {
                                 north = rowKm * ce
                             }
                             let map = texture?.colorAt(east, north, first: firstLayer) ?? 0
+                            if vertical && texture != nil {
+                                if r == start { firstMap = map }
+                                if map >> 24 != 255 || map != firstMap { uniform = false }
+                            }
                             if let prepared = sequence?.materials?.color(east, north, rowDeg, map, texture, first: firstRing), prepared != 0 {
                                 out[r * width + x] = palette.hazed(prepared, haze(rowKm))
                                 continue
