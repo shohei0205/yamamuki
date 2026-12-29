@@ -239,7 +239,13 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch { connectivityUpdates(application).collect(::onConnectivity) }
         // 地表データの設定は、この ViewModel を通さずに変わる([SurfaceDataViewModel])。画面に出す設定をそろえる。
-        viewModelScope.launch { appSettings.settings.collect { s -> _state.update { it.copy(settings = s) } } }
+        viewModelScope.launch {
+            appSettings.settings.collect { s ->
+                _state.update { it.copy(settings = s) }
+                // 眺望を出したまま「眺望の距離」を延ばしたら、遠くの山も読み込む。
+                if (_state.value.panorama && fetchRadiusKm() > fetchedRadiusKm) fetch()
+            }
+        }
         refreshPeakGroups()
         rebuildPeakData()
         if (!_state.value.settings.peakDataAsked) checkPeakDataOnFirstLaunch()
@@ -958,9 +964,9 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 山を読み込む半径。眺望では見える遠さまで、方位盤では表示範囲に応じて。 */
+    /** 山を読み込む半径。眺望では「眺望の距離」まで、方位盤では表示範囲に応じて。 */
     private fun fetchRadiusKm(): Double =
-        if (_state.value.panorama) TerrainPanorama.MAX_DISTANCE_KM else DialGeometry.fetchRadiusKm(_state.value.rangeKm)
+        if (_state.value.panorama) _state.value.settings.panoramaDistanceKm.toDouble() else DialGeometry.fetchRadiusKm(_state.value.rangeKm)
 
     /** [p] から見た山の一覧と、山頂にいるならその山を入れた状態。 */
     private fun DialUiState.withPeaksAt(p: GeoPoint): DialUiState {

@@ -18,7 +18,9 @@ final class TerrainPanoramaTests: XCTestCase {
                 XCTAssertEqual(expected, pixels)
             }
         }
-        XCTAssertEqual(TerrainPanorama.distances.count, 1060)
+        // 200 km まで延ばしても、140 km までにたどる地点は変わらない。
+        XCTAssertEqual(TerrainPanorama.distances.filter { $0 <= 140 }.count, 1060)
+        XCTAssertEqual(TerrainPanorama.distances.count, 1131)
     }
 
     func testShadeTablesMatchDirectColor() {
@@ -395,10 +397,52 @@ final class TerrainPanoramaTests: XCTestCase {
         XCTAssertEqual(inView.map(\.peak.mountain.id), ["east", "famous"])
     }
 
+    func testDrawsAndNamesFarPeaksOnlyWithinTheChosenDistance() {
+        // 北へ 157 km(筑波山から富士山まで)に、標高 3,776 m の山を置く。
+        func build(_ km: Int) -> PanoramaGrid {
+            let rings = TerrainPanorama.ringsFor(distanceKm: km)
+            let heights = rings.map { ring in
+                (0..<(ring.samples * ring.samples)).map { i -> Float in
+                    let east = Double(i % ring.samples) * ring.stepKm - ring.halfKm
+                    let north = ring.halfKm - Double(i / ring.samples) * ring.stepKm
+                    return Float(max(0, 3776 * (1 - hypot(east, north - 157) / 15)))
+                }
+            }
+            return PanoramaGrid(rings: rings, heights: heights, limitKm: Double(km))
+        }
+        let eye = 880.0
+        let fuji = [NearbyMountain(mountain: Mountain(id: "fuji", name: "富士山", latitude: 0, longitude: 0, elevationM: 3776),
+                                   distanceKm: 157, bearingDeg: 0)]
+        let view = PanoramaView(degPerPx: 0.1, topDeg: 5, bottomDeg: -5, leftDeg: 359, spanDeg: 2)
+        for (km, seen) in [(140, false), (200, true)] {
+            let grid = build(km)
+            XCTAssertEqual(grid.viewKm, Double(km), accuracy: 1e-9)
+            XCTAssertEqual(PanoramaFoot.lowered(grid, eyeM: eye).viewKm, grid.viewKm, accuracy: 1e-9)
+            XCTAssertEqual(TerrainPanorama.visiblePeaks(grid, eyeM: eye, peaks: fuji).map(\.peak.mountain.id), seen ? ["fuji"] : [])
+            // 山頂の少し下の行が、地面の色で塗られているか。
+            let row = Int(view.y(GeoMath.elevationAngleDeg(observerAltitudeM: eye, targetElevationM: 3000, distanceKm: 157)))
+            var direct = [UInt32](repeating: 0, count: view.width * view.height)
+            direct.withUnsafeMutableBufferPointer {
+                TerrainPanorama.render(grid, eyeM: eye, view: view, palette: .view, into: $0)
+            }
+            XCTAssertEqual(direct[row * view.width + view.width / 2] != TerrainPanorama.sky, seen)
+            // 本番の描画に使う記録も、同じ距離で打ち切る。
+            let last = PanoramaSequence(grid: grid, eyeM: eye).prepare(view).columns[view.width / 2].steps.last!
+            XCTAssertLessThanOrEqual(TerrainPanorama.distances[last.index], Double(km))
+            XCTAssertEqual(last.angle > 0, seen)
+        }
+    }
+
     func testRingsFollowTheChosenDistance() {
         // 既定(140 km)は今までの段のまま。
         XCTAssertEqual(TerrainPanorama.ringsFor(distanceKm: TerrainPanorama.defaultDistanceKm), TerrainPanorama.rings)
-        XCTAssertEqual(TerrainPanorama.distanceChoicesKm.last, TerrainPanorama.defaultDistanceKm)
+        XCTAssertTrue(TerrainPanorama.distanceChoicesKm.contains(TerrainPanorama.defaultDistanceKm))
+        XCTAssertEqual(TerrainPanorama.distanceChoicesKm.last.map(Double.init), TerrainPanorama.maxDistanceKm)
+        // 200 km は、外側の段だけを同じ間隔のまま広げる。
+        let far = TerrainPanorama.ringsFor(distanceKm: 200)
+        XCTAssertEqual(Array(far.dropLast()), Array(TerrainPanorama.rings.dropLast()))
+        XCTAssertEqual(far[3].stepKm, TerrainPanorama.rings[3].stepKm, accuracy: 1e-9)
+        XCTAssertGreaterThan(far[3].halfKm, 200)
         // 短くすると、内側の 2 段の外に、その距離までの 1 段だけを置く。
         for km in [30, 50] {
             let rings = TerrainPanorama.ringsFor(distanceKm: km)

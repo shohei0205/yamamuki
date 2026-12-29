@@ -219,7 +219,7 @@ fun PanoramaScene(
         val heading = readHeading()
         val first = visible.isEmpty()
         visible = withContext(Dispatchers.Default) {
-            val reach = min(TerrainPanorama.MAX_DISTANCE_KM, img.grid.reachKm)
+            val reach = img.grid.viewKm
             val front = ArrayList<NearbyMountain>()
             val rest = ArrayList<NearbyMountain>()
             for (peak in peaks) {

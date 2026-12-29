@@ -150,7 +150,7 @@ final class PanoramaSequenceTests: XCTestCase {
     }
 
     func testHazeMatchesExponentialAtEdgesAndBetweenSamples() {
-        for km in [0.0, 0.005, 1.234, 45.0, 139.999, 140.0] {
+        for km in [0.0, 0.005, 1.234, 45.0, 139.999, 140.0, 199.999, 200.0] {
             XCTAssertEqual(1 - exp(-km / TerrainPanorama.hazeKm), TerrainPanorama.haze(km), accuracy: 7e-9)
         }
     }

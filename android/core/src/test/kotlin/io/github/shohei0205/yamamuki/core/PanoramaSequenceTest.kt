@@ -143,7 +143,7 @@ class PanoramaSequenceTest {
 
     @Test
     fun hazeMatchesExponentialAtEdgesAndBetweenSamples() {
-        for (km in listOf(0.0, 0.005, 1.234, 45.0, 139.999, 140.0)) {
+        for (km in listOf(0.0, 0.005, 1.234, 45.0, 139.999, 140.0, 199.999, 200.0)) {
             assertEquals(1 - kotlin.math.exp(-km / TerrainPanorama.HAZE_KM), TerrainPanorama.haze(km), 7e-9)
         }
     }

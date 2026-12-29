@@ -120,7 +120,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                     val cached = lastPreview?.takeIf { it.first == key && it.second.view.leftDeg == previewHeading }?.second
                     lastPreview = null
                     val draft = cached
-                        ?: buildPreview(lat, lon, groundM, gps, rings, TerrainPanorama.previewView(previewHeading))
+                        ?: buildPreview(lat, lon, groundM, gps, distanceKm, rings, TerrainPanorama.previewView(previewHeading))
                         ?: return@withContext null
                     withContext(Dispatchers.Main) {
                         setProgress(1f)
@@ -149,6 +149,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
         lon: Double,
         groundM: Double?,
         gps: GpsAltitude?,
+        distanceKm: Int,
         rings: List<PanoramaRing>,
         base: PanoramaView,
     ): PanoramaImage? = coroutineScope {
@@ -252,7 +253,7 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
             startCover(ring, points, null)
             out
         }
-        val measured = PanoramaGrid(rings, heights)
+        val measured = PanoramaGrid(rings, heights, limitKm = distanceKm.toDouble())
         // 眺望の届く範囲に地形データが無ければ(遠い沖、海外など)、作れなかったことにする。
         if (!TerrainPanorama.hasTerrain(measured)) return@coroutineScope null
         ensureActive()
