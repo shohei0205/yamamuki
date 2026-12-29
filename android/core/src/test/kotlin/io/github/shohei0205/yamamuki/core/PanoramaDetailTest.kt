@@ -74,15 +74,14 @@ class PanoramaDetailTest {
     }
 
     @Test
-    fun gpuOnlyRedrawsWholeImageWhenBothAxesNeedStrips() {
+    fun diagonalMovesReusePixelsInBothDirections() {
         val old = PanoramaView(0.125, 5.0, -5.0, 30.0, 20.0)
         val up = old.copy(topDeg = 6.0, bottomDeg = -4.0)
         val diagonal = up.copy(leftDeg = 31.0)
-        assertNull(PanoramaDetail.update(old, diagonal, gpu = true))
-        assertNull(PanoramaDetail.update(diagonal, old, gpu = true))
-        assertEquals(2, assertNotNull(PanoramaDetail.update(old, diagonal, gpu = false)).strips.size)
-        assertNotNull(PanoramaDetail.update(old, up, gpu = true))
-        assertNotNull(PanoramaDetail.update(up, diagonal, gpu = true))
+        assertEquals(2, assertNotNull(PanoramaDetail.update(diagonal, old)).strips.size)
+        assertEquals(2, assertNotNull(PanoramaDetail.update(old, diagonal)).strips.size)
+        assertNotNull(PanoramaDetail.update(old, up))
+        assertNotNull(PanoramaDetail.update(up, diagonal))
     }
 
     @Test
@@ -236,13 +235,5 @@ class PanoramaDetailTest {
         assertEquals(white, image[69 * part.width])
         assertNotEquals(white, image[70 * part.width])
         assertEquals(foot, image[79 * part.width])
-    }
-
-    @Test
-    fun gpuInputHasTheLeftBearing() {
-        val part = PanoramaView(0.5, 10.0, -10.0, leftDeg = 350.0, spanDeg = 30.0)
-        val input = PanoramaGpuInput(hills(), 0.0, part, PanoramaPalette.VIEW)
-        assertEquals(60, input.width)
-        assertEquals(350f, input.floats[7])
     }
 }

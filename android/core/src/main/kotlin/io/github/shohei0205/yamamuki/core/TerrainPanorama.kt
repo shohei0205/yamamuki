@@ -19,7 +19,7 @@ import kotlin.math.sqrt
 
 /** 同じ地形・地表データで作った下書きを再利用できる条件。 */
 data class PanoramaPreviewKey(
-    val lat: Double, val lon: Double, val groundM: Double?, val distanceKm: Int, val gpu: Boolean,
+    val lat: Double, val lon: Double, val groundM: Double?, val distanceKm: Int,
 )
 
 /**
@@ -46,16 +46,38 @@ data class PanoramaView(
     val bottomDeg: Double = -15.0,
     val leftDeg: Double = 0.0,
     val spanDeg: Double = 360.0,
+    val compactDraft: Boolean = false,
 ) {
     init {
         require(degPerPx > 0 && topDeg > bottomDeg && spanDeg > 0 && spanDeg <= 360) { "眺望の範囲が正しくない" }
     }
 
-    val width: Int get() = (spanDeg / degPerPx).roundToInt()
+    val width: Int get() = if (compactDraft) 1560 else (spanDeg / degPerPx).roundToInt()
     val height: Int get() = ((topDeg - bottomDeg) / degPerPx).roundToInt()
 
+    /** 下書きは正面から背面に向けて方位の間隔を広げる。左右の端は同じ正面。 */
+    fun columnAngle(x: Double): Double {
+        if (!compactDraft) return x * degPerPx
+        val half = width * 0.5
+        val d = min(x, width - x)
+        val t = d / half
+        val cube = t * t * t
+        val angle = d * degPerPx + (180 - half * degPerPx) * cube * cube
+        return if (x <= half) angle else 360 - angle
+    }
+
     /** 方位 [bearingDeg] の画素の列(小数)。 */
-    fun x(bearingDeg: Double): Double = Heading.normalize(bearingDeg - leftDeg) / degPerPx
+    fun x(bearingDeg: Double): Double {
+        val angle = Heading.normalize(bearingDeg - leftDeg)
+        if (!compactDraft) return angle / degPerPx
+        var lo = 0.0
+        var hi = width.toDouble()
+        repeat(36) {
+            val mid = (lo + hi) / 2
+            if (columnAngle(mid) < angle) lo = mid else hi = mid
+        }
+        return (lo + hi) / 2
+    }
 
     /** 仰角 [elevationDeg] の画素の行(小数)。 */
     fun y(elevationDeg: Double): Double = (topDeg - elevationDeg) / degPerPx
@@ -184,6 +206,39 @@ class PanoramaGrid(
         return (rings.firstOrNull { r <= it.halfKm } ?: rings.last()).stepKm
     }
 
+    /** 近くから順に標高を求める。方位が同じなら、いったん外れた格子には戻らない。 */
+    internal fun rayHeights(east: Double, north: Double, distances: DoubleArray, out: DoubleArray): Int {
+        val extent = max(abs(east), abs(north))
+        val reach = reachKm
+        var k = 0
+        for (level in ringArray.indices) {
+            val ring = ringArray[level]
+            val h = heightArray[level]
+            val n = ring.samples
+            val half = ring.halfKm
+            val step = ring.stepKm
+            while (k < distances.size) {
+                val d = distances[k]
+                if (d > reach) return k
+                if (d * extent > half) break
+                val x = d * east
+                val y = d * north
+                val gx = (x + half) / step
+                val gy = (half - y) / step
+                val a = min(gx.toInt(), n - 2)
+                val b = min(gy.toInt(), n - 2)
+                val fx = gx - a
+                val fy = gy - b
+                val value = if (fx > 0 && fx < 1 && fy > 0 && fy < 1) {
+                    interpolate(h, b * n + a, n, fx, fy)
+                } else Double.NaN
+                // 格子の端と欠損は、重みが正の点と粗い段を調べる通常の処理に任せる。
+                out[k++] = if (value.isNaN()) heightAt(x, y) else value
+            }
+        }
+        return k
+    }
+
     private fun interpolate(h: FloatArray, i: Int, n: Int, fx: Double, fy: Double): Double {
         val w00 = (1 - fx) * (1 - fy)
         val w10 = fx * (1 - fy)
@@ -246,15 +301,14 @@ object TerrainPanorama {
     /** 標高を求める格子の段。半径 4 km を約 25 m、16 km を 100 m、48 km を 300 m、144 km を 1 km おき。 */
     val RINGS = listOf(PanoramaRing(4.0, 321), PanoramaRing(16.0, 321), PanoramaRing(48.0, 321), PanoramaRing(144.0, 289))
 
-    /**
-     * 下書き(作るのに時間のかかる端末で、先に出す粗い眺望)を、本番より何倍粗くするか。格子の点の間隔と画像の 1 画素の角度に掛ける。
-     * 4 倍なら、PC での計算時間は本番の 2 割ほど(タイルを読む時間は点の数によらないので、1/16 にはならない)。
-     */
+    /** 下書きの画素の間隔だけに使う。標高の格子は本番と共通。 */
     const val PREVIEW_COARSENESS = 4
 
-    /** [rings] と同じ広さで、点の間隔を [PREVIEW_COARSENESS] 倍にした下書きの段。 */
-    fun previewRings(rings: List<PanoramaRing>): List<PanoramaRing> =
-        rings.map { PanoramaRing(it.halfKm, (it.samples - 1) / PREVIEW_COARSENESS + 1) }
+    /** 地形の準備で 80 %、下書きの描画で 99 % まで進め、表示時に 100 % にする。 */
+    fun previewDrawProgress(fraction: Float): Float = 0.8f + 0.19f * fraction.coerceIn(0f, 1f)
+
+    /** 下書きと同じ上下の範囲で、北から全周を本番の解像度で描く。 */
+    fun fullView(draft: PanoramaView) = PanoramaView(topDeg = draft.topDeg, bottomDeg = draft.bottomDeg)
 
     /** 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。 */
     val DISTANCE_CHOICES_KM = listOf(30, 50, 140)
@@ -277,6 +331,10 @@ object TerrainPanorama {
 
     /** 下書きの画像の範囲のもと。1 画素の角度を [PREVIEW_COARSENESS] 倍にする。 */
     val PREVIEW_VIEW = PanoramaView(degPerPx = PanoramaView().degPerPx * PREVIEW_COARSENESS)
+
+    /** 正面の画素密度を通常の下書きの縦横 2 倍にする。 */
+    fun previewView(headingDeg: Double) =
+        PREVIEW_VIEW.copy(leftDeg = headingDeg, degPerPx = PREVIEW_VIEW.degPerPx / 3)
 
     /** 眺望を描く最も遠い距離(km)。 */
     const val MAX_DISTANCE_KM = 140.0
@@ -469,7 +527,7 @@ object TerrainPanorama {
         val ridgeShade = texture?.ridgeShade ?: palette.ridgeShade
         for (x in fromX until untilX) {
             for (y in 0 until height) out[y * width + x] = SKY
-            val bearing = Math.toRadians(view.leftDeg + (x + 0.5) * view.degPerPx)
+            val bearing = Math.toRadians(view.leftDeg + view.columnAngle(x + 0.5))
             val se = sin(bearing)
             val ce = cos(bearing)
             // 方位ごとに正方形の段の境界までの距離を追う。手前から奥へ進むので段は戻らない。

@@ -5,6 +5,22 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaSequenceTests: XCTestCase {
+    func testTerrainKeepsRidgesSeparateAcrossColumns() {
+        let view = PanoramaView(degPerPx: 1, topDeg: 7, bottomDeg: -7, spanDeg: 5)
+        let slices = [10, 0, 1].map { count -> PanoramaSequence.Slice in
+            let data: [UInt32] = (0..<15).map { $0 >= 2 && $0 < count + 2 ? 1 : .max }
+            return .init(strip: PanoramaSequence.Strip(view, data), first: 1)
+        }
+        let frame = PanoramaSequence.Colors(slices: slices, height: 14, shade: 0.55)
+        let lines = PanoramaSequence.Lines(view)
+        var pixels = [UInt32](repeating: 0, count: 70)
+        pixels.withUnsafeMutableBufferPointer { lines.terrain(frame, $0, from: 0, until: 3, offset: 1, firstX: 1) }
+        XCTAssertEqual(lines.rows(1), (1...10).map { $0 * 64 })
+        XCTAssertEqual(lines.rows(2), [])
+        XCTAssertEqual(lines.rows(3), [64])
+        XCTAssertEqual(pixels, (0..<70).map { (1...3).contains($0 % 5) ? UInt32.max : 0 })
+    }
+
     func testTerrainChangesColorAtTheFractionalRidgePosition() {
         // 奥から青・赤・緑。連続する境目でも直上の元の色だけを混ぜる。
         let view = PanoramaView(degPerPx: 1, topDeg: 3, bottomDeg: -3, spanDeg: 1)
@@ -81,20 +97,13 @@ final class PanoramaSequenceTests: XCTestCase {
         shifted.copy(lines, 0, 2, 0, 1, 1, 7)
         XCTAssertEqual(shifted.rows(0), [208])
         pixels.withUnsafeMutableBufferPointer { frame.draw($0, from: 0, until: 1) }
-        var sparse = [UInt32](repeating: 0, count: 9)
-        sparse.withUnsafeMutableBufferPointer { out in
-            let part = frame.collectRidges(out, from: 0, until: 1)
-            let shaded = part.codes.map { TerrainPanorama.darken(UInt32(bitPattern: -Int32($0)), 0.5) }
-            shaded.withUnsafeBufferPointer { part.apply(to: out, pixels: $0.baseAddress!) }
-        }
-        XCTAssertEqual(pixels, sparse)
         XCTAssertEqual(pixels[1], 0x40808080)
         XCTAssertEqual(pixels[4...6].map { $0 & 255 }, [159, 128, 223])
     }
 
     private let ring = PanoramaRing(halfKm: 4, samples: 81)
 
-    func testSparseRidgesMatchCpuWithOverlapsAndCroppedColumns() {
+    func testSplitColumnsMatchWholeImageWithOverlapsAndCroppedColumns() {
         let color: UInt32 = 0xff8090a0
         let marker = 0 &- color
         func slice(_ values: [UInt32]) -> PanoramaSequence.Slice {
@@ -108,14 +117,7 @@ final class PanoramaSequenceTests: XCTestCase {
         expected.withUnsafeMutableBufferPointer { frame.draw($0, from: 0, until: 3) }
         actual.withUnsafeMutableBufferPointer { out in
             for x in 0..<3 {
-                let part = frame.collectRidges(out, from: x, until: x + 1)
-                XCTAssertEqual(part.codes.count, x == 1 ? 0 : 3)
-                if part.codes.isEmpty { continue }
-                let shaded = part.codes.map { code -> UInt32 in
-                    let once = TerrainPanorama.darken(UInt32(bitPattern: -abs(Int32(code))), 0.55)
-                    return code < 0 ? TerrainPanorama.darken(once, 0.55) : once
-                }
-                shaded.withUnsafeBufferPointer { part.apply(to: out, pixels: $0.baseAddress!) }
+                frame.draw(out, from: x, until: x + 1)
             }
         }
         XCTAssertEqual(actual, expected)
@@ -235,6 +237,27 @@ final class PanoramaSequenceTests: XCTestCase {
         XCTAssertEqual(mix(0), 0)
         XCTAssertEqual(mix(1), 0)
         XCTAssertEqual(mix(0xff20304d), 0)
+    }
+
+    func testRayHeightsMatchIndividualSamplesAtEdgesAndMissingPoints() {
+        let rings = [PanoramaRing(halfKm: 1, samples: 5), PanoramaRing(halfKm: 4, samples: 9)]
+        var fine = (0..<25).map { Float($0) }
+        fine[12] = .nan
+        let grid = PanoramaGrid(rings: rings, heights: [fine, (0..<81).map { Float(100 + $0) }])
+        let distances = [0, 0.123, 0.5, 1, 1.01, 2.33, 4, 5]
+        for (x, y) in [(0.0, 1.0), (0.6, -0.8), (-0.8, 0.6)] {
+            let expected = distances.dropLast().map { grid.heightAt($0 * x, $0 * y) }
+            XCTAssertEqual(grid.rayHeights(x, y, distances), expected)
+        }
+    }
+
+    func testWideViewKeepsColumnOrderAcrossUnevenBatches() {
+        let heights = (0..<(81 * 81)).map { Float(100 + $0 % 37) }
+        let grid = PanoramaGrid(rings: [ring], heights: [heights])
+        let view = PanoramaView(degPerPx: 0.02, topDeg: 1, bottomDeg: -1, leftDeg: 355.02, spanDeg: 10.1)
+        let expected = PanoramaSequence(grid: grid, eyeM: 135).colors(view).pack()
+        let actual = PanoramaSequence(grid: grid, eyeM: 135).colors(view, workers: 4).pack()
+        XCTAssertEqual(actual, expected)
     }
 
     func testStripsMatchAfterPanningCroppingAndChangingScale() {

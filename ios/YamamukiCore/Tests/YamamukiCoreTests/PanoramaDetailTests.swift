@@ -66,15 +66,14 @@ final class PanoramaDetailTests: XCTestCase {
         XCTAssertNil(PanoramaDetail.update(old: old, next: PanoramaView(degPerPx: 0.25, leftDeg: 2, spanDeg: 20)))
     }
 
-    func testGpuOnlyRedrawsWholeImageWhenBothAxesNeedStrips() {
+    func testDiagonalMovesReusePixelsInBothDirections() {
         let old = PanoramaView(degPerPx: 0.125, topDeg: 5, bottomDeg: -5, leftDeg: 30, spanDeg: 20)
         let up = PanoramaView(degPerPx: 0.125, topDeg: 6, bottomDeg: -4, leftDeg: 30, spanDeg: 20)
         let diagonal = PanoramaView(degPerPx: 0.125, topDeg: 6, bottomDeg: -4, leftDeg: 31, spanDeg: 20)
-        XCTAssertNil(PanoramaDetail.update(old: old, next: diagonal, gpu: true))
-        XCTAssertNil(PanoramaDetail.update(old: diagonal, next: old, gpu: true))
-        XCTAssertEqual(PanoramaDetail.update(old: old, next: diagonal, gpu: false)?.strips.count, 2)
-        XCTAssertNotNil(PanoramaDetail.update(old: old, next: up, gpu: true))
-        XCTAssertNotNil(PanoramaDetail.update(old: up, next: diagonal, gpu: true))
+        XCTAssertEqual(PanoramaDetail.update(old: diagonal, next: old)?.strips.count, 2)
+        XCTAssertEqual(PanoramaDetail.update(old: old, next: diagonal)?.strips.count, 2)
+        XCTAssertNotNil(PanoramaDetail.update(old: old, next: up))
+        XCTAssertNotNil(PanoramaDetail.update(old: up, next: diagonal))
     }
 
     func testVerticalStripHandlesClippedEdges() throws {
@@ -238,36 +237,4 @@ final class PanoramaDetailTests: XCTestCase {
         XCTAssertNotEqual(image[70 * part.width], 0xFFFFFFFF)
         XCTAssertEqual(image[79 * part.width], foot)
     }
-
-    func testGpuInputHasTheLeftBearing() {
-        let part = PanoramaView(degPerPx: 0.5, topDeg: 10, bottomDeg: -10, leftDeg: 350, spanDeg: 30)
-        let input = PanoramaGpuInput(grid: hills(), eyeM: 0, view: part, palette: .view)
-        XCTAssertEqual(input.width, 60)
-        XCTAssertEqual(input.floats[7], 350)
-    }
-
-    #if canImport(Metal)
-    func testMetalDrawsThePartLikeCpu() throws {
-        guard let renderer = PanoramaGpuRenderer.make() else { throw XCTSkip("Metal を使えない環境") }
-        let grid = hills()
-        let eye = TerrainPanorama.eyeAltitude(grid.heightAt(0, 0))
-        let part = PanoramaView(degPerPx: 0.02, topDeg: 10, bottomDeg: -15, leftDeg: 350, spanDeg: 30)
-        let cpu = TerrainPanorama.render(grid, eyeM: eye, view: part, palette: .view)
-        var gpu = [UInt32](repeating: 0, count: cpu.count)
-        XCTAssertTrue(gpu.withUnsafeMutableBufferPointer {
-            renderer.render(PanoramaGpuInput(grid: grid, eyeM: eye, view: part, palette: .view), into: $0)
-        })
-        var different = 0
-        for i in cpu.indices {
-            var largest = 0
-            for shift: UInt32 in [0, 8, 16] {
-                let x = Int((cpu[i] >> shift) & 0xFF)
-                let y = Int((gpu[i] >> shift) & 0xFF)
-                largest = max(largest, abs(x - y))
-            }
-            if largest > 8 { different += 1 }
-        }
-        XCTAssertLessThan(Double(different) / Double(cpu.count), 0.005)
-    }
-    #endif
 }

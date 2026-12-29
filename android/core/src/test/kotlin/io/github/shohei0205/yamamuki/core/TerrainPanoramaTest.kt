@@ -18,6 +18,27 @@ import kotlin.test.assertTrue
 
 class TerrainPanoramaTest {
     @Test
+    fun draftSpacingIncreasesSymmetricallyFromFrontToBack() {
+        val view = TerrainPanorama.previewView(350.0).copy(compactDraft = true)
+        assertEquals(0.08, view.degPerPx)
+        assertEquals(0.0, view.columnAngle(0.0))
+        assertEquals(180.0, view.columnAngle(780.0))
+        assertEquals(360.0, view.columnAngle(1560.0))
+        var previous = 0.0
+        for (i in 0 until 780) {
+            val angle = view.columnAngle(i.toDouble())
+            assertEquals(i.toDouble(), view.x(view.leftDeg + angle), 1e-6)
+            assertEquals(360.0, angle + view.columnAngle(1560.0 - i), 1e-10)
+            val step = view.columnAngle(i + 1.0) - angle
+            assertTrue(step >= previous - 1e-10)
+            previous = step
+        }
+        assertEquals(0.08, view.columnAngle(1.0), 1e-9)
+        assertTrue(previous < 1.0)
+        assertEquals(8.0, view.copy(compactDraft = false).columnAngle(100.0))
+    }
+
+    @Test
     fun resumedRaysMatchFullTraversal() {
         val base = PanoramaView(0.125, 8.0, -8.0, 355.0, 10.0)
         for (altitude in listOf(eye, 1200.0, eye)) {
@@ -299,12 +320,17 @@ class TerrainPanoramaTest {
     }
 
     @Test
-    fun previewIsCoarserOverTheSameArea() {
+    fun previewDrawingStopsShortOfCompletionUntilShown() {
+        assertEquals(0.8f, TerrainPanorama.previewDrawProgress(0f))
+        assertEquals(0.895f, TerrainPanorama.previewDrawProgress(0.5f), 1e-6f)
+        assertEquals(0.99f, TerrainPanorama.previewDrawProgress(1f), 1e-6f)
+    }
+
+    @Test
+    fun previewAndFullShareTerrainAndVerticalRange() {
         val k = TerrainPanorama.PREVIEW_COARSENESS.toDouble()
-        TerrainPanorama.RINGS.zip(TerrainPanorama.previewRings(TerrainPanorama.RINGS)).forEach { (full, preview) ->
-            assertEquals(full.halfKm, preview.halfKm)
-            assertEquals(full.stepKm * k, preview.stepKm, 1e-9)
-        }
+        val draft = TerrainPanorama.previewView(312.0).copy(topDeg = 36.0, bottomDeg = -27.0)
+        assertEquals(PanoramaView(topDeg = 36.0, bottomDeg = -27.0), TerrainPanorama.fullView(draft))
         assertEquals(PanoramaView().degPerPx * k, TerrainPanorama.PREVIEW_VIEW.degPerPx, 1e-12)
         assertEquals(PanoramaView().width / TerrainPanorama.PREVIEW_COARSENESS, TerrainPanorama.PREVIEW_VIEW.width)
     }
@@ -422,8 +448,8 @@ class TerrainPanoramaTest {
             assertEquals(3, rings.size)
             assertEquals(km.toDouble(), PanoramaGrid(rings, rings.map { FloatArray(it.samples * it.samples) }).reachKm, 1e-9)
         }
-        // 下書きは同じ広さで、点を粗くする。
-        val preview = TerrainPanorama.previewRings(TerrainPanorama.rings(30))
+        // 下書きと本番に共通の格子。
+        val preview = TerrainPanorama.rings(30)
         assertEquals(listOf(4.0, 16.0, 30.0), preview.map { it.halfKm })
         // 遠い山は格子の外なので見えない。
         assertFalse(TerrainPanorama.isVisible(singleRing(30.0, 61) { _, _ -> 0.0 }, 100.0, 40.0, 0.0, 3000.0))
@@ -517,14 +543,13 @@ class TerrainPanoramaTest {
     }
 
     @Test
-    fun previewRequiresSameViewpointDistanceAndRenderer() {
-        val key = PanoramaPreviewKey(35.0, 139.0, null, 140, false)
+    fun previewRequiresSameViewpointAndDistance() {
+        val key = PanoramaPreviewKey(35.0, 139.0, null, 140)
         assertEquals(key, key.copy())
         assertNotEquals(key, key.copy(lat = 35.00001))
         assertNotEquals(key, key.copy(lon = 139.00001))
         assertNotEquals(key, key.copy(groundM = 0.0))
         assertNotEquals(key, key.copy(distanceKm = 50))
-        assertNotEquals(key, key.copy(gpu = true))
     }
 
     @Test

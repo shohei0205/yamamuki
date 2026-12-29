@@ -11,6 +11,39 @@ import kotlin.test.assertNotSame
 
 class PanoramaSequenceTest {
     @Test
+    fun terrainKeepsRidgesSeparateAcrossColumns() {
+        val slices = listOf(10, 0, 1).map { count ->
+            val data = IntArray(15) { if (it in 2..(count + 1)) 1 else -1 }
+            PanoramaSequence.Slice(PanoramaSequence.Strip(0.0, 1.0, data), 1)
+        }
+        val frame = PanoramaSequence.Colors(slices.toTypedArray(), 14, 0.55)
+        val lines = PanoramaSequence.Lines(5, 14)
+        val pixels = IntArray(5 * 14)
+        lines.terrain(frame, pixels, 0, 3, offset = 1, firstX = 1)
+        assertContentEquals(IntArray(10) { (it + 1) * 64 }, lines.rows(1))
+        assertContentEquals(intArrayOf(), lines.rows(2))
+        assertContentEquals(intArrayOf(64), lines.rows(3))
+        assertContentEquals(IntArray(70) { if (it % 5 in 1..3) -1 else 0 }, pixels)
+    }
+
+    @Test
+    fun rayHeightsMatchIndividualSamplesAtEdgesAndMissingPoints() {
+        val rings = listOf(PanoramaRing(1.0, 5), PanoramaRing(4.0, 9))
+        val fine = FloatArray(25) { it.toFloat() }
+        fine[12] = Float.NaN
+        val grid = PanoramaGrid(rings, listOf(fine, FloatArray(81) { 100f + it }))
+        val distances = doubleArrayOf(0.0, 0.123, 0.5, 1.0, 1.01, 2.33, 4.0, 5.0)
+        val heights = DoubleArray(distances.size)
+        for ((x, y) in listOf(0.0 to 1.0, 0.6 to -0.8, -0.8 to 0.6)) {
+            val count = grid.rayHeights(x, y, distances, heights)
+            assertEquals(7, count)
+            for (i in 0 until count) {
+                assertEquals(grid.heightAt(distances[i] * x, distances[i] * y), heights[i])
+            }
+        }
+    }
+
+    @Test
     fun terrainChangesColorAtTheFractionalRidgePosition() {
         // 奥から青・赤・緑。連続する境目でも直上の元の色だけを混ぜる。
         val data = intArrayOf(0, 0xff0000ff.toInt(), 0xffff0000.toInt(), 0xff00ff00.toInt(), -1, -1)
@@ -80,11 +113,6 @@ class PanoramaSequenceTest {
         shifted.copy(lines, 0, 2, 0, 1, 1, 7)
         assertContentEquals(intArrayOf(208), shifted.rows(0))
         frame.draw(pixels)
-        val sparse = IntArray(9)
-        val part = frame.collectRidges(sparse, 0, 1)
-        val shaded = part.codes.take(part.size).map { TerrainPanorama.darken(-it.toInt(), 0.5) }.toIntArray()
-        part.applyTo(sparse, shaded, 0)
-        assertContentEquals(pixels, sparse)
         assertEquals(0x40808080, pixels[1])
         assertEquals(listOf(159, 128, 223), pixels.slice(4..6).map { it and 255 })
     }
@@ -100,7 +128,7 @@ class PanoramaSequenceTest {
     }))
 
     @Test
-    fun sparseRidgesMatchCpuWithOverlapsAndCroppedColumns() {
+    fun splitColumnsMatchWholeImageWithOverlapsAndCroppedColumns() {
         val color = 0xff8090a0.toInt()
         fun slice(values: IntArray) = PanoramaSequence.Slice(PanoramaSequence.Strip(0.0, 0.1, values), 1)
         val ridge = slice(intArrayOf(0, -color, -color, -color, color, -color, -color))
@@ -109,20 +137,7 @@ class PanoramaSequenceTest {
         val expected = IntArray(18)
         val actual = IntArray(18)
         frame.draw(expected)
-        val parts = (0..2).map { frame.collectRidges(actual, it, it + 1) }
-        assertEquals(listOf(3, 0, 3), parts.map { it.size })
-        val shaded = parts.flatMap { part ->
-            assertEquals(part.size, part.codes.take(part.size).count { it != 0f })
-            part.codes.take(part.size).map { code ->
-                val once = TerrainPanorama.darken(-kotlin.math.abs(code.toInt()), 0.55)
-                if (code < 0) TerrainPanorama.darken(once, 0.55) else once
-            }
-        }.toIntArray()
-        var offset = 0
-        for (part in parts) {
-            part.applyTo(actual, shaded, offset)
-            offset += part.size
-        }
+        for (x in 0..2) frame.draw(actual, x, x + 1)
         assertContentEquals(expected, actual)
     }
 

@@ -21,6 +21,16 @@ class PanoramaLabelTrackerTest {
     ).associateBy { peaks[it.index].first }
 
     @Test
+    fun firstLabelsAreTappableImmediatelyAfterChangingViewpoint() {
+        val tracker = PanoramaLabelTracker(showFirstImmediately = true)
+        assertTrue(tracker.at(0).isEmpty())
+        val first = tracker.at(50, "a" to 300.0).getValue("a")
+        assertEquals(1.0, first.alpha)
+        assertTrue(first.tappable)
+        assertEquals(0.0, tracker.at(100, "a" to 300.0, "b" to 100.0).getValue("b").alpha)
+    }
+
+    @Test
     fun fadesInAndThenStops() {
         val tracker = PanoramaLabelTracker()
         assertEquals(0.0, tracker.at(0, "a" to 300.0).getValue("a").alpha)

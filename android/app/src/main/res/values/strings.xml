@@ -142,8 +142,6 @@
     <string name="settings_pinch_mode_separate">別々</string>
     <string name="settings_pinch_mode_description">「別々」を選ぶと、手動位置モードでは、二本指で拡大・縮小を始めてから指を置き直すまで、地図が回転しません。</string>
     <string name="settings_section_battery">バッテリー</string>
-    <string name="settings_hardware_acceleration">ハードウェアアクセラレーション</string>
-    <string name="settings_hardware_acceleration_description">3D の眺望の下書きを GPU で描き、最初の表示を早めます。GPU を使えない端末では、オンでも CPU で描きます。</string>
     <string name="settings_panorama_distance">眺望の距離</string>
     <string name="settings_panorama_distance_description">3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。</string>
     <string name="settings_panorama_distance_km">%1$dkm</string>

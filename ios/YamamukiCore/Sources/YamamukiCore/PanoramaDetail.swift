@@ -67,7 +67,7 @@ public enum PanoramaDetail {
         public let copyWidth, copyHeight: Int
     }
 
-    public static func update(old: PanoramaView, next: PanoramaView, gpu: Bool = false) -> Update? {
+    public static func update(old: PanoramaView, next: PanoramaView) -> Update? {
         let step = next.degPerPx
         guard old.degPerPx == step, old.width == next.width else { return nil }
         let shift = Heading.delta(old.leftDeg, next.leftDeg) / step
@@ -83,8 +83,6 @@ public enum PanoramaDetail {
         let oldY = max(0, dy)
         let newY = max(0, -dy)
         let height = min(old.height - oldY, next.height - newY)
-        // GPU では縦横の帯を別々に描くと全体描画より遅くなる。
-        if gpu && dx != 0 && height < next.height { return nil }
 
         // 左右の帯を全高にわたって描き、上下の帯からその分を除いて角の重複を防ぐ。
         var strips = [Strip]()

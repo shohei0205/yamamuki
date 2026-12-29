@@ -29,8 +29,6 @@ data class Settings(
     val minElevationM: Int = 0,
     /** 方位盤を表示している間は画面を消さない。 */
     val keepScreenOn: Boolean = false,
-    /** 眺望を GPU で描く(GPU を使えない端末では、オンでも CPU で描く)。 */
-    val hardwareAcceleration: Boolean = true,
     /** 眺望を描く最も遠い距離(km、[TerrainPanorama.DISTANCE_CHOICES_KM] のどれか)。短いほど早く作れる。 */
     val panoramaDistanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
     /** 眺望の空と山肌の色を、どの時間帯に合わせるか。 */
@@ -169,7 +167,6 @@ class AppSettings(private val context: Context) {
         prefs.edit()
             .putInt(KEY_MIN_ELEVATION, next.minElevationM)
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
-            .putBoolean(KEY_HARDWARE_ACCELERATION, next.hardwareAcceleration)
             .putInt(KEY_PANORAMA_DISTANCE, next.panoramaDistanceKm)
             .putString(KEY_PANORAMA_TIME, next.panoramaTime.name)
             .putInt(KEY_MAX_PEAKS, next.maxPeaks)
@@ -236,7 +233,6 @@ class AppSettings(private val context: Context) {
         return Settings(
             minElevationM = prefs.getInt(KEY_MIN_ELEVATION, d.minElevationM),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn),
-            hardwareAcceleration = prefs.getBoolean(KEY_HARDWARE_ACCELERATION, d.hardwareAcceleration),
             panoramaDistanceKm = prefs.getInt(KEY_PANORAMA_DISTANCE, d.panoramaDistanceKm)
                 .takeIf { it in TerrainPanorama.DISTANCE_CHOICES_KM } ?: d.panoramaDistanceKm,
             panoramaTime = PanoramaTime.entries.firstOrNull { it.name == prefs.getString(KEY_PANORAMA_TIME, null) } ?: d.panoramaTime,
@@ -274,7 +270,6 @@ class AppSettings(private val context: Context) {
         private val LOCATION_PERMISSIONS = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         private const val KEY_MIN_ELEVATION = "min_elevation_m"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
-        private const val KEY_HARDWARE_ACCELERATION = "hardware_acceleration"
         private const val KEY_PANORAMA_DISTANCE = "panorama_distance_km"
         private const val KEY_PANORAMA_TIME = "panorama_time"
         private const val KEY_MAX_PEAKS = "max_peaks"

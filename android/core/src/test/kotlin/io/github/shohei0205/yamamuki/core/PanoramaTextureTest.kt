@@ -113,21 +113,4 @@ class PanoramaTextureTest {
         assertEquals(foot, TerrainPanorama.footColor(pixels, view))
         assertEquals(red, pixels[(view.height - 1 - view.height / 16) * view.width])
     }
-
-    @Test
-    fun gpuInputPutsTheMapAfterTheCover() {
-        val rings = listOf(PanoramaRing(1.0, 3), PanoramaRing(4.0, 5))
-        val grid = PanoramaGrid(rings, listOf(FloatArray(9), FloatArray(25)))
-        val texture = PanoramaTexture(listOf(layer(1.0, 2) { _, _ -> red }, layer(4.0, 3) { _, _ -> blue }), 0.25, 0.75)
-        val cover = PanoramaCover(rings, listOf(ByteArray(9), ByteArray(25)), listOf(ByteArray(9), ByteArray(25)))
-        for ((c, start) in listOf(null to 1, cover to 34)) {
-            val input = PanoramaGpuInput(grid, 0.0, PanoramaView(), PanoramaPalette.VIEW, c, texture)
-            assertEquals(2, input.ints[10])
-            assertContentEquals(intArrayOf(2, start, 3, start + 4), input.ints.copyOfRange(input.ints[11], input.ints.size))
-            assertContentEquals(floatArrayOf(1f, 4f), input.floats.copyOfRange(input.ints[12], input.floats.size))
-            assertEquals(0.75f, input.floats[5])
-            assertEquals(0.25f, input.floats[6])
-            assertEquals(start + 4 + 9, input.coverAndTextureSize)
-        }
-    }
 }

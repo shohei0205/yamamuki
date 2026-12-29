@@ -104,19 +104,6 @@ public final class PanoramaSequence: @unchecked Sendable {
         let first: Int
     }
 
-    /// 稜線で暗くする画素だけを転送する。負の値は直上にも稜線があるので 2 回暗くする。
-    struct Ridges: Sendable {
-        var positions: [Int] = []
-        var codes: [Float] = []
-
-        func apply(to out: UnsafeMutableBufferPointer<UInt32>, pixels: UnsafePointer<UInt32>) {
-            for i in positions.indices {
-                let p = positions[i]
-                out[p] = (out[p] & 0xff000000) | (pixels[i] & 0xffffff)
-            }
-        }
-    }
-
     /// 1/64 行単位の線の位置。生成中は列ごとに別々の担当が書き、完成後は読み取りだけに使う。
     public final class Lines: @unchecked Sendable {
         private final class Rows { var values: [Int] = [] }
@@ -189,10 +176,11 @@ public final class PanoramaSequence: @unchecked Sendable {
             let stride = pixels.count / height
             for x in from..<until {
                 let slice = frame.slices[x]
+                let values = slice.strip.values, first = slice.first
                 var rows: [Int] = []
                 var p = firstX + x
                 for y in 0..<height {
-                    let code = Int32(bitPattern: slice.strip.values[slice.first + y])
+                    let code = Int32(bitPattern: values[first + y])
                     if code <= 0 {
                         pixels[p] = UInt32(bitPattern: code)
                     } else {
@@ -200,7 +188,7 @@ public final class PanoramaSequence: @unchecked Sendable {
                         let q = edge >= 64 ? edge - 63 : edge
                         let color = UInt32(bitPattern: -(((code - 1) & 0xffffff) + 1))
                         // 山同士の境でも、線と同じ行の端数だけ奥の斜面の色を残す。
-                        let above = y > 0 ? Int32(bitPattern: slice.strip.values[slice.first + y - 1]) : 0
+                        let above = y > 0 ? Int32(bitPattern: values[first + y - 1]) : 0
                         if y == 0 || q == 0 {
                             pixels[p] = color
                         } else if edge >= 64 {
@@ -211,7 +199,7 @@ public final class PanoramaSequence: @unchecked Sendable {
                             let far = above < 0 ? above : -(((above - 1) & 0xffffff) + 1)
                             pixels[p] = PanoramaPalette.blend(color, UInt32(bitPattern: far), Double(q) / 64)
                         }
-                        if y > 0 && y < height - 2 { rows.append((y * 64 + q) * 64 + (slice.strip.levels[slice.first + y] ?? 45)) }
+                        if y > 0 && y < height - 2 { rows.append((y * 64 + q) * 64 + (slice.strip.levels[first + y] ?? 45)) }
                     }
                     p += stride
                 }
@@ -236,22 +224,9 @@ public final class PanoramaSequence: @unchecked Sendable {
             return out
         }
 
-        /// 各担当列の地表色を直接書き、稜線だけを転送順に集める。
-        func collectRidges(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int) -> Ridges {
-            let width = slices.count
-            precondition(out.count == width * height)
-            return write(out, from, until, 0, true)
-        }
-
         public func draw(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int, firstX: Int = 0) {
-            _ = write(out, from, until, firstX, false)
-        }
-
-        private func write(_ out: UnsafeMutableBufferPointer<UInt32>, _ from: Int, _ until: Int,
-                           _ firstX: Int, _ gpu: Bool) -> Ridges {
             let width = out.count / height
             precondition(firstX >= 0 && firstX + until <= width)
-            var result = Ridges()
             for x in from..<until {
                 let slice = slices[x]
                 var previousShade = shade
@@ -273,15 +248,9 @@ public final class PanoramaSequence: @unchecked Sendable {
                     if y < height - 2 {
                         let full = edge >= 0 && (edge >= 64 || q == 0)
                         if edge >= 0 && !full { value = TerrainPanorama.darken(value, currentShade + (1 - currentShade) * Double(q) / 64) }
-                        if gpu && currentShade == shade && previousShade == shade && tail == 0 && (full || previous >= 0) {
-                            let rgb = Int32(bitPattern: value | 0xff000000)
-                            result.positions.append(p)
-                            result.codes.append(Float(full && previous >= 0 ? rgb : -rgb))
-                        } else {
-                            if full { value = TerrainPanorama.darken(value, currentShade) }
-                            if previous >= 0 { value = TerrainPanorama.darken(value, previousShade) }
-                            if tail > 0 { value = TerrainPanorama.darken(value, 1 - (1 - tailShade) * Double(tail) / 64) }
-                        }
+                        if full { value = TerrainPanorama.darken(value, currentShade) }
+                        if previous >= 0 { value = TerrainPanorama.darken(value, previousShade) }
+                        if tail > 0 { value = TerrainPanorama.darken(value, 1 - (1 - tailShade) * Double(tail) / 64) }
                     }
                     out[p] = value
                     tail = previous >= 64 ? previous - 63 : max(0, previous)
@@ -290,17 +259,38 @@ public final class PanoramaSequence: @unchecked Sendable {
                     previous = edge
                 }
             }
-            return result
+        }
+    }
+
+    private final class ColumnQueue: @unchecked Sendable {
+        private let lock = NSLock()
+        private var next = 0
+
+        func take() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            let index = next
+            next += 1
+            return index
         }
     }
 
     public func colors(_ view: PanoramaView, workers: Int = 1) -> Colors {
-        var result = [[Slice]](repeating: [], count: workers)
+        // 方位によって見える斜面の数が違う。広い範囲は小分けにし、空いた処理から次の列を受け持つ。
+        let workers = max(1, workers)
+        let batch = view.width >= 480 && workers > 1 ? 48 : max(1, (view.width + workers - 1) / workers)
+        let count = (view.width + batch - 1) / batch
+        var result = [[Slice]](repeating: [], count: count)
+        let queue = ColumnQueue()
         result.withUnsafeMutableBufferPointer { buffer in
             let parts = buffer
-            DispatchQueue.concurrentPerform(iterations: workers) { i in
-                let range = (view.width * i / workers)..<(view.width * (i + 1) / workers)
-                parts[i] = self.slices(view, range)
+            DispatchQueue.concurrentPerform(iterations: min(count, workers)) { _ in
+                while true {
+                    let index = queue.take()
+                    if index >= count { break }
+                    let start = index * batch
+                    parts[index] = self.slices(view, start..<min(start + batch, view.width))
+                }
             }
         }
         return Colors(slices: result.flatMap { $0 }, height: view.height, shade: texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
@@ -410,9 +400,10 @@ public final class PanoramaSequence: @unchecked Sendable {
         var last = 0.0
         var steps: [Sample] = []
         let distances = TerrainPanorama.distances
-        for (k, d) in distances.enumerated() {
-            if d > grid.reachKm { break }
-            let h = TerrainPanorama.surfaceM(grid.heightAt(d * se, d * ce))
+        let heights = grid.rayHeights(se, ce, distances)
+        for k in heights.indices {
+            let d = distances[k]
+            let h = TerrainPanorama.surfaceM(heights[k])
             let dh = h - eyeM - TerrainPanorama.drops[k]
             defer { previousHeight = dh }
             let gradient = dh / (d * 1000)

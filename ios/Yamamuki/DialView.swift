@@ -78,7 +78,7 @@ struct DialView: View {
                 dialGround.ignoresSafeArea()
                 SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer,
                     size: geometry.size, originBottom: originBottom, bottomBleed: geometry.safeAreaInsets.bottom)
-                PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh)
+                PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh, headingDeg: panoramaHeading)
                 // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
                 VStack(spacing: 0) {
                     (model.panorama ? Color(hex: panoramaTone.bandTop) : headerSkyTop).frame(height: geometry.safeAreaInsets.top)
@@ -129,7 +129,7 @@ struct DialView: View {
                             lookAt(next)
                             return next.fovDeg != before.fovDeg
                         },
-                        onDetail: { panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
+                        onDetail: { panorama.updateDetail($0) },
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id
@@ -245,9 +245,8 @@ struct DialView: View {
                                 }
                             }
                             StatusLine(message: statusMessage, labeled: mapShown || model.panorama, mapShown: mapShown)
-                            // 下書きを出している間も、本番を作っていることを知らせる。山名の札(白)と見分けられるよう、青地に白い字で
-                            // 進み具合も出す。
-                            if model.panorama, let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
+                            // 下書きが出たらメッセージと停止ボタンを消す。
+                            if model.panorama, let progress = panorama.stopProgress, panorama.image == nil {
                                 ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
                             } else if model.panorama && panorama.failed && panorama.progress == nil {
                                 StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)
@@ -558,7 +557,7 @@ struct DialView: View {
     ///
     /// Android と同じ。
     private var panoramaActionButton: some View {
-        let building = panorama.progress != nil
+        let building = panorama.stopProgress != nil
         let searching = model.viewpoint != nil
         let enabled = building || searching || model.gpsLocation != nil
         return Button {
@@ -571,7 +570,7 @@ struct DialView: View {
             }
         } label: {
             Group {
-                if let progress = panorama.progress {
+                if let progress = panorama.stopProgress {
                     ZStack {
                         Circle().stroke(modeButtonIconColor.opacity(0.25), lineWidth: 3)
                         Circle().trim(from: 0, to: progress).stroke(modeButtonIconColor, lineWidth: 3).rotationEffect(.degrees(-90))
@@ -791,7 +790,7 @@ struct DialView: View {
     @ViewBuilder private func previewOverlay(_ geometry: GeometryProxy) -> some View {
         VStack {
             StatusLine(message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil, labeled: true, mapShown: false)
-            if let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
+            if let progress = panorama.stopProgress, panorama.image == nil {
                 ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
             } else if panorama.failed && panorama.progress == nil {
                 StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)
@@ -903,7 +902,7 @@ struct DialView: View {
             let heading = job.heading(at: Double(i) / Double(count))
             let center = (heading / step).rounded() * step
             if center != drawnCenter {
-                detail = await panorama.exportDetail(center: center, spanDeg: fov + step + 2, factor: 4, gpu: model.settings.hardwareAcceleration)
+                detail = await panorama.exportDetail(center: center, spanDeg: fov + step + 2, factor: 4)
                 drawnCenter = center
             }
             try await movie.append(ZStack {

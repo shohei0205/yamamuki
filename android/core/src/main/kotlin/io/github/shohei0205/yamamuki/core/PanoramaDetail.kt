@@ -70,7 +70,7 @@ object PanoramaDetail {
         val copyWidth: Int, val copyHeight: Int,
     )
 
-    fun update(old: PanoramaView, next: PanoramaView, gpu: Boolean = false): Update? {
+    fun update(old: PanoramaView, next: PanoramaView): Update? {
         val step = next.degPerPx
         if (old.degPerPx != step || old.width != next.width) return null
         val shift = Heading.delta(old.leftDeg, next.leftDeg) / step
@@ -86,8 +86,6 @@ object PanoramaDetail {
         val oldY = max(0, dy)
         val newY = max(0, -dy)
         val height = min(old.height - oldY, next.height - newY)
-        // GPU では縦横の帯を別々に描くと全体描画より遅くなる。
-        if (gpu && dx != 0 && height < next.height) return null
 
         // 左右の帯を全高にわたって描き、上下の帯からその分を除いて角の重複を防ぐ。
         val strips = mutableListOf<Strip>()

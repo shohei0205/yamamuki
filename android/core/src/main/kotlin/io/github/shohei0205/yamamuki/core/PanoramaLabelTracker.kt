@@ -21,7 +21,7 @@ import kotlin.math.min
  *
  * 時計は読まず、時刻は [update] の引数で受け取る。
  */
-class PanoramaLabelTracker {
+class PanoramaLabelTracker(private var showFirstImmediately: Boolean = false) {
     /**
      * 描く札。[index] は候補の番号、[bottom] は札の下端(画素)、[pointer] は線と山頂の点を描くか([PanoramaLabels.Placed])、
      * [alpha] は濃さ(0〜1)。
@@ -220,9 +220,12 @@ class PanoramaLabelTracker {
         val fading = unsettled()
         for (i in fresh) {
             val placed = place(listOf(i), 1, taken + fading + (reserved - i).values)[i] ?: continue
-            entries[ids[i]] = Entry(placed.bottom - candidates[i].bottom, placed.pointer)
+            entries[ids[i]] = Entry(placed.bottom - candidates[i].bottom, placed.pointer).apply {
+                if (showFirstImmediately) alpha = 1.0
+            }
             taken += box(i, placed.bottom)
         }
+        if (entries.isNotEmpty()) showFirstImmediately = false
         blocked = fresh.filter { !entries.containsKey(ids[it]) }.associate { ids[it] to (blocked[ids[it]] ?: nowMs) }
 
         // 上限からあふれた分は、出す順が後の札から、しばらく残して消す。

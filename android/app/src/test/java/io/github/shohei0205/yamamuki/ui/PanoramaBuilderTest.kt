@@ -18,6 +18,7 @@ import io.github.shohei0205.yamamuki.core.PanoramaDetail
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
 import io.github.shohei0205.yamamuki.core.PanoramaRing
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
+import io.github.shohei0205.yamamuki.core.PanoramaSequence
 import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TimeOfDay
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -155,6 +157,171 @@ class PanoramaBuilderTest {
     }
 
     @Test
+    fun stopButtonDisappearsWhenPreviewIsShown() {
+        assertEquals(0f, panoramaStopProgress(0f))
+        assertEquals(0.99f, panoramaStopProgress(0.99f))
+        assertEquals(null, panoramaStopProgress(1f))
+        assertEquals(null, panoramaStopProgress(null))
+    }
+
+    @Test
+    fun showProgressMessageOnlyUntilFirstImage() {
+        assertEquals(0f, panoramaMessageProgress(0f, hasImage = false))
+        assertEquals(0.4f, panoramaMessageProgress(0.4f, hasImage = false))
+        assertEquals(null, panoramaMessageProgress(0.6f, hasImage = true))
+        assertEquals(null, panoramaMessageProgress(null, hasImage = true))
+        assertEquals(null, panoramaMessageProgress(null, hasImage = false))
+    }
+
+    @Test
+    fun onlyCompletedPanoramasAreReusedAtTheSameViewpoint() = runBlocking {
+        val cache = PanoramaCache()
+        val model = PanoramaModel(cache)
+        val observer = GeoPoint(36.0, 138.0)
+        val grid = PanoramaGrid(listOf(PanoramaRing(4.0, 81)), listOf(FloatArray(81 * 81) { 600f }))
+        fun image(draft: Boolean) = PanoramaImage(
+            emptyList(), PanoramaView(), grid, 603.6, 36.0, 138.0, 0.0, 0.0, 0, null, null, preview = draft,
+        )
+        val draft = image(true)
+        val full = image(false)
+        model.update("terrain", "a", observer, false) { preview ->
+            assertEquals(true, model.canCancel)
+            preview(draft)
+            assertEquals(false, model.canCancel)
+            model.cancel()
+            null
+        }
+        assertSame(draft, model.image)
+        assertEquals(false, model.failed)
+        assertEquals(null, cache.find("terrain", "a", observer))
+        model.update("terrain", "a", observer, false) { full }
+        val reopened = PanoramaModel(cache)
+        reopened.update("terrain", "a", observer, false) { error("作成済みの眺望を再利用する") }
+        assertSame(full, reopened.image)
+        assertEquals(null, cache.find("terrain", "b", observer))
+        assertEquals(null, cache.find("other", "a", observer))
+        assertEquals(null, cache.find("terrain", "a", GeoPoint(36.001, 138.0)))
+    }
+
+    @Test
+    fun cancellingBeforePreviewClearsTheImageAndAllowsRetry() = runBlocking {
+        val model = PanoramaModel(PanoramaCache())
+        val observer = GeoPoint(36.0, 138.0)
+        val started = CompletableDeferred<Unit>()
+        val job = launch {
+            model.update("terrain", null, observer, true) {
+                started.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        withTimeout(5000) {
+            started.await()
+            model.cancel()
+            job.join()
+        }
+        assertEquals(null, model.image)
+        assertEquals(false, model.failed)
+        assertEquals(false, model.canCancel)
+        model.update("terrain", null, observer, true) { null }
+        assertEquals(true, model.failed)
+    }
+
+    @Test
+    fun fullRenderKeepsPixelsAndRidgesInOrderAcrossChunks() = runBlocking {
+        val builder = PanoramaBuilder(File("."), "test")
+        val heights = FloatArray(81 * 81) { (500 + 80 * sin(it % 81 * 0.2) + it / 81).toFloat() }
+        val grid = PanoramaGrid(listOf(PanoramaRing(4.0, 81)), listOf(heights))
+        val view = PanoramaView(topDeg = 3.0, bottomDeg = -4.0)
+        val draft = PanoramaImage(emptyList(), view, grid, 610.0, 36.0, 138.0, 0.0, 0.0, 0, null, null, preview = true)
+        try {
+            val frame = PanoramaSequence.prepared(grid, draft.eyeM, null, null).colors(view)
+            val lines = PanoramaSequence.Lines(view.width, view.height)
+            val pixels = IntArray(view.width * view.height)
+            lines.terrain(frame, pixels, 0, view.width)
+            val expected = Bitmap.createBitmap(pixels, view.width, view.height, Bitmap.Config.ARGB_8888)
+            expected.getPixels(pixels, 0, view.width, 0, 0, view.width, view.height)
+
+            val full = builder.renderFull(draft, loadedMap = null)
+            val actual = IntArray(pixels.size)
+            var left = 0
+            for (chunk in full.chunks) {
+                chunk.asAndroidBitmap().getPixels(actual, left, view.width, 0, 0, chunk.width, view.height)
+                left += chunk.width
+            }
+            assertEquals(view.width, left)
+            assertArrayEquals(pixels, actual)
+            val strokes = checkNotNull(full.strokes)
+            for (x in 0 until view.width) assertArrayEquals(lines.rows(x), strokes.lines.rows(x))
+        } finally {
+            builder.close()
+        }
+    }
+
+    @Test
+    fun fullRenderKeepsTheDraftTerrainAndCamera() = runBlocking {
+        val builder = PanoramaBuilder(File("."), "test")
+        val grid = PanoramaGrid(listOf(PanoramaRing(4.0, 321)), listOf(FloatArray(321 * 321) { 600f }))
+        val view = PanoramaView(0.08, 3.0, -4.0, leftDeg = 312.0)
+        val draft = PanoramaImage(emptyList(), view, grid, 603.6, 36.0, 138.0, -0.2, 1.0, 0, null, null, preview = true)
+        try {
+            val full = builder.renderFull(draft, loadedMap = null)
+            assertSame(draft.grid, full.grid)
+            assertEquals(draft.eyeM, full.eyeM, 0.0)
+            assertEquals(draft.skylineDeg, full.skylineDeg, 0.0)
+            assertEquals(draft.highestDeg, full.highestDeg, 0.0)
+            assertEquals(PanoramaView(topDeg = 3.0, bottomDeg = -4.0), full.view)
+            assertEquals(false, full.preview)
+        } finally {
+            builder.close()
+        }
+    }
+
+    @Test
+    fun changingPanoramaInvalidatesTilesAndRejectsOldPrefetch() = runBlocking {
+        val builder = PanoramaBuilder(File("."), "test")
+        val grid = PanoramaGrid(listOf(PanoramaRing(4.0, 81)), listOf(FloatArray(81 * 81) { 600f }))
+        val view = PanoramaView(0.125, 5.0, -5.0, leftDeg = 30.0, spanDeg = 10.0)
+        fun image(height: Double) = PanoramaImage(
+            emptyList(), PanoramaView(topDeg = 10.0, bottomDeg = -10.0), grid, height,
+            36.0, 138.0, 0.0, 0.0, 0, null, null,
+        )
+        val first = image(603.6)
+        val second = image(610.0)
+        val targets = PanoramaDetail.prefetch(first.view, null, view)
+        try {
+            builder.renderDetail(first, view, null)
+            assertEquals(true, builder.prefetch(first, targets.first()))
+            builder.renderDetail(second, view, null)
+            assertEquals(false, builder.prefetch(first, targets.last()))
+            assertEquals(true, builder.prefetch(second, targets.first()))
+        } finally {
+            builder.close()
+        }
+    }
+
+    @Test
+    fun wideViewKeepsColumnOrderAcrossUnevenBatches() = runBlocking {
+        val builder = PanoramaBuilder(File("."), "test")
+        val grid = PanoramaGrid(listOf(PanoramaRing(4.0, 81)), listOf(FloatArray(81 * 81) { 100f + it % 37 }))
+        val view = PanoramaView(0.02, 1.0, -1.0, leftDeg = 355.02, spanDeg = 10.1)
+        val image = PanoramaImage(emptyList(), view, grid, 135.0, 36.0, 138.0, 0.0, 0.0, 0, null, null)
+        try {
+            val frame = PanoramaSequence.prepared(grid, image.eyeM, null, null).colors(view)
+            val lines = PanoramaSequence.Lines(view.width, view.height)
+            val expected = IntArray(view.width * view.height)
+            lines.terrain(frame, expected, 0, view.width)
+            val actual = builder.renderDetail(image, view, null)
+            val pixels = IntArray(expected.size)
+            actual.chunks.single().bitmap.asAndroidBitmap().getPixels(pixels, 0, view.width, 0, 0, view.width, view.height)
+            assertArrayEquals(expected, pixels)
+            val strokes = checkNotNull(actual.strokes)
+            for (x in 0 until view.width) assertArrayEquals(lines.rows(x), strokes.lines.rows(x))
+        } finally {
+            builder.close()
+        }
+    }
+
+    @Test
     fun movingAcrossChunksMatchesFullRender() = runBlocking {
         val builder = PanoramaBuilder(File("."), "test")
         val heights = FloatArray(81 * 81) { (500 + 100 * sin(it % 81 * 0.2) + it / 81).toFloat() }
@@ -166,24 +333,31 @@ class PanoramaBuilderTest {
             val result = IntArray(width * detail.view.height)
             var x = 0
             for (chunk in detail.chunks) {
-                chunk.asAndroidBitmap().getPixels(result, x, width, 0, 0, chunk.width, chunk.height)
+                chunk.bitmap.asAndroidBitmap().getPixels(result, x, width, chunk.left, 0, chunk.width, chunk.bitmap.height)
                 x += chunk.width
             }
             assertEquals(width, x)
             return result
         }
         try {
-            var previous = builder.renderDetail(image, view, false, null)
+            var previous = builder.renderDetail(image, view, null)
             val target = PanoramaDetail.prefetch(image.view, null, view).first()
-            assertEquals(true, builder.prefetch(image, target, false))
-            assertEquals(false, builder.prefetch(image, target, false))
-            val cached = builder.renderDetail(image, target, false, null)
+            assertEquals(true, builder.prefetch(image, target))
+            assertEquals(false, builder.prefetch(image, target))
+            val cached = builder.renderDetail(image, target, null)
             val direct = PanoramaBuilder(File("."), "test")
             try {
-                assertArrayEquals(pixels(direct.renderDetail(image, target, false, null)), pixels(cached))
+                assertArrayEquals(pixels(direct.renderDetail(image, target, null)), pixels(cached))
             } finally {
                 direct.close()
             }
+            // 横移動を続けても同じ画像を参照し、左端の位置だけを進める。
+            val original = previous.chunks.first().bitmap
+            val first = builder.renderDetail(image, view.copy(leftDeg = 30.125), previous)
+            val second = builder.renderDetail(image, view.copy(leftDeg = 30.25), first)
+            assertSame(original, first.chunks.first().bitmap)
+            assertSame(original, second.chunks.first().bitmap)
+            assertEquals(2, second.chunks.first().left)
             val moves = listOf(
                 view.copy(leftDeg = 60.0), view, view.copy(leftDeg = 30.125), view,
                 view.copy(leftDeg = 60.0, topDeg = 10.0, bottomDeg = 2.0), view,
@@ -195,13 +369,13 @@ class PanoramaBuilderTest {
                 view, view.copy(topDeg = -1.0, bottomDeg = -10.0), view,
             )
             for ((i, next) in moves.withIndex()) {
-                // ハードウェアアクセラレーションがオンの操作中も、通常の全体描画と画素が一致する。
+                // スクロール中も、通常の全体描画と画素が一致する。
                 builder.panning = i % 2 == 0
-                previous = builder.renderDetail(image, next, builder.panning, previous)
+                previous = builder.renderDetail(image, next, previous)
                 // 比較先はタイルを持っていない別の描画処理を使う。
                 val reference = PanoramaBuilder(File("."), "test")
                 val full = try {
-                    reference.renderDetail(image, next, false, null)
+                    reference.renderDetail(image, next, null)
                 } finally {
                     reference.close()
                 }

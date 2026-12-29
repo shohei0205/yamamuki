@@ -107,20 +107,4 @@ final class PanoramaTextureTests: XCTestCase {
         XCTAssertEqual(TerrainPanorama.footColor(pixels, view: view), foot)
         XCTAssertEqual(pixels[(view.height - 1 - view.height / 16) * view.width], red)
     }
-
-    func testGpuInputPutsTheMapAfterTheCover() {
-        let rings = [PanoramaRing(halfKm: 1, samples: 3), PanoramaRing(halfKm: 4, samples: 5)]
-        let grid = PanoramaGrid(rings: rings, heights: [[Float](repeating: 0, count: 9), [Float](repeating: 0, count: 25)])
-        let texture = PanoramaTexture(layers: [layer(1, 2) { _, _ in red }, layer(4, 3) { _, _ in blue }], shadeStrength: 0.25, ridgeShade: 0.75)
-        let empty = [[UInt8](repeating: 0, count: 9), [UInt8](repeating: 0, count: 25)]
-        let cover = PanoramaCover(rings: rings, forest: empty, water: empty)
-        for (c, start) in [(nil, 1), (cover, 34)] as [(PanoramaCover?, Int32)] {
-            let input = PanoramaGpuInput(grid: grid, eyeM: 0, view: PanoramaView(), palette: .view, cover: c, texture: texture)
-            XCTAssertEqual(input.ints[10], 2)
-            XCTAssertEqual(Array(input.ints[Int(input.ints[11])...]), [2, start, 3, start + 4])
-            XCTAssertEqual(Array(input.floats[Int(input.ints[12])...]), [1, 4])
-            XCTAssertEqual(input.floats[5], 0.75)
-            XCTAssertEqual(input.floats[6], 0.25)
-        }
-    }
 }

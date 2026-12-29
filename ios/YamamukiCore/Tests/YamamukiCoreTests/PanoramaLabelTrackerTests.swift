@@ -5,6 +5,15 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaLabelTrackerTests: XCTestCase {
+    func testFirstLabelsAreTappableImmediatelyAfterChangingViewpoint() throws {
+        let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+        XCTAssertTrue(at(tracker, 0, []).isEmpty)
+        let first = try XCTUnwrap(at(tracker, 50, [("a", 300)])["a"])
+        XCTAssertEqual(first.alpha, 1)
+        XCTAssertTrue(first.tappable)
+        XCTAssertEqual(at(tracker, 100, [("a", 300), ("b", 100)])["b"]?.alpha, 0)
+    }
+
     /// 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。0 段目の下端は、`bottoms` に無ければ 200。
     @discardableResult
     private func at(

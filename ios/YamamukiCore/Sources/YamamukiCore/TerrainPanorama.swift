@@ -9,14 +9,12 @@ public struct PanoramaPreviewKey: Equatable, Sendable {
     let lon: Double
     let groundM: Double?
     let distanceKm: Int
-    let gpu: Bool
 
-    public init(lat: Double, lon: Double, groundM: Double?, distanceKm: Int, gpu: Bool) {
+    public init(lat: Double, lon: Double, groundM: Double?, distanceKm: Int) {
         self.lat = lat
         self.lon = lon
         self.groundM = groundM
         self.distanceKm = distanceKm
-        self.gpu = gpu
     }
 }
 
@@ -201,6 +199,33 @@ public final class PanoramaGrid: @unchecked Sendable {
         return (rings.first { r <= $0.halfKm } ?? rings[rings.count - 1]).stepKm
     }
 
+    /// 同じ方位を近くから順に調べ、一度外れた格子は次の距離で探し直さない。
+    func rayHeights(_ east: Double, _ north: Double, _ distances: [Double]) -> [Double] {
+        var result: [Double] = []
+        result.reserveCapacity(distances.count)
+        let extent = max(abs(east), abs(north))
+        let reach = reachKm
+        for (level, ring) in rings.enumerated() {
+            let n = ring.samples
+            heights[level].withUnsafeBufferPointer { h in
+                while result.count < distances.count {
+                    let d = distances[result.count]
+                    if d > reach || d * extent > ring.halfKm { break }
+                    let x = d * east, y = d * north
+                    let gx = (x + ring.halfKm) / ring.stepKm
+                    let gy = (ring.halfKm - y) / ring.stepKm
+                    let a = min(Int(gx), n - 2), b = min(Int(gy), n - 2)
+                    let fx = gx - Double(a), fy = gy - Double(b)
+                    let value = fx > 0 && fx < 1 && fy > 0 && fy < 1
+                        ? interpolate(h, b * n + a, n, fx, fy) : Double.nan
+                    // 格子の端や欠損がある場所は、通常の補間に任せる。
+                    result.append(value.isNaN ? heightAt(x, y) : value)
+                }
+            }
+        }
+        return result
+    }
+
     private func interpolate(_ h: UnsafeBufferPointer<Float>, _ i: Int, _ n: Int, _ fx: Double, _ fy: Double) -> Double {
         let w00 = (1 - fx) * (1 - fy)
         let w10 = fx * (1 - fy)
@@ -268,13 +293,17 @@ public enum TerrainPanorama {
         PanoramaRing(halfKm: 48, samples: 321), PanoramaRing(halfKm: 144, samples: 289),
     ]
 
-    /// 下書き(作るのに時間のかかる端末で、先に出す粗い眺望)を、本番より何倍粗くするか。格子の点の間隔と画像の 1 画素の角度に掛ける。
-    /// 4 倍なら、PC での計算時間は本番の 2 割ほど(タイルを読む時間は点の数によらないので、1/16 にはならない)。
+    /// 下書きの画素の間隔だけに使う。標高の格子は本番と共通。
     public static let previewCoarseness = 4
 
-    /// `rings` と同じ広さで、点の間隔を `previewCoarseness` 倍にした下書きの段。
-    public static func previewRingsFor(_ rings: [PanoramaRing]) -> [PanoramaRing] {
-        rings.map { PanoramaRing(halfKm: $0.halfKm, samples: ($0.samples - 1) / previewCoarseness + 1) }
+    /// 地形の準備で 80 %、下書きの描画で 99 % まで進め、表示時に 100 % にする。
+    public static func previewDrawProgress(_ fraction: Double) -> Double {
+        0.8 + 0.19 * min(1, max(0, fraction))
+    }
+
+    /// 下書きと同じ上下の範囲で、北から全周を本番の解像度で描く。
+    public static func fullView(_ draft: PanoramaView) -> PanoramaView {
+        PanoramaView(topDeg: draft.topDeg, bottomDeg: draft.bottomDeg)
     }
 
     /// 設定で選べる、眺望を描く最も遠い距離(km)。短くすると早く作れる(PC で 30 km は 140 km の 5〜6 割の時間)。
