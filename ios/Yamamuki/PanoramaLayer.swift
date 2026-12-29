@@ -801,6 +801,7 @@ struct PanoramaSceneView: View {
                 Canvas { context, size in
                     draw(&context, size: size, labels: labels)
                 }
+                .clipped() // 拡大してもステータスバーの裏に地形を描かない。
                 .onChange(of: image != nil && labelState.tracker.animating) { labelsAnimating = $0 }
                 .onAppear { labelsAnimating = image != nil && labelState.tracker.animating }
             }

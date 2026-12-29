@@ -13,6 +13,18 @@ final class PanoramaFootTests: XCTestCase {
         }])
     }
 
+    func testHarunaGroundIsLoweredWithoutMovingTheEye() {
+        // 榛名山の登録標高と、地形 z11・z9 で補間した足もとの標高。
+        let eye = TerrainPanorama.eyeAltitude(1218.51)
+        for center in [1248.6484375, 1339.4322509765625] {
+            let original = grid { _, _ in center }
+            let lowered = PanoramaFoot.lowered(original, eyeM: eye)
+            XCTAssertEqual(lowered.heightAt(0, 0), eye - PanoramaFoot.clearanceM, accuracy: 1e-3)
+            XCTAssertEqual(lowered.heightAt(0.25, 0), center, accuracy: 1e-3)
+            XCTAssertEqual(PanoramaFoot.of(original, eyeM: eye).lower(center + 40, distanceKm: 0.05), center + 40)
+        }
+    }
+
     func testTargetIsTheMedianWithinTheDepth() throws {
         // 視点 1,000 m、周りの中央値が 996 m ならそのまま、980 m なら 10 m 下まで、視点より高ければ 2 m 下まで。
         XCTAssertEqual(try XCTUnwrap(PanoramaFoot.of(grid { _, _ in 996 }, eyeM: 1000).targetM), 996, accuracy: 1e-3)
