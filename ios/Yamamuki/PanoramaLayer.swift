@@ -391,6 +391,27 @@ actor PanoramaBuilder {
         return image
     }
 
+    /// 生成中は次の描画要求を受け付け、同じ画像が表示されているときだけ完成した帯を残す。
+    func prefetch(_ panorama: PanoramaImage, target: PanoramaView, gpu: Bool) async {
+        func needed() -> Bool {
+            tileOwner == panorama.tileOwner && tileGpu == gpu && !Task.isCancelled &&
+                !tiles.contains { PanoramaDetail.tileOffset($0.view, target: target) != nil }
+        }
+        guard needed(), let sequence = geometry, sequence.grid === panorama.grid, sequence.eyeM == panorama.eyeM,
+              sequence.cover === panorama.cover, sequence.texture?.id == panorama.texture?.id else { return }
+        let (area, first) = PanoramaDetail.padded(target, base: panorama.view)
+        let base = panorama.view
+        let foot = panorama.footColor
+        let worker = Task.detached(priority: .background) { () -> [UInt32]? in
+            guard var pixels = sequence.prefetch(area), !Task.isCancelled else { return nil }
+            if sequence.texture != nil { TerrainPanorama.fadeFoot(&pixels, view: area, base: base, foot: foot) }
+            return pixels
+        }
+        let pixels = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+        guard let pixels, needed(), geometry === sequence else { return }
+        saveTile(Tile(view: target, pixels: pixels, first: first))
+    }
+
     /// 眺望 `panorama` のうち `view` の範囲だけを、眺望を作ったときの格子から細かく描き直す(`PanoramaDetail`)。
     /// 取り消されたら nil。
     func renderDetail(_ panorama: PanoramaImage, view: PanoramaView, gpu: Bool, previous: PanoramaDetailImage? = nil) async -> PanoramaDetailImage? {
@@ -902,11 +923,14 @@ final class PanoramaModel: ObservableObject {
                 guard let built = await builder.renderDetail(image, view: request.view, gpu: request.gpu, previous: detail),
                       !Task.isCancelled else { return }
                 detail = built
-                guard let old, detailRequest?.view == request.view,
-                      let ahead = PanoramaDetail.ahead(image.view, old: old, current: request.view) else { continue }
+                guard detailRequest?.view == request.view else { continue }
+                let targets = PanoramaDetail.prefetch(image.view, old: old, current: request.view)
+                guard !targets.isEmpty else { continue }
                 prefetchTask = Task {
-                    do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
-                    _ = await builder.renderDetail(image, view: ahead, gpu: request.gpu)
+                    for target in targets {
+                        if Task.isCancelled { return }
+                        await builder.prefetch(image, target: target, gpu: request.gpu)
+                    }
                 }
             }
         }

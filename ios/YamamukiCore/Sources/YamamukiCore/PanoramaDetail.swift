@@ -21,6 +21,21 @@ public enum PanoramaDetail {
         return (x, y)
     }
 
+    /// 最初は左右に画面幅の 1/5 ずつ、その後は直前の移動と同じ方向に 1 回分だけ用意する。
+    public static func prefetch(_ base: PanoramaView, old: PanoramaView?, current: PanoramaView) -> [PanoramaView] {
+        if let old, old.degPerPx == current.degPerPx {
+            return ahead(base, old: old, current: current).map { [$0] } ?? []
+        }
+        guard current.height > 0, current.spanDeg < 360 else { return [] }
+        let step = current.degPerPx
+        let count = min(current.width / 5, tilePixels / 8 / current.height, Int(floor((360 - current.spanDeg) / (2 * step))))
+        guard count > 0 else { return [] }
+        return [current.width, -count].map { x in
+            PanoramaView(degPerPx: step, topDeg: current.topDeg, bottomDeg: current.bottomDeg,
+                         leftDeg: Heading.normalize(current.leftDeg + Double(x) * step), spanDeg: Double(count) * step)
+        }
+    }
+
     /// 同じ幅だけ続けて移動したときに必要になる帯。斜めや大きな移動では先読みしない。
     public static func ahead(_ base: PanoramaView, old: PanoramaView, current: PanoramaView) -> PanoramaView? {
         guard old.degPerPx == current.degPerPx, old.width == current.width, old.height == current.height else { return nil }

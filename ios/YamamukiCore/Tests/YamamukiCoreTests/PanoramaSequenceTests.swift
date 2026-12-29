@@ -66,6 +66,8 @@ final class PanoramaSequenceTests: XCTestCase {
                 actual.withUnsafeMutableBufferPointer { colors.draw($0, from: 0, until: v.width) }
                 XCTAssertEqual(expected, actual)
                 XCTAssertEqual(colors.pack().count, actual.count)
+                let prefetch = PanoramaSequence(grid: grid, eyeM: 105, cover: cover, texture: texture)
+                XCTAssertEqual(prefetch.prefetch(v), expected)
             }
         }
     }

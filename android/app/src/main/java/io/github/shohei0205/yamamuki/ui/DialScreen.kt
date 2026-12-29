@@ -999,6 +999,7 @@ fun DialScreen(
             textScale = state.settings.textScale,
             // 慣性の動きを止めるために触れただけのときは、山名のタップとみなさない(2D も同じ)。
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.id },
+            prepareDetail = { panoramaImage, target -> panoramaBuilder?.prefetch(panoramaImage, target, currentGpu) },
             renderDetail = { panoramaImage, view, previous -> panoramaBuilder?.renderDetail(panoramaImage, view, currentGpu, previous) },
             bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),

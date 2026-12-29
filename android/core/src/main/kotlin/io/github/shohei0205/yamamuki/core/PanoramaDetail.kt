@@ -31,6 +31,19 @@ object PanoramaDetail {
 
     const val TILE_PIXELS = 4 * 1024 * 1024
 
+    /** 最初は左右に画面幅の 1/5 ずつ、その後は直前の移動と同じ方向に 1 回分だけ用意する。 */
+    fun prefetch(base: PanoramaView, old: PanoramaView?, current: PanoramaView): List<PanoramaView> {
+        if (old != null && old.degPerPx == current.degPerPx) return listOfNotNull(ahead(base, old, current))
+        if (current.height <= 0 || current.spanDeg >= 360.0) return emptyList()
+        val step = current.degPerPx
+        val count = minOf(current.width / 5, TILE_PIXELS / 8 / current.height,
+            floor((360.0 - current.spanDeg) / (2 * step)).toInt())
+        if (count < 1) return emptyList()
+        return listOf(current.width, -count).map { x ->
+            current.copy(leftDeg = Heading.normalize(current.leftDeg + x * step), spanDeg = count * step)
+        }
+    }
+
     /** 同じ幅だけ続けて移動したときに必要になる帯。斜めや大きな移動では先読みしない。 */
     fun ahead(base: PanoramaView, old: PanoramaView, current: PanoramaView): PanoramaView? {
         if (old.degPerPx != current.degPerPx || old.width != current.width || old.height != current.height) return null

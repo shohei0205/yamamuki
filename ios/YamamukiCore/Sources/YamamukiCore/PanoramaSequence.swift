@@ -88,7 +88,9 @@ public final class PanoramaSequence: @unchecked Sendable {
             return out
         }
 
-        public func draw(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int) {
+        public func draw(_ out: UnsafeMutableBufferPointer<UInt32>, from: Int, until: Int, firstX: Int = 0) {
+            let width = out.count / height
+            precondition(firstX >= 0 && firstX + until <= width)
             for x in from..<until {
                 let slice = slices[x]
                 var previous = false
@@ -100,7 +102,7 @@ public final class PanoramaSequence: @unchecked Sendable {
                         if ridge { value = TerrainPanorama.darken(value, shade) }
                         if previous { value = TerrainPanorama.darken(value, shade) }
                     }
-                    out[y * slices.count + x] = value
+                    out[y * width + firstX + x] = value
                     previous = ridge
                 }
             }
@@ -117,6 +119,19 @@ public final class PanoramaSequence: @unchecked Sendable {
             }
         }
         return Colors(slices: result.flatMap { $0 }, height: view.height, shade: texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
+    }
+
+    /// 先読みでは画面の描画を待たせないよう、少しずつ 1 スレッドで生成する。
+    public func prefetch(_ view: PanoramaView) -> [UInt32]? {
+        var pixels = [UInt32](repeating: 0, count: view.width * view.height)
+        for start in stride(from: 0, to: view.width, by: 16) {
+            if Task.isCancelled { return nil }
+            let range = start..<min(view.width, start + 16)
+            let band = Colors(slices: range.map { slice(view, $0) }, height: view.height,
+                              shade: texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
+            pixels.withUnsafeMutableBufferPointer { band.draw($0, from: 0, until: range.count, firstX: start) }
+        }
+        return pixels
     }
 
     private func slice(_ view: PanoramaView, _ x: Int) -> Slice {

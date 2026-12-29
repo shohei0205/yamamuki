@@ -16,6 +16,22 @@ import kotlin.test.assertTrue
 
 class PanoramaDetailTest {
     @Test
+    fun prefetchStaysOutsideViewAndFollowsMovement() {
+        val base = PanoramaView()
+        val v = PanoramaView(0.125, 4.0, -4.0, 356.0, 8.0)
+        val sides = PanoramaDetail.prefetch(base, null, v)
+        assertEquals(listOf(4.0, 354.5), sides.map { it.leftDeg })
+        assertEquals(listOf(12, 12), sides.map { it.width })
+        assertEquals(sides, PanoramaDetail.prefetch(base, v.copy(degPerPx = 0.25), v))
+        assertTrue(PanoramaDetail.prefetch(base, null, base).isEmpty())
+        val up = v.copy(topDeg = 5.0, bottomDeg = -3.0)
+        assertEquals(listOf(PanoramaDetail.ahead(base, v, up)!!), PanoramaDetail.prefetch(base, v, up))
+        assertTrue(PanoramaDetail.prefetch(base, v, up.copy(leftDeg = 358.0)).isEmpty())
+        val wide = v.copy(degPerPx = 0.005, spanDeg = 100.0)
+        assertTrue(PanoramaDetail.prefetch(base, null, wide).sumOf { it.width * it.height } <= PanoramaDetail.TILE_PIXELS / 4)
+    }
+
+    @Test
     fun tilesAndLookAheadRespectPixelAlignment() {
         val a = PanoramaView(0.125, 4.0, -4.0, 356.0, 8.0)
         val b = a.copy(leftDeg = 358.0)

@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
+import io.github.shohei0205.yamamuki.core.PanoramaDetail
 import io.github.shohei0205.yamamuki.core.PanoramaGrid
 import io.github.shohei0205.yamamuki.core.PanoramaRing
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
@@ -127,6 +128,33 @@ class PanoramaBuilderTest {
     }
 
     @Test
+    fun prefetchStopsWhenTheNextViewIsRequested() = runBlocking {
+        val first = PanoramaView(0.125, 4.0, -4.0, 356.0, 8.0)
+        val request = mutableStateOf(first)
+        var previous: PanoramaDetailImage? = null
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val moved = CompletableDeferred<Unit>()
+        val worker = launch {
+            renderDetailRequests(PanoramaView(), { request.value }, { previous },
+                { view, _ -> PanoramaDetailImage(emptyList(), view) },
+                { previous = it; if (it.view != first) moved.complete(Unit) },
+                {
+                    started.complete(Unit)
+                    try { kotlinx.coroutines.awaitCancellation() } finally { cancelled.complete(Unit) }
+                })
+        }
+        withTimeout(5000) {
+            started.await()
+            request.value = first.copy(leftDeg = 358.0)
+            Snapshot.sendApplyNotifications()
+            moved.await()
+            cancelled.await()
+        }
+        worker.cancelAndJoin()
+    }
+
+    @Test
     fun movingAcrossChunksMatchesFullRender() = runBlocking {
         val builder = PanoramaBuilder(File("."), "test")
         val heights = FloatArray(81 * 81) { (500 + 100 * sin(it % 81 * 0.2) + it / 81).toFloat() }
@@ -146,6 +174,16 @@ class PanoramaBuilderTest {
         }
         try {
             var previous = builder.renderDetail(image, view, false, null)
+            val target = PanoramaDetail.prefetch(image.view, null, view).first()
+            assertEquals(true, builder.prefetch(image, target, false))
+            assertEquals(false, builder.prefetch(image, target, false))
+            val cached = builder.renderDetail(image, target, false, null)
+            val direct = PanoramaBuilder(File("."), "test")
+            try {
+                assertArrayEquals(pixels(direct.renderDetail(image, target, false, null)), pixels(cached))
+            } finally {
+                direct.close()
+            }
             val moves = listOf(
                 view.copy(leftDeg = 60.0), view, view.copy(leftDeg = 30.125), view,
                 view.copy(leftDeg = 60.0, topDeg = 10.0, bottomDeg = 2.0), view,

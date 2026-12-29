@@ -168,7 +168,7 @@ data class PanoramaSurface(val file: File, val datasetId: String)
 class PanoramaBuilder(private val file: File, private val datasetId: String, private val surface: PanoramaSurface? = null) {
     // スクロール中は画面更新に GPU を空け、地形は同じ解像度のまま低優先度で計算する。
     @Volatile var panning = false
-    // 通常の描画スレッドの優先度は変えず、操作中の列計算だけを低い優先度で行う。
+    // 操作中の列計算と画面外の先読みを低い優先度で行う。
     private val background = Executors.newSingleThreadExecutor { task ->
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -430,6 +430,33 @@ class PanoramaBuilder(private val file: File, private val datasetId: String, pri
                 cover, texture, preview, mapOnly = loadedMap?.complete == true, map = loadedMap?.surface)
         }
         render
+    }
+
+    /** 先読み中は描画用のロックを離す。次の操作が来たら小さな列のまとまりごとに中断する。 */
+    internal suspend fun prefetch(panorama: PanoramaImage, target: PanoramaView, gpu: Boolean): Boolean {
+        fun needed() = tileOwner.get() === panorama && tileGpu == gpu &&
+            tiles.none { PanoramaDetail.tileOffset(it.view, target) != null }
+        val sequence = mutex.withLock {
+            if (!needed()) return false
+            geometry?.takeIf { it.grid === panorama.grid && it.eyeM == panorama.eyeM &&
+                it.cover === panorama.cover && it.texture === panorama.texture } ?: return false
+        }
+        val (area, first) = PanoramaDetail.padded(target, panorama.view)
+        val pixels = withContext(background) {
+            val out = IntArray(area.width * area.height)
+            for (x in 0 until area.width step 16) {
+                ensureActive()
+                sequence.colors(area, x, minOf(x + 16, area.width)).draw(out, firstX = x)
+            }
+            ensureActive()
+            if (panorama.texture != null) TerrainPanorama.fadeFoot(out, area, panorama.view, panorama.footColor)
+            out
+        }
+        return mutex.withLock {
+            if (!needed() || geometry !== sequence) return@withLock false
+            saveTile(Tile(target, pixels, first))
+            true
+        }
     }
 
     /**
@@ -770,6 +797,7 @@ internal suspend fun renderDetailRequests(
     current: () -> PanoramaDetailImage?,
     render: suspend (PanoramaView, PanoramaDetailImage?) -> PanoramaDetailImage?,
     show: (PanoramaDetailImage) -> Unit,
+    prepare: suspend (PanoramaView) -> Unit = {},
 ) = coroutineScope {
     var prefetch: Job? = null
     snapshotFlow(requested).collect { view ->
@@ -779,11 +807,10 @@ internal suspend fun renderDetailRequests(
         val built = render(view, previous) ?: return@collect
         ensureActive()
         show(built)
-        if (previous != null && requested() == view) {
-            val ahead = PanoramaDetail.ahead(base, previous.view, view) ?: return@collect
-            prefetch = launch {
-                delay(350)
-                render(ahead, null)
+        if (requested() == view) {
+            val targets = PanoramaDetail.prefetch(base, previous?.view, view)
+            if (targets.isNotEmpty()) prefetch = launch {
+                for (target in targets) prepare(target)
             }
         }
     }
@@ -821,6 +848,7 @@ fun PanoramaScene(
     textScale: Float,
     onMountainTap: (Mountain) -> Unit,
     renderDetail: suspend (PanoramaImage, PanoramaView, PanoramaDetailImage?) -> PanoramaDetailImage?,
+    prepareDetail: suspend (PanoramaImage, PanoramaView) -> Unit = { _, _ -> },
     onBackgroundTap: () -> Unit = {},
     bottomBleed: Dp = 0.dp,
     chrome: PanoramaChrome,
@@ -858,6 +886,7 @@ fun PanoramaScene(
         }
     }
     val currentRenderDetail by rememberUpdatedState(renderDetail)
+    val currentPrepare by rememberUpdatedState(prepareDetail)
     val requested by rememberUpdatedState(detailView)
     val enabled by remember(detailView) { derivedStateOf { detailView.value != null } }
     LaunchedEffect(image, enabled) {
@@ -866,7 +895,7 @@ fun PanoramaScene(
         } else {
             renderDetailRequests(image.view, { requested.value }, { detail },
                 { view, previous -> currentRenderDetail(image, view, previous) },
-                { detail = it })
+                { detail = it }, { target -> currentPrepare(image, target) })
         }
     }
     val measurer = rememberTextMeasurer()

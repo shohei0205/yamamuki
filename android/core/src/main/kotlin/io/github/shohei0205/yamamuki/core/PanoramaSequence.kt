@@ -45,13 +45,14 @@ class PanoramaSequence(val grid: PanoramaGrid, val eyeM: Double, val cover: Pano
             return data
         }
 
-        fun draw(out: IntArray, from: Int = 0, until: Int = slices.size) {
-            val width = slices.size
+        fun draw(out: IntArray, from: Int = 0, until: Int = slices.size, firstX: Int = 0) {
+            val width = out.size / height
+            require(firstX >= 0 && firstX + until <= width)
             for (x in from until until) {
                 val slice = slices[x]
                 val data = slice.strip.values
                 var previous = false
-                var p = x
+                var p = firstX + x
                 for (y in 0 until height) {
                     val code = data[slice.first + y]
                     val ridge = code > 0 && y > 0

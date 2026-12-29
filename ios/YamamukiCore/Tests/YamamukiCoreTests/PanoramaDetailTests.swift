@@ -8,6 +8,20 @@ import XCTest
 final class PanoramaDetailTests: XCTestCase {
     private let base = PanoramaView()
 
+    func testPrefetchStaysOutsideViewAndFollowsMovement() throws {
+        let v = PanoramaView(degPerPx: 0.125, topDeg: 4, bottomDeg: -4, leftDeg: 356, spanDeg: 8)
+        let sides = PanoramaDetail.prefetch(base, old: nil, current: v)
+        XCTAssertEqual(sides.map { $0.leftDeg }, [4, 354.5])
+        XCTAssertEqual(sides.map { $0.width }, [12, 12])
+        XCTAssertTrue(PanoramaDetail.prefetch(base, old: nil, current: base).isEmpty)
+        let up = PanoramaView(degPerPx: 0.125, topDeg: 5, bottomDeg: -3, leftDeg: 356, spanDeg: 8)
+        let next = try XCTUnwrap(PanoramaDetail.ahead(base, old: v, current: up))
+        XCTAssertEqual(PanoramaDetail.prefetch(base, old: v, current: up), [next])
+        let wide = PanoramaView(degPerPx: 0.005, topDeg: 4, bottomDeg: -4, leftDeg: 356, spanDeg: 100)
+        let pixels = PanoramaDetail.prefetch(base, old: nil, current: wide).reduce(0) { $0 + $1.width * $1.height }
+        XCTAssertLessThanOrEqual(pixels, PanoramaDetail.tilePixels / 4)
+    }
+
     func testTilesAndLookAheadRespectPixelAlignment() throws {
         func view(_ left: Double, _ top: Double = 4, _ step: Double = 0.125) -> PanoramaView {
             PanoramaView(degPerPx: step, topDeg: top, bottomDeg: top - 8, leftDeg: left, spanDeg: 8)
