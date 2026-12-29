@@ -360,13 +360,13 @@ struct PanoramaSceneView: View {
             if let strokes = image.strokes {
                 for turn in -1...1 {
                     let left = screen.x(view.leftDeg) + Double(turn) * fullWidth
-                    strokes.draw(base, CGRect(x: left, y: top, width: fullWidth, height: bottom - top), size.width, CGFloat(ridgeWidth))
+                    strokes.draw(base, CGRect(x: left, y: top, width: fullWidth, height: bottom - top), size, CGFloat(ridgeWidth), displayScale)
                 }
             }
             // 拡大しているときは、細かく描き直した範囲を重ねる。
             if let detail, let detailArea {
                 context.draw(context.resolve(Image(decorative: detail.image, scale: 1).resizable().interpolation(.low)), in: detailArea)
-                detail.strokes?.draw(context, detailArea, size.width, CGFloat(ridgeWidth))
+                detail.strokes?.draw(context, detailArea, size, CGFloat(ridgeWidth), displayScale)
             }
             // 画像の下端から `footFade` のあいだに、引き伸ばした行の色から足もとの一様な色へ変え、その下は一様な色で塗る。
             // 1 行を引き伸ばしたままだと、列ごとの色の違いが縦縞の壁に見えるため。Android と同じ。

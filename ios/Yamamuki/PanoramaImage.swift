@@ -45,56 +45,63 @@ struct PanoramaDetailImage {
 /// 地形画像の 2 行分の太さで線を重ねる。
 struct PanoramaStrokes {
     let lines: PanoramaSequence.Lines
-    let opacity: Double
-    private let paths: [[Int: Path]]
+    private let opacity: Double
+    private let mask: PanoramaRidgeMask
+    private final class Tile {
+        let image: CGImage?
+        init(_ image: CGImage?) { self.image = image }
+    }
+    private let tiles = NSCache<NSString, Tile>()
 
     init(_ source: PanoramaSequence.Lines, _ texture: PanoramaTexture?) {
         lines = source
         opacity = 1 - (texture?.ridgeShade ?? PanoramaPalette.view.ridgeShade)
-        let joined = source.joinedRidges()
-        func side(_ x: Int, _ row: Int) -> CGFloat {
-            var closest = row
-            var distance = 65
-            if x >= 0 && x < source.width {
-                for item in joined[x] {
-                    let other = item >> 6
-                    guard abs(other - row) < distance else { continue }
-                    closest = other
-                    distance = abs(other - row)
-                }
-            }
-            return CGFloat(row + closest) / 128
-        }
-        paths = stride(from: 0, to: source.width, by: 128).map { first in
-            var groups: [Int: Path] = [:]
-            for x in first..<min(first + 128, source.width) {
-                for item in joined[x] {
-                    let row = item >> 6
-                    let level = item & 63
-                    groups[level, default: Path()].move(to: CGPoint(x: CGFloat(x), y: side(x - 1, row)))
-                    groups[level, default: Path()].addLine(to: CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(row) / 64))
-                    groups[level, default: Path()].addLine(to: CGPoint(x: CGFloat(x + 1), y: side(x + 1, row)))
-                }
-            }
-            return groups
-        }
+        mask = PanoramaRidgeMask(source)
+        tiles.totalCostLimit = 8 * 1024 * 1024
+        tiles.countLimit = 256
     }
 
-    func draw(_ context: GraphicsContext, _ rect: CGRect, _ width: CGFloat, _ thickness: CGFloat) {
-        let sx = rect.width / CGFloat(lines.width)
-        let sy = rect.height / CGFloat(lines.height)
-        guard sx > 0 && sy > 0 else { return }
+    private func tile(_ x: Int, _ y: Int, _ sx: Double, _ sy: Double, _ thickness: Double) -> CGImage? {
+        let key = "\(x):\(y):\(sx):\(sy):\(thickness)" as NSString
+        if let cached = tiles.object(forKey: key) { return cached.image }
+        let pixels = mask.tile(left: x, top: y, sx: sx, sy: sy, thickness: thickness)
+        guard !pixels.isEmpty else {
+            tiles.setObject(Tile(nil), forKey: key)
+            return nil
+        }
+        let side = PanoramaRidgeMask.side
+        let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) }
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        let flags = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: flags),
+                            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        tiles.setObject(Tile(image), forKey: key, cost: data.count)
+        return image
+    }
+
+    func draw(_ context: GraphicsContext, _ rect: CGRect, _ size: CGSize, _ thickness: CGFloat, _ scale: CGFloat) {
+        let visible = rect.intersection(CGRect(origin: .zero, size: size))
+        guard !visible.isEmpty, scale > 0, thickness > 0 else { return }
+        let sx = Double(rect.width * scale) / Double(lines.width)
+        let sy = Double(rect.height * scale) / Double(lines.height)
+        let side = PanoramaRidgeMask.side
+        // すべての区画を同じ実画素の原点にそろえ、端を二重に描かない。
+        let left = (rect.minX * scale).rounded()
+        let top = (rect.minY * scale).rounded()
+        let firstX = max(0, Int(visible.minX * scale - left) / side * side)
+        let firstY = max(0, Int(visible.minY * scale - top) / side * side)
+        let endX = Int((visible.maxX * scale - left).rounded(.up))
+        let endY = Int((visible.maxY * scale - top).rounded(.up))
         var layer = context
         layer.clip(to: Path(rect))
-        // 詳細画像を待つ間は、引き伸ばした地形の境目に線の中心を寄せる。
-        let lift = min(thickness / 2, max(0, sy - thickness / 2))
-        layer.translateBy(x: rect.minX, y: rect.minY + thickness / 2 - lift)
-        layer.scaleBy(x: sx, y: sy)
-        for (index, groups) in paths.enumerated() {
-            let left = rect.minX + CGFloat(index * 128) * sx
-            if left > width || left + 128 * sx < 0 { continue }
-            for (level, path) in groups {
-                layer.stroke(path, with: .color(.black.opacity(opacity * Double(level) / 45)), lineWidth: thickness / sy)
+        layer.opacity *= opacity
+        for x in stride(from: firstX, to: endX, by: side) {
+            for y in stride(from: firstY, to: endY, by: side) {
+                guard let image = tile(x, y, sx, sy, Double(thickness * scale)) else { continue }
+                let area = CGRect(x: (left + CGFloat(x)) / scale, y: (top + CGFloat(y)) / scale,
+                                  width: CGFloat(side) / scale, height: CGFloat(side) / scale)
+                layer.draw(Image(decorative: image, scale: scale).interpolation(.none), in: area)
             }
         }
     }

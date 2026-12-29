@@ -1091,7 +1091,7 @@ class PanoramaPalette(
     internal fun surface(elevationM: Double, sea: Boolean, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0.0): Int {
         // 水がない地面では反射色、森林率が両端のときは使わない側の段彩を省く。
         val waterColor = if (sea || water > 0) blend(this.sea, skyHorizon, reflection.coerceIn(0.0, 1.0)) else 0
-        if (sea || water >= 1) return waterColor
+        if (sea || (water >= 1 && gap <= 0)) return waterColor
         val base = when {
             forest.isNaN() -> elevationColor(stops, elevationM)
             forest <= 0 -> elevationColor(openStops, elevationM)

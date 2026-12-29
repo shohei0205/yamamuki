@@ -153,6 +153,24 @@ final class PanoramaCoverTests: XCTestCase {
         XCTAssertEqual(p.ground(0, sea: true, shade: 1, haze: 0, reflection: 0.5), 0xFF80_0080)
     }
 
+    func testMissingTileGraduallyReplacesFullWaterColor() {
+        var water = [UInt8](repeating: 255, count: 25)
+        var gaps = [UInt8](repeating: 0, count: 25)
+        water[13] = 0
+        gaps[13] = 255
+        let cover = PanoramaCover(rings: [ring], forest: [[UInt8](repeating: 0, count: 25)], water: [water], gaps: [gaps])
+        func color(_ x: Double) -> UInt32 {
+            let land = cover.valuesAt(x, 0)
+            XCTAssertEqual(land.water, 1)
+            return PanoramaPalette.view.surface(0, sea: false, shade: 1, forest: land.forest,
+                                                water: land.water, reflection: 0, gap: land.gap)
+        }
+        XCTAssertEqual(color(0), 0xFF7FA3BE)
+        XCTAssertEqual(color(0.1), 0xFF8CABC1)
+        XCTAssertEqual(color(0.3), 0xFFA5BBC6)
+        XCTAssertEqual(color(0.6), 0xFFCCD4CE)
+    }
+
     func testShadesAndHazesMissingTiles() {
         let p = PanoramaPalette([(0, 0)], sea: 0, haze: 0, skyHorizon: 0, shadeStrength: 1)
         let shaded = p.surface(0, sea: false, shade: 0.5, forest: 0, water: 0, reflection: 0, gap: 1)

@@ -5,6 +5,32 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaSequenceTests: XCTestCase {
+    func testRidgeMaskKeepsTheStrongerLineAcrossBoundaries() {
+        let row = 256 * 64 << 6
+        var columns = Array(repeating: [row | 45], count: 512)
+        columns[128] = [row | 30, row | 45]
+        columns[255] = [row | 45, row | 30]
+        columns[257] = [row | 30, row | 15]
+        let mask = PanoramaRidgeMask(joined: columns)
+        func tile(_ x: Int, _ y: Int) -> [UInt32] {
+            mask.tile(left: x, top: y, sx: 1, sy: 1, thickness: 1.5)
+        }
+        let above = tile(0, 0)
+        let left = tile(0, 256)
+        let right = tile(256, 256)
+        guard above.count == 65536, left.count == 65536, right.count == 65536 else {
+            return XCTFail("区画をまたぐ線が欠けている")
+        }
+        // 線は 255.75 行目から 257.25 行目まで。上下の端は 1/4 ずつ塗る。
+        for x in [127, 128, 129, 255] {
+            XCTAssertEqual(above[255 * 256 + x], 0x40000000)
+            XCTAssertEqual(left[x], 0xFF000000)
+            XCTAssertEqual(left[256 + x], 0x40000000)
+        }
+        XCTAssertEqual(right[0], left[255])
+        XCTAssertEqual(right[1], 0xAA000000)
+    }
+
     func testTerrainKeepsRidgesSeparateAcrossColumns() {
         let view = PanoramaView(degPerPx: 1, topDeg: 7, bottomDeg: -7, spanDeg: 5)
         let slices = [10, 0, 1].map { count -> PanoramaSequence.Slice in

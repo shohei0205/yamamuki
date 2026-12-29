@@ -1090,7 +1090,7 @@ public struct PanoramaPalette: Sendable {
     func surface(_ elevationM: Double, sea isSea: Bool, shade: Double, forest: Double, water: Double, reflection: Double, gap: Double = 0) -> UInt32 {
         // 水がない地面では反射色、森林率が両端のときは使わない側の段彩を省く。
         let waterColor = isSea || water > 0 ? Self.blend(sea, skyHorizon, min(max(reflection, 0), 1)) : 0
-        if isSea || water >= 1 { return waterColor }
+        if isSea || (water >= 1 && gap <= 0) { return waterColor }
         let base: UInt32
         if forest.isNaN {
             base = Self.elevationColor(stops, plain, elevationM)

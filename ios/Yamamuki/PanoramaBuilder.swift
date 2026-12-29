@@ -19,7 +19,8 @@ actor PanoramaBuilder {
     private var geometry: PanoramaSequence?
     /// 同じ地点では全段、近くで作り直すときには外側の粗い段だけ、前にその場で求めた標高と地表の濃さを使う
     /// (`PanoramaRingShift`)。写したものは入れない(写すたびにぼやけるため)。Android と同じ。
-    private var ringSources: [PanoramaRing: RingSource] = [:]    private var tiles = PanoramaTileCache()
+    private var ringSources: [PanoramaRing: RingSource] = [:]
+    private var tiles = PanoramaTileCache()
 
     private var initialTerrain: (lat: Double, lon: Double, height: Double)?
     private var lastPreview: (key: PanoramaPreviewKey, image: PanoramaImage)?
