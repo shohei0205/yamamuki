@@ -535,33 +535,12 @@ object TerrainPanorama {
                         val advance = sequence?.materials != null && neighbors == null && top - start >= 4 &&
                             previousAngle.isFinite() && angle > previousAngle
                         val step = if (advance) (previousKm - d) * view.degPerPx / (angle - previousAngle) else 0.0
-                        // 元の格子や地図の細い線を飛び越さないよう、縦に十分引き伸ばされた部分だけを補間する。
-                        val vertical = advance && -step <= grid.rings[firstRing].stepKm * 0.05 &&
-                            (texture == null || (-step * texture.layers[firstLayer].perKm <= 0.25 &&
-                                d * axis <= texture.layers[firstLayer].halfKm))
-                        val stride = if (vertical) 2 else 1
-                        val stepEast = step * stride * se
-                        val stepNorth = step * stride * ce
+                        val stepEast = step * se
+                        val stepNorth = step * ce
                         var rowKm = d
                         var east = d * se
                         var north = d * ce
-                        // 先に 1 行おきに描き、間の行は上下の色が離れているときだけ計算する。
-                        val split = if (vertical) start + (top - start + 1) / 2 else top
-                        var uniform = true
-                        var firstMap = 0
-                        for (i in start until top) {
-                            val middle = i >= split
-                            val r = if (!vertical) i else if (middle) start + 1 + (i - split) * 2 else start + (i - start) * 2
-                            if (middle && uniform && r + 1 < top) {
-                                val above = out[(r - 1) * width + x]
-                                val below = out[(r + 1) * width + x]
-                                // 地図の文字や細線を保つため、地図は上下が同色のときに限る。
-                                val shared = if (texture != null && above != below) 0 else PanoramaSequence.midpoint(above, below)
-                                if (shared != 0) {
-                                    out[r * width + x] = shared
-                                    continue
-                                }
-                            }
+                        for (r in start until top) {
                             if (neighbors != null) {
                                 val shared = neighbors.color(r)
                                 if (shared != 0) {
@@ -572,9 +551,9 @@ object TerrainPanorama {
                             // 1 歩が何行にもなる斜面で同じ色が縦に続いて粗く見えないよう、行ごとの距離を、1 つ手前の点との間で
                             // 求め、その地点の色で塗る。
                             var rowDeg = angle
-                            if (advance && !middle && r > start + stride && r < top - 1) {
+                            if (advance && r > start + 1 && r < top - 1) {
                                 rowDeg = view.topDeg - (r + 0.5) * view.degPerPx
-                                rowKm += step * stride
+                                rowKm += step
                                 east += stepEast
                                 north += stepNorth
                             } else if (previousAngle.isFinite() && angle > previousAngle) {
@@ -584,10 +563,6 @@ object TerrainPanorama {
                                 north = rowKm * ce
                             }
                             val map = texture?.colorAt(east, north, firstLayer) ?: 0
-                            if (vertical && texture != null) {
-                                if (r == start) firstMap = map
-                                if (map ushr 24 != 255 || map != firstMap) uniform = false
-                            }
                             val prepared = sequence?.materials?.color(east, north, rowDeg, map, texture, firstRing) ?: 0
                             if (prepared != 0) {
                                 out[r * width + x] = palette.hazed(prepared, haze(rowKm))
