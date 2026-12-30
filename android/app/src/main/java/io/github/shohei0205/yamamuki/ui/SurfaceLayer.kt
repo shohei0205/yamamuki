@@ -55,7 +55,10 @@ class SurfaceImage(
     val substitute: Boolean = false,
     val tiles: List<MapTile>? = null,
     val zoom: Int? = null,
-)
+) {
+    // 方位盤を閉じても、同じ詳細画像を使う間は画面解像度の画像も残す。
+    internal var screen by mutableStateOf<ScreenSurface?>(null)
+}
 
 data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?, val source: SurfaceRenderer? = null) {
     val substitute get() = detail?.substitute == true
@@ -386,10 +389,27 @@ fun rememberSurfaceImage(
     centerLon: Double?,
     rangeKm: Double,
     connected: Boolean,
+    paused: Boolean,
 ): SurfaceLayers? {
     // 地表の種類を変えたら、画像も捨てる。
     var image by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
     var preview by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
+    LaunchedEffect(renderer) {
+        try {
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable) { renderer?.close() }
+        }
+    }
+    // 通信に失敗して作れなかった、または欠けた画像になったら、しばらくしてから作り直させる。
+    var failed by remember(renderer) { mutableStateOf(false) }
+    var retry by remember(renderer) { mutableStateOf(0) }
+    var handled by remember(renderer) { mutableStateOf(0) }
+    // 通信できないので、作り直すのを見合わせている。
+    var held by remember(renderer) { mutableStateOf(false) }
+    // 眺望では画像と描画元を残し、方位盤の描画と再取得だけを止める。
+    if (paused) return null
+
     fun zoom(frame: SurfaceFrame) = onlineSurface?.let { SurfaceRaster.chooseLevel(it.levels, frame)?.z }
     fun accepts(level: Int, complete: Boolean) =
         SurfaceRaster.canShowTiles(image?.zoom ?: preview?.zoom, level, complete)
@@ -430,19 +450,6 @@ fun rememberSurfaceImage(
             delay(if (online) 50 else 150)
         }
     }
-    LaunchedEffect(renderer) {
-        try {
-            awaitCancellation()
-        } finally {
-            withContext(NonCancellable) { renderer?.close() }
-        }
-    }
-    // 通信に失敗して作れなかった、または欠けた画像になったら、しばらくしてから作り直させる。
-    var failed by remember(renderer) { mutableStateOf(false) }
-    var retry by remember(renderer) { mutableStateOf(0) }
-    var handled by remember(renderer) { mutableStateOf(0) }
-    // 通信できないので、作り直すのを見合わせている。
-    var held by remember(renderer) { mutableStateOf(false) }
     LaunchedEffect(renderer, failed, image, connected) {
         if (!failed && image?.complete != false) return@LaunchedEffect
         if (!connected) {
@@ -515,21 +522,20 @@ internal class ScreenSurface(val view: SurfaceRaster.Viewport, val bitmap: Image
 
 @Composable
 internal fun rememberScreenSurface(
-    renderer: FileSurfaceRenderer, frame: SurfaceFrame, view: SurfaceRaster.Viewport?,
+    renderer: FileSurfaceRenderer, base: SurfaceImage, view: SurfaceRaster.Viewport?,
 ): ScreenSurface? {
-    var screen by remember(renderer, frame) { mutableStateOf<ScreenSurface?>(null) }
-    LaunchedEffect(renderer, frame, view) {
-        if (view == null || screen?.view == view) return@LaunchedEffect
+    LaunchedEffect(renderer, base, view) {
+        if (view == null || base.screen?.view == view) return@LaunchedEffect
         delay(LOCAL_RENDER_DELAY_MS)
         try {
-            renderer.screen(frame, view)?.let { screen = ScreenSurface(view, it) }
+            renderer.screen(base.frame, view)?.let { base.screen = ScreenSurface(view, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "地表の画面用画像を作れませんでした", e)
         }
     }
-    return screen
+    return base.screen
 }
 
 private const val LOCAL_RENDER_DELAY_MS = 100L

@@ -904,11 +904,9 @@ fun DialScreen(
         // 地図のタイルを取りに行けるか。圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない。
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
-        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, dialReady, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
+        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             val offline = surfaceInstalled?.let { FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade) }
             when {
-                // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
-                !dialReady -> null
                 dialOnlineSurface != null -> {
                     val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
@@ -919,6 +917,7 @@ fun DialScreen(
         }
         val surfaceImage = rememberSurfaceImage(
             renderer = surfaceRenderer,
+            paused = !dialReady,
             onlineSurface = dialOnlineSurface,
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
