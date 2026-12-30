@@ -650,6 +650,7 @@ struct DialView: View {
         model.surface.setPanorama(!model.panorama)
     }
 
+    /// 眺望で今見ている向き。
     private var panoramaHeading: Double { panoramaManualHeading ?? panoramaReturnHeading ?? model.heading ?? 0 }
 
     /// 眺望の方位モードと手動モードを切り替える。手動モードは、切り替えたときに見えている向き(ふだんは端末の向き)から始める。
