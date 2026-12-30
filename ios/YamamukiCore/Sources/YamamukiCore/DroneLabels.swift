@@ -80,6 +80,9 @@ public final class DroneLabels {
     /// 札を出しているか(消えかけは含まない)。
     public func isShown(_ id: String) -> Bool { entries[id]?.leaving == false }
 
+    /// 札を描いているか(消えかけも含む)。
+    public func isDrawn(_ id: String) -> Bool { entries[id] != nil }
+
     /// 時刻 `time`(秒)の札。`avoid` には、札も山頂も重ねない所を渡す。
     public func update(time: Double, candidates: [Candidate], width: Double, height: Double, maxCount: Int,
                        avoid: [PanoramaLabels.Area]) -> [Shown] {
@@ -106,6 +109,8 @@ public final class DroneLabels {
             return c.priority * (time - entry.since < Self.holdSeconds ? Self.hold : Self.keep)
         }
         let order = candidates.indices.sorted { ranks[$0] > ranks[$1] }
+        // 前のコマで描いた札の、今の位置。消えかけと、滑っている途中も含む。
+        let drawn = candidates.compactMap { c in entries[c.id].map { (id: c.id, box: box(c, $0.lift + $0.glide)) } }
         var taken: [PanoramaLabels.Area] = []
         // 札で隠さない山頂。
         var summits: [(x: Double, y: Double)] = []
@@ -155,10 +160,11 @@ public final class DroneLabels {
                 entries[c.id]!.lift = lift
             } else if leavingSoon() {
                 continue
-            } else {
+            } else if !drawn.contains(where: { $0.id != c.id && meets(box(c, lift), $0.box, 1) }) {
                 // 動画の最初のコマでは、はじめから出しておく。
                 entries[c.id] = Entry(lift: lift, alpha: dt == nil ? 1 : 0, since: time)
             }
+            // 場所を譲る札が消えきるまでは、場所だけ取っておき、重ねて出さない。
             taken.append(box(c, lift))
             summits.append((c.x, c.y))
         }

@@ -71,6 +71,46 @@ final class DroneTests: XCTestCase {
         }
     }
 
+    func test待ってからや真上に上がってから進むとき後戻りも急な反転もしない() throws {
+        for (height, wait) in [(3000.0, 5.0), (3600, 8)] {
+            let f = try flight("""
+            {"path": [
+              {"at": [36.30, 137.60], "altitude": 3000},
+              {"at": [36.30, 137.60], "altitude": \(height), "travel": \(wait)},
+              {"at": [36.35, 137.60], "altitude": \(height), "travel": 20}
+            ]}
+            """)
+            var last = f.camera(at: 0)
+            for i in 1...Int((wait + 20) * 10) {
+                let now = f.camera(at: Double(i) / 10)
+                XCTAssertGreaterThanOrEqual(now.north, last.north - 0.01)
+                XCTAssertGreaterThanOrEqual(now.altitudeM, last.altitudeM - 0.01)
+                XCTAssertEqual(Heading.delta(0, now.headingDeg), 0, accuracy: 0.5)
+                last = now
+            }
+        }
+    }
+
+    func test途中で待つあいだに次に進む向きへゆっくり回る() throws {
+        let f = try flight("""
+        {"path": [
+          {"at": [36.30, 137.60], "altitude": 3000},
+          {"at": [36.33, 137.60], "altitude": 3000, "travel": 10},
+          {"at": [36.33, 137.60], "altitude": 3000, "travel": 6},
+          {"at": [36.33, 137.64], "altitude": 3000, "travel": 10}
+        ]}
+        """)
+        XCTAssertEqual(Heading.delta(0, f.camera(at: 5).headingDeg), 0, accuracy: 0.5)
+        XCTAssertEqual(f.camera(at: 13).headingDeg, 45, accuracy: 1)
+        XCTAssertEqual(f.camera(at: 21).headingDeg, 90, accuracy: 0.5)
+        var last = f.camera(at: 0)
+        for i in 1...260 {
+            let now = f.camera(at: Double(i) / 10)
+            XCTAssertLessThan(abs(Heading.delta(last.headingDeg, now.headingDeg)), 3)
+            last = now
+        }
+    }
+
     func testゆっくり動き出しても長さと終わりは同じ() throws {
         let plain = try flight(orbit)
         let eased = try flight(orbit.replacingOccurrences(of: #"{"path""#, with: #"{"ease": 4, "path""#))
@@ -199,6 +239,22 @@ final class DroneTests: XCTestCase {
         _ = shown(9.5, [("a", 3), ("b", 2), ("d", 30)])
         _ = shown(10.5, [("a", 3), ("b", 2), ("d", 30)])
         XCTAssertEqual(shown(11, [("a", 3), ("b", 2), ("d", 30)]), ["b", "d"])
+    }
+
+    func test場所を譲る札が消えきってから新しい札を出す() {
+        let labels = DroneLabels()
+        func shown(_ time: Double, _ strong: Bool) -> Set<String> {
+            var c = [DroneLabels.Candidate(id: "a", x: 300, y: 40, width: 60, height: 18, priority: 1)]
+            if strong { c.append(.init(id: "b", x: 320, y: 40, width: 60, height: 18, priority: 20)) }
+            return Set(labels.update(time: time, candidates: c, width: 700, height: 400, maxCount: 3, avoid: []).map { c[$0.index].id })
+        }
+        XCTAssertEqual(shown(0, false), ["a"])
+        for i in 1...30 {
+            let now = shown(Double(i) / 10, true)
+            XCTAssertLessThanOrEqual(now.count, 1, "\(Double(i) / 10) 秒")
+            if i == 12 { XCTAssertFalse(labels.isShown("a")); XCTAssertTrue(labels.isDrawn("a")) }
+        }
+        XCTAssertEqual(shown(3.1, true), ["b"])
     }
 
     func testまもなく画面から出る山の札は新しく出さない() {

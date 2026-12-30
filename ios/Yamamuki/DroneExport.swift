@@ -117,7 +117,7 @@ import YamamukiCore
                     .frame(width: size.width, height: size.height).clipped().environment(\.colorScheme, .light))
                 renderer.scale = PanoramaExport.scale
                 guard let png = renderer.uiImage?.pngData() else { throw PanoramaExport.Failure(description: "画像を作れません") } // 文言チェック対象外
-                let name = (file as NSString).deletingPathExtension + String(format: "-%05.1f.png", time)
+                let name = (file as NSString).deletingPathExtension + String(format: "-%06.2f.png", time)
                 try png.write(to: folder.appendingPathComponent(name))
                 PanoramaExport.log("  書き出しました: \(name)") // 文言チェック対象外
             }
@@ -279,8 +279,9 @@ import YamamukiCore
             let apparent = atan2(p.reliefM, distance) * 180 / .pi
             return (p, at.x, at.y, apparent + TerrainPanorama.tagBonusDeg * Double(p.mountain.tagCount))
         }
-        // 見えるかを調べるのは時間がかかるので、出す順の先の山だけにする。
-        let first = near.sorted { $0.priority > $1.priority }.prefix(200)
+        // 見えるかを調べるのは時間がかかるので、出す順の先の山だけにする。描いている札は、急に消えないよう必ず残す。
+        let first = near.sorted { $0.priority > $1.priority }.enumerated()
+            .filter { $0.offset < 200 || tracker.isDrawn($0.element.peak.mountain.id) }.map(\.element)
         let pen = PanoramaLabelPen(dark: dark, textScale: textScale)
         let texts = first.map { pen.text($0.peak.mountain.name, tagged: !$0.peak.mountain.displayTags.isEmpty) }
         let rowHeight = pen.rowHeight

@@ -156,12 +156,24 @@ public struct DroneFlight: Sendable {
         let slopes = zip(keys, keys.dropFirst()).map { ($1.position - $0.position) / ($1.time - $0.time) }
         for i in keys.indices.dropFirst().dropLast() {
             let h0 = keys[i].time - keys[i - 1].time, h1 = keys[i + 1].time - keys[i].time
-            keys[i].velocity = (slopes[i - 1] * h1 + slopes[i] * h0) / (h0 + h1)
+            var v = (slopes[i - 1] * h1 + slopes[i] * h0) / (h0 + h1)
+            // 前後のどちらかで動かない(その場で待つ・真上に上がる)なら、行き過ぎや後戻りをしないよう、いったん止まる。高さも同じ。
+            if !Self.moves(keys[i - 1], keys[i]) || !Self.moves(keys[i], keys[i + 1]) {
+                v.x = 0
+                v.y = 0
+            }
+            if min(abs(slopes[i - 1].z), abs(slopes[i].z)) < 1e-6 { v.z = 0 }
+            keys[i].velocity = v
         }
         let last = keys.count - 1
         keys[0].velocity = last == 1 ? slopes[0] : slopes[0] * 1.5 - keys[1].velocity * 0.5
         keys[last].velocity = last == 1 ? slopes[0] : slopes[last - 1] * 1.5 - keys[last - 1].velocity * 0.5
         self.keys = keys
+    }
+
+    /// 2 つの地点のあいだで、横へ動くか。緯度経度からの計算の誤差は、動いたとみなさない。
+    private static func moves(_ a: Key, _ b: Key) -> Bool {
+        hypot(b.position.x - a.position.x, b.position.y - a.position.y) > 0.01
     }
 
     /// 地点 `from` から見た、東・北への距離(m)。`TerrainPanorama.ringPoints` の逆の計算。
@@ -204,9 +216,13 @@ public struct DroneFlight: Sendable {
 
     private func place(_ t: Double) -> (position: SIMD3<Double>, velocity: SIMD3<Double>, index: Int, ratio: Double) {
         let i = min(max((keys.firstIndex { $0.time > t } ?? keys.count) - 1, 0), keys.count - 2)
+        return place(i, (t - keys[i].time) / (keys[i + 1].time - keys[i].time))
+    }
+
+    /// `i` 番目の地点から次の地点までの、割合 `u` の所。
+    private func place(_ i: Int, _ u: Double) -> (position: SIMD3<Double>, velocity: SIMD3<Double>, index: Int, ratio: Double) {
         let a = keys[i], b = keys[i + 1]
         let h = b.time - a.time
-        let u = (t - a.time) / h
         let u2 = u * u, u3 = u2 * u
         // 3 次のエルミート補間と、その時刻での速さ。
         let far = 3 * u2 - 2 * u3, leave = u3 - 2 * u2 + u, arrive = u3 - u2
@@ -220,12 +236,28 @@ public struct DroneFlight: Sendable {
         return (p, v, i, u)
     }
 
+    /// 進む方位。横へ動いていないあいだは、前に進んでいた方位から次に進む方位へ、ゆっくり回る。
+    private func travelHeading(_ at: (position: SIMD3<Double>, velocity: SIMD3<Double>, index: Int, ratio: Double), _ t: Double) -> Double {
+        func heading(_ v: SIMD3<Double>) -> Double { degrees(atan2(v.x, v.y)) }
+        if hypot(at.velocity.x, at.velocity.y) > 0.01 { return heading(at.velocity) }
+        // 動き出す直前と止まる直前は、速さがほぼ 0 で方位が決まらないので、少し内側の方位を使う。
+        func leaving(_ i: Int) -> Double { heading(place(i, 0.001).velocity) }
+        func arriving(_ i: Int) -> Double { heading(place(i, 0.999).velocity) }
+        func moves(_ i: Int) -> Bool { Self.moves(keys[i], keys[i + 1]) }
+        if moves(at.index) { return at.ratio < 0.5 ? leaving(at.index) : arriving(at.index) }
+        let before = (0..<at.index).last(where: moves), after = (at.index..<keys.count - 1).first(where: moves)
+        guard let before else { return after.map(leaving) ?? 0 }
+        guard let after else { return arriving(before) }
+        let start = keys[before + 1].time, u = (t - start) / (keys[after].time - start)
+        return arriving(before) + Heading.delta(arriving(before), leaving(after)) * u * u * (3 - 2 * u)
+    }
+
     private func look(_ at: (position: SIMD3<Double>, velocity: SIMD3<Double>, index: Int, ratio: Double), _ t: Double)
         -> (heading: Double, pitch: Double, fov: Double) {
         func direction(_ aim: Aim) -> (heading: Double, pitch: Double) {
             switch aim {
             case .heading(let heading, let pitch): return (heading, pitch)
-            case .travel(let pitch): return (degrees(atan2(at.velocity.x, at.velocity.y)), pitch)
+            case .travel(let pitch): return (travelHeading(at, t), pitch)
             case .target(let target, let tilt):
                 let d = target - at.position
                 let flat = hypot(d.x, d.y)
