@@ -90,12 +90,12 @@ public final class PanoramaLabelTracker {
     ) -> [Shown] {
         let dt = lastMs.map { max(0, nowMs - $0) } ?? 0
         lastMs = nowMs
-        // 拡大・縮小の限界を超えている間は山頂の移動だけを反映し、戻ったときに比べる倍率や位置も更新しない。
+        advance(nowMs: nowMs, dtMs: dt)
+        // 拡大・縮小の限界を超えても、始まっていた濃さの変化と移動は続ける。札は並べ直さない。
         if fovDeg < PanoramaScreen.minFovDeg || fovDeg > PanoramaScreen.maxFovDeg {
-            animating = false
+            animating = entries.values.contains { $0.leaving || $0.alpha < 1 || $0.glide != 0 }
             return currentLabels(ids, candidates)
         }
-        advance(nowMs: nowMs, dtMs: dt)
 
         // 画面から離れた山と、一覧から無くなった山は、位置が分からないのですぐに忘れる。
         let known = Set(ids)

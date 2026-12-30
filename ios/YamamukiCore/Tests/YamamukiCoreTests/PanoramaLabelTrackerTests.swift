@@ -383,4 +383,20 @@ final class PanoramaLabelTrackerTests: XCTestCase {
         XCTAssertEqual(at(tracker, 500, limit, fovDeg: 120)["b"]?.bottom, 200)
         XCTAssertFalse(tracker.animating)
     }
+
+    func testFadesContinueBeyondZoomLimits() {
+        for fov in [13.0, 140.0] {
+            let tracker = PanoramaLabelTracker()
+            _ = at(tracker, 0, [("a", 60)])
+            _ = at(tracker, 300, [("a", 20), ("b", 400)])
+            let half = at(tracker, 450, [("a", 100), ("b", 400)], fovDeg: fov)
+            XCTAssertEqual(half["a"]?.alpha, 0.5)
+            XCTAssertEqual(half["b"]?.tappable, true)
+            XCTAssertTrue(tracker.animating)
+            let end = at(tracker, 600, [("a", 100), ("b", 400)], fovDeg: fov)
+            XCTAssertNil(end["a"])
+            XCTAssertEqual(end["b"]?.alpha, 1)
+            XCTAssertFalse(tracker.animating)
+        }
+    }
 }

@@ -390,4 +390,21 @@ class PanoramaLabelTrackerTest {
         assertEquals(200.0, tracker.at(500, *limit, fovDeg = 120.0).getValue("b").bottom)
         assertFalse(tracker.animating)
     }
+
+    @Test
+    fun fadesContinueBeyondZoomLimits() {
+        for (fov in listOf(13.0, 140.0)) {
+            val tracker = PanoramaLabelTracker()
+            tracker.at(0, "a" to 60.0)
+            tracker.at(300, "a" to 20.0, "b" to 400.0)
+            val half = tracker.at(450, "a" to 100.0, "b" to 400.0, fovDeg = fov)
+            assertEquals(0.5, half.getValue("a").alpha)
+            assertTrue(half.getValue("b").tappable)
+            assertTrue(tracker.animating)
+            val end = tracker.at(600, "a" to 100.0, "b" to 400.0, fovDeg = fov)
+            assertFalse("a" in end)
+            assertEquals(1.0, end.getValue("b").alpha)
+            assertFalse(tracker.animating)
+        }
+    }
 }
