@@ -19,6 +19,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -46,6 +48,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
 import io.github.shohei0205.yamamuki.settings.PinchMode
+import io.github.shohei0205.yamamuki.core.MapCenter
 import io.github.shohei0205.yamamuki.core.PanoramaAim
 import io.github.shohei0205.yamamuki.core.PanoramaFrame
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -531,7 +534,26 @@ fun DialScreen(
     val panoramaPanning = panorama && (panoramaDragging || fling.panning)
     SideEffect { panoramaBuilder?.panning = panoramaPanning }
     val manualMode by remember { derivedStateOf { panoramaManualHeading != null } }
+    var bearingHint by remember { mutableStateOf<Pair<MapCenter, PanoramaAim>?>(null) }
+    val hintAim = bearingHint?.second?.takeUnless { panorama || state.panorama }
+    val hintOpacity = remember(hintAim) { Animatable(1f) }
+    val touchOpacity = remember(hintAim) { Animatable(1f) }
+    var hintTouched by remember { mutableStateOf(false) }
+    LaunchedEffect(hintAim, hintTouched) {
+        if (hintAim != null && hintTouched) {
+            touchOpacity.animateTo(0f, tween(250, easing = LinearEasing))
+            bearingHint = null
+        }
+    }
+    LaunchedEffect(hintAim) {
+        if (hintAim != null) {
+            delay(1000)
+            hintOpacity.animateTo(0f, tween(2000, easing = LinearEasing))
+            bearingHint = null
+        }
+    }
     LaunchedEffect(panorama) {
+        if (panorama) bearingHint = null
         if (!panorama) {
             panoramaReturnJob?.cancel()
             panoramaReturnHeading = null
@@ -627,6 +649,7 @@ fun DialScreen(
     )
     val currentPanoramaFrame by rememberUpdatedState(panoramaFrame)
     val shownFov = (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov
+    fun displayedFov() = shownFov / fling.zoomPull.scale
     // 左右の操作にわずかな上下移動が混ざっても、描画時にだけ傾きを読む。
     val readTilt = remember(landscape, shownFov, panoramaFrame) {
         {
@@ -699,6 +722,12 @@ fun DialScreen(
                 if (showSearch) return@onSizeChanged
                 canvasHeight = it.height / density.density.toDouble()
                 canvasWidth = it.width / density.density.toDouble()
+            }
+            .pointerInput(panorama) {
+                if (!panorama) awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (bearingHint != null) hintTouched = true
+                }
             }
             .pointerInput(landscape, previewBar) {
                 // 触れたことだけを見て、動きは眺望の操作や山名の札・バーに任せる。
@@ -940,7 +969,7 @@ fun DialScreen(
             image = panoramaImage,
             tone = panoramaTone,
             readHeading = panoramaHeading,
-            fovDeg = shownFov / fling.zoomPull.scale,
+            fovDeg = displayedFov(),
             readTilt = readTilt,
             zoom = panoramaFrame.zoom(shownFov),
             verticalScale = panoramaExaggeration,
@@ -988,6 +1017,8 @@ fun DialScreen(
             surfaceShown = surfaceRenderer != null && (dialOnlineSurface == null || surfaceImage != null),
             mapShown = mapShown,
             originBottom = originBottom,
+            bearingHint = bearingHint?.takeIf { hintAim != null },
+            hintOpacity = { PanGeometry.fanOpacity(hintOpacity.value.toDouble(), touchOpacity.value.toDouble()).toFloat() },
         )
         // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す。広告を入れないビルドでは何も出さない(build.gradle.kts の ads)。
         // 横画面プレビューは、低い画面で眺望を広く見せるため、広告を出さない。
@@ -1187,7 +1218,17 @@ fun DialScreen(
                 toggleShown = viewModeShown,
                 progress = surfaceState.progress.takeIf { terrainDownloading },
                 enabled = !surfaceState.busy,
-                onToggle = { surfaceViewModel.setPanorama(!panorama) },
+                onToggle = {
+                    val manual = panoramaManualHeading
+                    if (panorama && manual != null) {
+                        // 眺望の作成後に移動していても、見ていた地点を使う。作成中なら視点を直接使う。
+                        val origin = panoramaImage?.let { MapCenter(it.latitude, it.longitude) }
+                            ?: state.observer?.let { MapCenter(it.latitude, it.longitude) }
+                        hintTouched = false
+                        bearingHint = origin?.let { it to PanoramaAim(manual, displayedFov()) }
+                    }
+                    surfaceViewModel.setPanorama(!panorama)
+                },
                 iconsShown = panoramaIconsShown,
                 // 左右の丸いボタンとの間を 4dp ずつあける。
                 maxWidth = canvasWidth.dp - (MAP_BUTTON_MARGIN + MAP_BUTTON_SIZE + 4.dp) * 2,
