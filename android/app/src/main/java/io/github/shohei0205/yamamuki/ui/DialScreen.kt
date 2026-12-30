@@ -454,7 +454,7 @@ fun DialScreen(
     val viewModeShown = viewModeType?.terrainOffered == true
     // 切り替えを置く下部中央のバー。眺望では横画面プレビューと方位モードの操作もここに出すので、切り替えが無くても出す。
     val viewModeBarShown = viewModeShown || panorama
-    LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
+    LaunchedEffect(panorama) { viewModel.setPanorama(panorama, canvasHeight) }
     // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
     val panoramaCacheKey = listOf(
         panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,

@@ -8,6 +8,7 @@ import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.Tile
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +22,57 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = YamamukiApp::class)
 class DialViewModelTest {
+    @Test
+    fun restoresManualMapAfterPanoramaWithoutRewindingGps() {
+        val app = RuntimeEnvironment.getApplication() as YamamukiApp
+        app.settings.update { it.copy(peakDataAsked = true, autoCheckPeakData = false) }
+        val dial = DialViewModel(app)
+        val gps = GeoPoint(36.0, 140.0)
+        dial.onLocation(gps)
+        dial.setPanorama(true, 600.0)
+        dial.setPanorama(false, 600.0)
+        assertFalse(dial.state.value.exploring)
+
+        dial.enterManual(73.0)
+        dial.onPan(80f, 40f, 600f, 73.0)
+        val viewport = dial.state.value.location
+        assertTrue(viewport != gps)
+        dial.setPanorama(true, 600.0)
+        assertEquals(gps, dial.state.value.location)
+        val moved = GeoPoint(36.001, 140.0)
+        dial.onLocation(moved)
+        dial.setPanorama(false, 600.0)
+        val restored = dial.state.value
+        assertTrue(restored.exploring)
+        assertEquals(viewport, restored.location)
+        assertEquals(73.0, restored.lockedHeading)
+        assertEquals(moved, restored.observer)
+    }
+
+    @Test
+    fun centersSelectedSummitAfterEveryPanorama() {
+        val app = RuntimeEnvironment.getApplication() as YamamukiApp
+        app.settings.update { it.copy(peakDataAsked = true, autoCheckPeakData = false) }
+        val dial = DialViewModel(app)
+        val summit = Mountain("test:1", "筑波山", 36.2253, 140.1067, 877.0)
+        dial.onZoom(1.5f)
+        dial.showFromMountain(summit, headingDeg = 73.0, canvasHeight = 600.0)
+        val centered = dial.state.value
+
+        // 山頂が画面内に残る移動と、画面外に出る移動のどちらでも、選択直後の中央に戻る。
+        for (dx in listOf(80f, 360f)) {
+            dial.onPan(dx, 0f, 600f, 73.0)
+            assertTrue(centered.location != dial.state.value.location)
+            dial.setPanorama(true, 600.0)
+            dial.setPanorama(false, 600.0)
+            val restored = dial.state.value
+            assertEquals(summit, restored.viewpoint)
+            assertEquals(centered.location, restored.location)
+            assertEquals(73.0, restored.lockedHeading)
+            assertEquals(centered.rangeKm, restored.rangeKm, 0.0)
+        }
+    }
+
     /** 地表データの画面は設定を直接書き換えるので、[DialViewModel.updateSettings] を通らない変更でも山を読み直すかを確かめる。 */
     @Test
     fun loadsFarMountainsWhenPanoramaDistanceIsExtended() {
@@ -38,7 +90,7 @@ class DialViewModelTest {
         val dial = DialViewModel(app)
         fun names() = dial.state.value.mountains.map { it.mountain.name }
 
-        dial.setPanorama(true)
+        dial.setPanorama(true, 600.0)
         dial.showFromMountain(tsukuba, headingDeg = 233.0, canvasHeight = 600.0)
         waitUntil { "高尾山" in names() }
         assertFalse("富士山" in names())

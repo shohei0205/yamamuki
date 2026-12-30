@@ -374,6 +374,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun showFromMountain(mountain: Mountain, headingDeg: Double, canvasHeight: Double) {
         northUpJob?.cancel()
+        manualBeforePanorama = null
         closeSearch()
         val heading = state.value.lockedHeading ?: headingDeg
         // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
@@ -518,15 +519,32 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         } while (true)
     }
 
-    /**
-     * 眺望を出すか([on])を切り替える。出すときは手動位置モードをやめ、表示範囲の基準を双眼鏡の位置(現在地か検索した山頂)に置いて、
-     * 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
-     */
-    fun setPanorama(on: Boolean) {
-        if (on == state.value.panorama) return
+    private data class ManualView(val location: GeoPoint, val heading: Double)
+    private var manualBeforePanorama: ManualView? = null
+
+    /** 3D では双眼鏡の位置を基準に山を読み込み、2D では選択した山頂を中央に置くか、手動で動かした地図を復元する。 */
+    fun setPanorama(on: Boolean, canvasHeight: Double) {
+        val current = state.value
+        if (on == current.panorama) return
         northUpJob?.cancel()
+        val restore = manualBeforePanorama
+        val viewport = current.location
+        val heading = current.lockedHeading
+        manualBeforePanorama = if (on && current.viewpoint == null && !current.returning &&
+            viewport != null && heading != null
+        ) ManualView(viewport, heading) else null
         _state.update {
             when {
+                !on && it.viewpoint != null -> {
+                    val center = PanGeometry.centeredViewport(
+                        MapCenter(it.viewpoint.latitude, it.viewpoint.longitude),
+                        it.lockedHeading ?: 0.0, it.rangeKm, canvasHeight, originBottomDp,
+                    )
+                    it.copy(panorama = false, location = GeoPoint(center.latitude, center.longitude))
+                }
+                !on && restore != null -> it.copy(
+                    panorama = false, exploring = true, location = restore.location, lockedHeading = restore.heading,
+                )
                 !on -> it.copy(panorama = false)
                 it.viewpoint != null -> it.copy(
                     panorama = true, returning = false,

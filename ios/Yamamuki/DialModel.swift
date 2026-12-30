@@ -483,6 +483,7 @@ final class DialModel: ObservableObject {
     /// 向きは今の向きのまま止める(手動位置モードに入るときと同じ)。canvasHeight は pt。
     func showFromMountain(_ mountain: Mountain, canvasHeight: Double) {
         stopMoving()
+        manualBeforePanorama = nil
         closeSearch()
         let heading = displayHeading
         // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
@@ -534,13 +535,17 @@ final class DialModel: ObservableObject {
         resetCenter()
     }
 
-    /// 眺望を出すか(`on`)を切り替える。出すときは手動位置モードをやめ、表示範囲の基準を双眼鏡の位置(現在地か検索した山頂)に置いて、
-    /// 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
-    func setPanorama(_ on: Bool) {
+    private var manualBeforePanorama: (location: GeoPoint, heading: Double)?
+
+    /// 3D では双眼鏡の位置を基準に山を読み込み、2D では選択した山頂を中央に置くか、手動で動かした地図を復元する。
+    func setPanorama(_ on: Bool, canvasHeight: Double) {
         guard on != panorama else { return }
         stopMoving()
         panorama = on
         if on {
+            if viewpoint == nil, !returning, let location, let lockedHeading {
+                manualBeforePanorama = (location, lockedHeading)
+            }
             returning = false
             if let viewpoint {
                 location = GeoPoint(latitude: viewpoint.latitude, longitude: viewpoint.longitude, mslAltitudeM: viewpoint.elevationM)
@@ -549,6 +554,15 @@ final class DialModel: ObservableObject {
                 lockedHeading = nil
                 location = gpsLocation ?? location
             }
+        } else if let viewpoint {
+            let center = PanGeometry.centeredViewport(MapCenter(viewpoint.latitude, viewpoint.longitude),
+                heading: displayHeading, rangeKm: rangeKm, canvasHeight: canvasHeight, originBottom: originBottom)
+            location = GeoPoint(latitude: center.latitude, longitude: center.longitude, mslAltitudeM: nil)
+        } else if let saved = manualBeforePanorama {
+            location = saved.location
+            lockedHeading = saved.heading
+            exploring = true
+            manualBeforePanorama = nil
         }
         fetch()
     }
