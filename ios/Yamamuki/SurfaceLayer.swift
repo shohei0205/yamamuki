@@ -438,6 +438,7 @@ final class SurfaceLayerModel: ObservableObject {
         var hillshade = false
         /// 表示するデータが地形データ(`SurfaceKind.terrain`)。
         var terrain = false
+        var panorama = false
     }
 
     private var renderer: (any SurfaceRenderer)?
@@ -494,6 +495,14 @@ final class SurfaceLayerModel: ObservableObject {
             } else {
                 renderer = nil
             }
+        }
+        // 眺望では方位盤の画像を残し、描画と再取得だけを止める。
+        if request.panorama {
+            stopPreview()
+            terrain = request.file != nil
+            shown = terrain
+            online = false
+            return
         }
         latest = request
         requestPreview()
@@ -572,7 +581,7 @@ struct SurfaceLayerDriver: View {
     }
 
     private var detailRequest: DetailRequest? {
-        guard let base = layer.image?.detail, base.image != nil, request.online == nil, let center = model.location, let observer = model.observer,
+        guard !model.panorama, let base = layer.image?.detail, base.image != nil, request.online == nil, let center = model.location, let observer = model.observer,
               !SurfaceRaster.needsRender(base.frame, centerLat: center.latitude, centerLon: center.longitude, rangeKm: model.rangeKm)
         else { return nil }
         let scale = Double(displayScale)
@@ -603,7 +612,7 @@ struct SurfaceLayerDriver: View {
         // 地面に貼る(`PanoramaModel`)。Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、取得済みの地表データに
         // 替える。地表データが無ければ地図のままにし、メモリに覚えているタイルだけで描く。
         let offline = model.settings.showSurface ? surface.installedData[dataset] : nil
-        let online = model.panorama || (model.mapBlocked && offline != nil) ? nil : model.settings.onlineSurface
+        let online = model.mapBlocked && offline != nil ? nil : model.settings.onlineSurface
         return SurfaceLayerModel.Request(
             file: offline.map { _ in surface.databaseFile(dataset) },
             datasetId: offline?.datasetId,
@@ -615,7 +624,8 @@ struct SurfaceLayerDriver: View {
             rangeKm: model.rangeKm,
             hillshade: model.settings.showHillshade,
             // 眺望を出しているあいだは、方位盤の画像は作らず、地形データの出典を添える。
-            terrain: dataset.kind == .terrain || model.panorama
+            terrain: dataset.kind == .terrain,
+            panorama: model.panorama
         )
     }
 }

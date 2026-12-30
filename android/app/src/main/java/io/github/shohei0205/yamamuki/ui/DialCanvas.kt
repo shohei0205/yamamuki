@@ -256,7 +256,7 @@ fun DialCanvas(
         val view = if (SurfaceRaster.needsRender(base.frame, lat, lon, rangeKm)) null else
             SurfaceRaster.screenViewport(base.frame, MapCenter(latitude ?: lat, longitude ?: lon), MapCenter(lat, lon),
                 angle, mapSize.width.toDouble(), height.toDouble(), originY, pixels)
-        rememberScreenSurface(local, base.frame, view)
+        rememberScreenSurface(local, base, view)
     } else null
     // 距離の帯と視野の扇だけを画面下端の余白まで描くので、全体では切り抜かず、それ以外を描く範囲で切り抜く。
     Canvas(modifier.onSizeChanged { mapSize = it }.then(tapModifier)) {
