@@ -298,7 +298,7 @@ fun DialCanvas(
                 }
                 if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, origin.y, textMeasurer, styles, texts)
                 drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, origin.y, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
-                    othersPanel = mapShown)
+                    shrinkingPastLimit = zoomScale < 1.0, othersPanel = mapShown)
             } else {
                 emptyList()
             }
@@ -668,6 +668,8 @@ private fun Box.contains(p: Offset, slop: Float) =
  */
 private class PeakSelection {
     var key: List<Any?>? = null
+    var groups: List<PeakGroup<PlacedPeak>>? = null
+    val othersIds = HashSet<String>()
     var drawnIds: Set<String> = emptySet()
     /** 前回描いた山と、そこにまとめてアイコンだけを描いた山。 */
     var shownIds: Set<String> = emptySet()
@@ -737,6 +739,7 @@ private fun DrawScope.drawPeaks(
     maxPeaks: Int,
     selection: PeakSelection,
     headingUp: Boolean,
+    shrinkingPastLimit: Boolean,
     /** 「ほか 3 山」に白い下地を敷く(地図を背景に描いているとき)。 */
     othersPanel: Boolean = false,
 ): List<PlacedPeak> {
@@ -805,18 +808,27 @@ private fun DrawScope.drawPeaks(
             }
             PlacedPeak(m, p, label, Box(p.x + rel.left, p.y + rel.top, p.x + rel.right, p.y + rel.bottom))
         }
-    val groups = PeakLayout.placeVisible(
-        visible,
-        limit = maxPeaks,
-        box = { it.box },
-        drawnBefore = { it.mountain.mountain.id in selection.drawnIds },
-        neighbors = { a, b -> PeakLayout.areNeighbors(a.mountain, b.mountain) },
-        elevationM = { it.mountain.mountain.elevationM },
-        margin = NEW_PEAK_MARGIN.toPx(),
-        tagCount = { it.mountain.mountain.tagCount },
-    )
-    selection.drawnIds = groups.mapTo(HashSet()) { it.peak.mountain.mountain.id }
-    selection.shownIds = selection.drawnIds + groups.flatMap { g -> g.members.map { it.mountain.mountain.id } }
+    val visibleById = visible.associateBy { it.mountain.mountain.id }
+    val previous = selection.groups.takeIf { shrinkingPastLimit }
+    val groups = if (previous != null) {
+        PeakLayout.followGroups(previous, visibleById) { it.mountain.mountain.id }
+    } else {
+        val groups = PeakLayout.placeVisible(
+            visible,
+            limit = maxPeaks,
+            box = { it.box },
+            drawnBefore = { it.mountain.mountain.id in selection.drawnIds },
+            neighbors = { a, b -> PeakLayout.areNeighbors(a.mountain, b.mountain) },
+            elevationM = { it.mountain.mountain.elevationM },
+            margin = NEW_PEAK_MARGIN.toPx(),
+            tagCount = { it.mountain.mountain.tagCount },
+        )
+        selection.drawnIds = groups.mapTo(HashSet()) { it.peak.mountain.mountain.id }
+        selection.shownIds = selection.drawnIds + groups.flatMap { g -> g.members.map { it.mountain.mountain.id } }
+        selection.groups = groups
+        selection.othersIds.clear()
+        groups
+    }
 
     // 山名は、出すときも外すときも [LABEL_FADE_SECONDS] かけて濃さを変える。外した山名は、薄くなりきるまでその場に描く。
     val now = System.nanoTime()
@@ -824,7 +836,6 @@ private fun DrawScope.drawPeaks(
     selection.lastNanos = now
     val fadeStep = dt / LABEL_FADE_SECONDS
     for (id in selection.drawnIds) selection.labelAlpha[id] = min(1f, (selection.labelAlpha[id] ?: 0f) + fadeStep)
-    val visibleById = visible.associateBy { it.mountain.mountain.id }
     val fadingOut = mutableListOf<Pair<PlacedPeak, Float>>()
     val iterator = selection.labelAlpha.entries.iterator()
     while (iterator.hasNext()) {
@@ -850,7 +861,9 @@ private fun DrawScope.drawPeaks(
         val top = labelBox(peak, gap).bottom
         val half = others.size.width / 2f
         val below = Box(min(peak.box.left, p.x - half), top, max(peak.box.right, p.x + half), top + others.size.height)
-        if (placedBoxes.any { it !== peak.box && it.intersects(below) }) null else others to below
+        val id = peak.mountain.mountain.id
+        if (previous == null && placedBoxes.none { it !== peak.box && it.intersects(below) }) selection.othersIds.add(id)
+        if (id in selection.othersIds) others to below else null
     }
     val textBoxes = groups.map { labelBox(it.peak, gap) } + othersLabels.mapNotNull { it?.second }
 

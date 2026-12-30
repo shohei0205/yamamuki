@@ -18,12 +18,12 @@ final class PanoramaLabelTrackerTests: XCTestCase {
     @discardableResult
     private func at(
         _ tracker: PanoramaLabelTracker, _ ms: Double, _ peaks: [(String, Double)], max: Int = 15, key: Double = 0,
-        avoid: [PanoramaLabels.Area] = [], bottoms: [String: Double] = [:]
+        avoid: [PanoramaLabels.Area] = [], bottoms: [String: Double] = [:], fovDeg: Double = PanoramaScreen.defaultFovDeg
     ) -> [String: PanoramaLabelTracker.Shown] {
         let shown = tracker.update(
             nowMs: ms, ids: peaks.map(\.0),
             candidates: peaks.map { PanoramaLabels.Candidate(x: $0.1, bottom: bottoms[$0.0] ?? 200, width: 80, height: 20) },
-            widthPx: 600, maxCount: max, layoutKey: [key], edgeMargin: 8, avoid: avoid)
+            widthPx: 600, maxCount: max, layoutKey: [key], edgeMargin: 8, avoid: avoid, fovDeg: fovDeg)
         return Dictionary(uniqueKeysWithValues: shown.map { (peaks[$0.index].0, $0) })
     }
 
@@ -351,5 +351,52 @@ final class PanoramaLabelTrackerTests: XCTestCase {
         XCTAssertTrue(shown.contains { $0.index == 0 && $0.tappable })
         XCTAssertEqual(shown.map { $0.index }, [0, 2, 3])
         XCTAssertEqual(shown.map { $0.bottom }, [200, 176, 152])
+    }
+
+    func testHoldsLabelLevelsWhileZoomBounces() {
+        let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+        let limit = [("a", 260.0), ("b", 338.0)]
+        XCTAssertEqual(at(tracker, 0, limit)["b"]?.bottom, 176)
+        // 引き伸ばして横に空きができても段を変えず、山頂と一緒に 10 画素上がる。
+        let pulled = at(tracker, 50, [("b", 346), ("a", 252), ("c", 500)], key: 1,
+                        bottoms: ["b": 190], fovDeg: 13)
+        XCTAssertEqual(pulled["b"]?.bottom, 166)
+        XCTAssertNil(pulled["c"])
+        XCTAssertFalse(tracker.animating)
+        XCTAssertEqual(at(tracker, 500, limit)["b"]?.bottom, 176)
+        XCTAssertFalse(tracker.animating)
+        // 通常の操作に戻れば新しい札も出せる。
+        XCTAssertNotNil(at(tracker, 600, limit + [("c", 500)])["c"])
+    }
+
+    func testKeepsLabelLevelsPastTheZoomOutLimit() {
+        let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+        let limit = [("a", 255.0), ("b", 345.0)]
+        XCTAssertEqual(at(tracker, 0, limit, fovDeg: 120)["b"]?.bottom, 200)
+        // 縮んで札が一時的に重なっても段を変えず、端から入った山の札も増やさない。
+        for (ms, fov) in [(50.0, 140.0), (200.0, 130.0)] {
+            let pulled = at(tracker, ms, [("a", 260), ("b", 340), ("c", 520)], key: fov, fovDeg: fov)
+            XCTAssertEqual(Set(pulled.keys), ["a", "b"])
+            XCTAssertEqual(pulled["b"]?.bottom, 200)
+            XCTAssertFalse(tracker.animating)
+        }
+        XCTAssertEqual(at(tracker, 500, limit, fovDeg: 120)["b"]?.bottom, 200)
+        XCTAssertFalse(tracker.animating)
+    }
+
+    func testFadesContinueBeyondZoomLimits() {
+        for fov in [13.0, 140.0] {
+            let tracker = PanoramaLabelTracker()
+            _ = at(tracker, 0, [("a", 60)])
+            _ = at(tracker, 300, [("a", 20), ("b", 400)])
+            let half = at(tracker, 450, [("a", 100), ("b", 400)], fovDeg: fov)
+            XCTAssertEqual(half["a"]?.alpha, 0.5)
+            XCTAssertEqual(half["b"]?.tappable, true)
+            XCTAssertTrue(tracker.animating)
+            let end = at(tracker, 600, [("a", 100), ("b", 400)], fovDeg: fov)
+            XCTAssertNil(end["a"])
+            XCTAssertEqual(end["b"]?.alpha, 1)
+            XCTAssertFalse(tracker.animating)
+        }
     }
 }

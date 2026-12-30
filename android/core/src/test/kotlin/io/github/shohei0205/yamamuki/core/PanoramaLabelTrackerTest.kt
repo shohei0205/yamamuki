@@ -15,9 +15,9 @@ class PanoramaLabelTrackerTest {
     /** 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。0 段目の下端は、[bottoms] に無ければ 200。 */
     private fun PanoramaLabelTracker.at(
         ms: Long, vararg peaks: Pair<String, Double>, max: Int = 15, key: Any = 0, avoid: List<PanoramaLabels.Area> = emptyList(),
-        bottoms: Map<String, Double> = emptyMap(),
+        bottoms: Map<String, Double> = emptyMap(), fovDeg: Double = PanoramaScreen.DEFAULT_FOV_DEG,
     ): Map<String, PanoramaLabelTracker.Shown> = update(
-        ms, peaks.map { it.first }, peaks.map { PanoramaLabels.Candidate(it.second, bottoms[it.first] ?: 200.0, 80.0, 20.0) }, width, max, key, edgeMargin = 8.0, avoid = avoid,
+        ms, peaks.map { it.first }, peaks.map { PanoramaLabels.Candidate(it.second, bottoms[it.first] ?: 200.0, 80.0, 20.0) }, width, max, key, edgeMargin = 8.0, avoid = avoid, fovDeg = fovDeg,
     ).associateBy { peaks[it.index].first }
 
     @Test
@@ -356,5 +356,55 @@ class PanoramaLabelTrackerTest {
         assertTrue(shown.any { it.index == 0 && it.tappable })
         assertEquals(listOf(0, 2, 3), shown.map { it.index })
         assertEquals(listOf(200.0, 176.0, 152.0), shown.map { it.bottom })
+    }
+
+    @Test
+    fun holdsLabelLevelsWhileZoomBounces() {
+        val tracker = PanoramaLabelTracker(showFirstImmediately = true)
+        val limit = arrayOf("a" to 260.0, "b" to 338.0)
+        assertEquals(176.0, tracker.at(0, *limit).getValue("b").bottom)
+        // 引き伸ばして横に空きができても段を変えず、山頂と一緒に 10 画素上がる。
+        val pulled = tracker.at(50, "b" to 346.0, "a" to 252.0, "c" to 500.0, key = 1,
+            bottoms = mapOf("b" to 190.0), fovDeg = 13.0)
+        assertEquals(166.0, pulled.getValue("b").bottom)
+        assertFalse("c" in pulled)
+        assertFalse(tracker.animating)
+        assertEquals(176.0, tracker.at(500, *limit).getValue("b").bottom)
+        assertFalse(tracker.animating)
+        // 通常の操作に戻れば新しい札も出せる。
+        assertTrue("c" in tracker.at(600, *limit, "c" to 500.0))
+    }
+
+    @Test
+    fun keepsLabelLevelsPastTheZoomOutLimit() {
+        val tracker = PanoramaLabelTracker(showFirstImmediately = true)
+        val limit = arrayOf("a" to 255.0, "b" to 345.0)
+        assertEquals(200.0, tracker.at(0, *limit, fovDeg = 120.0).getValue("b").bottom)
+        // 縮んで札が一時的に重なっても段を変えず、端から入った山の札も増やさない。
+        for ((ms, fov) in listOf(50L to 140.0, 200L to 130.0)) {
+            val pulled = tracker.at(ms, "a" to 260.0, "b" to 340.0, "c" to 520.0, key = fov, fovDeg = fov)
+            assertEquals(setOf("a", "b"), pulled.keys)
+            assertEquals(200.0, pulled.getValue("b").bottom)
+            assertFalse(tracker.animating)
+        }
+        assertEquals(200.0, tracker.at(500, *limit, fovDeg = 120.0).getValue("b").bottom)
+        assertFalse(tracker.animating)
+    }
+
+    @Test
+    fun fadesContinueBeyondZoomLimits() {
+        for (fov in listOf(13.0, 140.0)) {
+            val tracker = PanoramaLabelTracker()
+            tracker.at(0, "a" to 60.0)
+            tracker.at(300, "a" to 20.0, "b" to 400.0)
+            val half = tracker.at(450, "a" to 100.0, "b" to 400.0, fovDeg = fov)
+            assertEquals(0.5, half.getValue("a").alpha)
+            assertTrue(half.getValue("b").tappable)
+            assertTrue(tracker.animating)
+            val end = tracker.at(600, "a" to 100.0, "b" to 400.0, fovDeg = fov)
+            assertFalse("a" in end)
+            assertEquals(1.0, end.getValue("b").alpha)
+            assertFalse(tracker.animating)
+        }
     }
 }

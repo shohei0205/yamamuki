@@ -456,6 +456,7 @@ fun PanoramaScene(
             minTop = chrome.labelTop.toPx().toDouble(),
             maxBottom = size.height - (DialGeometry.ORIGIN_BOTTOM_DP.dp + chrome.insetBottom).toPx().toDouble(),
             avoid = buttonAreas,
+            fovDeg = fovDeg,
             // 縦画面の最上部は不透明な帯に隠れる。
             // 見下ろしているときは、方位目盛りの裏に入った遠くの山の札を、目盛りの下に並べない(見たい手前の景色を隠すため)。
             visibleTop = when {

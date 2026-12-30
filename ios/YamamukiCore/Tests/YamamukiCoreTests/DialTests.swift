@@ -397,4 +397,13 @@ final class PeakLayoutTests: XCTestCase {
         XCTAssertEqual(cls(2000), .high)
         XCTAssertEqual(cls(3776), .high)
     }
+
+    func testFollowsGroupsWhileZoomingOutPastTheLimit() {
+        let previous = [PeakGroup(peak: "a1", members: ["b1", "c1"]), PeakGroup(peak: "d1", members: [])]
+        // 並び順が変わっても代表と仲間はそのまま。画面を出た山は外し、新しく入った山は追加しない。
+        let current = ["b": "b2", "a": "a2", "e": "e2"]
+        let groups = PeakLayout.followGroups(previous, current: current) { String($0.prefix(1)) }
+        XCTAssertEqual(groups.map { $0.peak }, ["a2"])
+        XCTAssertEqual(groups.first?.members, ["b2"])
+    }
 }

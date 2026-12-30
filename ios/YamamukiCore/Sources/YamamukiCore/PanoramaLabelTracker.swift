@@ -85,11 +85,17 @@ public final class PanoramaLabelTracker {
     public func update(
         nowMs: Double, ids: [String], candidates: [PanoramaLabels.Candidate], widthPx: Double, maxCount: Int,
         layoutKey: [Double], edgeMargin: Double, gap: Double = 4,
-        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [PanoramaLabels.Area] = [], visibleTop: Double = -.infinity
+        minTop: Double = -.infinity, maxBottom: Double = .infinity, avoid: [PanoramaLabels.Area] = [], visibleTop: Double = -.infinity,
+        fovDeg: Double = PanoramaScreen.defaultFovDeg
     ) -> [Shown] {
         let dt = lastMs.map { max(0, nowMs - $0) } ?? 0
         lastMs = nowMs
         advance(nowMs: nowMs, dtMs: dt)
+        // 拡大・縮小の限界を超えても、始まっていた濃さの変化と移動は続ける。札は並べ直さない。
+        if fovDeg < PanoramaScreen.minFovDeg || fovDeg > PanoramaScreen.maxFovDeg {
+            animating = entries.values.contains { $0.leaving || $0.alpha < 1 || $0.glide != 0 }
+            return currentLabels(ids, candidates)
+        }
 
         // 画面から離れた山と、一覧から無くなった山は、位置が分からないのですぐに忘れる。
         let known = Set(ids)
@@ -276,6 +282,10 @@ public final class PanoramaLabelTracker {
         // 待っても場所が空かない山だけが残っているときは、描き直しを止める。
         animating = !rested.isEmpty || waiting.count > fresh.count || blocked.values.contains { nowMs - $0 < Self.holdMs }
             || entries.values.contains { $0.leaving || $0.alpha < 1 || $0.glide != 0 || $0.overSince != nil }
+        return currentLabels(ids, candidates)
+    }
+
+    private func currentLabels(_ ids: [String], _ candidates: [PanoramaLabels.Candidate]) -> [Shown] {
         return candidates.indices.compactMap { i in
             entries[ids[i]].map {
                 Shown(index: i, bottom: candidates[i].bottom + $0.offset + $0.glide, pointer: $0.pointer, alpha: $0.alpha)
