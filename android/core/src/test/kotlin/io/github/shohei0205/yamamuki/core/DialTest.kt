@@ -31,6 +31,13 @@ class HeadingTest {
     }
 
     @Test
+    fun photoDirectionIsRoundedBelow360() {
+        assertEquals(123.46, Heading.photoDirection(123.456), 1e-9)
+        assertEquals(0.0, Heading.photoDirection(359.996), 1e-9)
+        assertEquals(359.99, Heading.photoDirection(-0.01), 1e-9)
+    }
+
+    @Test
     fun azimuthWhenFlat() {
         // 水平、上端が北
         assertEquals(0.0, Heading.azimuthFromRotationMatrix(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f))!!, 1e-6)

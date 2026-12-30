@@ -141,6 +141,8 @@ dependencies {
     ksp(libs.room.compiler)
 
     implementation(libs.androidx.core.ktx)
+    // 眺望を撮影した画像に、地点と方角を記録する。
+    implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

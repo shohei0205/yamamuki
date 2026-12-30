@@ -17,6 +17,11 @@ public enum Heading {
         return d >= 180 ? d - 360 : d
     }
 
+    /// 写真の情報(EXIF)に書く撮影方向。0.01° 単位に丸め、0 以上 360 未満にする(359.996° は 0° にする)。
+    public static func photoDirection(_ deg: Double) -> Double {
+        (normalize(deg) * 100).rounded().truncatingRemainder(dividingBy: 36_000) / 100
+    }
+
     /// 16 方位の番号。0 が北で、時計回りに 1 が北北東、4 が東、…、15 が北北西。
     /// 方位の名前はアプリの文字列リソースにあり、この番号で引く。
     public static func directionIndex(_ deg: Double) -> Int {

@@ -37,6 +37,13 @@ struct DialView: View {
     /// 横画面プレビューの下部中央のバーを出している。触れたら出し、指を離してしばらくしたら隠す(`touchPreview`)。
     @State private var previewBarShown = false
     @State private var previewBarTask: Task<Void, Never>?
+    /// 横画面プレビューを写し取るあいだ。バーと上部の案内を外す。
+    @State private var capturing = false
+    /// 撮影か保存の途中。二重に撮らないよう、ボタンを効かなくする。
+    @State private var captureBusy = false
+    /// 撮影した画像を保存できたかの案内。しばらく画面の上部に出す。
+    @State private var captureMessage: String?
+    @State private var captureMessageTask: Task<Void, Never>?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     /// 縦の強調の倍率。画面のタップで切り替えると誤作動しやすいので、今は切り替えず 1 倍に固定する。
@@ -731,6 +738,55 @@ struct DialView: View {
     /// 横画面プレビューの下部中央のバーを、最後に指を離してから隠すまでの秒数。Android と同じ。
     private static let previewBarSeconds = 4.0
 
+    /// 撮影した画像を保存できたかの案内を出しておく秒数。Android と同じ。
+    private static let captureMessageSeconds = 2.5
+
+    /// 横画面プレビューを、バーを外して撮影し、眺望の地点と画面の中央の方角を記録して端末の写真に保存する。Android と同じ。
+    private func capturePanorama() {
+        guard landscape, !captureBusy, let image = panorama.image else { return }
+        captureBusy = true
+        captureMessageTask?.cancel()
+        captureMessage = nil
+        let viewpoint = model.viewpoint
+        Task { @MainActor in
+            defer { captureBusy = false }
+            // ボタンを押したあとの動きに合わせてゆっくり消えないよう、動きを付けずに外す。
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) { capturing = true }
+            // バーを外した画面になるのを待つ。
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            // 許可を聞く画面で景色が変わらないよう、先に撮ってから聞く。
+            let info = PanoramaPhoto.Info(
+                latitude: viewpoint?.latitude ?? image.latitude, longitude: viewpoint?.longitude ?? image.longitude,
+                elevationM: image.eyeM - TerrainPanorama.eyeAboveGroundM, headingDeg: panoramaHeading, takenAt: Date())
+            let photo = PanoramaPhoto.snapshot(margin: Self.previewMargin)
+            capturing = false
+            var message = Strings.text("panorama_capture_failed")
+            if let photo {
+                do {
+                    try await PanoramaPhoto.save(photo, info: info)
+                    message = Strings.text("panorama_capture_saved")
+                } catch PanoramaPhoto.SaveError.denied {
+                    message = Strings.text("panorama_capture_denied")
+                } catch {
+                    print("撮影した眺望を保存できませんでした: \(error)") // 文言チェック対象外
+                }
+            }
+            showCaptureMessage(message)
+        }
+    }
+
+    private func showCaptureMessage(_ message: String) {
+        captureMessage = message
+        // 触れた所の外に出るので、読み上げでも知らせる。
+        UIAccessibility.post(notification: .announcement, argument: message)
+        captureMessageTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(Self.captureMessageSeconds * 1_000_000_000))
+            if !Task.isCancelled { captureMessage = nil }
+        }
+    }
+
     /// 横画面プレビューの下部中央のバーを見せるか。画面に触れて出す操作に気づきにくいので、VoiceOver とスイッチコントロールでは隠さない。
     private var previewBarVisible: Bool { previewBarShown || voiceOver || switchControl }
 
@@ -785,10 +841,11 @@ struct DialView: View {
             tapeZoom: zoom, skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
-    /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻るアイコンと方位モードと
-    /// 手動モードの切り替えのバー、右下に出典を置く。バーは触れたときだけ出す(`touchPreview`)。Android と同じ。
+    /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻るアイコン・撮影のアイコン・
+    /// 方位モードと手動モードの切り替えのバー、右下に出典を置く。バーは触れたときだけ出す(`touchPreview`)。Android と同じ。
     @ViewBuilder private func previewOverlay(_ geometry: GeometryProxy) -> some View {
         VStack {
+            StatusLine(message: captureMessage, labeled: true, mapShown: false)
             StatusLine(message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil, labeled: true, mapShown: false)
             if let progress = panorama.stopProgress, panorama.image == nil {
                 ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
@@ -799,6 +856,8 @@ struct DialView: View {
         }
         .padding(.top, previewLabelTop(zoom: Self.previewTapeZoom))
         .padding(.horizontal, 80)
+        // 案内は、撮る画像に入れない。
+        .opacity(capturing ? 0 : 1)
         ZStack(alignment: .bottom) {
             Color.clear.allowsHitTesting(false)
             // 地点の札と出典が重ならないよう、バーの左右に分けて収める。
@@ -809,19 +868,22 @@ struct DialView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // 隠しているあいだは部品ごと取り除き、押したり読み上げたりできないようにする。場所はあけておく。
                 ZStack {
-                    if previewBarVisible {
+                    // 撮るあいだは、動かして隠さず部品ごと外す。
+                    if previewBarVisible && !capturing {
                         ViewModeBar(shown: true, landscape: true, manual: panoramaManualHeading != nil,
                                     onToggleOrientation: { landscapeRequested = false },
                                     onToggleMode: {
                                         togglePanoramaMode()
                                         touchPreview(down: false)
-                                    }) { EmptyView() }
+                                    }) { captureButton }
                             // ホームバーの分の余白も越えて、画面の下の外から出し入れする。
                             .transition(.offset(y: viewModeTouchHeight + Self.previewMargin + geometry.safeAreaInsets.bottom))
                     }
                 }
-                .frame(width: viewModeIconWidth * 2 + 6, height: viewModeBarHeight)
+                .frame(width: viewModeIconWidth * 3 + 6, height: viewModeBarHeight)
                 .animation(.easeInOut(duration: 0.35), value: previewBarVisible)
+                // 押したばかりのアイコンは部品を外しても少し残るので、置き場所ごと見えなくする。
+                .opacity(capturing ? 0 : 1)
                 panoramaAttribution(.system(size: previewAttributionSize))
                     // 出典の上から触れても、バーを出せるようにする。
                     .allowsHitTesting(false)
@@ -830,6 +892,25 @@ struct DialView: View {
             .padding(.horizontal, Self.previewMargin)
         }
         .padding(.bottom, Self.previewMargin)
+    }
+
+    /// 横画面プレビューのバーの中央に置く、撮影のアイコン。眺望がまだ無いときと、保存の途中は押せない。
+    /// 粗い下書きも、本番を作っているあいだは撮らせない。本番を作れずに下書きが残ったときは撮れる。
+    private var captureButton: some View {
+        let enabled = panorama.image != nil && !captureBusy && !(panorama.progress != nil && panorama.image?.preview == true)
+        return Button {
+            capturePanorama()
+            touchPreview(down: false)
+        } label: {
+            CameraIcon()
+                .frame(width: 22, height: 22)
+                .foregroundStyle(enabled ? modeButtonIconColor : Color.gray.opacity(0.4))
+                .frame(width: viewModeIconWidth, height: viewModeTouchHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(Strings.text("panorama_capture"))
     }
 
     #if PROMO_EXPORT
@@ -1210,6 +1291,21 @@ private struct PhoneIcon: View {
     }
 }
 
+/// カメラのアイコン(画面の撮影)。Android と同じ形。色は前景の色を使う。
+private struct CameraIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let u = size.width / 28
+            let points: [(CGFloat, CGFloat)] = [(3, 8), (8.5, 8), (10.5, 5), (17.5, 5), (19.5, 8), (25, 8), (25, 23), (3, 23)]
+            var camera = Path()
+            camera.addLines(points.map { CGPoint(x: $0.0 * u, y: $0.1 * u) })
+            camera.closeSubpath()
+            context.stroke(camera, with: .foreground, style: StrokeStyle(lineWidth: 2 * u, lineJoin: .round))
+            context.stroke(Path(ellipseIn: CGRect(x: 9.5 * u, y: 10.5 * u, width: 9 * u, height: 9 * u)), with: .foreground, lineWidth: 2 * u)
+        }
+    }
+}
+
 /// 左右の矢印のアイコン(左右のスワイプで向きを変える手動モード)。Android と同じ形。色は前景の色を使う。
 private struct SwipeIcon: View {
     var body: some View {
@@ -1439,7 +1535,7 @@ private let viewModeIconWidth: CGFloat = 48
 private let viewModeBarOpacity = 0.82
 
 /// 下部中央に置く横長のバー。下地は、景色や地図に馴染むよう半透明の白にする(影は半透明の下地に透けて濁るので付けない)。左端に縦画面と横画面プレビューの切り替え、右端に方位モードと手動モードの切り替えを置き、間に `toggle`
-/// (縦画面では 2D/3D の切り替え、横画面プレビューでは無し)を挟む。両端のアイコンは `shown` のときだけ、幅を広げながら出す。
+/// (縦画面では 2D/3D の切り替え、横画面プレビューでは撮影のアイコン)を挟む。両端のアイコンは `shown` のときだけ、幅を広げながら出す。
 /// 押せる範囲は見た目より上下に 6pt ずつ広げる。Android の ViewModeBar・PanoramaPreviewBar と同じ。
 private struct ViewModeBar<Toggle: View>: View {
     let shown: Bool

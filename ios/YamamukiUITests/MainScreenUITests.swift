@@ -79,6 +79,9 @@ final class MainScreenUITests: XCTestCase {
         XCTAssertTrue(back.waitForNonExistence(timeout: 8))
         sky.tap()
         XCTAssertTrue(back.waitForExistence(timeout: 2))
+        capturePreview()
+        if !back.exists { sky.tap() }
+        XCTAssertTrue(back.waitForExistence(timeout: 2))
         app.buttons["左右のスワイプで向きを変えます"].tap()
         app.swipeLeft()
         attachScreenshot("横画面プレビューの手動モード")
@@ -94,6 +97,18 @@ final class MainScreenUITests: XCTestCase {
         XCTAssertTrue(waitUntil { self.app.frame.width < self.app.frame.height }, "縦向きに戻らない")
         attachScreenshot("縦画面に戻した眺望")
         if switched { app.buttons["方位盤（2D）を表示"].tap() }
+    }
+
+    /// 横画面プレビューを撮影し、写真に保存できたと出るのを確かめる。初めてのときは、写真への追加を許可する。
+    private func capturePreview() {
+        app.buttons["画面を撮影"].tap()
+        let saved = app.staticTexts["位置情報付きで写真に保存しました"]
+        if !saved.waitForExistence(timeout: 3) {
+            let alert = springboard.alerts.firstMatch
+            if alert.exists { alert.buttons.element(boundBy: alert.buttons.count - 1).tap() }
+            XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        }
+        attachScreenshot("撮影の保存の案内")
     }
 
     private func waitUntil(_ condition: @escaping () -> Bool) -> Bool {

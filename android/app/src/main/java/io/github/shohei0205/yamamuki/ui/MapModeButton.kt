@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -188,6 +189,22 @@ private fun CompassIcon(iconSize: Dp) {
     }
 }
 
+/** カメラのアイコン(画面の撮影)。iOS と同じ形。 */
+@Composable
+private fun CameraIcon(iconSize: Dp, enabled: Boolean) {
+    Canvas(Modifier.size(iconSize)) {
+        val u = size.width / 28f
+        val color = if (enabled) MODE_BUTTON_ICON_COLOR else Color.LightGray
+        val body = Path().apply {
+            val points = listOf(3f to 8f, 8.5f to 8f, 10.5f to 5f, 17.5f to 5f, 19.5f to 8f, 25f to 8f, 25f to 23f, 3f to 23f)
+            points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(x * u, y * u) else lineTo(x * u, y * u) }
+            close()
+        }
+        drawPath(body, color, style = Stroke(2 * u, join = StrokeJoin.Round))
+        drawCircle(color, radius = 4.5f * u, center = Offset(14 * u, 15 * u), style = Stroke(2 * u))
+    }
+}
+
 /** 方位盤の下の角に置く丸いボタンの大きさ。 */
 val MAP_BUTTON_SIZE = 56.dp
 
@@ -206,8 +223,8 @@ private val VIEW_MODE_SEGMENT_WIDTH = 40.dp
 /** バーの下地の不透明度。 */
 private const val VIEW_MODE_BAR_ALPHA = 0.82f
 
-/** 切り替えを出さず、両端のアイコンだけのとき(横画面プレビュー)のバーの幅。 */
-val VIEW_MODE_ICONS_WIDTH = (VIEW_MODE_ICON_WIDTH + VIEW_MODE_PADDING) * 2
+/** 切り替えの代わりに撮影のアイコンを挟んだとき(横画面プレビュー)のバーの幅。 */
+val VIEW_MODE_ICONS_WIDTH = VIEW_MODE_ICON_WIDTH * 3 + VIEW_MODE_PADDING * 2
 /** 押せる範囲が、バーの見た目より上下にはみ出す長さ。 */
 val VIEW_MODE_TOUCH_MARGIN = (VIEW_MODE_TOUCH_HEIGHT - VIEW_MODE_HEIGHT) / 2
 
@@ -317,11 +334,24 @@ fun ViewModeBar(
     }
 }
 
-/** 横画面プレビューの下部中央に置くバー。縦画面のバーと同じ並びで、左に縦画面へ戻るアイコン、右に方位モードと手動モードの切り替えを出す。 */
+/**
+ * 横画面プレビューの下部中央に置くバー。縦画面のバーと同じ並びで、左に縦画面へ戻るアイコン、右に方位モードと手動モードの切り替えを出し、
+ * 間に撮影のアイコンを置く。[captureEnabled] が false(眺望がまだ無い・保存の途中)なら撮影できない。
+ */
 @Composable
-fun PanoramaPreviewBar(manual: Boolean, onExit: () -> Unit, onToggleMode: () -> Unit, modifier: Modifier = Modifier) {
+fun PanoramaPreviewBar(
+    manual: Boolean,
+    captureEnabled: Boolean,
+    onExit: () -> Unit,
+    onCapture: () -> Unit,
+    onToggleMode: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     BarFrame(modifier) {
         OrientationIcon(shown = 1f, landscape = true, onExit)
+        BarIcon(shown = 1f, VIEW_MODE_ICON_WIDTH, stringResource(R.string.panorama_capture), state = null, onCapture, captureEnabled) {
+            CameraIcon(PANORAMA_ICON_SIZE, captureEnabled)
+        }
         PanoramaModeIcon(shown = 1f, manual, onToggleMode)
     }
 }
@@ -366,7 +396,15 @@ private fun PanoramaModeIcon(shown: Float, manual: Boolean, onClick: () -> Unit,
 
 /** [ViewModeBar] の端のアイコン。[shown](0〜1)に合わせて幅を広げながら濃くする。 */
 @Composable
-private fun BarIcon(shown: Float, width: Dp, action: String, state: String?, onClick: () -> Unit, icon: @Composable () -> Unit) {
+private fun BarIcon(
+    shown: Float,
+    width: Dp,
+    action: String,
+    state: String?,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    icon: @Composable () -> Unit,
+) {
     if (shown <= 0f) return
     val interaction = remember { MutableInteractionSource() }
     Box(
@@ -374,7 +412,7 @@ private fun BarIcon(shown: Float, width: Dp, action: String, state: String?, onC
             .width(width * shown)
             .fillMaxHeight()
             .alpha(shown)
-            .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = action
                 if (state != null) stateDescription = state
