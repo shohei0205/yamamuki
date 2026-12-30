@@ -598,18 +598,27 @@ struct DialCanvasView: View, Animatable {
                 left: Double(p.x) + rel.left, top: Double(p.y) + rel.top,
                 right: Double(p.x) + rel.right, bottom: Double(p.y) + rel.bottom), label: measured.text)
         }
-        let groups = PeakLayout.placeVisible(
-            visible,
-            limit: maxPeaks,
-            box: { $0.box },
-            drawnBefore: { selection.drawnIds.contains($0.mountain.mountain.id) },
-            neighbors: { PeakLayout.areNeighbors($0.mountain, $1.mountain) },
-            elevationM: { $0.mountain.mountain.elevationM },
-            margin: newPeakMargin,
-            tagCount: { $0.mountain.mountain.tagCount }
-        )
-        selection.drawnIds = Set(groups.map { $0.peak.mountain.mountain.id })
-        selection.shownIds = selection.drawnIds.union(groups.flatMap { $0.members.map(\.mountain.mountain.id) })
+        let visibleById = Dictionary(visible.map { ($0.mountain.mountain.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let previous = fling.zoomPull.scale < 1 ? selection.groups : nil
+        let groups: [PeakGroup<PlacedPeak>]
+        if let previous {
+            groups = PeakLayout.followGroups(previous, current: visibleById) { $0.mountain.mountain.id }
+        } else {
+            groups = PeakLayout.placeVisible(
+                visible,
+                limit: maxPeaks,
+                box: { $0.box },
+                drawnBefore: { selection.drawnIds.contains($0.mountain.mountain.id) },
+                neighbors: { PeakLayout.areNeighbors($0.mountain, $1.mountain) },
+                elevationM: { $0.mountain.mountain.elevationM },
+                margin: newPeakMargin,
+                tagCount: { $0.mountain.mountain.tagCount }
+            )
+            selection.drawnIds = Set(groups.map { $0.peak.mountain.mountain.id })
+            selection.shownIds = selection.drawnIds.union(groups.flatMap { $0.members.map(\.mountain.mountain.id) })
+            selection.groups = groups
+            selection.othersIds.removeAll(keepingCapacity: true)
+        }
 
         // 山名は、出すときも外すときも [labelFadeSeconds] かけて濃さを変える。外した山名は、薄くなりきるまでその場に描く。
         let now = CACurrentMediaTime()
@@ -617,7 +626,6 @@ struct DialCanvasView: View, Animatable {
         selection.lastTime = now
         let fadeStep = dt / labelFadeSeconds
         for id in selection.drawnIds { selection.labelAlpha[id] = min(1, (selection.labelAlpha[id] ?? 0) + fadeStep) }
-        let visibleById = Dictionary(visible.map { ($0.mountain.mountain.id, $0) }, uniquingKeysWith: { a, _ in a })
         var fadingOut: [(peak: PlacedPeak, alpha: Double)] = []
         for (id, value) in selection.labelAlpha where !selection.drawnIds.contains(id) {
             let alpha = value - fadeStep
@@ -650,7 +658,11 @@ struct DialCanvasView: View, Animatable {
             let half = Double(others.size.width / 2)
             let x = Double(peak.position.x)
             let below = ScreenBox(left: min(peak.box.left, x - half), top: top, right: max(peak.box.right, x + half), bottom: top + Double(others.size.height))
-            if placedBoxes.contains(where: { $0 != peak.box && $0.intersects(below) }) { return nil }
+            let id = peak.mountain.mountain.id
+            if previous == nil && !placedBoxes.contains(where: { $0 != peak.box && $0.intersects(below) }) {
+                selection.othersIds.insert(id)
+            }
+            guard selection.othersIds.contains(id) else { return nil }
             return (text: others, box: below)
         }
         let textBoxes = labelBoxes + othersLabels.compactMap { $0?.box }
@@ -1147,6 +1159,8 @@ private final class PeakSelection {
     }
 
     var key: Key?
+    var groups: [PeakGroup<PlacedPeak>]?
+    var othersIds: Set<String> = []
     var drawnIds: Set<String> = []
     /// 前回描いた山と、そこにまとめてアイコンだけを描いた山。
     var shownIds: Set<String> = []

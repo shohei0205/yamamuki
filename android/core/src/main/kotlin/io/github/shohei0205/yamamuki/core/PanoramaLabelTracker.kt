@@ -88,9 +88,15 @@ class PanoramaLabelTracker(private var showFirstImmediately: Boolean = false) {
         maxBottom: Double = Double.POSITIVE_INFINITY,
         avoid: List<PanoramaLabels.Area> = emptyList(),
         visibleTop: Double = Double.NEGATIVE_INFINITY,
+        fovDeg: Double = PanoramaScreen.DEFAULT_FOV_DEG,
     ): List<Shown> {
         val dt = lastMs?.let { max(0L, nowMs - it) } ?: 0L
         lastMs = nowMs
+        // 拡大・縮小の限界を超えている間は山頂の移動だけを反映し、戻ったときに比べる倍率や位置も更新しない。
+        if (fovDeg !in PanoramaScreen.MIN_FOV_DEG..PanoramaScreen.MAX_FOV_DEG) {
+            animating = false
+            return currentLabels(ids, candidates)
+        }
         advance(nowMs, dt)
 
         // 画面から離れた山と、一覧から無くなった山は、位置が分からないのですぐに忘れる。
@@ -272,6 +278,10 @@ class PanoramaLabelTracker(private var showFirstImmediately: Boolean = false) {
         animating = rested.isNotEmpty() || passing.isNotEmpty() || blocked.values.any { nowMs - it < HOLD_MS } || entries.values.any {
             it.leaving || it.alpha < 1 || it.glide != 0.0 || it.overSince != null
         }
+        return currentLabels(ids, candidates)
+    }
+
+    private fun currentLabels(ids: List<String>, candidates: List<PanoramaLabels.Candidate>): List<Shown> {
         return candidates.indices.mapNotNull { i ->
             entries[ids[i]]?.let { Shown(i, candidates[i].bottom + it.offset + it.glide, it.pointer, it.alpha) }
         }
