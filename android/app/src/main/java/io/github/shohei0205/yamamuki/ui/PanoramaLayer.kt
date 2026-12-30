@@ -435,6 +435,7 @@ fun PanoramaScene(
                 width = text.size.width + padX * 2.0 + if (p.peak.mountain.displayTags.isEmpty()) 0f else tagMarkSpace(text),
                 height = max(text.size.height, rowHeight) + padY * 2.0,
                 peakY = screen.y(p.angleDeg),
+                tagged = p.peak.mountain.displayTags.isNotEmpty(),
             )
         }
         // 札は上の方位の目盛りと、左右の丸いボタンに重ねない。
@@ -455,6 +456,7 @@ fun PanoramaScene(
             minTop = chrome.labelTop.toPx().toDouble(),
             maxBottom = size.height - (DialGeometry.ORIGIN_BOTTOM_DP.dp + chrome.insetBottom).toPx().toDouble(),
             avoid = buttonAreas,
+            fovDeg = fovDeg,
             // 縦画面の最上部は不透明な帯に隠れる。
             // 見下ろしているときは、方位目盛りの裏に入った遠くの山の札を、目盛りの下に並べない(見たい手前の景色を隠すため)。
             visibleTop = when {

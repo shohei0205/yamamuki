@@ -50,6 +50,14 @@ data class PeakGroup<T>(val peak: T, val members: List<T>)
  *    新しく出す山は少し余白をとって判定し、境目で出たり消えたりしないようにする。
  */
 object PeakLayout {
+    /** 縮小の限界を超えている間は、代表の山とその仲間を選び直さず、画面に残る山の位置だけを更新する。 */
+    fun <T : Any> followGroups(previous: List<PeakGroup<T>>, current: Map<String, T>, id: (T) -> String): List<PeakGroup<T>> {
+        return previous.mapNotNull { group ->
+            val peak = current[id(group.peak)] ?: return@mapNotNull null
+            PeakGroup(peak, group.members.mapNotNull { current[id(it)] })
+        }
+    }
+
     /** 前回選んだ山の仰角に上乗せする値(°)。GPS の標高の揺れで、順位が入れ替わって点滅しないようにする。 */
     const val KEPT_BONUS_DEG = 0.3
 

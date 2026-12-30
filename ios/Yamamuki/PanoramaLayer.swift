@@ -238,7 +238,8 @@ struct PanoramaSceneView: View {
                 bottom: screen.y(p.angleDeg) - Double(Self.leader),
                 width: Double(pen.boxWidth(text)),
                 height: Double(pen.boxHeight(text, rowHeight: rowHeight)),
-                peakY: screen.y(p.angleDeg)
+                peakY: screen.y(p.angleDeg),
+                tagged: !p.peak.mountain.displayTags.isEmpty
             )
         }
         // 札は上の方位の目盛りと、左右の丸いボタンに重ねない。
@@ -258,7 +259,8 @@ struct PanoramaSceneView: View {
             avoid: buttonAreas,
             // 縦画面の最上部は不透明な帯に隠れる。
             // 見下ろしているときは、方位目盛りの裏に入った遠くの山の札を、目盛りの下に並べない(見たい手前の景色を隠すため)。
-            visibleTop: tiltDeg < 0 ? Double(chrome.labelTop) : chrome.skyBand ? DialGeometry.headerHeight : 0
+            visibleTop: tiltDeg < 0 ? Double(chrome.labelTop) : chrome.skyBand ? DialGeometry.headerHeight : 0,
+            fovDeg: fovDeg
         )
         let labels = placedLabels.map { placed in
             let c = candidates[placed.index]
