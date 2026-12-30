@@ -169,14 +169,13 @@ final class DroneTests: XCTestCase {
         let second = update(0.1, [c("a", 300, 200, 3), c("b", 330, 200, 3.5)])
         XCTAssertEqual(second["a"]!.bottom, 190)
         XCTAssertEqual(second["b"]!.bottom, first["b"]!.bottom)
-        // 場所を失った札は薄くなって消え、すぐには出し直さない。
+        // 山頂が画面の上端に寄って置けなくなった札は、薄くなって消え、戻ったらすぐに出し直す。
         var third = update(0.2, [c("a", 300, 20, 3)])
         XCTAssertEqual(third["a"]!.alpha, 0.75, accuracy: 0.01)
         for i in 3...8 { third = update(Double(i) / 10, [c("a", 300, 20, 3)]) }
         XCTAssertTrue(third.isEmpty)
-        XCTAssertTrue(update(1, [c("a", 300, 200, 3)]).isEmpty)
-        XCTAssertTrue(update(4, [c("a", 300, 200, 3)]).isEmpty)
-        XCTAssertEqual(update(5, [c("a", 300, 200, 3)]).count, 1)
+        _ = update(1, [c("a", 300, 200, 3)])
+        XCTAssertEqual(update(1.1, [c("a", 300, 200, 3)]).count, 1)
     }
 
     func test出したばかりの札は後から来た山に枠を譲らない() {
@@ -193,6 +192,26 @@ final class DroneTests: XCTestCase {
         // 4 秒たったら、優先の低い札から譲る。
         _ = shown(4.1, [("a", 3), ("b", 2), ("c", 9)])
         XCTAssertEqual(shown(4.6, [("a", 3), ("b", 2), ("c", 9)]), ["a", "c"])
+        // 譲った札は、枠が空いても、しばらく出し直さない。
+        XCTAssertEqual(shown(5, [("a", 3), ("b", 2)]), ["a"])
+        XCTAssertEqual(shown(9, [("a", 3), ("b", 2)]), ["a", "b"])
+        // ずっと目立つ山には、4 秒たつ前でも場所を空ける。出したばかりの b より、前からある a が先に譲る。
+        _ = shown(9.5, [("a", 3), ("b", 2), ("d", 30)])
+        _ = shown(10.5, [("a", 3), ("b", 2), ("d", 30)])
+        XCTAssertEqual(shown(11, [("a", 3), ("b", 2), ("d", 30)]), ["b", "d"])
+    }
+
+    func testまもなく画面から出る山の札は新しく出さない() {
+        let labels = DroneLabels()
+        func shown(_ time: Double, _ x: Double) -> Bool {
+            let c = DroneLabels.Candidate(id: "a", x: x, y: 200, width: 60, height: 18, priority: 1)
+            return !labels.update(time: time, candidates: [c], width: 700, height: 400, maxCount: 3, avoid: []).isEmpty
+        }
+        _ = labels.update(time: 0, candidates: [], width: 700, height: 400, maxCount: 3, avoid: [])
+        // 左へ毎秒 200 で動くと、1 秒ほどで左端にかかる。
+        for i in 1...12 { XCTAssertFalse(shown(Double(i) / 10, 440 - 20 * Double(i))) }
+        // 止まれば出す。
+        XCTAssertTrue(shown(1.3, 200))
     }
 
     func test見え隠れする山の札は点滅しない() {
