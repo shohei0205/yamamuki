@@ -1345,7 +1345,7 @@ object PanoramaLabels {
     /**
      * 札の大きさ。[x] は山頂の横の位置、[bottom] は 0 段目の札の下端、[width]・[height] は札の大きさ、[peakY] は山頂の縦の位置(画素)。
      */
-    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double, val peakY: Double = bottom)
+    data class Candidate(val x: Double, val bottom: Double, val width: Double, val height: Double, val peakY: Double = bottom, val tagged: Boolean = false)
 
     /**
      * 出す札。[index] は候補の番号、[bottom] は札の下端(画素)。[pointer] は、札から山頂へ線を引いて山頂に点を描くか。

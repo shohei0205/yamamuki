@@ -45,6 +45,14 @@ public struct PeakGroup<T> {
 ///    タグの数が同じなら前回描いた山を先に置くので、向きを変えても、描いている山が後から入ってきた山に押し出されない。
 ///    新しく出す山は少し余白をとって判定し、境目で出たり消えたりしないようにする。
 public enum PeakLayout {
+    /// 縮小の限界を超えている間は、代表の山とその仲間を選び直さず、画面に残る山の位置だけを更新する。
+    public static func followGroups<T>(_ previous: [PeakGroup<T>], current: [String: T], id: (T) -> String) -> [PeakGroup<T>] {
+        return previous.compactMap { group in
+            guard let peak = current[id(group.peak)] else { return nil }
+            return PeakGroup(peak: peak, members: group.members.compactMap { current[id($0)] })
+        }
+    }
+
     /// 前回選んだ山の仰角に上乗せする値(°)。GPS の標高の揺れで、順位が入れ替わって点滅しないようにする。
     public static let keptBonusDeg = 0.3
 
