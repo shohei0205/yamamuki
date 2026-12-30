@@ -161,9 +161,11 @@ public func elevationText(_ elevationM: Double?) -> String? {
     return "\(groupedInteger(Int(ele.rounded()))) m"
 }
 
-/// 詳細表示の緯度や経度の数値の部分。「35.36056°」。南緯・西経でも正の数にする。
+/// 緯度や経度の数値の部分。「35.36056°」。南緯・西経でも正の数にする。`fractionDigits` は小数点以下の桁数。
 /// 「北緯」「東経」などの語はアプリの文字列リソースで付ける。
-public func degreeText(_ deg: Double) -> String { String(format: "%.5f°", abs(deg)) }
+public func degreeText(_ deg: Double, fractionDigits: Int = 5) -> String {
+    String(format: "%.\(fractionDigits)f°", abs(deg))
+}
 
 /// 詳細表示の距離。1km 未満は「850 m」、以上は「12.3 km」。
 public func distanceText(_ distanceKm: Double) -> String {

@@ -23,6 +23,7 @@ final class MountainTextTests: XCTestCase {
         XCTAssertEqual(degreeText(fuji.longitude), "138.72739°")
         XCTAssertEqual(degreeText(-33.8688), "33.86880°")
         XCTAssertEqual(degreeText(-151.2093), "151.20930°")
+        XCTAssertEqual(degreeText(fuji.latitude, fractionDigits: 4), "35.3606°")
     }
 
     func testDistance() {
