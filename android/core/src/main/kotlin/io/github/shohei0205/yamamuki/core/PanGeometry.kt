@@ -8,6 +8,29 @@ import kotlin.math.*
 data class MapCenter(val latitude: Double, val longitude: Double)
 
 object PanGeometry {
+    /** 眺望の視点を山と同じ平面に投影する。地図の描画原点からの距離で、下が正。 */
+    fun fanOffset(observer: MapCenter, viewport: MapCenter, origin: MapCenter, heading: Double, scale: Double): PlanOffset {
+        val here = observerOffset(observer, viewport, heading)
+        val fromOrigin = observerOffset(observer, origin, heading)
+        return PlanOffset((here.x - fromOrigin.x) * scale, (fromOrigin.y - here.y) * scale)
+    }
+
+    /** 地図上で眺望の左端を描く角度。画面の右が 0°、時計回りが正。 */
+    fun fanStartDeg(aim: PanoramaAim, mapHeading: Double = 0.0): Double =
+        aim.headingDeg - mapHeading - 90.0 - aim.fovDeg / 2
+
+    /** 自動で消え始めた扇も、地図に触れたときの濃さから薄くする。 */
+    fun fanOpacity(autoOpacity: Double, touchOpacity: Double): Double = autoOpacity * touchOpacity
+
+    /** 北が上の地図で、中央から眺望の方角へ延ばした線と、地図の表示範囲の境界との交点。画面下が正。 */
+    fun bearingTip(heading: Double, halfWidth: Double, halfHeight: Double): PlanOffset {
+        val angle = Math.toRadians(heading)
+        val x = sin(angle)
+        val y = -cos(angle)
+        val scale = max(abs(x) / halfWidth.coerceAtLeast(1.0), abs(y) / halfHeight.coerceAtLeast(1.0))
+        return PlanOffset(x / scale, y / scale)
+    }
+
     /** 北が上とみなす角度の幅。 */
     const val NORTH_UP_TOLERANCE_DEG = 0.5
 

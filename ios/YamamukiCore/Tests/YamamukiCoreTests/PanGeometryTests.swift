@@ -5,6 +5,41 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanGeometryTests: XCTestCase {
+    func testFanFollowsMapWhileFading() {
+        for origin in [tokyo, MapCenter(35.7, 139.8)] {
+            let viewport = PanGeometry.centeredViewport(origin, heading: 0, rangeKm: range800, canvasHeight: 800)
+            let moved = PanGeometry.pan(tokyo, viewport: viewport, dx: 73, dy: -42, scale: 10, heading: 0)
+            let before = PanGeometry.fanOffset(tokyo, viewport: viewport, origin: origin, heading: 0, scale: 10)
+            let after = PanGeometry.fanOffset(tokyo, viewport: moved, origin: origin, heading: 0, scale: 10)
+            XCTAssertEqual(after.x - before.x, 73, accuracy: 1e-6)
+            XCTAssertEqual(after.y - before.y, -42, accuracy: 1e-6)
+        }
+        XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60), mapHeading: 90), -120)
+    }
+
+    func testTouchFadeNeverRestoresFadingFan() {
+        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 1), 0.4)
+        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 0.5), 0.2)
+        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 0), 0)
+        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0, touchOpacity: 0.5), 0)
+    }
+
+    func testFanMatchesPanoramaAcrossNorthAndAfterZoom() {
+        var aim = PanoramaAim(headingDeg: 350, fovDeg: 120)
+        XCTAssertEqual(PanGeometry.fanStartDeg(aim), 200)
+        aim.fovDeg = 15
+        XCTAssertEqual(PanGeometry.fanStartDeg(aim), 252.5)
+        XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60)), -30)
+    }
+
+    func testBearingTipKeepsDirectionWithinMap() {
+        let ne = PanGeometry.bearingTip(45, halfWidth: 100, halfHeight: 200)
+        XCTAssertEqual(ne.x, 100, accuracy: 1e-8)
+        XCTAssertEqual(ne.y, -100, accuracy: 1e-8)
+        XCTAssertEqual(PanGeometry.bearingTip(180, halfWidth: 100, halfHeight: 200).y, 200, accuracy: 1e-8)
+        XCTAssertEqual(PanGeometry.bearingTip(270, halfWidth: 100, halfHeight: 200).x, -100, accuracy: 1e-8)
+    }
+
     private let tokyo = MapCenter(35.696, 139.814)
     /// 高さ 800pt の画面で 1km = 10pt になる表示範囲。
     private let range800 = (800 - DialGeometry.chartInsetFor(originBottom: DialGeometry.originBottom)) / 10

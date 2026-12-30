@@ -73,6 +73,7 @@ import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import io.github.shohei0205.yamamuki.core.RingLabelGeometry
 import io.github.shohei0205.yamamuki.core.PanGeometry
+import io.github.shohei0205.yamamuki.core.PanoramaAim
 import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.MapCenter
 import io.github.shohei0205.yamamuki.core.PeakGroup
@@ -212,6 +213,8 @@ fun DialCanvas(
     mapShown: Boolean = false,
     /** 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。 */
     originBottom: Dp = DialGeometry.ORIGIN_BOTTOM_DP.dp,
+    bearingHint: Pair<MapCenter, PanoramaAim>? = null,
+    hintOpacity: () -> Float = { 1f },
 ) {
     val styles = remember(textScale) { DialTextStyles(textScale) }
     val texts = rememberDialTexts()
@@ -297,6 +300,14 @@ fun DialCanvas(
                     hitTargets.ringLabelHeading = headingDeg
                 }
                 if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, origin.y, textMeasurer, styles, texts)
+                if (bearingHint != null && latitude != null && longitude != null &&
+                    viewportLatitude != null && viewportLongitude != null) {
+                    val (hintOrigin, aim) = bearingHint
+                    val shift = PanGeometry.fanOffset(MapCenter(latitude, longitude),
+                        MapCenter(viewportLatitude, viewportLongitude), hintOrigin, headingDeg, pxPerKm.toDouble())
+                    val apex = mapOrigin + Offset(shift.x.toFloat(), shift.y.toFloat())
+                    drawPanoramaBearing(aim, apex, headingDeg, hintOpacity(), originBottom.toPx())
+                }
                 drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, origin.y, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
                     othersPanel = mapShown)
             } else {
@@ -1558,4 +1569,20 @@ private fun DialCanvasPreview() {
         rangeKm = DialGeometry.DEFAULT_RANGE_KM,
         modifier = Modifier.fillMaxSize().background(DialGround),
     )
+}
+
+/** 眺望で見ていた方角を山名の下に扇形で示す。 */
+private fun DrawScope.drawPanoramaBearing(aim: PanoramaAim, apex: Offset, heading: Double, opacity: Float, bottom: Float) {
+    val tip = PanGeometry.bearingTip(aim.headingDeg, center.x.toDouble(), (center.y - bottom).toDouble())
+    val radius = hypot(tip.x, tip.y).toFloat()
+    if (radius < 32.dp.toPx()) return
+    val fan = Color(0xFFF28C00)
+    val gradient = Brush.radialGradient(
+        0f to fan.copy(alpha = 0.4f),
+        0.55f to fan.copy(alpha = 0.26f),
+        1f to fan.copy(alpha = 0f),
+        center = apex, radius = radius,
+    )
+    drawArc(gradient, PanGeometry.fanStartDeg(aim, heading).toFloat(), aim.fovDeg.toFloat(), true,
+        apex - Offset(radius, radius), Size(2 * radius, 2 * radius), alpha = opacity)
 }

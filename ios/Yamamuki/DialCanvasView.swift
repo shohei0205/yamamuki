@@ -116,6 +116,10 @@ struct DialCanvasView: View, Animatable {
     let canFling: () -> Bool
     /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか。
     let separatesPinch: () -> Bool
+    let bearingHint: (origin: MapCenter, aim: PanoramaAim)?
+    var hintOpacity: Double
+    var touchOpacity: Double
+    let onMapTouch: () -> Void
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
     let onMountainTap: (NearbyMountain) -> Void
@@ -129,11 +133,13 @@ struct DialCanvasView: View, Animatable {
     @State private var animating = false
 
     /// モードを切り替えるときに、目盛りの出し入れと視野の扇の濃さを少しずつ変えて描き直す。
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(tapeHidden, viewFanAlpha) }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>> {
+        get { AnimatablePair(AnimatablePair(tapeHidden, viewFanAlpha), AnimatablePair(hintOpacity, touchOpacity)) }
         set {
-            tapeHidden = newValue.first
-            viewFanAlpha = newValue.second
+            tapeHidden = newValue.first.first
+            viewFanAlpha = newValue.first.second
+            hintOpacity = newValue.second.first
+            touchOpacity = newValue.second.second
         }
     }
 
@@ -151,7 +157,8 @@ struct DialCanvasView: View, Animatable {
         .padding(.bottom, -bottomBleed)
         .overlay {
             DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling,
-                             mapRangeKm: rangeKm, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform) { point in
+                             mapRangeKm: rangeKm, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform,
+                             onTouch: { if $0 { onMapTouch() } }) { point in
                 if hitTargets.hitsObserver(point, slop: 8) {
                     onObserverTap()
                 } else if let peak = hitTargets.find(point, slop: 8) {
@@ -210,6 +217,13 @@ struct DialCanvasView: View, Animatable {
             if gridStyle == .bearingLines {
                 drawBearingLabels(ctx, size: size, observer: observer, chartTop: chartTop, styles: styles)
             }
+            if let bearingHint, let here = observerLocation, let viewport = viewportLocation {
+                let shift = PanGeometry.fanOffset(MapCenter(here.latitude, here.longitude),
+                    viewport: MapCenter(viewport.latitude, viewport.longitude), origin: bearingHint.origin,
+                    heading: headingDeg, scale: Double(pxPerKm))
+                let apex = CGPoint(x: mapOrigin.x + CGFloat(shift.x), y: mapOrigin.y + CGFloat(shift.y))
+                drawPanoramaBearing(ctx, size: size, aim: bearingHint.aim, apex: apex)
+            }
             hitTargets.peaks = drawPeaks(ctx, size: size, observer: observer, pxPerKm: pxPerKm, chartTop: chartTop, styles: styles)
         } else {
             hitTargets.peaks = []
@@ -237,6 +251,29 @@ struct DialCanvasView: View, Animatable {
             drawHeadingReadout(tapeContext, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
                                fontSize: styles.readout, panelOpacity: mapShown ? mapPanelOpacity : 0.5)
         }
+    }
+
+    /// 眺望で見ていた方角を山名の下に扇形で示す。
+    private func drawPanoramaBearing(_ context: GraphicsContext, size: CGSize, aim: PanoramaAim, apex: CGPoint) {
+        var ctx = context
+        ctx.opacity = PanGeometry.fanOpacity(autoOpacity: hintOpacity, touchOpacity: touchOpacity)
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let tip = PanGeometry.bearingTip(aim.headingDeg, halfWidth: Double(center.x), halfHeight: Double(center.y - originBottom))
+        let radius = CGFloat(hypot(tip.x, tip.y))
+        guard radius >= 32 else { return }
+        var fan = Path()
+        fan.move(to: apex)
+        let start = PanGeometry.fanStartDeg(aim, mapHeading: headingDeg)
+        fan.addArc(center: apex, radius: radius, startAngle: .degrees(start),
+                   endAngle: .degrees(start + aim.fovDeg), clockwise: false)
+        fan.closeSubpath()
+        let tint = Color(hex: 0xF28C00)
+        let gradient = Gradient(stops: [
+            .init(color: tint.opacity(0.4), location: 0),
+            .init(color: tint.opacity(0.26), location: 0.55),
+            .init(color: tint.opacity(0), location: 1),
+        ])
+        ctx.fill(fan, with: .radialGradient(gradient, center: apex, startRadius: 0, endRadius: radius))
     }
 
     private func rotatedObserver(_ ctx: GraphicsContext, center: CGPoint) -> GraphicsContext {

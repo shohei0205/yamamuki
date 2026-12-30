@@ -13,6 +13,33 @@ public struct MapCenter: Equatable, Sendable {
 }
 
 public enum PanGeometry {
+    /// 眺望の視点を山と同じ平面に投影する。地図の描画原点からの距離で、下が正。
+    public static func fanOffset(_ observer: MapCenter, viewport: MapCenter, origin: MapCenter,
+                                 heading: Double, scale: Double) -> PlanOffset {
+        let here = observerOffset(observer, viewport: viewport, heading: heading)
+        let fromOrigin = observerOffset(observer, viewport: origin, heading: heading)
+        return PlanOffset(x: (here.x - fromOrigin.x) * scale, y: (fromOrigin.y - here.y) * scale)
+    }
+
+    /// 地図上で眺望の左端を描く角度。画面の右が 0°、時計回りが正。
+    public static func fanStartDeg(_ aim: PanoramaAim, mapHeading: Double = 0) -> Double {
+        aim.headingDeg - mapHeading - 90 - aim.fovDeg / 2
+    }
+
+    /// 自動で消え始めた扇も、地図に触れたときの濃さから薄くする。
+    public static func fanOpacity(autoOpacity: Double, touchOpacity: Double) -> Double {
+        autoOpacity * touchOpacity
+    }
+
+    /// 北が上の地図で、中央から眺望の方角へ延ばした線と、地図の表示範囲の境界との交点。画面下が正。
+    public static func bearingTip(_ heading: Double, halfWidth: Double, halfHeight: Double) -> PlanOffset {
+        let angle = heading * .pi / 180
+        let x = sin(angle)
+        let y = -cos(angle)
+        let scale = max(abs(x) / max(1, halfWidth), abs(y) / max(1, halfHeight))
+        return PlanOffset(x: x / scale, y: y / scale)
+    }
+
     /// 北が上とみなす角度の幅。
     public static let northUpToleranceDeg = 0.5
 
