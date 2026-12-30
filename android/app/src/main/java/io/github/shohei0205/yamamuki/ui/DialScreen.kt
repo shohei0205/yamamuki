@@ -454,7 +454,9 @@ fun DialScreen(
     val viewModeShown = viewModeType?.terrainOffered == true
     // 切り替えを置く下部中央のバー。眺望では横画面プレビューと方位モードの操作もここに出すので、切り替えが無くても出す。
     val viewModeBarShown = viewModeShown || panorama
-    LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
+    LaunchedEffect(panorama) { viewModel.setPanorama(panorama, canvasHeight) }
+    // 3D から戻るときは、位置と向きの復元が済んでから地図の画像を作り、方位盤を描く。
+    val dialReady = !panorama && !state.panorama
     // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
     val panoramaCacheKey = listOf(
         panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
@@ -902,11 +904,11 @@ fun DialScreen(
         // 地図のタイルを取りに行けるか。圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない。
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
-        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
+        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, dialReady, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             val offline = surfaceInstalled?.let { FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade) }
             when {
                 // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
-                panorama -> null
+                !dialReady -> null
                 dialOnlineSurface != null -> {
                     val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
@@ -947,7 +949,7 @@ fun DialScreen(
             bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
             chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),
             modifier = Modifier.fillMaxSize(),
-        ) else DialCanvas(
+        ) else if (dialReady) DialCanvas(
             headingDeg = heading ?: 0.0,
             compassHeadingDeg = compassHeading ?: heading ?: 0.0,
             headingUp = !state.exploring,

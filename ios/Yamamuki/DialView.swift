@@ -78,7 +78,8 @@ struct DialView: View {
                 dialGround.ignoresSafeArea()
                 SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer,
                     size: geometry.size, originBottom: originBottom, bottomBleed: geometry.safeAreaInsets.bottom)
-                PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh, headingDeg: panoramaHeading)
+                PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh,
+                               headingDeg: panoramaHeading, canvasHeight: Double(geometry.size.height))
                 // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
                 VStack(spacing: 0) {
                     (model.panorama ? Color(hex: panoramaTone.bandTop) : headerSkyTop).frame(height: geometry.safeAreaInsets.top)
