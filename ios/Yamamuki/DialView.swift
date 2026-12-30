@@ -785,7 +785,7 @@ struct DialView: View {
             tapeZoom: zoom, skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
-    /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻るアイコンと方位モードと
+    /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻る「×」と方位モードと
     /// 手動モードの切り替えのバー、右下に出典を置く。バーは触れたときだけ出す(`touchPreview`)。Android と同じ。
     @ViewBuilder private func previewOverlay(_ geometry: GeometryProxy) -> some View {
         VStack {
@@ -1188,24 +1188,33 @@ private struct CompassIcon: View {
     }
 }
 
-/// 山を映した端末のアイコン。`landscape` なら横長、違えば縦長。Android と同じ形。色は前景の色を使う。
+/// 山を映した横長の端末のアイコン(横画面プレビューを開く)。Android と同じ形。色は前景の色を使う。
 private struct PhoneIcon: View {
-    let landscape: Bool
-
     var body: some View {
         Canvas { context, size in
             let u = size.width / 28
-            let left: CGFloat = landscape ? 2 : 6
-            let top: CGFloat = landscape ? 6 : 2
-            let frame = CGRect(x: left * u, y: top * u, width: (28 - 2 * left) * u, height: (28 - 2 * top) * u)
+            let frame = CGRect(x: 2 * u, y: 6 * u, width: 24 * u, height: 16 * u)
             context.stroke(Path(roundedRect: frame, cornerRadius: 3 * u), with: .foreground, lineWidth: 2 * u)
-            let points: [(CGFloat, CGFloat)] = landscape
-                ? [(5, 19), (11, 10), (14.5, 15), (17, 12), (23, 19)]
-                : [(8.5, 20), (12.5, 11.5), (14.8, 15.5), (16.3, 13.5), (19.5, 20)]
+            let points: [(CGFloat, CGFloat)] = [(5, 19), (11, 10), (14.5, 15), (17, 12), (23, 19)]
             var mountains = Path()
             mountains.addLines(points.map { CGPoint(x: $0.0 * u, y: $0.1 * u) })
             mountains.closeSubpath()
             context.fill(mountains, with: .foreground)
+        }
+    }
+}
+
+/// 「×」のアイコン(横画面プレビューを閉じて縦画面に戻る)。Android と同じ形。色は前景の色を使う。
+private struct CloseIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let u = size.width / 28
+            var cross = Path()
+            cross.move(to: CGPoint(x: 6 * u, y: 6 * u))
+            cross.addLine(to: CGPoint(x: 22 * u, y: 22 * u))
+            cross.move(to: CGPoint(x: 22 * u, y: 6 * u))
+            cross.addLine(to: CGPoint(x: 6 * u, y: 22 * u))
+            context.stroke(cross, with: .foreground, style: StrokeStyle(lineWidth: 3 * u, lineCap: .round))
         }
     }
 }
@@ -1438,7 +1447,7 @@ private let viewModeIconWidth: CGFloat = 48
 /// バーの下地の不透明度。
 private let viewModeBarOpacity = 0.82
 
-/// 下部中央に置く横長のバー。下地は、景色や地図に馴染むよう半透明の白にする(影は半透明の下地に透けて濁るので付けない)。左端に縦画面と横画面プレビューの切り替え、右端に方位モードと手動モードの切り替えを置き、間に `toggle`
+/// 下部中央に置く横長のバー。下地は、景色や地図に馴染むよう半透明の白にする(影は半透明の下地に透けて濁るので付けない)。左端に横画面プレビューを開くアイコン(横画面プレビューでは、閉じて縦画面へ戻る「×」)、右端に方位モードと手動モードの切り替えを置き、間に `toggle`
 /// (縦画面では 2D/3D の切り替え、横画面プレビューでは無し)を挟む。両端のアイコンは `shown` のときだけ、幅を広げながら出す。
 /// 押せる範囲は見た目より上下に 6pt ずつ広げる。Android の ViewModeBar・PanoramaPreviewBar と同じ。
 private struct ViewModeBar<Toggle: View>: View {
@@ -1454,9 +1463,8 @@ private struct ViewModeBar<Toggle: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // 押したあとの画面の向きの端末を描く。
             icon(label: Strings.text(landscape ? "panorama_to_portrait" : "panorama_to_landscape"), action: onToggleOrientation) {
-                PhoneIcon(landscape: !landscape)
+                if landscape { CloseIcon() } else { PhoneIcon() }
             }
             toggle()
             // 方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。右下の
