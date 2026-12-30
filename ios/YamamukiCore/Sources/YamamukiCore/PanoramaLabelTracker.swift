@@ -211,9 +211,16 @@ public final class PanoramaLabelTracker {
 
         let waiting = ideal.map(\.index).filter { entries[ids[$0]] == nil && rested[ids[$0]] == nil }
         let fresh = waiting.filter { !leavingSoon($0) }
-        // 長く待った山には、後の順の札を後ろからどかして場所を空ける。先の順の札だけにふさがれているときは待つ。
-        for i in fresh where nowMs - (blocked[ids[i]] ?? nowMs) >= Self.holdMs {
+        // 後の順の札をどかすまで通常は 2 秒待つ。山頂の点が近く、幅の狭い札が画面の端から先に入ったときは、
+        // タグのある山を別の山と見間違えないよう、待たずに場所を空ける。
+        for i in fresh {
             let c = candidates[i]
+            if nowMs - (blocked[ids[i]] ?? nowMs) < Self.holdMs {
+                guard c.tagged, active.contains(where: { j in
+                    let other = candidates[j]
+                    return j > i && !other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2
+                }) else { continue }
+            }
             // 滑っている途中の札は、止まるまで待つ。
             let lower = active.filter {
                 $0 > i && entries[ids[$0]]?.leaving == false && entries[ids[$0]]?.glide == 0

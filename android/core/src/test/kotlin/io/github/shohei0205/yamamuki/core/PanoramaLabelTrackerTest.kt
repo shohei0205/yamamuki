@@ -284,4 +284,21 @@ class PanoramaLabelTrackerTest {
             assertFalse(tracker.animating, "$count peaks, seed $seed")
         }
     }
+
+    @Test
+    fun fujiDoesNotWaitBehindHakusandakeWhenTurning() {
+        val tracker = PanoramaLabelTracker()
+        fun frame(ms: Long, x: Double): List<PanoramaLabelTracker.Shown> {
+            // 左端から幅の狭い白山岳と周囲の札が先に入り、3 段とも埋まる。
+            val labels = listOf(0, 6, 12, 18).map { dx ->
+                PanoramaLabels.Candidate(x + dx, 200.0, if (dx == 0) 90.0 else 70.0, 20.0, peakY = 215.0, tagged = dx == 0)
+            }
+            return tracker.update(ms, listOf("富士山", "白山岳", "a", "b"), labels, width, 30, 0, edgeMargin = 8.0)
+        }
+        frame(0, 42.0)
+        assertEquals(listOf(1, 2, 3), frame(300, 42.0).map { it.index })
+        frame(1000, 300.0)
+        frame(1300, 300.0)
+        assertTrue(frame(1600, 300.0).any { it.index == 0 && it.tappable })
+    }
 }

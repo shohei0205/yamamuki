@@ -283,4 +283,22 @@ final class PanoramaLabelTrackerTests: XCTestCase {
             XCTAssertFalse(tracker.animating, "\(count) peaks, seed \(seed)")
         }
     }
+
+    func testFujiDoesNotWaitBehindHakusandakeWhenTurning() {
+        let tracker = PanoramaLabelTracker()
+        func frame(_ ms: Double, _ x: Double) -> [PanoramaLabelTracker.Shown] {
+            // 左端から幅の狭い白山岳と周囲の札が先に入り、3 段とも埋まる。
+            let labels = [0.0, 6, 12, 18].map { dx in
+                PanoramaLabels.Candidate(x: x + dx, bottom: 200, width: dx == 0 ? 90 : 70,
+                                         height: 20, peakY: 215, tagged: dx == 0)
+            }
+            return tracker.update(nowMs: ms, ids: ["富士山", "白山岳", "a", "b"], candidates: labels,
+                                  widthPx: 600, maxCount: 30, layoutKey: [0], edgeMargin: 8)
+        }
+        _ = frame(0, 42)
+        XCTAssertEqual(frame(300, 42).map(\.index), [1, 2, 3])
+        _ = frame(1000, 300)
+        _ = frame(1300, 300)
+        XCTAssertTrue(frame(1600, 300).contains { $0.index == 0 && $0.tappable })
+    }
 }

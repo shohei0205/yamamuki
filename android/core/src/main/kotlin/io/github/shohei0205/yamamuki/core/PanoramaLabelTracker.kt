@@ -5,6 +5,7 @@ package io.github.shohei0205.yamamuki.core
 
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -203,10 +204,16 @@ class PanoramaLabelTracker(private var showFirstImmediately: Boolean = false) {
         }
 
         val (passing, fresh) = ideal.keys.filter { !entries.containsKey(ids[it]) && ids[it] !in rested }.partition { leavingSoon(it) }
-        // 長く待った山には、後の順の札を後ろからどかして場所を空ける。先の順の札だけにふさがれているときは待つ。
+        // 後の順の札をどかすまで通常は 2 秒待つ。山頂の点が近く、幅の狭い札が画面の端から先に入ったときは、
+        // タグのある山を別の山と見間違えないよう、待たずに場所を空ける。
         for (i in fresh) {
-            if (nowMs - (blocked[ids[i]] ?: nowMs) < HOLD_MS) continue
             val c = candidates[i]
+            if (nowMs - (blocked[ids[i]] ?: nowMs) < HOLD_MS) {
+                if (!c.tagged || active.none { j ->
+                        val other = candidates[j]
+                        j > i && !other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2
+                    }) continue
+            }
             // 滑っている途中の札は、止まるまで待つ。
             val lower = active.filter {
                 val entry = entries.getValue(ids[it])

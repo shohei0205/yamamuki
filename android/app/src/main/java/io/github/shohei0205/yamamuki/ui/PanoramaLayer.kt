@@ -435,6 +435,7 @@ fun PanoramaScene(
                 width = text.size.width + padX * 2.0 + if (p.peak.mountain.displayTags.isEmpty()) 0f else tagMarkSpace(text),
                 height = max(text.size.height, rowHeight) + padY * 2.0,
                 peakY = screen.y(p.angleDeg),
+                tagged = p.peak.mountain.displayTags.isNotEmpty(),
             )
         }
         // 札は上の方位の目盛りと、左右の丸いボタンに重ねない。

@@ -276,7 +276,8 @@ struct PanoramaSceneView: View {
                 bottom: screen.y(p.angleDeg) - Double(Self.leader),
                 width: Double(text.width + text.markSpace + Self.padX * 2),
                 height: Double(max(text.height, rowHeight) + Self.padY * 2),
-                peakY: screen.y(p.angleDeg)
+                peakY: screen.y(p.angleDeg),
+                tagged: !p.peak.mountain.displayTags.isEmpty
             )
         }
         // 札は上の方位の目盛りと、左右の丸いボタンに重ねない。
