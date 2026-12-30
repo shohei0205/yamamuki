@@ -223,7 +223,7 @@ public final class PanoramaLabelTracker {
                       abs(other.x - c.x) < (other.width + c.width) / 2 + gap else { return false }
                 return !waitingForSpace || (!other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2)
             }
-            if waitingForSpace && lower.isEmpty { continue }
+            // 前衛の札が消えかけると候補から外れる。移動対象がなくても、空けた場所は主峰のために確保する。
             for count in 0...lower.count {
                 let removed = lower.suffix(count)
                 let removedBoxes = removed.map(boxOf)

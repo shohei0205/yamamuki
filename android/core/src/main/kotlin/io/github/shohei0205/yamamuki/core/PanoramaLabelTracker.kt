@@ -216,7 +216,7 @@ class PanoramaLabelTracker(private var showFirstImmediately: Boolean = false) {
                 j > i && !entry.leaving && entry.glide == 0.0 && abs(other.x - c.x) < (other.width + c.width) / 2 + gap &&
                     (!waitingForSpace || (!other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2))
             }
-            if (waitingForSpace && lower.isEmpty()) continue
+            // 前衛の札が消えかけると候補から外れる。移動対象がなくても、空けた場所は主峰のために確保する。
             for (count in 0..lower.size) {
                 val removed = lower.takeLast(count)
                 val removedBoxes = removed.map { boxOf(it) }
