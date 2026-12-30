@@ -270,7 +270,7 @@ private val PreviewRidgeTop = listOf(143.5f to 7.5f, 147.5f to 11f, 151.5f to 7.
 /** 左下の地点の飾り枠の帯の色。 */
 private val PreviewOriginPanel = Color(0xFF0E1822)
 
-/** 現在地から見た 3D の札([PositionCaption])の、緯度経度の小数点以下の桁数。動いているときも読めるよう、速く変わる桁を省く(約 10m)。 */
+/** 3D の景色に重ねる緯度経度の、小数点以下の桁数。動いているときも読めて、狭い画面でも 1 行に収まるようにする(約 10m)。 */
 private const val POSITION_FRACTION_DIGITS = 4
 
 /** 3D の景色に重ねる緯度・経度・標高の、英字の見出しの色。 */
@@ -1583,9 +1583,8 @@ internal fun elevationListLabel(elevationM: Double?): String =
 
 /** 詳細表示の緯度経度。狭い画面で途中で折り返さないよう、緯度と経度を改行で分ける。山と現在地で共通に使う。 */
 @Composable
-private fun coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n"): String {
-    return "${latitudeLabel(latitude)}$separator${longitudeLabel(longitude)}"
-}
+private fun coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n", fractionDigits: Int = 5): String =
+    "${latitudeLabel(latitude, fractionDigits)}$separator${longitudeLabel(longitude, fractionDigits)}"
 
 @Composable
 private fun latitudeLabel(latitude: Double, fractionDigits: Int = 5): String =
@@ -1774,13 +1773,13 @@ private fun PositionCaption(
         }
         PositionRow(
             R.string.panorama_position_latitude,
-            latitudeText(latitude, POSITION_FRACTION_DIGITS),
+            latitudeText(latitude),
             latitudeLabel(latitude, POSITION_FRACTION_DIGITS),
             textScale,
         )
         PositionRow(
             R.string.panorama_position_longitude,
-            longitudeText(longitude, POSITION_FRACTION_DIGITS),
+            longitudeText(longitude),
             longitudeLabel(longitude, POSITION_FRACTION_DIGITS),
             textScale,
         )
@@ -1823,7 +1822,7 @@ private fun PositionRow(@StringRes label: Int, value: String, spoken: String, te
 /** 山名の下に 1 行で出す緯度経度。[PositionCaption] と同じ英字の見出しと等幅の数字にし、読み上げは日本語にする。iOS の PositionText.line と同じ。 */
 @Composable
 private fun PositionLine(latitude: Double, longitude: Double, textScale: Float, style: TextStyle) {
-    val spoken = coordinateLabel(latitude, longitude, separator = "　")
+    val spoken = coordinateLabel(latitude, longitude, separator = "　", fractionDigits = POSITION_FRACTION_DIGITS)
     val latitudeTitle = stringResource(R.string.panorama_position_latitude)
     val longitudeTitle = stringResource(R.string.panorama_position_longitude)
     val label = positionLabelStyle(textScale)
@@ -1846,12 +1845,12 @@ private fun positionLabelStyle(textScale: Float) = SpanStyle(
 )
 
 @Composable
-private fun latitudeText(latitude: Double, fractionDigits: Int = 5): String =
-    stringResource(if (latitude >= 0) R.string.panorama_position_north else R.string.panorama_position_south, degreeText(latitude, fractionDigits))
+private fun latitudeText(latitude: Double): String =
+    stringResource(if (latitude >= 0) R.string.panorama_position_north else R.string.panorama_position_south, degreeText(latitude, POSITION_FRACTION_DIGITS))
 
 @Composable
-private fun longitudeText(longitude: Double, fractionDigits: Int = 5): String =
-    stringResource(if (longitude >= 0) R.string.panorama_position_east else R.string.panorama_position_west, degreeText(longitude, fractionDigits))
+private fun longitudeText(longitude: Double): String =
+    stringResource(if (longitude >= 0) R.string.panorama_position_east else R.string.panorama_position_west, degreeText(longitude, POSITION_FRACTION_DIGITS))
 
 /**
  * 縦画面の下部中央に出す、眺望を作った検索した山の札。横画面プレビューの左下の地点([PanoramaPreviewOrigin])と同じ飾り枠と文字で、

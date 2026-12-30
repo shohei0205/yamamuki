@@ -23,10 +23,10 @@ struct PositionCaption: View {
                 Text(title).tracking(1)
                     .font(.system(size: 11 * textScale, weight: .semibold))
             }
-            row(Strings.text("panorama_position_latitude"), PositionText.latitude(latitude, degrees(latitude)),
-                spoken: Strings.format(latitude >= 0 ? "detail_latitude_north" : "detail_latitude_south", degrees(latitude)))
-            row(Strings.text("panorama_position_longitude"), PositionText.longitude(longitude, degrees(longitude)),
-                spoken: Strings.format(longitude >= 0 ? "detail_longitude_east" : "detail_longitude_west", degrees(longitude)))
+            row(Strings.text("panorama_position_latitude"), PositionText.latitude(latitude),
+                spoken: Strings.format(latitude >= 0 ? "detail_latitude_north" : "detail_latitude_south", PositionText.degrees(latitude)))
+            row(Strings.text("panorama_position_longitude"), PositionText.longitude(longitude),
+                spoken: Strings.format(longitude >= 0 ? "detail_longitude_east" : "detail_longitude_west", PositionText.degrees(longitude)))
             if let elevationM {
                 let value = groupedInteger(Int(elevationM.rounded()))
                 row(Strings.text("panorama_position_altitude"), Strings.format("panorama_origin_elevation", value),
@@ -55,9 +55,6 @@ struct PositionCaption: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
     }
-
-    /// 動いているときも読めるよう、速く変わる桁を省いて小数点以下 4 桁(約 10m)までにする。
-    private func degrees(_ value: Double) -> String { degreeText(value, fractionDigits: 4) }
 }
 
 /// 3D の景色に重ねる緯度経度の、計器のような書き方。英字の見出しと等幅の数字にする。Android の positionLine と同じ。
@@ -65,12 +62,15 @@ enum PositionText {
     /// 英字の見出しの色。飾り枠の稜線の頂に合わせた、暗い帯の上で読める明るい橙。
     private static let labelColor = Color(hex: 0xFFB066)
 
-    static func latitude(_ value: Double, _ degrees: String) -> String {
-        Strings.format(value >= 0 ? "panorama_position_north" : "panorama_position_south", degrees)
+    /// 緯度経度の数値。動いているときも読めて、狭い画面でも 1 行に収まるよう、小数点以下 4 桁(約 10m)までにする。
+    static func degrees(_ value: Double) -> String { degreeText(value, fractionDigits: 4) }
+
+    static func latitude(_ value: Double) -> String {
+        Strings.format(value >= 0 ? "panorama_position_north" : "panorama_position_south", degrees(value))
     }
 
-    static func longitude(_ value: Double, _ degrees: String) -> String {
-        Strings.format(value >= 0 ? "panorama_position_east" : "panorama_position_west", degrees)
+    static func longitude(_ value: Double) -> String {
+        Strings.format(value >= 0 ? "panorama_position_east" : "panorama_position_west", degrees(value))
     }
 
     static func label(_ text: String, textScale: CGFloat) -> Text {
@@ -85,9 +85,9 @@ enum PositionText {
             Text(text).font(.system(size: 11 * textScale, weight: .medium, design: .monospaced))
         }
         return (label(Strings.text("panorama_position_latitude"), textScale: textScale)
-            + value("\u{00A0}" + Self.latitude(latitude, degreeText(latitude)) + "  ")
+            + value("\u{00A0}" + Self.latitude(latitude) + "  ")
             + label(Strings.text("panorama_position_longitude"), textScale: textScale)
-            + value("\u{00A0}" + Self.longitude(longitude, degreeText(longitude))))
-            .accessibilityLabel(coordinateLabel(latitude: latitude, longitude: longitude, separator: "　"))
+            + value("\u{00A0}" + Self.longitude(longitude)))
+            .accessibilityLabel(coordinateLabel(latitude: latitude, longitude: longitude, separator: "　", fractionDigits: 4))
     }
 }

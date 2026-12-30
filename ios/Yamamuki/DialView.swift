@@ -109,7 +109,7 @@ struct DialView: View {
                         altitudeM: model.viewpoint == nil && !landscape ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale,
-                        chrome: landscape ? previewChrome(geometry.safeAreaInsets)
+                        chrome: landscape ? previewChrome(geometry.safeAreaInsets, originHeight: previewOriginHeight)
                             : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.mapButtonsHeight),
                         onSwipe: { dx, dy in
                             let before = panoramaAim(geometry)
@@ -763,13 +763,10 @@ struct DialView: View {
     private static let previewTapeShare: CGFloat = 0.5
     /// 方位目盛りと、方位と標高の札を描く倍率。眺望を邪魔しないよう、縦画面より小さくする。
     private static let previewTapeZoom: CGFloat = 0.7
-    /// 左下の地点の札の、文字の高さの合計(文字サイズが標準のとき)。文字を大きくした分だけ、山名の札の下限を上げる。
-    private static let previewOriginTextHeight: CGFloat = 41
-    /// 現在地からの眺望で出す札(`PositionCaption`)の、文字の高さの合計。離れたときに見出しが増えても重ならないよう、見出しも入れる。
-    private static let previewPositionTextHeight: CGFloat = 62
-    /// 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。
-    private static let previewOriginOverhang: CGFloat = 4
-    private static let previewPositionOverhang: CGFloat = 27
+    /// 山名の札と、左下の地点の札の間。
+    private static let previewOriginGap: CGFloat = 2
+    /// 左下の地点の札の高さ。見出しの有無や文字の大きさ、折り返しで変わるので、描いたものを測る。
+    @State private var previewOriginHeight: CGFloat = 0
     /// 横画面プレビューの右下の出典の文字の大きさ。端末の設定の文字サイズに合わせて変わる。
     @ScaledMetric(relativeTo: .caption2) private var previewAttributionSize: CGFloat = 8
 
@@ -782,10 +779,9 @@ struct DialView: View {
         Self.previewReadoutTop(zoom: zoom) + 28 * CGFloat(model.settings.textScale) * zoom
     }
 
-    private func previewChrome(_ insets: EdgeInsets, zoom: CGFloat = previewTapeZoom) -> PanoramaChrome {
-        let summit = model.viewpoint != nil
-        let originTop = (summit ? Self.previewOriginOverhang : Self.previewPositionOverhang)
-            + (summit ? Self.previewOriginTextHeight : Self.previewPositionTextHeight) * CGFloat(max(0, model.settings.textScale - 1))
+    private func previewChrome(_ insets: EdgeInsets, originHeight: CGFloat, zoom: CGFloat = previewTapeZoom) -> PanoramaChrome {
+        // 左下の地点の札が山名の札のふだんの下限より上に出る分だけ、下限を上げる。
+        let originTop = max(0, originHeight + Self.previewMargin + Self.previewOriginGap - CGFloat(DialGeometry.originBottom))
         return PanoramaChrome(
             skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop(zoom: zoom),
             labelTop: insets.top + previewLabelTop(zoom: zoom), buttonsHeight: nil,
@@ -812,7 +808,13 @@ struct DialView: View {
             // 地点の札と出典が重ならないよう、バーの左右に分けて収める。
             HStack(alignment: .bottom, spacing: Self.previewMargin) {
                 Group {
-                    if let image = panorama.image { previewOrigin(image) }
+                    if let image = panorama.image {
+                        previewOrigin(image).background(GeometryReader { box in
+                            Color.clear
+                                .onAppear { previewOriginHeight = box.size.height }
+                                .onChange(of: box.size.height) { previewOriginHeight = $0 }
+                        })
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // 隠しているあいだは部品ごと取り除き、押したり読み上げたりできないようにする。場所はあけておく。
@@ -843,7 +845,10 @@ struct DialView: View {
     #if PROMO_EXPORT
     /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面よりさらに小さく描く。
     /// 文字や線は動画の解像度で描くので、小さくてもぼやけない。空いた分だけ、山名の札を上まで置ける。
-    private var promoChrome: PanoramaChrome { previewChrome(EdgeInsets(), zoom: 0.55) }
+    /// 書き出しでは札の高さを測れないので、山名と緯度経度が 1 行ずつの札の高さを、文字の大きさから見積もる。
+    private var promoChrome: PanoramaChrome {
+        previewChrome(EdgeInsets(), originHeight: 62 + 41 * CGFloat(max(0, model.settings.textScale - 1)), zoom: 0.55)
+    }
 
     /// 山頂から見た横画面プレビューを、1 コマずつ描いて動画に書き出す(`PanoramaExport`)。バーは描かない。
     @available(iOS 16, *)
