@@ -604,6 +604,13 @@ final class DialModel: ObservableObject {
         }
         return best
     }
+
+    /// 空撮の動画(`DroneExport`)で山名を出す山。設定の標高とグループで絞り込む。
+    func exportMountains() async -> [Mountain] {
+        let all = await cache.allMountains()
+        let groups = TagGroups.effective(selected: settings.peakGroups, groups: TagGroups.of(all.map(\.tags)))
+        return all.filter { $0.meetsMinElevation(settings.minElevationM) && $0.inTagGroups(groups) }
+    }
     #endif
 
     /// 検索画面の入力が変わった。
