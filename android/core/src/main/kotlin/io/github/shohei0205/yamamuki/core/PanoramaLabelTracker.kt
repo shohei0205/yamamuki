@@ -16,7 +16,7 @@ import kotlin.math.min
  * - 一度出した札は、向きを変えても段を変えない。新しく入る山の札を、今ある札を避けて置く。
  * - 数の上限からあふれた札は、[HOLD_MS] のあいだ残してから消す。そのあいだは上限より多く出る。
  * - 画面の横の端にかかった札は、すぐに消し始める。端での行き来で点滅しないよう、出すのは端から少し内側に入ってから。
- * - 今ある札に場所をふさがれて出せない山は、[HOLD_MS] 待ってから、じゃまをしている後の順の札をほかの段へ
+ * - 今ある札に場所をふさがれて出せない山は、通常は [HOLD_MS] 待ってから、じゃまをしている後の順の札をほかの段へ
  *   滑らせて出す。空いている段が無ければ、じゃまをしている札を消す。
  * - 新しく入る山の山頂を今ある札が隠すときは、その札を隠さない段へ滑らせる。空いている段が無ければ動かさない。
  * - 拡大・縮小のときは全体を並べ直し、札を新しい位置まで滑らせる。
@@ -204,21 +204,19 @@ class PanoramaLabelTracker(private var showFirstImmediately: Boolean = false) {
         }
 
         val (passing, fresh) = ideal.keys.filter { !entries.containsKey(ids[it]) && ids[it] !in rested }.partition { leavingSoon(it) }
-        // 後の順の札をどかすまで通常は 2 秒待つ。山頂の点が近く、幅の狭い札が画面の端から先に入ったときは、
-        // タグのある山を別の山と見間違えないよう、待たずに場所を空ける。
+        // 2 秒たつ前にタグのある山に場所を譲るのは、山頂の点が札の高さの半分以内にある、
+        // 順が後でタグのない札だけ。滑っている途中の札は止まるまで待つ。
         for (i in fresh) {
             val c = candidates[i]
-            if (nowMs - (blocked[ids[i]] ?: nowMs) < HOLD_MS) {
-                if (!c.tagged || active.none { j ->
-                        val other = candidates[j]
-                        j > i && !other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2
-                    }) continue
+            val waitingForSpace = nowMs - (blocked[ids[i]] ?: nowMs) < HOLD_MS
+            if (waitingForSpace && !c.tagged) continue
+            val lower = active.filter { j ->
+                val entry = entries.getValue(ids[j])
+                val other = candidates[j]
+                j > i && !entry.leaving && entry.glide == 0.0 && abs(other.x - c.x) < (other.width + c.width) / 2 + gap &&
+                    (!waitingForSpace || (!other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2))
             }
-            // 滑っている途中の札は、止まるまで待つ。
-            val lower = active.filter {
-                val entry = entries.getValue(ids[it])
-                it > i && !entry.leaving && entry.glide == 0.0 && abs(candidates[it].x - c.x) < (candidates[it].width + c.width) / 2 + gap
-            }
+            if (waitingForSpace && lower.isEmpty()) continue
             for (count in 0..lower.size) {
                 val removed = lower.takeLast(count)
                 val removedBoxes = removed.map { boxOf(it) }

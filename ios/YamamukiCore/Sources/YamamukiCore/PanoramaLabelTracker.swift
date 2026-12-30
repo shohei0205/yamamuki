@@ -9,7 +9,7 @@ import Foundation
 /// - 一度出した札は、向きを変えても段を変えない。新しく入る山の札を、今ある札を避けて置く。
 /// - 数の上限からあふれた札は、`holdMs` のあいだ残してから消す。そのあいだは上限より多く出る。
 /// - 画面の横の端にかかった札は、すぐに消し始める。端での行き来で点滅しないよう、出すのは端から少し内側に入ってから。
-/// - 今ある札に場所をふさがれて出せない山は、`holdMs` 待ってから、じゃまをしている後の順の札をほかの段へ
+/// - 今ある札に場所をふさがれて出せない山は、通常は `holdMs` 待ってから、じゃまをしている後の順の札をほかの段へ
 ///   滑らせて出す。空いている段が無ければ、じゃまをしている札を消す。
 /// - 新しく入る山の山頂を今ある札が隠すときは、その札を隠さない段へ滑らせる。空いている段が無ければ動かさない。
 /// - 拡大・縮小のときは全体を並べ直し、札を新しい位置まで滑らせる。
@@ -211,21 +211,19 @@ public final class PanoramaLabelTracker {
 
         let waiting = ideal.map(\.index).filter { entries[ids[$0]] == nil && rested[ids[$0]] == nil }
         let fresh = waiting.filter { !leavingSoon($0) }
-        // 後の順の札をどかすまで通常は 2 秒待つ。山頂の点が近く、幅の狭い札が画面の端から先に入ったときは、
-        // タグのある山を別の山と見間違えないよう、待たずに場所を空ける。
+        // 2 秒たつ前にタグのある山に場所を譲るのは、山頂の点が札の高さの半分以内にある、
+        // 順が後でタグのない札だけ。滑っている途中の札は止まるまで待つ。
         for i in fresh {
             let c = candidates[i]
-            if nowMs - (blocked[ids[i]] ?? nowMs) < Self.holdMs {
-                guard c.tagged, active.contains(where: { j in
-                    let other = candidates[j]
-                    return j > i && !other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2
-                }) else { continue }
+            let waitingForSpace = nowMs - (blocked[ids[i]] ?? nowMs) < Self.holdMs
+            if waitingForSpace && !c.tagged { continue }
+            let lower = active.filter { j in
+                let other = candidates[j]
+                guard j > i, entries[ids[j]]?.leaving == false, entries[ids[j]]?.glide == 0,
+                      abs(other.x - c.x) < (other.width + c.width) / 2 + gap else { return false }
+                return !waitingForSpace || (!other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2)
             }
-            // 滑っている途中の札は、止まるまで待つ。
-            let lower = active.filter {
-                $0 > i && entries[ids[$0]]?.leaving == false && entries[ids[$0]]?.glide == 0
-                    && abs(candidates[$0].x - c.x) < (candidates[$0].width + c.width) / 2 + gap
-            }
+            if waitingForSpace && lower.isEmpty { continue }
             for count in 0...lower.count {
                 let removed = lower.suffix(count)
                 let removedBoxes = removed.map(boxOf)
