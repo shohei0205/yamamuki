@@ -257,8 +257,10 @@ struct DialCanvasView: View, Animatable {
     private func drawPanoramaBearing(_ context: GraphicsContext, size: CGSize, aim: PanoramaAim, apex: CGPoint) {
         var ctx = context
         ctx.opacity = PanGeometry.fanOpacity(autoOpacity: hintOpacity, touchOpacity: touchOpacity)
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let tip = PanGeometry.bearingTip(aim.headingDeg, halfWidth: Double(center.x), halfHeight: Double(center.y - originBottom))
+        let halfWidth = Double(size.width) / 2
+        let halfHeight = (Double(size.height) - DialGeometry.chartTop) / 2
+        let tip = PanGeometry.bearingTip(aim.headingDeg - headingDeg, halfWidth: halfWidth, halfHeight: halfHeight,
+            fromCenter: PlanOffset(x: Double(apex.x) - halfWidth, y: Double(apex.y) - DialGeometry.chartTop - halfHeight))
         let radius = CGFloat(hypot(tip.x, tip.y))
         guard radius >= 32 else { return }
         var fan = Path()

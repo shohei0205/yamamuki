@@ -31,12 +31,15 @@ public enum PanGeometry {
         autoOpacity * touchOpacity
     }
 
-    /// 北が上の地図で、中央から眺望の方角へ延ばした線と、地図の表示範囲の境界との交点。画面下が正。
-    public static func bearingTip(_ heading: Double, halfWidth: Double, halfHeight: Double) -> PlanOffset {
+    /// 眺望の視点から画面上の正面方向へ引いた線が地図の端に届くまでの移動量。下が正。
+    public static func bearingTip(_ heading: Double, halfWidth: Double, halfHeight: Double,
+                                  fromCenter: PlanOffset = PlanOffset(x: 0, y: 0)) -> PlanOffset {
         let angle = heading * .pi / 180
         let x = sin(angle)
         let y = -cos(angle)
-        let scale = max(abs(x) / max(1, halfWidth), abs(y) / max(1, halfHeight))
+        let width = halfWidth - (x < 0 ? -fromCenter.x : fromCenter.x)
+        let height = halfHeight - (y < 0 ? -fromCenter.y : fromCenter.y)
+        let scale = max(abs(x) / max(1, width), abs(y) / max(1, height))
         return PlanOffset(x: x / scale, y: y / scale)
     }
 

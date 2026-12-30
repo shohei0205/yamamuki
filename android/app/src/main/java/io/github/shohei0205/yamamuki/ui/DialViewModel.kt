@@ -522,16 +522,11 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      * 眺望を出すか([on])を切り替える。出すときは手動位置モードをやめ、表示範囲の基準を双眼鏡の位置(現在地か検索した山頂)に置いて、
      * 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
      */
-    fun setPanorama(on: Boolean, manualOrigin: MapCenter? = null, canvasHeight: Double = 0.0) {
+    fun setPanorama(on: Boolean) {
         if (on == state.value.panorama) return
         northUpJob?.cancel()
         _state.update {
             when {
-                !on && manualOrigin != null -> {
-                    val center = PanGeometry.centeredViewport(manualOrigin, 0.0, it.rangeKm, canvasHeight, originBottomDp)
-                    it.copy(panorama = false, exploring = true, lockedHeading = 0.0,
-                        location = GeoPoint(center.latitude, center.longitude))
-                }
                 !on -> it.copy(panorama = false)
                 it.viewpoint != null -> it.copy(
                     panorama = true, returning = false,

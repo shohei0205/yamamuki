@@ -22,12 +22,15 @@ object PanGeometry {
     /** 自動で消え始めた扇も、地図に触れたときの濃さから薄くする。 */
     fun fanOpacity(autoOpacity: Double, touchOpacity: Double): Double = autoOpacity * touchOpacity
 
-    /** 北が上の地図で、中央から眺望の方角へ延ばした線と、地図の表示範囲の境界との交点。画面下が正。 */
-    fun bearingTip(heading: Double, halfWidth: Double, halfHeight: Double): PlanOffset {
+    /** 眺望の視点から画面上の正面方向へ引いた線が地図の端に届くまでの移動量。下が正。 */
+    fun bearingTip(heading: Double, halfWidth: Double, halfHeight: Double,
+        fromCenter: PlanOffset = PlanOffset(0.0, 0.0)): PlanOffset {
         val angle = Math.toRadians(heading)
         val x = sin(angle)
         val y = -cos(angle)
-        val scale = max(abs(x) / halfWidth.coerceAtLeast(1.0), abs(y) / halfHeight.coerceAtLeast(1.0))
+        val width = halfWidth - sign(x) * fromCenter.x
+        val height = halfHeight - sign(y) * fromCenter.y
+        val scale = max(abs(x) / width.coerceAtLeast(1.0), abs(y) / height.coerceAtLeast(1.0))
         return PlanOffset(x / scale, y / scale)
     }
 

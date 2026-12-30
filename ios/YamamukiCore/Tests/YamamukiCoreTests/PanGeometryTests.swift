@@ -5,6 +5,18 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanGeometryTests: XCTestCase {
+    func testFanOnRotatedMapStartsAwayFromCenter() {
+        let aim = PanoramaAim(headingDeg: 90, fovDeg: 60)
+        let offset = PlanOffset(x: 40, y: 150)
+        XCTAssertEqual(PanGeometry.fanStartDeg(aim, mapHeading: 90), -120)
+        func tip(_ heading: Double) -> PlanOffset {
+            PanGeometry.bearingTip(aim.headingDeg - heading, halfWidth: 100, halfHeight: 200, fromCenter: offset)
+        }
+        XCTAssertEqual(tip(90).y, -350, accuracy: 1e-8)
+        XCTAssertEqual(tip(0).x, 60, accuracy: 1e-8)
+        XCTAssertEqual(tip(180).x, -140, accuracy: 1e-8)
+    }
+
     func testFanFollowsMapWhileFading() {
         for origin in [tokyo, MapCenter(35.7, 139.8)] {
             let viewport = PanGeometry.centeredViewport(origin, heading: 0, rangeKm: range800, canvasHeight: 800)

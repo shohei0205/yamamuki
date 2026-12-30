@@ -323,8 +323,6 @@ struct PanoramaDriver: View {
     @ObservedObject var panorama: PanoramaModel
     let refresh: Int
     let headingDeg: Double
-    let manualOrigin: MapCenter?
-    let canvasHeight: Double
 
     /// 見えている山を選び直すきっかけ。地形の格子か山の一覧が変わったとき。
     private struct VisibleKey: Equatable {
@@ -335,7 +333,7 @@ struct PanoramaDriver: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .task(id: active) { model.setPanorama(active, manualOrigin: manualOrigin, canvasHeight: canvasHeight) }
+            .task(id: active) { model.setPanorama(active) }
             .task(id: request) { await panorama.update(request, onlineClient: model.onlineSurfaceClient) }
             .task(id: VisibleKey(grid: panorama.image.map { ObjectIdentifier($0.grid) }, mountains: model.mountains.map(\.mountain))) {
                 await panorama.updateVisible(model.mountains.map(\.mountain), headingDeg: headingDeg)

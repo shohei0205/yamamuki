@@ -6,6 +6,15 @@ package io.github.shohei0205.yamamuki.core
 import kotlin.test.*
 
 class PanGeometryTest {
+    @Test fun fanOnRotatedMapStartsAwayFromCenter() {
+        val aim = PanoramaAim(90.0, 60.0)
+        val offset = PlanOffset(40.0, 150.0)
+        assertEquals(-120.0, PanGeometry.fanStartDeg(aim, 90.0))
+        assertEquals(-350.0, PanGeometry.bearingTip(aim.headingDeg - 90.0, 100.0, 200.0, offset).y, 1e-8)
+        assertEquals(60.0, PanGeometry.bearingTip(aim.headingDeg, 100.0, 200.0, offset).x, 1e-8)
+        assertEquals(-140.0, PanGeometry.bearingTip(aim.headingDeg - 180.0, 100.0, 200.0, offset).x, 1e-8)
+    }
+
     @Test fun fanFollowsMapWhileFading() {
         for (origin in listOf(tokyo, MapCenter(35.7, 139.8))) {
             val viewport = PanGeometry.centeredViewport(origin, 0.0, range800, 800.0)

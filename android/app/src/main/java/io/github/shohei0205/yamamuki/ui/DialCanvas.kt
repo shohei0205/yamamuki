@@ -306,7 +306,7 @@ fun DialCanvas(
                     val shift = PanGeometry.fanOffset(MapCenter(latitude, longitude),
                         MapCenter(viewportLatitude, viewportLongitude), hintOrigin, headingDeg, pxPerKm.toDouble())
                     val apex = mapOrigin + Offset(shift.x.toFloat(), shift.y.toFloat())
-                    drawPanoramaBearing(aim, apex, headingDeg, hintOpacity(), originBottom.toPx())
+                    drawPanoramaBearing(aim, apex, headingDeg, hintOpacity(), chartTop)
                 }
                 drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, origin.y, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
                     othersPanel = mapShown)
@@ -1572,8 +1572,10 @@ private fun DialCanvasPreview() {
 }
 
 /** 眺望で見ていた方角を山名の下に扇形で示す。 */
-private fun DrawScope.drawPanoramaBearing(aim: PanoramaAim, apex: Offset, heading: Double, opacity: Float, bottom: Float) {
-    val tip = PanGeometry.bearingTip(aim.headingDeg, center.x.toDouble(), (center.y - bottom).toDouble())
+private fun DrawScope.drawPanoramaBearing(aim: PanoramaAim, apex: Offset, heading: Double, opacity: Float, top: Float) {
+    val halfHeight = (size.height - top) / 2.0
+    val tip = PanGeometry.bearingTip(aim.headingDeg - heading, center.x.toDouble(), halfHeight,
+        PlanOffset((apex.x - center.x).toDouble(), apex.y - top - halfHeight))
     val radius = hypot(tip.x, tip.y).toFloat()
     if (radius < 32.dp.toPx()) return
     val fan = Color(0xFFF28C00)

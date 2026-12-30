@@ -457,6 +457,7 @@ fun DialScreen(
     val viewModeShown = viewModeType?.terrainOffered == true
     // 切り替えを置く下部中央のバー。眺望では横画面プレビューと方位モードの操作もここに出すので、切り替えが無くても出す。
     val viewModeBarShown = viewModeShown || panorama
+    LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
     // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
     val panoramaCacheKey = listOf(
         panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
@@ -543,7 +544,6 @@ fun DialScreen(
     }
     LaunchedEffect(panorama) {
         if (panorama) bearingHint = null
-        viewModel.setPanorama(panorama, bearingHint?.first, canvasHeight)
         if (!panorama) {
             panoramaReturnJob?.cancel()
             panoramaReturnHeading = null
@@ -977,8 +977,6 @@ fun DialScreen(
             chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),
             modifier = Modifier.fillMaxSize(),
         ) else DialCanvas(
-            bearingHint = bearingHint?.takeIf { hintAim != null },
-            hintOpacity = { PanGeometry.fanOpacity(hintOpacity.value.toDouble(), touchOpacity.value.toDouble()).toFloat() },
             headingDeg = heading ?: 0.0,
             compassHeadingDeg = compassHeading ?: heading ?: 0.0,
             headingUp = !state.exploring,
@@ -1009,6 +1007,8 @@ fun DialScreen(
             surfaceShown = surfaceRenderer != null && (dialOnlineSurface == null || surfaceImage != null),
             mapShown = mapShown,
             originBottom = originBottom,
+            bearingHint = bearingHint?.takeIf { hintAim != null },
+            hintOpacity = { PanGeometry.fanOpacity(hintOpacity.value.toDouble(), touchOpacity.value.toDouble()).toFloat() },
         )
         // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す。広告を入れないビルドでは何も出さない(build.gradle.kts の ads)。
         // 横画面プレビューは、低い画面で眺望を広く見せるため、広告を出さない。

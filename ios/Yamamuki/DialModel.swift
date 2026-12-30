@@ -536,17 +536,11 @@ final class DialModel: ObservableObject {
 
     /// 眺望を出すか(`on`)を切り替える。出すときは手動位置モードをやめ、表示範囲の基準を双眼鏡の位置(現在地か検索した山頂)に置いて、
     /// 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
-    func setPanorama(_ on: Bool, manualOrigin: MapCenter?, canvasHeight: Double) {
+    func setPanorama(_ on: Bool) {
         guard on != panorama else { return }
         stopMoving()
         panorama = on
-        if !on, let manualOrigin {
-            let center = PanGeometry.centeredViewport(manualOrigin, heading: 0, rangeKm: rangeKm,
-                canvasHeight: canvasHeight, originBottom: originBottom)
-            location = GeoPoint(latitude: center.latitude, longitude: center.longitude, mslAltitudeM: nil)
-            lockedHeading = 0
-            exploring = true
-        } else if on {
+        if on {
             returning = false
             if let viewpoint {
                 location = GeoPoint(latitude: viewpoint.latitude, longitude: viewpoint.longitude, mslAltitudeM: viewpoint.elevationM)
