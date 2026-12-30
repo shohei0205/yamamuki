@@ -179,9 +179,23 @@ class PanoramaLabelTrackerTest {
     /** 上限を超える山を並べて 1 周し、濃さが急に変わらず、止まっている札どうしが重ならず、消えてすぐ戻る札が無いことを確かめる。 */
     @Test
     fun fullTurnHasNoBlinking() {
+        checkFullTurn(withTags = false)
+        checkFullTurn(withTags = true)
+    }
+
+    private fun checkFullTurn(withTags: Boolean) {
         val fov = 60.0
         val pxPerDeg = 844 / fov
-        val peaks = (0 until 600).map { i -> Triple("$i", (i * 137.508) % 360, (i * 53 % 300) / 100.0 - 1.5) }
+        data class Peak(val id: String, val bearing: Double, val angle: Double, val width: Double, val tagged: Boolean)
+        val peaks = mutableListOf<Peak>()
+        for (i in 0 until 600) {
+            val bearing = (i * 137.508) % 360
+            val angle = (i * 53 % 300) / 100.0 - 1.5
+            val tagged = withTags && i % 5 == 0
+            peaks += Peak("$i", bearing, angle, 40.0 + i * 17 % 60, tagged)
+            // 先に画面に入るよう、主峰より 0.5° 手前に幅の狭い前衛の札を置く。
+            if (tagged) peaks += Peak("front-$i", bearing - 0.5, angle, 40.0, false)
+        }
         for (speed in listOf(3.0, 10.0)) {
             val tracker = PanoramaLabelTracker()
             var before = emptyMap<String, Double>()
@@ -190,26 +204,27 @@ class PanoramaLabelTrackerTest {
             var ms = 0L
             while (ms * speed / 1000 < 380) {
                 val screen = PanoramaScreen(844.0, ms * speed / 1000 % 360, pxPerDeg, 195.0, 1.0)
-                val near = peaks.filter { abs(Heading.delta(screen.headingDeg, it.second)) < fov / 2 + 6 }
-                val candidates = near.map { (id, bearing, angle) ->
-                    PanoramaLabels.Candidate(screen.x(bearing), screen.y(angle) - 10, 40.0 + id.toInt() * 17 % 60, 23.0, screen.y(angle))
+                val near = peaks.filter { abs(Heading.delta(screen.headingDeg, it.bearing)) < fov / 2 + 6 }
+                val candidates = near.map { (_, bearing, angle, width, tagged) ->
+                    PanoramaLabels.Candidate(screen.x(bearing), screen.y(angle) - 10, width, 23.0, screen.y(angle),
+                        tagged = tagged)
                 }
-                val shown = tracker.update(ms, near.map { it.first }, candidates, 844.0, 15, 0, 8.0, minTop = 100.0, maxBottom = 330.0)
-                val now = shown.associate { near[it.index].first to it.alpha }
+                val shown = tracker.update(ms, near.map { it.id }, candidates, 844.0, 15, 0, 8.0, minTop = 100.0, maxBottom = 330.0)
+                val now = shown.associate { near[it.index].id to it.alpha }
                 for (id in now.keys + before.keys) {
                     assertTrue(abs((now[id] ?: 0.0) - (before[id] ?: 0.0)) <= 16.0 / PanoramaLabelTracker.FADE_MS + 1e-9, "$id at $ms")
                     if (id !in now) goneAt[id] = ms
                     if (id !in before) goneAt[id]?.let { assertTrue(ms - it > PanoramaLabelTracker.HOLD_MS - 100, "$id returned at $ms") }
                 }
                 // 札どうしが重なるのは、滑っている札がほかの札の前を通るあいだだけ。
-                val offsets = shown.associate { near[it.index].first to it.bottom - candidates[it.index].bottom }
+                val offsets = shown.associate { near[it.index].id to it.bottom - candidates[it.index].bottom }
                 val sliding = offsets.filter { (id, offset) -> abs(offset - (offsetsBefore[id] ?: offset)) > 0.01 }.keys
                 offsetsBefore = offsets
                 for (a in shown) for (b in shown) {
                     if (a.index >= b.index) continue
                     val across = abs(candidates[a.index].x - candidates[b.index].x) < (candidates[a.index].width + candidates[b.index].width) / 2
                     if (across && abs(a.bottom - b.bottom) < 22.9) {
-                        assertTrue(near[a.index].first in sliding || near[b.index].first in sliding, "overlap at $ms")
+                        assertTrue(near[a.index].id in sliding || near[b.index].id in sliding, "overlap at $ms")
                     }
                 }
                 before = now
@@ -283,5 +298,63 @@ class PanoramaLabelTrackerTest {
             }
             assertFalse(tracker.animating, "$count peaks, seed $seed")
         }
+    }
+
+    @Test
+    fun reservesSummitSpaceUntilNearbyLabelFades() {
+        val tracker = PanoramaLabelTracker(showFirstImmediately = true)
+        fun frame(ms: Long, start: Int): List<String> {
+            val ids = listOf("x", "主峰", "前衛", "a", "b").drop(start)
+            val labels = listOf(320.0, 300.0, 306.0, 312.0, 318.0).drop(start).map { x ->
+                PanoramaLabels.Candidate(x, 200.0, 70.0, 20.0, peakY = 215.0, tagged = x == 300.0)
+            }
+            return tracker.update(ms, ids, labels, width, 30, 0, edgeMargin = 8.0).map { ids[it.index] }
+        }
+        assertEquals(listOf("前衛", "a", "b"), frame(0, 2))
+        frame(1000, 1)
+        // 前衛の札が消えきる前に、主峰より先の順の山が入る。
+        frame(1100, 0)
+        assertEquals(listOf("主峰", "a", "b"), frame(1300, 0))
+    }
+
+    @Test
+    fun waitsForDistantOrUntaggedPeaks() {
+        for ((tagged, dx) in listOf(true to 11, false to 6)) {
+            val tracker = PanoramaLabelTracker(showFirstImmediately = true)
+            fun frame(ms: Long): List<Int> {
+                val labels = listOf(0, dx, 15, 20).map { offset ->
+                    PanoramaLabels.Candidate(300.0 + offset, 200.0, 80.0, 20.0, tagged = tagged && offset == 0)
+                }
+                val start = if (ms == 0L) 1 else 0
+                return tracker.update(ms, listOf("a", "b", "c", "d").drop(start), labels.drop(start),
+                    width, 30, 0, edgeMargin = 8.0).map { it.index + start }
+            }
+            frame(0)
+            frame(100)
+            assertEquals(listOf(1, 2, 3), frame(2099))
+            frame(2100)
+            assertTrue(0 in frame(2400))
+        }
+    }
+
+    @Test
+    fun fujiDoesNotWaitBehindHakusandakeWhenTurning() {
+        val tracker = PanoramaLabelTracker()
+        fun frame(ms: Long, x: Double): List<PanoramaLabelTracker.Shown> {
+            // 左端から幅の狭い白山岳と周囲の札が先に入り、3 段とも埋まる。
+            val labels = listOf(0, 6, 8, 18).map { dx ->
+                PanoramaLabels.Candidate(x + dx, 200.0, if (dx == 0) 90.0 else 70.0, 20.0, peakY = 215.0, tagged = dx == 0 || dx == 8)
+            }
+            return tracker.update(ms, listOf("富士山", "白山岳", "a", "b"), labels, width, 30, 0, edgeMargin = 8.0)
+        }
+        frame(0, 42.0)
+        assertEquals(listOf(1, 2, 3), frame(300, 42.0).map { it.index })
+        frame(1000, 300.0)
+        frame(1300, 300.0)
+        // 近くてもタグのある a と、離れた b は元の段に残す。
+        val shown = frame(1600, 300.0)
+        assertTrue(shown.any { it.index == 0 && it.tappable })
+        assertEquals(listOf(0, 2, 3), shown.map { it.index })
+        assertEquals(listOf(200.0, 176.0, 152.0), shown.map { it.bottom })
     }
 }

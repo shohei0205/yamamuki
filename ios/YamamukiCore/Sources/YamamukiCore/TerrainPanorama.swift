@@ -1334,13 +1334,15 @@ public enum PanoramaLabels {
         public let width: Double
         public let height: Double
         public let peakY: Double
+        public let tagged: Bool
 
-        public init(x: Double, bottom: Double, width: Double, height: Double, peakY: Double? = nil) {
+        public init(x: Double, bottom: Double, width: Double, height: Double, peakY: Double? = nil, tagged: Bool = false) {
             self.x = x
             self.bottom = bottom
             self.width = width
             self.height = height
             self.peakY = peakY ?? bottom
+            self.tagged = tagged
         }
     }
 
