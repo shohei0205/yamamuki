@@ -506,7 +506,8 @@ final class TerrainPanoramaTests: XCTestCase {
         func bottomY(_ fov: Double, _ width: Double, _ height: Double, _ skyline: Double, _ bottom: Double) -> Double {
             let pxPerDeg = PanoramaScreen.pxPerDeg(widthPx: width, fovDeg: fov)
             let horizon = PanoramaScreen.horizonY(heightPx: height, verticalPxPerDeg: pxPerDeg, skylineDeg: skyline)
-            return horizon - bottom * pxPerDeg
+            let screen = PanoramaScreen(widthPx: width, headingDeg: 0, pxPerDeg: pxPerDeg, horizonY: horizon)
+            return PanoramaPerspective(screen, height: height).y(0, bottom)
         }
         func fov(_ width: Double, _ height: Double, _ inset: Double, _ skyline: Double, _ bottom: Double) -> Double {
             PanoramaScreen.initialFov(widthPx: width, heightPx: height, bottomInsetPx: inset, skylineDeg: skyline, bottomDeg: bottom)
@@ -541,8 +542,9 @@ final class TerrainPanoramaTests: XCTestCase {
         let vertical = PanoramaScreen.pxPerDeg(widthPx: 870, fovDeg: lowered)
         XCTAssertGreaterThan(lowered, wide)
         XCTAssertLessThan(lowered, 120)
-        XCTAssertEqual(PanoramaScreen.horizonY(heightPx: 411, verticalPxPerDeg: vertical, skylineDeg: 1, skylineRatio: ratio)
-                       + 15 * vertical, 351, accuracy: 0.01)
+        let horizon = PanoramaScreen.horizonY(heightPx: 411, verticalPxPerDeg: vertical, skylineDeg: 1, skylineRatio: ratio)
+        let screen = PanoramaScreen(widthPx: 870, headingDeg: 0, pxPerDeg: vertical, horizonY: horizon)
+        XCTAssertEqual(PanoramaPerspective(screen, height: 411).y(0, -15), 351, accuracy: 0.01)
         // 大きさが決まる前は既定の幅
         XCTAssertEqual(fov(0, 0, 0, 1, -15), 60, accuracy: 1e-9)
     }

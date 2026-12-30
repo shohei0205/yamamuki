@@ -130,6 +130,8 @@ fun SurfaceDataSection(
     onHillshadeChange: (Boolean) -> Unit,
     onPanoramaDistanceChange: (Int) -> Unit,
     onPanoramaTimeChange: (PanoramaTime) -> Unit,
+    onPanoramaGpuChange: (Boolean) -> Unit,
+    onPanoramaPerspectiveChange: (Boolean) -> Unit,
     onOnlineSurfaceWifiOnlyChange: (Boolean) -> Unit,
     onUpdate: (SurfaceDataset) -> Unit,
     onDelete: (SurfaceDataset) -> Unit,
@@ -271,6 +273,23 @@ fun SurfaceDataSection(
                 onSelect = onPanoramaTimeChange,
             )
             HorizontalDivider()
+            if (Features.PANORAMA_RENDER_SWITCHES) {
+                SwitchRow(
+                    title = stringResource(R.string.settings_panorama_perspective),
+                    description = stringResource(R.string.settings_panorama_perspective_description),
+                    checked = settings.panoramaPerspective,
+                    onChange = onPanoramaPerspectiveChange,
+                )
+                HorizontalDivider()
+                SwitchRow(
+                    title = stringResource(R.string.settings_panorama_gpu),
+                    description = stringResource(R.string.settings_panorama_gpu_description),
+                    checked = settings.usePanoramaGpu,
+                    enabled = settings.panoramaPerspective,
+                    onChange = onPanoramaGpuChange,
+                )
+                HorizontalDivider()
+            }
         }
         SwitchRow(
             title = stringResource(R.string.settings_show_hillshade),

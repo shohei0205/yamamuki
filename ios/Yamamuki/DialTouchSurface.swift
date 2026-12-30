@@ -13,7 +13,7 @@ struct DialTouchSurface: UIViewRepresentable {
     let fling: FlingRunner
     /// 一本指のドラッグの移動と二本指の回転を、離したあとも慣性で動かし続けてよいか。拡大・縮小はいつでも続ける。
     let canFling: () -> Bool
-    /// 3D で、縦にも動かせるか(拡大中だけ true を返す)。nil なら 2D。3D では、横は `canFling`、縦はこれが true のときだけ速さを数え、
+    /// 3D で、縦にも動かせるか(透視投影か拡大中なら true を返す)。nil なら 2D。3D では、横は `canFling`、縦はこれが true のときだけ速さを数え、
     /// 動かせない向きに慣性が付かないようにする。二本指の回転の速さは数えない。
     var pansVertically: (() -> Bool)?
     /// 2D の表示範囲。拡縮の限界付近で回転を見分けるために使う。

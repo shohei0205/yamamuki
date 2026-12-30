@@ -1394,6 +1394,7 @@ internal fun DrawScope.drawTape(
     spanDeg: Double = TAPE_SPAN_DEG,
     /** 暗い空(眺望の夜)の上に描く。帯を暗く、線と文字を明るくする。 */
     dark: Boolean = false,
+    perspective: Boolean = false,
 ) {
     val panel = if (dark) TapePanelDark else Color.White
     val inkColor = if (dark) TapeInkDark else TapeInk
@@ -1430,7 +1431,9 @@ internal fun DrawScope.drawTape(
     )
     val labelBottom = tapeHeight - baseline - TAPE_MAJOR_TICK_DP.dp.toPx()
     for (tick in DialGeometry.tapeTicks(headingDeg, spanDeg, stepDeg)) {
-        val x = center + (tick.offsetDeg / spanDeg * size.width).toFloat()
+        val fraction = if (perspective) kotlin.math.tan(Math.toRadians(tick.offsetDeg)) / (2 * kotlin.math.tan(Math.toRadians(half)))
+            else tick.offsetDeg / spanDeg
+        val x = center + (fraction * size.width).toFloat()
         // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
         val edge = (kotlin.math.abs(tick.offsetDeg) / half).toFloat().coerceAtMost(1f)
         val ink = inkColor.copy(alpha = 1f - 0.4f * edge * edge)

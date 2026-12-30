@@ -74,6 +74,19 @@ targets:
         Debug:
           ADS_ENABLED: "NO"
           ANALYTICS_ENABLED: "NO"
+  YamamukiTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [YamamukiTests]
+    dependencies:
+      - target: Yamamuki
+      - package: YamamukiCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.shohei0205.yamamuki.tests
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
   # 画面を実際に操作する UI テスト(XCUITest)。実機でもシミュレータでも動く。
   YamamukiUITests:
     type: bundle.ui-testing
@@ -94,13 +107,14 @@ schemes:
     build:
       targets:
         Yamamuki: all
+        YamamukiTests: [test]
         YamamukiUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       gatherCoverageData: false
-      targets: [YamamukiUITests]
+      targets: [YamamukiTests, YamamukiUITests]
       # UI テストが終わると Xcode が山むきを終了させ、実機ではテスト用アプリの黒い画面が残る。
       # すぐ続けて触れるよう、テストした端末で山むきを起動し直す。起動できなくてもテストの結果は変えない。
       postActions:

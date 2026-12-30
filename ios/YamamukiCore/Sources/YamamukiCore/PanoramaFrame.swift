@@ -35,10 +35,11 @@ public struct PanoramaFrame: Equatable, Sendable {
     public let initialFovDeg: Double
     public let skylineRatio: Double
     public let verticalScale: Double
+    public let perspective: Bool
 
     public init(
         widthPx: Double, heightPx: Double, bottomInsetPx: Double, skylineDeg: Double, highestDeg: Double, bottomDeg: Double,
-        initialFovDeg: Double, skylineRatio: Double = PanoramaScreen.skylineRatio, verticalScale: Double = 1
+        initialFovDeg: Double, skylineRatio: Double = PanoramaScreen.skylineRatio, verticalScale: Double = 1, perspective: Bool = true
     ) {
         self.widthPx = widthPx
         self.heightPx = heightPx
@@ -49,6 +50,7 @@ public struct PanoramaFrame: Equatable, Sendable {
         self.initialFovDeg = initialFovDeg
         self.skylineRatio = skylineRatio
         self.verticalScale = verticalScale
+        self.perspective = perspective
     }
 
     /// ピンチするまでと比べた倍率。1 より大きければ拡大中。
@@ -60,18 +62,23 @@ public struct PanoramaFrame: Equatable, Sendable {
         PanoramaScreen.horizonY(heightPx: heightPx, verticalPxPerDeg: verticalPxPerDeg(fovDeg), skylineDeg: skylineDeg, skylineRatio: skylineRatio)
     }
 
-    /// 上下にずらせる角度の範囲。見下ろす側は、画像の下端がふだんの高さ(`bottomInsetPx`)に来るまで、見上げる側は、最も高い稜線が
-    /// ふだんの稜線の高さに来るまで。拡大していなければずらせず、倍率が `fullRangeZoom` になるまで少しずつ広げる
-    /// (縮小して元の倍率に戻すとき、景色が跳ばずに元の高さへ戻るように)。
+    /// 上下移動の基準は、画像の下端と最も高い稜線がそれぞれふだんの高さに来る位置。
+    /// 透視投影では左右の端ほど山が大きく映るため、上下ともにさらに画面の高さの 20 % まで動かせる。
+    /// この 20 % は縮小しても残し、地形に応じた分だけを 1 倍から `fullRangeZoom` 倍まで徐々に広げる。
     public func tiltRange(fovDeg: Double) -> ClosedRange<Double> {
         let zoom = zoom(fovDeg: fovDeg)
-        if widthPx <= 0 || !(zoom > 1) || skylineDeg.isNaN || highestDeg.isNaN || bottomDeg.isNaN { return 0...0 }
+        if widthPx <= 0 || heightPx <= 0 || !zoom.isFinite || zoom <= 0 || skylineDeg.isNaN || highestDeg.isNaN || bottomDeg.isNaN { return 0...0 }
         let vertical = verticalPxPerDeg(fovDeg)
+        if zoom <= 1 && !perspective { return 0...0 }
+        let extra = perspective ? heightPx * 0.20 / vertical : 0
+        if zoom <= 1 { return (-extra)...extra }
         let base = baseHorizonY(fovDeg)
         let opened = min(1, log(zoom) / log(Self.fullRangeZoom))
-        let down = min(0, (heightPx - bottomInsetPx - base) / vertical + bottomDeg)
-        let up = max(0, (heightPx * skylineRatio - base) / vertical + highestDeg)
-        return (down * opened)...(up * opened)
+        let focal = PanoramaPerspective.focalLength(widthPx, fovDeg) * verticalScale
+        func rise(_ angle: Double) -> Double { perspective ? focal * tan(min(89, angle) * .pi / 180) : angle * vertical }
+        let down = min(0, (heightPx - bottomInsetPx - base + rise(bottomDeg)) / vertical)
+        let up = max(0, (heightPx * skylineRatio - base + rise(highestDeg)) / vertical)
+        return (down * opened - extra)...(up * opened + extra)
     }
 
     /// `aim` のずれを、ずらせる範囲に収めたもの。
@@ -117,13 +124,14 @@ public struct PanoramaFrame: Equatable, Sendable {
     /// 残るようにする。上下はずらせる範囲で合わせ、左右は `turns`(手動モード)のときだけ合わせる(方位モードの向きは端末で決まる)。
     public func pinched(_ aim: PanoramaAim, zoom: Double, fromX: Double, fromY: Double, toX: Double, toY: Double, turns: Bool) -> PanoramaAim {
         guard widthPx > 0, fromX.isFinite, fromY.isFinite, toX.isFinite, toY.isFinite else { return aim }
-        let before = screen(aim)
-        let elevation = (before.horizonY - fromY) / (before.pxPerDeg * verticalScale)
+        let before = PanoramaPerspective(screen(aim), height: heightPx, enabled: perspective)
         let fov = PanoramaScreen.zoomedFov(aim.fovDeg, zoom: zoom)
-        let heading = !turns ? aim.headingDeg : Heading.normalize(
-            aim.headingDeg + (fromX - widthPx / 2) / before.pxPerDeg
-                - (toX - widthPx / 2) / PanoramaScreen.pxPerDeg(widthPx: widthPx, fovDeg: fov))
-        return fit(PanoramaAim(headingDeg: heading, fovDeg: fov, tiltDeg: elevation + (toY - baseHorizonY(fov)) / verticalPxPerDeg(fov)))
+        let next = PanoramaAim(headingDeg: aim.headingDeg, fovDeg: fov, tiltDeg: 0)
+        let after = PanoramaPerspective(screen(next), height: heightPx, enabled: perspective)
+        let delta = turns ? after.offset(toX) : before.offset(fromX)
+        let heading = turns ? Heading.normalize(aim.headingDeg + before.offset(fromX) - delta) : aim.headingDeg
+        let y = after.y(delta, before.elevation(fromX, fromY))
+        return fit(PanoramaAim(headingDeg: heading, fovDeg: fov, tiltDeg: (toY - y) / verticalPxPerDeg(fov)))
     }
 }
 

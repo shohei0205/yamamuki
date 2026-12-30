@@ -29,6 +29,7 @@ data class PanoramaFrame(
     val initialFovDeg: Double,
     val skylineRatio: Double = PanoramaScreen.SKYLINE_RATIO,
     val verticalScale: Double = 1.0,
+    val perspective: Boolean = true,
 ) {
     /** ピンチするまでと比べた倍率。1 より大きければ拡大中。 */
     fun zoom(fovDeg: Double): Double = initialFovDeg / fovDeg
@@ -39,19 +40,24 @@ data class PanoramaFrame(
         PanoramaScreen.horizonY(heightPx, verticalPxPerDeg(fovDeg), skylineDeg, skylineRatio)
 
     /**
-     * 上下にずらせる角度の範囲。見下ろす側は、画像の下端がふだんの高さ([bottomInsetPx])に来るまで、見上げる側は、最も高い稜線が
-     * ふだんの稜線の高さに来るまで。拡大していなければずらせず、倍率が [FULL_RANGE_ZOOM] になるまで少しずつ広げる
-     * (縮小して元の倍率に戻すとき、景色が跳ばずに元の高さへ戻るように)。
+     * 上下移動の基準は、画像の下端と最も高い稜線がそれぞれふだんの高さに来る位置。
+     * 透視投影では左右の端ほど山が大きく映るため、上下ともにさらに画面の高さの 20 % まで動かせる。
+     * この 20 % は縮小しても残し、地形に応じた分だけを 1 倍から [FULL_RANGE_ZOOM] 倍まで徐々に広げる。
      */
     fun tiltRange(fovDeg: Double): ClosedFloatingPointRange<Double> {
         val zoom = zoom(fovDeg)
-        if (widthPx <= 0 || zoom <= 1 || skylineDeg.isNaN() || highestDeg.isNaN() || bottomDeg.isNaN()) return 0.0..0.0
+        if (widthPx <= 0 || heightPx <= 0 || !zoom.isFinite() || zoom <= 0 || skylineDeg.isNaN() || highestDeg.isNaN() || bottomDeg.isNaN()) return 0.0..0.0
         val vertical = verticalPxPerDeg(fovDeg)
+        if (zoom <= 1 && !perspective) return 0.0..0.0
+        val extra = if (perspective) heightPx * 0.20 / vertical else 0.0
+        if (zoom <= 1) return -extra..extra
         val base = baseHorizonY(fovDeg)
         val opened = min(1.0, ln(zoom) / ln(FULL_RANGE_ZOOM))
-        val down = min(0.0, (heightPx - bottomInsetPx - base) / vertical + bottomDeg)
-        val up = max(0.0, (heightPx * skylineRatio - base) / vertical + highestDeg)
-        return down * opened..up * opened
+        val focal = PanoramaPerspective.focalLength(widthPx, fovDeg) * verticalScale
+        fun rise(angle: Double) = if (perspective) focal * kotlin.math.tan(Math.toRadians(angle.coerceAtMost(89.0))) else angle * vertical
+        val down = min(0.0, (heightPx - bottomInsetPx - base + rise(bottomDeg)) / vertical)
+        val up = max(0.0, (heightPx * skylineRatio - base + rise(highestDeg)) / vertical)
+        return (down * opened - extra)..(up * opened + extra)
     }
 
     /** [aim] のずれを、ずらせる範囲に収めたもの。 */
@@ -95,14 +101,14 @@ data class PanoramaFrame(
      */
     fun pinched(aim: PanoramaAim, zoom: Double, fromX: Double, fromY: Double, toX: Double, toY: Double, turns: Boolean): PanoramaAim {
         if (widthPx <= 0 || !fromX.isFinite() || !fromY.isFinite() || !toX.isFinite() || !toY.isFinite()) return aim
-        val before = screen(aim)
-        val elevation = (before.horizonY - fromY) / (before.pxPerDeg * verticalScale)
+        val before = PanoramaPerspective(screen(aim), heightPx, perspective)
         val fov = PanoramaScreen.zoomedFov(aim.fovDeg, zoom.toFloat())
-        val vertical = verticalPxPerDeg(fov)
-        val heading = if (!turns) aim.headingDeg else Heading.normalize(
-            aim.headingDeg + (fromX - widthPx / 2) / before.pxPerDeg - (toX - widthPx / 2) / PanoramaScreen.pxPerDeg(widthPx, fov),
-        )
-        return fit(PanoramaAim(heading, fov, elevation + (toY - baseHorizonY(fov)) / vertical))
+        val next = aim.copy(fovDeg = fov, tiltDeg = 0.0)
+        val after = PanoramaPerspective(screen(next), heightPx, perspective)
+        val delta = if (turns) after.offset(toX) else before.offset(fromX)
+        val heading = if (turns) Heading.normalize(aim.headingDeg + before.offset(fromX) - delta) else aim.headingDeg
+        val y = after.y(delta, before.elevation(fromX, fromY))
+        return fit(PanoramaAim(heading, fov, (toY - y) / verticalPxPerDeg(fov)))
     }
 
     companion object {

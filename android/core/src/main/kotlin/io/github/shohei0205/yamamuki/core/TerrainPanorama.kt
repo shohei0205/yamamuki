@@ -1282,12 +1282,15 @@ data class PanoramaScreen(
             minDeg: Double = MIN_INITIAL_FOV_DEG,
             maxDeg: Double = DEFAULT_FOV_DEG,
             skylineRatio: Double = SKYLINE_RATIO,
+            perspective: Boolean = true,
         ): Double {
             val target = heightPx - bottomInsetPx
             // 方位の幅が狭いほど画像の下端は下がるので、下端が target を越えない最も狭い幅を二分探索で求める。
             fun fits(fov: Double): Boolean {
                 val vertical = widthPx / fov * verticalScale
-                return horizonY(heightPx, vertical, skylineDeg, skylineRatio) - bottomDeg * vertical <= target
+                val focal = PanoramaPerspective.focalLength(widthPx, fov)
+                val rise = if (perspective) focal * kotlin.math.tan(Math.toRadians(bottomDeg)) * verticalScale else bottomDeg * vertical
+                return horizonY(heightPx, vertical, skylineDeg, skylineRatio) - rise <= target
             }
             if (widthPx <= 0 || heightPx <= 0 || !fits(maxDeg)) return maxDeg
             if (fits(minDeg)) return minDeg

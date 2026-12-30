@@ -228,6 +228,14 @@ struct SurfaceDataForm: View {
                         label: { $0.label },
                         description: Strings.text("settings_panorama_time_description")
                     ) { surface.setPanoramaTime($0) }
+                    #if DEBUG
+                    Toggle(isOn: Binding(get: { settings.panoramaPerspective }, set: { surface.setPanoramaPerspective($0) })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(Strings.text("settings_panorama_perspective"))
+                            Text(Strings.text("settings_panorama_perspective_description")).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    #endif
                 }
                 Toggle(isOn: Binding(get: { settings.showHillshade }, set: { surface.setHillshade($0) })) {
                     VStack(alignment: .leading, spacing: 4) {

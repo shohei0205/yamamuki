@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
+import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.data.PeakDataStore
 import io.github.shohei0205.yamamuki.core.DialGeometry
@@ -33,6 +34,8 @@ data class Settings(
     val panoramaDistanceKm: Int = TerrainPanorama.DEFAULT_DISTANCE_KM,
     /** 眺望の空と山肌の色を、どの時間帯に合わせるか。 */
     val panoramaTime: PanoramaTime = PanoramaTime.AUTO,
+    val panoramaGpu: Boolean = true,
+    val panoramaPerspective: Boolean = true,
     /** 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。 */
     val maxPeaks: Int = 15,
     /** 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。 */
@@ -86,6 +89,9 @@ data class Settings(
      */
     val showPanorama: Boolean = false,
 ) {
+    /** 正距円筒表示の間も、透視投影に戻したときの GPU 描画の選択は残す。 */
+    val usePanoramaGpu: Boolean get() = panoramaPerspective && panoramaGpu
+
     /** 地表の選択(表示する地表と、使うオフラインデータ)。 */
     val surfaceSelection: SurfaceSelection get() = SurfaceSelection(showSurface, surfaceType, surfaceDataset, onlineSurface)
 
@@ -169,6 +175,12 @@ class AppSettings(private val context: Context) {
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
             .putInt(KEY_PANORAMA_DISTANCE, next.panoramaDistanceKm)
             .putString(KEY_PANORAMA_TIME, next.panoramaTime.name)
+            .apply {
+                if (Features.PANORAMA_RENDER_SWITCHES) {
+                    putBoolean(KEY_PANORAMA_GPU, next.panoramaGpu)
+                    putBoolean(KEY_PANORAMA_PERSPECTIVE, next.panoramaPerspective)
+                }
+            }
             .putInt(KEY_MAX_PEAKS, next.maxPeaks)
             .putFloat(KEY_TEXT_SCALE, next.textScale)
             .putString(KEY_GRID_STYLE, next.gridStyle.name)
@@ -235,6 +247,9 @@ class AppSettings(private val context: Context) {
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn),
             panoramaDistanceKm = prefs.getInt(KEY_PANORAMA_DISTANCE, d.panoramaDistanceKm)
                 .takeIf { it in TerrainPanorama.DISTANCE_CHOICES_KM } ?: d.panoramaDistanceKm,
+            panoramaPerspective = !Features.PANORAMA_RENDER_SWITCHES ||
+                prefs.getBoolean(KEY_PANORAMA_PERSPECTIVE, d.panoramaPerspective),
+            panoramaGpu = !Features.PANORAMA_RENDER_SWITCHES || prefs.getBoolean(KEY_PANORAMA_GPU, d.panoramaGpu),
             panoramaTime = PanoramaTime.entries.firstOrNull { it.name == prefs.getString(KEY_PANORAMA_TIME, null) } ?: d.panoramaTime,
             // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
             maxPeaks = prefs.getInt(KEY_MAX_PEAKS, d.maxPeaks).coerceIn(Settings.MAX_PEAKS_RANGE),
@@ -271,6 +286,8 @@ class AppSettings(private val context: Context) {
         private const val KEY_MIN_ELEVATION = "min_elevation_m"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_PANORAMA_DISTANCE = "panorama_distance_km"
+        private const val KEY_PANORAMA_PERSPECTIVE = "panorama_perspective"
+        private const val KEY_PANORAMA_GPU = "panorama_gpu"
         private const val KEY_PANORAMA_TIME = "panorama_time"
         private const val KEY_MAX_PEAKS = "max_peaks"
         private const val KEY_TEXT_SCALE = "text_scale"

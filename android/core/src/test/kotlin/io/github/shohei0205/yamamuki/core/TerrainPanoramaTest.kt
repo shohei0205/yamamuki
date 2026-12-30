@@ -543,7 +543,8 @@ class TerrainPanoramaTest {
         // 画像の下端が、画面の下端から inset の高さに来る。
         fun bottomY(fov: Double, width: Double, height: Double, skyline: Double, bottom: Double): Double {
             val pxPerDeg = PanoramaScreen.pxPerDeg(width, fov)
-            return PanoramaScreen.horizonY(height, pxPerDeg, skyline) - bottom * pxPerDeg
+            val screen = PanoramaScreen(width, 0.0, pxPerDeg, PanoramaScreen.horizonY(height, pxPerDeg, skyline))
+            return PanoramaPerspective(screen, height).y(0.0, bottom)
         }
         // iPhone SE の大きさ
         val small = PanoramaScreen.initialFov(375.0, 647.0, 146.0, skylineDeg = 2.5, bottomDeg = -15.0)
@@ -567,7 +568,8 @@ class TerrainPanoramaTest {
         val lowered = PanoramaScreen.initialFov(870.0, 411.0, 60.0, 1.0, -15.0, maxDeg = 120.0, skylineRatio = ratio)
         val vertical = PanoramaScreen.pxPerDeg(870.0, lowered)
         assertTrue(lowered > wide && lowered < 120, "$lowered")
-        assertEquals(351.0, PanoramaScreen.horizonY(411.0, vertical, 1.0, ratio) + 15 * vertical, 0.01)
+        val screen = PanoramaScreen(870.0, 0.0, vertical, PanoramaScreen.horizonY(411.0, vertical, 1.0, ratio))
+        assertEquals(351.0, PanoramaPerspective(screen, 411.0).y(0.0, -15.0), 0.01)
         // 大きさが決まる前は既定の幅
         assertEquals(60.0, PanoramaScreen.initialFov(0.0, 0.0, 0.0, 1.0, -15.0), 1e-9)
     }

@@ -134,6 +134,17 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
     }
 
     fun draw(canvas: android.graphics.Canvas, left: Float, top: Float, sx: Float, sy: Float, width: Float, thickness: Float) {
+        tiles(left, top, sx, sy, width, canvas.height, thickness) { bitmap, x, y, _ ->
+            canvas.drawBitmap(bitmap, x, y, paint)
+        }
+    }
+
+    /** 画面内の稜線を、通常の描画と OpenGL ES で共用する。 */
+    @Synchronized
+    internal fun tiles(
+        left: Float, top: Float, sx: Float, sy: Float, width: Float, height: Int, thickness: Float,
+        draw: (Bitmap, Float, Float, Int) -> Unit,
+    ) {
         if (sx <= 0 || sy <= 0 || left >= width || left + lines.width * sx <= 0) return
         if (scaleX != sx || scaleY != sy || cachedThickness != thickness) {
             masks.evictAll()
@@ -142,11 +153,11 @@ class PanoramaStrokes(val lines: PanoramaSequence.Lines, texture: PanoramaTextur
             cachedThickness = thickness
         }
         val right = min(width - left, lines.width * sx)
-        val bottom = min(canvas.height - top, lines.height * sy)
+        val bottom = min(height - top, lines.height * sy)
         for (x in max(0, (-left / SIDE).toInt()) * SIDE until kotlin.math.ceil(right).toInt() step SIDE) {
             for (y in max(0, (-top / SIDE).toInt()) * SIDE until kotlin.math.ceil(bottom).toInt() step SIDE) {
                 val bitmap = mask(x, y, sx, sy, thickness)
-                if (bitmap !== empty) canvas.drawBitmap(bitmap, x + left, y + top, paint)
+                if (bitmap !== empty) draw(bitmap, x + left, y + top, paint.alpha)
             }
         }
     }

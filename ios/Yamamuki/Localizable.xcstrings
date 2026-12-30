@@ -2829,6 +2829,28 @@
         }
       }
     },
+    "settings_panorama_perspective": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "眺望の透視投影"
+          }
+        }
+      }
+    },
+    "settings_panorama_perspective_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンにするとカメラと同じように映り、オフにすると方位角と仰角が等間隔になります。"
+          }
+        }
+      }
+    },
     "settings_panorama_time": {
       "extractionState": "manual",
       "localizations": {

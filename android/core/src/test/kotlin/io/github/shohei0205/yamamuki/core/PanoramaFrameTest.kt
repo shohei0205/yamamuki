@@ -12,10 +12,17 @@ class PanoramaFrameTest {
     private val summit = PanoramaFrame(400.0, 870.0, 220.0, skylineDeg = 0.0, highestDeg = 2.0, bottomDeg = -40.0, initialFovDeg = 60.0)
 
     @Test
-    fun keepsHeightUntilZoomedIn() {
-        for (fov in listOf(60.0, 90.0)) {
-            assertEquals(0.0..0.0, summit.tiltRange(fov))
-            assertEquals(0.0, summit.swiped(PanoramaAim(10.0, fov), 0.0, -100.0, turns = false).tiltDeg)
+    fun onlyPerspectivePansAtFullZoomOut() {
+        val flat = summit.copy(perspective = false)
+        for (fov in listOf(60.0, 90.0, PanoramaScreen.MAX_FOV_DEG)) {
+            val start = PanoramaAim(10.0, fov)
+            assertEquals(0.0..0.0, flat.tiltRange(fov))
+            assertEquals(0.0, flat.swiped(start, 0.0, -100.0, turns = false).tiltDeg)
+            for (dy in listOf(-500.0, -100.0, 100.0, 500.0)) {
+                val after = summit.swiped(start, 0.0, dy, turns = false)
+                assertEquals(dy.coerceIn(-174.0, 174.0), summit.screen(after).horizonY - summit.screen(start).horizonY, 1e-9)
+                assertEquals(start.headingDeg, after.headingDeg)
+            }
         }
         val nothing = summit.copy(skylineDeg = Double.NaN, highestDeg = Double.NaN, bottomDeg = Double.NaN)
         assertEquals(0.0..0.0, nothing.tiltRange(20.0))
@@ -25,14 +32,28 @@ class PanoramaFrameTest {
     fun looksDownUntilImageBottom() {
         val aim = summit.swiped(PanoramaAim(10.0, 15.0), 30.0, -5000.0, turns = false)
         val screen = summit.screen(aim)
-        // 画像の下端がふだんの高さに来て、地平線は画面の上に隠れる。
-        assertEquals(650.0, screen.y(-40.0), 1e-9)
+        // 画像の下端をふだんより画面の高さの 20 % 上に動かせる。
+        assertEquals(650.0 - 174.0, PanoramaPerspective(screen, summit.heightPx).y(0.0, -40.0), 1e-9)
         assertTrue(screen.horizonY < 0)
         // 方位モードでは向きを変えない。
         assertEquals(10.0, aim.headingDeg)
-        // 見上げる側は、最も高い稜線がふだんの稜線の高さに来るまで。
+        // 見上げる側も、最も高い稜線を画面の高さの 20 % だけ下に動かせる。
         val up = summit.screen(summit.swiped(PanoramaAim(10.0, 15.0), 0.0, 5000.0, turns = false))
-        assertEquals(870 * PanoramaScreen.SKYLINE_RATIO, up.y(2.0), 1e-9)
+        assertEquals(870 * PanoramaScreen.SKYLINE_RATIO + 174.0, PanoramaPerspective(up, summit.heightPx).y(0.0, 2.0), 1e-9)
+    }
+
+    @Test
+    fun perspectiveKeepsExtraTravelInLandscape() {
+        // 地形が上下の基準に届かない場合でも、透視投影なら両方向に動かせる。
+        val flat = PanoramaFrame(900.0, 400.0, 60.0, 0.0, 0.0, -1.0, 90.0, skylineRatio = 0.5)
+        for (zoom in listOf(0.75, 1.0, kotlin.math.sqrt(1.5), 1.5, 3.0)) {
+            val extra = 80.0
+            val aim = PanoramaAim(0.0, 90.0 / zoom)
+            val travel = flat.travel(aim)
+            assertEquals(-extra, travel.start, 1e-9)
+            assertEquals(extra, travel.endInclusive, 1e-9)
+            assertEquals(0.0..0.0, flat.copy(perspective = false).travel(aim))
+        }
     }
 
     @Test
@@ -74,31 +95,61 @@ class PanoramaFrameTest {
     @Test
     fun pinchKeepsSceneBetweenFingers() {
         val before = PanoramaAim(100.0, 30.0, -8.0)
-        val old = summit.screen(before)
-        val bearing = 106.0
-        val elevation = -12.0
-        val after = summit.pinched(before, 1.5, old.x(bearing), old.y(elevation), old.x(bearing) - 20, old.y(elevation) + 15, turns = true)
+        fun camera(aim: PanoramaAim) = PanoramaPerspective(summit.screen(aim), summit.heightPx)
+        val x = camera(before).x(6.0)
+        val y = camera(before).y(6.0, -12.0)
+        val after = summit.pinched(before, 1.5, x, y, x - 20, y + 15, turns = true)
         assertEquals(20.0, after.fovDeg, 1e-5)
-        assertEquals(old.x(bearing) - 20, summit.screen(after).x(bearing), 1e-6)
-        assertEquals(old.y(elevation) + 15, summit.screen(after).y(elevation), 1e-6)
+        assertEquals(x - 20, camera(after).x(106 - after.headingDeg), 1e-6)
+        assertEquals(y + 15, camera(after).y(106 - after.headingDeg, -12.0), 1e-6)
         // 方位モードでは、上下だけを合わせる。
-        val fixed = summit.pinched(before, 1.5, old.x(bearing), old.y(elevation), old.x(bearing), old.y(elevation), turns = false)
+        val fixed = summit.pinched(before, 1.5, x, y, x, y, turns = false)
         assertEquals(100.0, fixed.headingDeg)
-        assertEquals(old.y(elevation), summit.screen(fixed).y(elevation), 1e-6)
+        assertEquals(y, camera(fixed).y(6.0, -12.0), 1e-6)
+    }
+
+    @Test
+    fun cylindricalViewKeepsAnglesAndPinchAnchor() {
+        val frame = summit.copy(perspective = false)
+        val aim = PanoramaAim(350.0, 30.0, -8.0)
+        val screen = frame.screen(aim)
+        val camera = PanoramaPerspective(screen, frame.heightPx, false)
+        assertEquals(screen, camera.source)
+        assertEquals(frame.heightPx, camera.sourceHeight)
+        val x = camera.x(12.0)
+        val y = camera.y(12.0, -12.0)
+        assertEquals(screen.x(2.0), x, 1e-9)
+        assertEquals(screen.y(-12.0), y, 1e-9)
+        val next = frame.pinched(aim, 1.5, x, y, x - 20, y + 15, true)
+        assertEquals(x - 20, frame.screen(next).x(2.0), 1e-6)
+        assertEquals(y + 15, frame.screen(next).y(-12.0), 1e-6)
+        assertEquals(650.0, frame.screen(PanoramaAim(0.0, 15.0, -90.0)).y(-40.0), 1e-9)
+    }
+
+    @Test
+    fun perspectiveAcrossNorth() {
+        val p = PanoramaPerspective(PanoramaScreen(900.0, 350.0, 10.0, -80.0), 500.0)
+        assertEquals(900.0, p.x(Heading.delta(350.0, 35.0)), 1e-9)
+        assertEquals(370.0, p.y(0.0, -45.0), 1e-9)
+        for (x in listOf(0.0, 450.0, 900.0)) for (y in listOf(0.0, 500.0)) {
+            val angle = p.elevation(x, y)
+            assertEquals(y, p.y(p.offset(x), angle), 1e-9)
+            assertTrue(p.source.y(angle) in -1e-9..(p.sourceHeight + 1e-9))
+        }
     }
 
     @Test
     fun returnsSmoothlyWhenZoomedOut() {
         var aim = PanoramaAim(100.0, 15.0, -30.0)
         var last = summit.screen(aim).horizonY
-        while (aim.fovDeg < 60) {
+        while (aim.fovDeg < PanoramaScreen.MAX_FOV_DEG) {
             aim = summit.pinched(aim, 0.99, 200.0, 435.0, 200.0, 435.0, turns = false)
             val y = summit.screen(aim).horizonY
             assertTrue(kotlin.math.abs(y - last) < 40, "$last -> $y")
             last = y
         }
-        assertEquals(0.0, aim.tiltDeg)
-        assertEquals(summit.screen(PanoramaAim(100.0, aim.fovDeg)).horizonY, last, 1e-9)
+        assertTrue(aim.tiltDeg < 0)
+        assertTrue(summit.screen(PanoramaAim(100.0, aim.fovDeg)).horizonY - last in 0.0..174.0)
     }
 
     @Test

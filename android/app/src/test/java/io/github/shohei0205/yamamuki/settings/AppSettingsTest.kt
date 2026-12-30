@@ -36,6 +36,31 @@ class AppSettingsTest {
     }
 
     @Test
+    fun gpuChoicePersistsButOnlyAppliesToPerspective() {
+        val settings = AppSettings(context)
+        assertTrue(settings.settings.value.panoramaPerspective)
+        for (gpu in listOf(false, true)) for (perspective in listOf(false, true)) {
+            settings.update { it.copy(panoramaGpu = gpu, panoramaPerspective = perspective) }
+            val saved = AppSettings(context).settings.value
+            assertEquals(gpu, saved.panoramaGpu)
+            assertEquals(perspective, saved.panoramaPerspective)
+            assertEquals(gpu && perspective, saved.usePanoramaGpu)
+            assertEquals(gpu, saved.copy(panoramaPerspective = true).usePanoramaGpu)
+        }
+    }
+
+    @Test
+    fun panoramaGpuDefaultsOnAndSurvivesRestart() {
+        val settings = AppSettings(context)
+        assertTrue(settings.settings.value.panoramaGpu)
+        settings.update { it.copy(panoramaGpu = false) }
+        val reopened = AppSettings(context)
+        assertFalse(reopened.settings.value.panoramaGpu)
+        reopened.update { it.copy(panoramaGpu = true) }
+        assertTrue(AppSettings(context).settings.value.panoramaGpu)
+    }
+
+    @Test
     fun firstLaunchIsNotAsked() {
         assertFalse(AppSettings(context).settings.value.peakDataAsked)
     }

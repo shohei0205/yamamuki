@@ -10,9 +10,13 @@
 |---|---|
 | <img src="docs/images/heading-up-kamikochi.png" width="270" alt="上高地から北へ向けた方位盤。槍ヶ岳・中岳・北穂高岳・奥穂高岳などが並ぶ"> | <img src="docs/images/manual-okuhotaka.png" width="270" alt="奥穂高岳の山頂を中心にした地図。槍ヶ岳・常念岳・焼岳などが周りに並ぶ"> |
 
-2D の方位盤と 3D の眺望では、拡大・縮小の限界を超えて指を動かすと、表示が少し伸び縮みし、指を離すと元に戻る。3D を拡大して上下に動かしたときも、端で同じように跳ね返る。
+2D の方位盤と 3D の眺望では、拡大・縮小の限界を超えて指を動かすと、表示が少し伸び縮みし、指を離すと元に戻る。3D の眺望を上下に動かしたときも、端で同じように跳ね返る。透視投影では、最大まで縮小しても、上下それぞれに画面の高さの 20 % ずつ動かせる。拡大すると地形に応じて移動範囲が広がる。正距円筒表示では、拡大中だけ上下に動かせる。
 
-3D に切り替えると、描画距離に応じたすべての範囲で標高の計算が終わってから下書きを表示する。下書きと本番で同じ地形と視点を使い、画像が切り替わるときに山の形が変わるのを防ぐ。下書きが表示されたら「眺望を作成しています」を消し、右下の進捗リングを 100 % にする。そこで停止ボタンは通常のボタンに戻り、本番の描画はそのまま続く。下書きも本番も、地形の描画には CPU を使う。
+3D の眺望では、地形を正距円筒図法で 360° の画像に描き、画面に表示するときにカメラと同じ透視投影に変換する。広い範囲を映すと、同じ山でも画面の端に近づくほど大きく見える。山名の札と方位目盛りも、映った山の位置に合わせて動く。
+
+開発版では、「地表データ」→「表示の設定」→「眺望の透視投影」をオフにすると、正距円筒図法のまま表示する。既定はオン。切り替えても地形画像は作り直さず、次回の起動時も選択を保つ。
+
+3D に切り替えると、描画距離に応じたすべての範囲で標高の計算が終わってから下書きを表示する。下書きと本番で同じ地形と視点を使い、画像が切り替わるときに山の形が変わるのを防ぐ。下書きが表示されたら「眺望を作成しています」を消し、右下の進捗リングを 100 % にする。そこで停止ボタンは通常のボタンに戻り、本番の描画はそのまま続く。下書きも本番も、地形画像の生成には CPU を使う。透視投影と GPU 描画が両方オンのとき、Android 13 以降では標準のシェーダー（AGSL）で地形と稜線を透視投影する。Android 12 以前では OpenGL ES を使い、地形や山名の画像をテクスチャとして再利用する。どちらも山名と山頂の点、引き出し線を地形と同じフレームに描く。iOS では、透視投影がオンのときに Metal で地形と稜線を画面に直接描く。動画の書き出しと Metal が使えない場合の透視投影には Core Image を使う。
 
 3D の眺望で別の山に切り替えると、前の地点の山名が消える。新しい地点では、正面に見える山の名前から先に表示する。
 
@@ -37,6 +41,7 @@
 - `android/app/` Android アプリ。Room によるキャッシュ実装、設定、画面。
 - `ios/YamamukiCore/` iOS に依存しないロジックの Swift パッケージ。`android/core/` を Swift に移植したもので、単体でテストできる。キャッシュはタイルごとの JSON ファイル（`FileMountainCache`）に保存する。
 - `ios/Yamamuki/` iOS アプリ。方位盤の描画（`DialCanvasView`）、画面（`DialView`）、設定（`SettingsView`）、現在地と方位の取得（`LocationService`）。画面の文言は `Localizable.xcstrings` にまとめ、Android の `android/app/src/main/res/values/strings.xml` と同じキー名にしている。
+- `ios/YamamukiTests/` iOS アプリの単体テスト。Metal で描いた地形と山名の位置が合うかを確かめる。
 - `ios/YamamukiUITests/` iOS アプリの UI テスト（XCUITest）。アプリを起動して方位盤と設定の画面を開き、画面を撮る。
 - `ios/project.yml` Xcode プロジェクトの設定（[XcodeGen](https://github.com/yonaskolb/XcodeGen) 用）。`ios/Yamamuki.xcodeproj` はここから生成し、git には入れない。
 - `docs/` アプリの詳しい仕様（下の「詳しい仕様」）と、開発中に分かったことの記録。README の画像も置く。
@@ -100,6 +105,7 @@ cd android
   & "C:\Program Files (x86)\Android\android-sdk\platform-tools\adb.exe" devices
   ```
 - 山データの取得に失敗したときは、原因を logcat にタグ `DialViewModel` で出している。
+- Android の開発版では、「地表データ」→「表示の設定」→「眺望の GPU 描画」で描画方法を切り替えられる。既定はオン。「眺望の透視投影」をオフにすると、GPU 描画のスイッチもオフになり、正距円筒の画像をそのまま表示する。透視投影をオンに戻すと、GPU 描画は前の設定に戻る。
 - 開発版はアプリ ID が `io.github.shohei0205.yamamuki.debug`、名前が「山むき(開発版)」になり、配布版と同じ端末に並べて入れられる。
 - 広告(AdMob)の SDK は配布版(release)にだけ入る。開発版でも試すときは `-Pads=all`、どちらにも入れないときは `-Pads=none` を付ける([docs/ads.md](docs/ads.md) を参照)。
 - 配布版(release)は R8 で使わないコードとリソースを削って小さくする。規則は `android/app/proguard-rules.pro` に書く。難読化の対応表(`android/app/build/outputs/mapping/release/mapping.txt`)は AAB に入るので、Play Console のクラッシュの記録も元のクラス名で読める。
@@ -119,12 +125,12 @@ open Yamamuki.xcodeproj
 
 - Xcode で `Yamamuki` ターゲットの「Signing & Capabilities」の Team に自分の Apple ID を選ぶ。無料の Apple ID でも、自分の iPhone に 7 日間有効な開発用署名で入れられる（期限が切れたら Xcode から入れ直す）。
 - iPhone を USB でつなぎ、Xcode 上部の実行先に選んで Run（⌘R）する。初回は iPhone の「設定 > プライバシーとセキュリティ > デベロッパモード」をオンにし、「設定 > 一般 > VPN とデバイス管理」で開発元を信頼する。
-- コマンドラインでビルドだけ確認するときは、CI と同じ次のコマンドを使う。UI テストのコードも一緒にビルドする。
+- コマンドラインでビルドだけ確認するときは、CI と同じ次のコマンドを使う。Metal の描画テストと UI テストも一緒にビルドする。
   ```bash
   xcodebuild build-for-testing -project Yamamuki.xcodeproj -scheme Yamamuki \
     -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
   ```
-- UI テストは Xcode で ⌘U、またはコマンドラインで次のように動かす。実機でもシミュレータでも動く。
+- Metal の描画テストと UI テストは Xcode で ⌘U、またはコマンドラインで次のように動かす。実機でもシミュレータでも動く。
   ```bash
   # シミュレータ
   xcodebuild test -project Yamamuki.xcodeproj -scheme Yamamuki \

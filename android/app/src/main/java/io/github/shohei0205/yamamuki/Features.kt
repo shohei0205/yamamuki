@@ -9,6 +9,9 @@ import io.github.shohei0205.yamamuki.core.SurfaceDataset
  * 版によって出し入れする機能。
  */
 object Features {
+    /** 開発版では眺望の GPU 描画と透視投影を個別に切り替えられる。 */
+    val PANORAMA_RENDER_SWITCHES = BuildConfig.DEBUG
+
     /**
      * 地表データの選択画面に、タイプ(「低精細」「標準」)とは別に、種類を直接選ぶ一覧を出す。開発用のビルドだけ。
      * 試用版(dev)だけの z11・z12 や、カタログに足した新しい種類を試すため。

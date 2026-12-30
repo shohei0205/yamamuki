@@ -26,7 +26,7 @@ struct DialView: View {
     /// 眺望の画面の幅に入れる方位の幅(°)。ピンチで変える。ピンチするまでは nil で、眺望に合わせて決める
     /// (`panoramaInitialFov`)。
     @State private var panoramaFov: Double?
-    /// 拡大中に景色を上下にずらした角度(`PanoramaAim.tiltDeg`)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
+    /// 景色を上下にずらした角度(`PanoramaAim.tiltDeg`)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
     @State private var panoramaTilt = 0.0
     /// 眺望の山名の札の、出し入れの途中の状態。
     @State private var panoramaLabels = PanoramaLabelState()
@@ -89,7 +89,7 @@ struct DialView: View {
                 if model.panorama {
                     // 地形データを選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える地形と山名(眺望)を出す。
                     // ピンチで見える方位の幅を変える。手動モードでは、横にスワイプして向きを変える(地図を動かす手動位置モードは使わない)。
-                    // 拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
+                    // どちらのモードでも縦にスワイプして景色を上下に動かす。
                     let frame = panoramaFrame(geometry)
                     let aim = frame.fit(panoramaAim(geometry))
                     PanoramaSceneView(
@@ -103,6 +103,7 @@ struct DialView: View {
                         tiltDeg: frame.displayTilt(aim, pull: fling.tiltPull),
                         zoom: frame.zoom(fovDeg: aim.fovDeg),
                         verticalScale: panoramaExaggeration,
+                        perspective: model.settings.panoramaPerspective,
                         // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
                         // 横画面プレビューでは、標高は左下の地点の札に出す。
                         altitudeM: model.viewpoint == nil && !landscape ? model.observer?.mslAltitudeM : nil,
@@ -686,7 +687,7 @@ struct DialView: View {
         return PanoramaScreen.initialFov(
             widthPx: Double(geometry.size.width), heightPx: Double(geometry.size.height) + bleed,
             bottomInsetPx: Double(originBottom) + bleed, skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg,
-            verticalScale: panoramaExaggeration)
+            verticalScale: panoramaExaggeration, perspective: model.settings.panoramaPerspective)
     }
 
     /// 横画面プレビューの、ピンチするまでの方位の幅(°)。広く見せるため、縦画面の既定の幅より狭めない。
@@ -696,7 +697,7 @@ struct DialView: View {
             bottomInsetPx: bottomInset + Double(Self.previewMargin + Self.previewOriginCenter),
             skylineDeg: image.skylineDeg, bottomDeg: image.view.bottomDeg, verticalScale: panoramaExaggeration,
             minDeg: PanoramaScreen.defaultFovDeg, maxDeg: PanoramaScreen.maxFovDeg,
-            skylineRatio: PanoramaScreen.landscapeSkylineRatio)
+            skylineRatio: PanoramaScreen.landscapeSkylineRatio, perspective: model.settings.panoramaPerspective)
     }
 
     /// スワイプとピンチで見る所を決めるための、画面の大きさと眺望の上下の範囲。眺望は画面下端の余白の裏まで描くので、その高さも入れる。
@@ -710,7 +711,7 @@ struct DialView: View {
             skylineDeg: image?.skylineDeg ?? .nan, highestDeg: image?.highestDeg ?? .nan, bottomDeg: image?.view.bottomDeg ?? .nan,
             initialFovDeg: panoramaInitialFov(geometry),
             skylineRatio: landscape ? PanoramaScreen.landscapeSkylineRatio : PanoramaScreen.skylineRatio,
-            verticalScale: panoramaExaggeration)
+            verticalScale: panoramaExaggeration, perspective: model.settings.panoramaPerspective)
     }
 
     /// 今の画面の向きで、眺望で見ている所。
@@ -908,7 +909,7 @@ struct DialView: View {
             try await movie.append(ZStack {
                 PanoramaSceneView(
                     image: image, tone: tone, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
-                    verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
+                    verticalScale: panoramaExaggeration, perspective: model.settings.panoramaPerspective, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
                     textScale: model.settings.textScale, chrome: promoChrome,
                     onSwipe: { _, _ in }, onZoom: { _, _, _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
                     fling: model.fling, canFling: { false }, interactive: false,

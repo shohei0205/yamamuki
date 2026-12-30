@@ -470,6 +470,10 @@ final class SurfaceDataModel: ObservableObject {
         updateSettings { $0.panoramaTime = time }
     }
 
+    func setPanoramaPerspective(_ enabled: Bool) {
+        updateSettings { $0.panoramaPerspective = enabled }
+    }
+
     /// タイプ `t` の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
     /// 地表と地形は 1 組にし、大きさは合計を見せる。片方だけが新しければ、その片方だけを取る。
     func offerTypeDownload(_ t: SurfaceType) {

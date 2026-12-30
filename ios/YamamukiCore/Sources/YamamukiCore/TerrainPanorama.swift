@@ -1268,14 +1268,16 @@ public struct PanoramaScreen: Equatable, Sendable {
     public static func initialFov(
         widthPx: Double, heightPx: Double, bottomInsetPx: Double, skylineDeg: Double, bottomDeg: Double,
         verticalScale: Double = 1, minDeg: Double = minInitialFovDeg, maxDeg: Double = defaultFovDeg,
-        skylineRatio: Double = PanoramaScreen.skylineRatio
+        skylineRatio: Double = PanoramaScreen.skylineRatio, perspective: Bool = true
     ) -> Double {
         let target = heightPx - bottomInsetPx
         // 方位の幅が狭いほど画像の下端は下がるので、下端が target を越えない最も狭い幅を二分探索で求める。
         func fits(_ fov: Double) -> Bool {
             let vertical = widthPx / fov * verticalScale
             let horizon = horizonY(heightPx: heightPx, verticalPxPerDeg: vertical, skylineDeg: skylineDeg, skylineRatio: skylineRatio)
-            return horizon - bottomDeg * vertical <= target
+            let focal = PanoramaPerspective.focalLength(widthPx, fov)
+            let rise = perspective ? focal * tan(bottomDeg * .pi / 180) * verticalScale : bottomDeg * vertical
+            return horizon - rise <= target
         }
         guard widthPx > 0, heightPx > 0, fits(maxDeg) else { return maxDeg }
         if fits(minDeg) { return minDeg }

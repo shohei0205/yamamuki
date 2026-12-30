@@ -958,7 +958,7 @@ struct DialCanvasView: View, Animatable {
 /// 画面上部の方位目盛り。向いている方位 `headingDeg` が中央に来る。上端は高さが決まっているので文字の倍率を掛けない。
 /// 画面の幅に方位 `spanDeg` 度を入れる(眺望ではピンチで変わる)。幅が 30° 以下のときは、1° ごとに線を引き、10° ごとに数字を出す。
 /// 方位盤と眺望(`PanoramaSceneView`)で使う。暗い空(眺望の夜)の上では `dark` にして、帯を暗く、線と文字を明るくする。Android の drawTape と同じ。
-func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, spanDeg: Double = tapeSpanDeg, dark: Bool = false) {
+func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, headingDeg: Double, spanDeg: Double = tapeSpanDeg, dark: Bool = false, perspective: Bool = false) {
     let panel = dark ? tapePanelDark : .white
     let ink = dark ? tapeInkDark : tapeInk
     let subtle = dark ? tapeSubtleDark : tapeSubtle
@@ -1000,7 +1000,8 @@ func drawHeadingTape(_ ctx: GraphicsContext, size: CGSize, tapeHeight: CGFloat, 
     )
     let labelBottom = tapeHeight - baseline - tapeMajorTick
     for tick in DialGeometry.tapeTicks(headingDeg: headingDeg, spanDeg: spanDeg, stepDeg: stepDeg) {
-        let x = center + CGFloat(tick.offsetDeg / spanDeg) * size.width
+        let fraction = perspective ? tan(tick.offsetDeg * .pi / 180) / (2 * tan(half * .pi / 180)) : tick.offsetDeg / spanDeg
+        let x = center + CGFloat(fraction) * size.width
         // 線と数字は端へ行くほど少し薄くして、中央の方位に目が行くようにする。東西南北の文字は薄くしない。
         let edge = min(1, abs(tick.offsetDeg) / half)
         let opacity = 1 - 0.4 * edge * edge

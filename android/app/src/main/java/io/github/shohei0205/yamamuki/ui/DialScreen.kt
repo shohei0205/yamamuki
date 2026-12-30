@@ -496,7 +496,7 @@ fun DialScreen(
     val messageProgress = panoramaMessageProgress(stopProgress, panoramaImage != null)
     // 眺望の画面の幅に入れる方位の幅(°)。ピンチするまでは null で、眺望に合わせて決める(panoramaInitialFov)。
     var panoramaFov by rememberSaveable { mutableStateOf<Double?>(null) }
-    // 拡大中に景色を上下にずらした角度(PanoramaAim.tiltDeg)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
+    // 景色を上下にずらした角度(PanoramaAim.tiltDeg)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
     var panoramaTilt by rememberSaveable { mutableStateOf(0.0) }
     // 眺望の手動モードで見ている向き。null なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
     var panoramaManualHeading by rememberSaveable { mutableStateOf<Double?>(null) }
@@ -594,15 +594,17 @@ fun DialScreen(
     // 最初の 1 枚で確定せず、眺望を作り直すたびに合わせる。
     // 横画面プレビューは広く見せるため、縦画面の既定の幅より狭めない。
     val previewBottom = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() } + PREVIEW_MARGIN + PREVIEW_ORIGIN_CENTER
+    val perspective = state.settings.panoramaPerspective
     val panoramaInitialFov = panoramaImage?.let {
         if (landscape) {
             PanoramaScreen.initialFov(
                 canvasWidth, canvasHeight, previewBottom.value.toDouble(), it.skylineDeg, it.view.bottomDeg, panoramaExaggeration,
                 minDeg = PanoramaScreen.DEFAULT_FOV_DEG, maxDeg = PanoramaScreen.MAX_FOV_DEG,
-                skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
+                skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO, perspective = perspective,
             )
         } else {
-            PanoramaScreen.initialFov(canvasWidth, canvasHeight, originBottomDp, it.skylineDeg, it.view.bottomDeg, panoramaExaggeration)
+            PanoramaScreen.initialFov(canvasWidth, canvasHeight, originBottomDp, it.skylineDeg, it.view.bottomDeg, panoramaExaggeration,
+                perspective = perspective)
         }
     } ?: PanoramaScreen.DEFAULT_FOV_DEG
     // スワイプとピンチで見る所を決めるための、画面の大きさと眺望の上下の範囲(dp)。
@@ -612,6 +614,7 @@ fun DialScreen(
         highestDeg = panoramaImage?.highestDeg ?: Double.NaN,
         bottomDeg = panoramaImage?.view?.bottomDeg ?: Double.NaN,
         initialFovDeg = panoramaInitialFov,
+        perspective = perspective,
         skylineRatio = if (landscape) PanoramaScreen.LANDSCAPE_SKYLINE_RATIO else PanoramaScreen.SKYLINE_RATIO,
         verticalScale = panoramaExaggeration,
     )
@@ -710,7 +713,7 @@ fun DialScreen(
                 panoramaDragging = false
                 if (showSettings || showSearch || showSurfaceData) return@pointerInput
                 // 眺望では、ピンチで見える方位の幅を変える。手動モードでは、一本指で横にスワイプして向きを変える
-                // (地図を動かす手動位置モードは使わない)。拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
+                // (地図を動かす手動位置モードは使わない)。どちらのモードでも縦にスワイプして景色を上下に動かす。
                 if (panorama) {
                     // 見ている所。方位モードの向きは端末で決まるので、方位は手動モードのときだけ使う。
                     fun aim() = PanoramaAim(
@@ -722,8 +725,6 @@ fun DialScreen(
                         if (panoramaManualHeading != null) panoramaManualHeading = next.headingDeg
                         if (landscape) landscapeTilt = next.tiltDeg else panoramaTilt = next.tiltDeg
                     }
-                    // 縦に動かせるのは拡大中だけ。
-                    fun zoomedIn() = currentPanoramaFrame.zoom(aim().fovDeg) > 1
                     fun swipe(dx: Double, dy: Double) {
                         val before = aim()
                         val step = fling.tilt(dy, currentPanoramaFrame.travel(before))
@@ -775,9 +776,9 @@ fun DialScreen(
                                 }
                                 event.changes.forEach { it.consume() }
                             } else if (count == 1 && !multiTouch) {
-                                // 横は手動モードのとき、縦は拡大中だけ動かせる。
+                                // 横は手動モードのとき、縦は透視投影か拡大中に動かせる。
                                 val turns = panoramaManualHeading != null
-                                val tilts = zoomedIn()
+                                val tilts = currentPanoramaFrame.perspective || currentPanoramaFrame.zoom(aim().fovDeg) > 1
                                 if (turns || tilts) {
                                     val pan = event.calculatePan().let { Offset(if (turns) it.x else 0f, if (tilts) it.y else 0f) }
                                     if (pan != Offset.Zero) {
@@ -929,6 +930,8 @@ fun DialScreen(
         if (panorama) PanoramaScene(
             image = panoramaImage,
             tone = panoramaTone,
+            useGpu = state.settings.usePanoramaGpu,
+            perspective = perspective,
             readHeading = panoramaHeading,
             fovDeg = shownFov / fling.zoomPull.scale,
             readTilt = readTilt,

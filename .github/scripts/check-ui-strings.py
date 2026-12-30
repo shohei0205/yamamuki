@@ -30,6 +30,9 @@ XCSTRINGS = IOS_SOURCES / "Localizable.xcstrings"
 IGNORE_MARK = "文言チェック対象外"
 
 PLATFORM_ONLY = {
+    # Android の開発版で、眺望の GPU 描画と従来の描画を比較する。
+    "settings_panorama_gpu": "android",
+    "settings_panorama_gpu_description": "android",
     # アプリ名。iOS は ios/project.yml の CFBundleDisplayName。
     "app_name": "android",
     # Android は許可の画面が出ないときの案内を添える。iOS は断られたら別の案内

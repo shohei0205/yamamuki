@@ -475,6 +475,14 @@ class SurfaceDataViewModel(application: Application) : AndroidViewModel(applicat
         app.settings.update { it.copy(panoramaTime = time) }
     }
 
+    fun setPanoramaPerspective(enabled: Boolean) {
+        app.settings.update { it.copy(panoramaPerspective = enabled) }
+    }
+
+    fun setPanoramaGpu(enabled: Boolean) {
+        app.settings.update { it.copy(panoramaGpu = enabled) }
+    }
+
     /**
      * タイプ [t] の新しいデータ(または、まだ取得していないデータ)の大きさを見せて、ダウンロードするかを聞く。
      * 地表と地形は 1 組にし、大きさは合計を見せる。片方だけが新しければ、その片方だけを取る。

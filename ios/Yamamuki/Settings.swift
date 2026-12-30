@@ -14,6 +14,7 @@ struct Settings: Codable, Equatable {
     var panoramaDistanceKm = TerrainPanorama.defaultDistanceKm
     /// 眺望の空と山肌の色を、どの時間帯に合わせるか。
     var panoramaTime = PanoramaTime.auto
+    var panoramaPerspective = true
     /// 方位盤の 1 画面に出す山名の上限。山名を出さない山はアイコンだけで描く。
     var maxPeaks = 15
     /// 方位盤の文字の大きさ(標準 = 1.0 に対する倍率)。
@@ -88,6 +89,9 @@ struct Settings: Codable, Equatable {
         let savedDistance = try c.decodeIfPresent(Int.self, forKey: .panoramaDistanceKm) ?? d.panoramaDistanceKm
         panoramaDistanceKm = TerrainPanorama.distanceChoicesKm.contains(savedDistance) ? savedDistance : d.panoramaDistanceKm
         panoramaTime = (try? c.decodeIfPresent(PanoramaTime.self, forKey: .panoramaTime)) ?? d.panoramaTime
+        #if DEBUG
+        panoramaPerspective = (try? c.decodeIfPresent(Bool.self, forKey: .panoramaPerspective)) ?? d.panoramaPerspective
+        #endif
         // 以前は山の数(10〜100)だった。山名の数に変えたので、今の範囲に収める。
         let savedMaxPeaks = try c.decodeIfPresent(Int.self, forKey: .maxPeaks) ?? d.maxPeaks
         maxPeaks = min(max(savedMaxPeaks, Settings.maxPeaksRange.lowerBound), Settings.maxPeaksRange.upperBound)

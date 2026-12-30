@@ -3,7 +3,7 @@
 
 import CoreGraphics
 import Foundation
-import SwiftUI
+import UIKit
 import YamamukiCore
 
 /// 視点から見た 360° の眺望の画像。端末が一度に描ける幅を超えないよう、横に `PanoramaBuilder.chunkWidth` 画素ずつに分けて持つ。
@@ -80,7 +80,20 @@ struct PanoramaStrokes {
         return image
     }
 
-    func draw(_ context: GraphicsContext, _ rect: CGRect, _ size: CGSize, _ thickness: CGFloat, _ scale: CGFloat) {
+    func draw(_ context: CGContext, _ rect: CGRect, _ size: CGSize, _ thickness: CGFloat, _ scale: CGFloat) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: rect)
+        context.setAlpha(CGFloat(opacity))
+        context.interpolationQuality = .none
+        forEachTile(rect, size, thickness, scale) { image, area, _ in
+            UIImage(cgImage: image).draw(in: area)
+        }
+    }
+
+    /// 通常表示と書き出しで、稜線の太さと区画の境界をそろえる。
+    func forEachTile(_ rect: CGRect, _ size: CGSize, _ thickness: CGFloat, _ scale: CGFloat,
+                     draw: (CGImage, CGRect, Double) -> Void) {
         let visible = rect.intersection(CGRect(origin: .zero, size: size))
         guard !visible.isEmpty, scale > 0, thickness > 0 else { return }
         let sx = Double(rect.width * scale) / Double(lines.width)
@@ -93,15 +106,12 @@ struct PanoramaStrokes {
         let firstY = max(0, Int(visible.minY * scale - top) / side * side)
         let endX = Int((visible.maxX * scale - left).rounded(.up))
         let endY = Int((visible.maxY * scale - top).rounded(.up))
-        var layer = context
-        layer.clip(to: Path(rect))
-        layer.opacity *= opacity
         for x in stride(from: firstX, to: endX, by: side) {
             for y in stride(from: firstY, to: endY, by: side) {
                 guard let image = tile(x, y, sx, sy, Double(thickness * scale)) else { continue }
                 let area = CGRect(x: (left + CGFloat(x)) / scale, y: (top + CGFloat(y)) / scale,
                                   width: CGFloat(side) / scale, height: CGFloat(side) / scale)
-                layer.draw(Image(decorative: image, scale: scale).interpolation(.none), in: area)
+                draw(image, area, opacity)
             }
         }
     }

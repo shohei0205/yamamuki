@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="io.github.shohei0205.yamamuki.ui.PanoramaGlCheck"
+        android:targetPackage="io.github.shohei0205.yamamuki.debug" />
+</manifest>

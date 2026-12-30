@@ -145,6 +145,10 @@
     <string name="settings_panorama_distance">眺望の距離</string>
     <string name="settings_panorama_distance_description">3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。</string>
     <string name="settings_panorama_distance_km">%1$dkm</string>
+    <string name="settings_panorama_gpu">眺望の GPU 描画</string>
+    <string name="settings_panorama_gpu_description">「眺望の透視投影」がオンのときだけ、GPU で地形と稜線を重ねて表示します。</string>
+    <string name="settings_panorama_perspective">眺望の透視投影</string>
+    <string name="settings_panorama_perspective_description">オンにするとカメラと同じように映り、オフにすると方位角と仰角が等間隔になります。</string>
     <string name="settings_panorama_time">眺望の時間帯</string>
     <string name="settings_panorama_time_description">3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、東経135度を基準に、日本時間と季節に合わせて変わります。</string>
     <string name="settings_panorama_time_auto">自動</string>
