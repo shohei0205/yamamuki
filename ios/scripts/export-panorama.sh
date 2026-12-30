@@ -78,16 +78,7 @@ done < "$1"
 [ -s "$jobs" ] || { echo '書き出すものがありません。'; exit; }
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-echo '素材用のアプリをビルドしています…'
-(cd "$root" && xcodegen generate -q)
-log=$root/build/promo.log
-mkdir -p "$root/build"
-xcodebuild build -project "$root/Yamamuki.xcodeproj" -scheme Yamamuki -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath "$root/build/promo" \
-  ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO \
-  SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) PROMO_EXPORT' > "$log" 2>&1 ||
-  { echo "ビルドに失敗しました。$log を見てください。" >&2; exit 1; }
-xcrun simctl install "$sim" "$root/build/promo/Build/Products/Debug-iphonesimulator/Yamamuki.app"
+"$root/scripts/install-promo-app.sh" "$sim"
 
 # OS の出力が同じ行の前に混ざることがあるので、目印から先だけを出す。
 # アプリは、書き終えるまで「書きかけ-」を付けた名前で書き、すべて終えると自分で終了する。

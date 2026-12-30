@@ -53,6 +53,31 @@ import YamamukiCore
     static let photoAttribution = "地理院タイル（全国最新写真・標高タイル）を加工" // 文言チェック対象外
     static let photoSources = "データソース：Landsat8画像（GSI,TSIC,GEO Grid/AIST）, Landsat8画像（courtesy of the U.S. Geological Survey）, 海底地形（GEBCO）" // 文言チェック対象外
 
+    /// 動画の素材に入れる出典。画面より小さく、下地を敷かずに出す。小さくても読めるよう、影を付ける。
+    struct Credit: View {
+        /// 地面に貼った地図。
+        let surface: OnlineSurface?
+        /// 地表データの色で地面を塗ったか。
+        let withCover: Bool
+        /// 山データの出典。
+        let peaks: String
+
+        var body: some View {
+            VStack(alignment: .trailing, spacing: 1) {
+                if surface == .gsiPhoto {
+                    Text(photoAttribution + "　" + peaks)
+                    Text(photoSources)
+                } else {
+                    Text(Strings.text(withCover ? "surface_attribution" : "terrain_attribution") + "　" + peaks)
+                }
+            }
+            .font(.system(size: 5.5, weight: .medium))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.7), radius: 1)
+            .fixedSize()
+        }
+    }
+
     /// 一覧を順に書き出し、終わったらアプリを終える。
     static func run(_ export: (Job, URL, Int) async throws -> Void) async {
         guard !started, let list = UserDefaults.standard.string(forKey: "panoramaExport"),

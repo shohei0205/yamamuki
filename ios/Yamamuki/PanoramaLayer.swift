@@ -123,9 +123,7 @@ struct PanoramaSceneView: View {
         let view: PanoramaView?
     }
 
-    /// 山名の文字・線と、その縁取りの色。夜は、明るい文字を紺で縁取る。
-    private var labelText: Color { tone.dark ? Color(hex: 0xF2F5FA) : Color(hex: 0x2E3A40) }
-    private var labelHalo: Color { tone.dark ? Color(hex: 0x0B1533) : .white }
+    private var pen: PanoramaLabelPen { PanoramaLabelPen(dark: tone.dark, textScale: textScale) }
     private static let leader: CGFloat = 10
     /// 札を出し始める、画面の横の端からの距離。端を行き来して点滅しないようにする。
     private static let labelEdgeMargin = 8.0
@@ -133,15 +131,6 @@ struct PanoramaSceneView: View {
     private static let labelOutside = 80.0
     /// 眺望の画像の下端から、足もとを一様な色に変えるまでの高さ。
     private static let footFade: CGFloat = 48
-    /// 山名の文字のまわりの余白。文字の縁取りが収まる幅にする。
-    private static let padX: CGFloat = 3
-    private static let padY: CGFloat = 1
-    /// 山名の文字の縁取りの太さ。
-    private static let halo: CGFloat = 1.6
-    private static let tagMark = Color(hex: 0xE08A00)
-    /// タグの印の幅と、山名との間。どちらも文字の行の高さに対する比。
-    private static let tagMarkWidth: CGFloat = 0.65
-    private static let tagMarkGap: CGFloat = 0.12
 
     var body: some View {
         GeometryReader { geometry in
@@ -200,38 +189,12 @@ struct PanoramaSceneView: View {
     /// 札 1 枚。
     private struct Label {
         let mountain: Mountain
-        let text: LabelText
+        let text: PanoramaLabelPen.Text
         let peak: CGPoint
         let box: CGRect
         /// 山頂へ線を引き、点を描くか(`PanoramaLabels.Placed.pointer`)。
         let pointer: Bool
         let alpha: Double
-    }
-
-    /// 札の山名と、その大きさ。
-    private struct LabelText {
-        let line: CTLine
-        let tagged: Bool
-        let width: CGFloat
-        let height: CGFloat
-        let ascent: CGFloat
-        /// タグの印のために、山名の左に空ける幅。
-        let markSpace: CGFloat
-    }
-
-    /// 山名の文字を測る。タグ(「日本百名山」など)のある山は、少し大きい太字にする。
-    private func labelText(_ name: String, tagged: Bool) -> LabelText {
-        let font = UIFont.systemFont(ofSize: (tagged ? 14 : 13) * textScale, weight: tagged ? .bold : .medium)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: name, attributes: [
-            .font: font,
-            // 縁と文字を別の色で描けるよう、色は描くときに決める。
-            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
-        ]))
-        var ascent: CGFloat = 0, descent: CGFloat = 0
-        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
-        let height = ascent + descent
-        return LabelText(line: line, tagged: tagged, width: width, height: height, ascent: ascent,
-                         markSpace: tagged ? height * (Self.tagMarkWidth + Self.tagMarkGap) : 0)
     }
 
     private func screen(_ size: CGSize) -> PanoramaScreen {
@@ -267,15 +230,14 @@ struct PanoramaSceneView: View {
                 distance: hypot(screen.x(p.peak.bearingDeg) - halfWidth, screen.y(p.angleDeg) - Double(size.height) / 2) / halfWidth,
                 shown: labelState.tracker.isShown(p.peak.mountain.id))
         }, zoom: zoom).map { near[$0] }
-        let texts = shown.map { labelText($0.peak.mountain.name, tagged: !$0.peak.mountain.displayTags.isEmpty) }
-        // 札の高さは、タグの有無によらず背の高い方(タグのある山)にそろえる。ばらばらだと、重ねるときにわずかに足りず段が余分に空く。
-        let rowHeight = labelText("山", tagged: true).height // 高さを測るだけ。文言チェック対象外
+        let texts = shown.map { pen.text($0.peak.mountain.name, tagged: !$0.peak.mountain.displayTags.isEmpty) }
+        let rowHeight = pen.rowHeight
         let candidates = zip(shown, texts).map { (p, text) in
             PanoramaLabels.Candidate(
                 x: screen.x(p.peak.bearingDeg),
                 bottom: screen.y(p.angleDeg) - Double(Self.leader),
-                width: Double(text.width + text.markSpace + Self.padX * 2),
-                height: Double(max(text.height, rowHeight) + Self.padY * 2),
+                width: Double(pen.boxWidth(text)),
+                height: Double(pen.boxHeight(text, rowHeight: rowHeight)),
                 peakY: screen.y(p.angleDeg)
             )
         }
@@ -402,51 +364,10 @@ struct PanoramaSceneView: View {
         }
         // 大きく拡大していて札が山頂のすぐ下にあるときは、線も山頂の点も描かない。
         for label in labels where label.pointer {
-            // 線は札の近い方の端まで引く(札が山頂より下にあるときは下へ)。
-            var leader = Path()
-            leader.move(to: label.peak)
-            leader.addLine(to: CGPoint(x: label.peak.x, y: min(max(label.peak.y, label.box.minY), label.box.maxY)))
-            lines.stroke(leader, with: .color(labelText.opacity(0.8 * label.alpha)), lineWidth: 1)
-            lines.fill(Path(ellipseIn: CGRect(x: label.peak.x - 2.5, y: label.peak.y - 2.5, width: 5, height: 5)),
-                       with: .color(labelText.opacity(0.8 * label.alpha)))
+            pen.drawPointer(lines, to: label.peak, box: label.box, alpha: label.alpha)
         }
         for label in labels {
-            drawLabel(context, label)
-        }
-    }
-
-    /// 山名の札 1 枚。景色を隠さないよう下地は敷かず、空でも山肌でも読めるように文字を白く縁取る。
-    /// タグのある山は、色だけに頼らず見分けられるよう、山名の左に金色の三角の印を付ける(文字も太字にしてある)。
-    private func drawLabel(_ context: GraphicsContext, _ label: Label) {
-        let text = label.text
-        let left = label.box.minX + Self.padX
-        if text.tagged {
-            let width = text.height * Self.tagMarkWidth
-            let half = width * 0.43
-            var mark = Path()
-            mark.move(to: CGPoint(x: left, y: label.box.midY + half))
-            mark.addLine(to: CGPoint(x: left + width / 2, y: label.box.midY - half))
-            mark.addLine(to: CGPoint(x: left + width, y: label.box.midY + half))
-            mark.closeSubpath()
-            context.stroke(mark, with: .color(labelHalo.opacity(label.alpha)), style: StrokeStyle(lineWidth: Self.halo * 2, lineJoin: .round))
-            context.fill(mark, with: .color(Self.tagMark.opacity(label.alpha)))
-        }
-        // SwiftUI の Text は縁取れないので、Core Text で縁と文字を順に描く。
-        context.withCGContext { cg in
-            cg.setAlpha(label.alpha)
-            // 画面は下向きが正、文字は上向きが正なので、文字だけ上下を返す。
-            cg.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-            let origin = CGPoint(x: left + text.markSpace, y: label.box.midY - text.height / 2 + text.ascent)
-            cg.setLineWidth(Self.halo * 2)
-            cg.setLineJoin(.round)
-            cg.setStrokeColor(UIColor(labelHalo).cgColor)
-            cg.setTextDrawingMode(.stroke)
-            cg.textPosition = origin
-            CTLineDraw(text.line, cg)
-            cg.setFillColor(UIColor(labelText).cgColor)
-            cg.setTextDrawingMode(.fill)
-            cg.textPosition = origin
-            CTLineDraw(text.line, cg)
+            pen.draw(context, label.text, box: label.box, alpha: label.alpha)
         }
     }
 
@@ -495,5 +416,102 @@ struct PanoramaSceneView: View {
                         spanDeg: screen(size).fovDeg * Double(chrome.tapeShare), dark: tone.dark)
         drawHeadingReadout(tape, size: tapeSize, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
                            fontSize: CGFloat(15 * textScale), panelOpacity: 0.5, dark: tone.dark)
+    }
+}
+
+/// 山名の札を測り、描く。眺望と、空撮の動画(`DroneExport`)で使う。
+struct PanoramaLabelPen {
+    /// 夜の暗い空の上か。
+    let dark: Bool
+    let textScale: Double
+
+    /// 山名の文字・線と、その縁取りの色。夜は、明るい文字を紺で縁取る。
+    private var ink: Color { dark ? Color(hex: 0xF2F5FA) : Color(hex: 0x2E3A40) }
+    private var haloColor: Color { dark ? Color(hex: 0x0B1533) : .white }
+    /// 山名の文字のまわりの余白。文字の縁取りが収まる幅にする。
+    private static let padX: CGFloat = 3
+    private static let padY: CGFloat = 1
+    /// 山名の文字の縁取りの太さ。
+    private static let halo: CGFloat = 1.6
+    private static let tagMark = Color(hex: 0xE08A00)
+    /// タグの印の幅と、山名との間。どちらも文字の行の高さに対する比。
+    private static let tagMarkWidth: CGFloat = 0.65
+    private static let tagMarkGap: CGFloat = 0.12
+
+    /// 札の山名と、その大きさ。
+    struct Text {
+        fileprivate let line: CTLine
+        fileprivate let tagged: Bool
+        fileprivate let width: CGFloat
+        fileprivate let height: CGFloat
+        fileprivate let ascent: CGFloat
+        /// タグの印のために、山名の左に空ける幅。
+        fileprivate let markSpace: CGFloat
+    }
+
+    /// 山名の文字を測る。タグ(「日本百名山」など)のある山は、少し大きい太字にする。
+    func text(_ name: String, tagged: Bool) -> Text {
+        let font = UIFont.systemFont(ofSize: (tagged ? 14 : 13) * textScale, weight: tagged ? .bold : .medium)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: name, attributes: [
+            .font: font,
+            // 縁と文字を別の色で描けるよう、色は描くときに決める。
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+        ]))
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        let height = ascent + descent
+        return Text(line: line, tagged: tagged, width: width, height: height, ascent: ascent,
+                    markSpace: tagged ? height * (Self.tagMarkWidth + Self.tagMarkGap) : 0)
+    }
+
+    /// タグのある山の、山名の文字の高さ。
+    var rowHeight: CGFloat { text("山", tagged: true).height } // 高さを測るだけ。文言チェック対象外
+
+    /// 札の高さ。タグの有無によらず背の高い方(タグのある山)にそろえる。ばらばらだと、重ねるときにわずかに足りず段が余分に空く。
+    func boxHeight(_ text: Text, rowHeight: CGFloat) -> CGFloat { max(text.height, rowHeight) + Self.padY * 2 }
+
+    func boxWidth(_ text: Text) -> CGFloat { text.width + text.markSpace + Self.padX * 2 }
+
+    /// 山頂 `peak` の点と、そこから札 `box` への線。札の近い方の端まで引く(札が山頂より下にあるときは下へ)。
+    func drawPointer(_ context: GraphicsContext, to peak: CGPoint, box: CGRect, alpha: Double) {
+        var leader = Path()
+        leader.move(to: peak)
+        leader.addLine(to: CGPoint(x: peak.x, y: min(max(peak.y, box.minY), box.maxY)))
+        context.stroke(leader, with: .color(ink.opacity(0.8 * alpha)), lineWidth: 1)
+        context.fill(Path(ellipseIn: CGRect(x: peak.x - 2.5, y: peak.y - 2.5, width: 5, height: 5)), with: .color(ink.opacity(0.8 * alpha)))
+    }
+
+    /// 山名の札 1 枚。景色を隠さないよう下地は敷かず、空でも山肌でも読めるように文字を白く縁取る。
+    /// タグのある山は、色だけに頼らず見分けられるよう、山名の左に金色の三角の印を付ける(文字も太字にしてある)。
+    func draw(_ context: GraphicsContext, _ text: Text, box: CGRect, alpha: Double) {
+        let left = box.minX + Self.padX
+        if text.tagged {
+            let width = text.height * Self.tagMarkWidth
+            let half = width * 0.43
+            var mark = Path()
+            mark.move(to: CGPoint(x: left, y: box.midY + half))
+            mark.addLine(to: CGPoint(x: left + width / 2, y: box.midY - half))
+            mark.addLine(to: CGPoint(x: left + width, y: box.midY + half))
+            mark.closeSubpath()
+            context.stroke(mark, with: .color(haloColor.opacity(alpha)), style: StrokeStyle(lineWidth: Self.halo * 2, lineJoin: .round))
+            context.fill(mark, with: .color(Self.tagMark.opacity(alpha)))
+        }
+        // SwiftUI の Text は縁取れないので、Core Text で縁と文字を順に描く。
+        context.withCGContext { cg in
+            cg.setAlpha(alpha)
+            // 画面は下向きが正、文字は上向きが正なので、文字だけ上下を返す。
+            cg.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            let origin = CGPoint(x: left + text.markSpace, y: box.midY - text.height / 2 + text.ascent)
+            cg.setLineWidth(Self.halo * 2)
+            cg.setLineJoin(.round)
+            cg.setStrokeColor(UIColor(haloColor).cgColor)
+            cg.setTextDrawingMode(.stroke)
+            cg.textPosition = origin
+            CTLineDraw(text.line, cg)
+            cg.setFillColor(UIColor(ink).cgColor)
+            cg.setTextDrawingMode(.fill)
+            cg.textPosition = origin
+            CTLineDraw(text.line, cg)
+        }
     }
 }

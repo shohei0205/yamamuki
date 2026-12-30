@@ -446,6 +446,7 @@ struct DialView: View {
         #if PROMO_EXPORT
         .task {
             if #available(iOS 16, *), PanoramaExport.isRequested { await PanoramaExport.run(exportPanorama) }
+            if #available(iOS 16, *), DroneExport.isRequested { await DroneExport.run(model) }
         }
         #endif
         .onAppear {
@@ -833,23 +834,6 @@ struct DialView: View {
     }
 
     #if PROMO_EXPORT
-    /// 動画の素材に入れる出典。画面より小さく、下地を敷かずに出す。小さくても読めるよう、影を付ける。
-    @available(iOS 16, *)
-    private var promoAttribution: some View {
-        VStack(alignment: .trailing, spacing: 1) {
-            if PanoramaExport.surface == .gsiPhoto {
-                Text(PanoramaExport.photoAttribution + "　" + model.dataset.attribution)
-                Text(PanoramaExport.photoSources)
-            } else {
-                Text(Strings.text(panorama.withSurface ? "surface_attribution" : "terrain_attribution") + "　" + model.dataset.attribution)
-            }
-        }
-            .font(.system(size: 5.5, weight: .medium))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.7), radius: 1)
-            .fixedSize()
-    }
-
     /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面よりさらに小さく描く。
     /// 文字や線は動画の解像度で描くので、小さくてもぼやけない。空いた分だけ、山名の札を上まで置ける。
     private var promoChrome: PanoramaChrome { previewChrome(EdgeInsets(), zoom: 0.55) }
@@ -916,7 +900,7 @@ struct DialView: View {
                 HStack(alignment: .bottom) {
                     previewOrigin(image)
                     Spacer()
-                    promoAttribution
+                    PanoramaExport.Credit(surface: PanoramaExport.surface, withCover: panorama.withSurface, peaks: model.dataset.attribution)
                 }
                 .padding(Self.previewMargin)
                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -1808,7 +1792,7 @@ private struct PanoramaOriginMarker: View {
 /// 眺望の地点の飾り枠。景色が透ける暗い帯で、文字の右端から先(`tail`)は景色に溶けて消える。
 /// 上の縁の白い細線は途中で稜線の形(`ridge`)に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。
 /// `centered` なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。Android の drawPreviewOriginFrame と同じ。
-private struct PreviewOriginFrame: View {
+struct PreviewOriginFrame: View {
     /// 文字の右端から先で、景色に溶けて消えるまでの長さ。
     static let tail: CGFloat = 56
     /// `centered` のときの、文字の左右の端から先で消えるまでの長さ。
@@ -1825,12 +1809,14 @@ private struct PreviewOriginFrame: View {
     private static let panel = Color(hex: 0x0E1822)
 
     var centered = false
+    /// 稜線を右へずらす長さ。幅の狭い札で、稜線が帯の消える所にかからないよう左へ寄せるときに使う。
+    var ridgeOffset: CGFloat = 0
 
     var body: some View {
         // 頂の線が上で切れないよう、上を 2pt 広げて描く(呼び出し側で同じだけ上へ広げる)。
         Canvas { context, size in
             let base = Self.ridgeHeight + 2
-            let shift = centered ? size.width / 2 - Self.ridgeTop[1].0 : 0
+            let shift = centered ? size.width / 2 - Self.ridgeTop[1].0 : ridgeOffset
             let edgeShare = min(0.5, (centered ? Self.centeredTail : Self.tail) / max(size.width, 1))
             func points(_ values: [(CGFloat, CGFloat)]) -> [CGPoint] { values.map { CGPoint(x: shift + $0.0, y: base - $0.1) } }
             func fade(_ color: Color, _ opacity: Double) -> GraphicsContext.Shading {
