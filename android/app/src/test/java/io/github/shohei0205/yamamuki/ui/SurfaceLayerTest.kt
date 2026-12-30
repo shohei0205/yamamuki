@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -78,11 +79,14 @@ class SurfaceLayerTest {
                 latitude.value = 37.5
                 nextFrame()
                 assertNull(shown)
+                // 描画開始までの 50 ミリ秒を過ぎてから、3D 表示中も 2D に戻った後も再描画がないことを確かめる。
+                delay(100)
                 assertEquals(1, renders)
                 latitude.value = 36.5
                 paused.value = false
                 nextFrame()
                 assertSame(first, shown)
+                delay(100)
                 assertEquals(1, renders)
             } finally {
                 composition.dispose()
