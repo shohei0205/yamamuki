@@ -109,7 +109,7 @@ struct DialView: View {
                         altitudeM: model.viewpoint == nil && !landscape ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale,
-                        chrome: landscape ? previewChrome(geometry.safeAreaInsets)
+                        chrome: landscape ? previewChrome(geometry.safeAreaInsets, originHeight: previewOriginHeight)
                             : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.mapButtonsHeight),
                         onSwipe: { dx, dy in
                             let before = panoramaAim(geometry)
@@ -763,10 +763,10 @@ struct DialView: View {
     private static let previewTapeShare: CGFloat = 0.5
     /// 方位目盛りと、方位と標高の札を描く倍率。眺望を邪魔しないよう、縦画面より小さくする。
     private static let previewTapeZoom: CGFloat = 0.7
-    /// 左下の地点の札の、文字の高さの合計(文字サイズが標準のとき)。文字を大きくした分だけ、山名の札の下限を上げる。
-    private static let previewOriginTextHeight: CGFloat = 41
-    /// 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。
-    private static let previewOriginOverhang: CGFloat = 4
+    /// 山名の札と、左下の地点の札の間。
+    private static let previewOriginGap: CGFloat = 2
+    /// 左下の地点の札の高さ。見出しの有無や文字の大きさ、折り返しで変わるので、描いたものを測る。
+    @State private var previewOriginHeight: CGFloat = 0
     /// 横画面プレビューの右下の出典の文字の大きさ。端末の設定の文字サイズに合わせて変わる。
     @ScaledMetric(relativeTo: .caption2) private var previewAttributionSize: CGFloat = 8
 
@@ -779,11 +779,13 @@ struct DialView: View {
         Self.previewReadoutTop(zoom: zoom) + 28 * CGFloat(model.settings.textScale) * zoom
     }
 
-    private func previewChrome(_ insets: EdgeInsets, zoom: CGFloat = previewTapeZoom) -> PanoramaChrome {
-        PanoramaChrome(
+    private func previewChrome(_ insets: EdgeInsets, originHeight: CGFloat, zoom: CGFloat = previewTapeZoom) -> PanoramaChrome {
+        // 左下の地点の札が山名の札のふだんの下限より上に出る分だけ、下限を上げる。
+        let originTop = max(0, originHeight + Self.previewMargin + Self.previewOriginGap - CGFloat(DialGeometry.originBottom))
+        return PanoramaChrome(
             skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop(zoom: zoom),
             labelTop: insets.top + previewLabelTop(zoom: zoom), buttonsHeight: nil,
-            insetBottom: insets.bottom + Self.previewOriginOverhang + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
+            insetBottom: insets.bottom + originTop,
             tapeZoom: zoom, skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
@@ -806,7 +808,13 @@ struct DialView: View {
             // 地点の札と出典が重ならないよう、バーの左右に分けて収める。
             HStack(alignment: .bottom, spacing: Self.previewMargin) {
                 Group {
-                    if let image = panorama.image { previewOrigin(image) }
+                    if let image = panorama.image {
+                        previewOrigin(image).background(GeometryReader { box in
+                            Color.clear
+                                .onAppear { previewOriginHeight = box.size.height }
+                                .onChange(of: box.size.height) { previewOriginHeight = $0 }
+                        })
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // 隠しているあいだは部品ごと取り除き、押したり読み上げたりできないようにする。場所はあけておく。
@@ -837,7 +845,10 @@ struct DialView: View {
     #if PROMO_EXPORT
     /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面よりさらに小さく描く。
     /// 文字や線は動画の解像度で描くので、小さくてもぼやけない。空いた分だけ、山名の札を上まで置ける。
-    private var promoChrome: PanoramaChrome { previewChrome(EdgeInsets(), zoom: 0.55) }
+    /// 書き出しでは札の高さを測れないので、山名と緯度経度が 1 行ずつの札の高さを、文字の大きさから見積もる。
+    private var promoChrome: PanoramaChrome {
+        previewChrome(EdgeInsets(), originHeight: 62 + 41 * CGFloat(max(0, model.settings.textScale - 1)), zoom: 0.55)
+    }
 
     /// 山頂から見た横画面プレビューを、1 コマずつ描いて動画に書き出す(`PanoramaExport`)。バーは描かない。
     @available(iOS 16, *)
@@ -1873,10 +1884,7 @@ private struct PanoramaViewpointCaption: View {
         VStack(spacing: 2 * textScale) {
             Text(mountain.name).font(.system(size: 20 * textScale, weight: .bold)).kerning(1)
                 + Text("  " + elevation).font(.system(size: 14 * textScale, weight: .medium))
-            // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
-            Text(coordinateLabel(latitude: mountain.latitude, longitude: mountain.longitude, separator: "　")
-                .replacingOccurrences(of: " ", with: "\u{00A0}"))
-                .font(.system(size: 11 * textScale))
+            PositionText.line(latitude: mountain.latitude, longitude: mountain.longitude, textScale: textScale)
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(.white)
@@ -1892,9 +1900,10 @@ private struct PanoramaViewpointCaption: View {
     }
 }
 
-/// 横画面プレビューの左下に出す、眺望を作った地点の札。1 行目に検索した山の山名(`viewpointName`)か「現在地」と標高(`elevationM`)、
-/// 2 行目に緯度経度を出す。現在地から作ったあとに、今の現在地 `current` が離れたら、もう現在地ではないので
-/// 「眺望の地点」とその地面の高さ(`groundM`)を出す。標高が分からないときは出さない。
+/// 横画面プレビューの左下に出す、眺望を作った地点の札。検索した山からの眺望では、1 行目に山名(`viewpointName`)と標高(`elevationM`)、
+/// 2 行目に緯度経度を出す。現在地からの眺望では、緯度・経度・標高だけを 3 段で出す(`PositionCaption`)。
+/// 現在地から作ったあとに、今の現在地 `current` が離れたら、もう現在地ではないので
+/// 「眺望の地点」の見出しと、その地面の高さ(`groundM`)を出す。標高が分からないときは出さない。
 /// 山番組の山名のテロップのような飾り枠(`PreviewOriginFrame`)に、白い文字で出す。詳細は縦画面で見られるので、タップしても何も開かない。Android の PanoramaPreviewOrigin と同じ。
 private struct PanoramaPreviewOrigin: View {
     let viewpointName: String?
@@ -1915,17 +1924,27 @@ private struct PanoramaPreviewOrigin: View {
         })
     }
 
-    private var name: String {
-        viewpointName ?? Strings.text(moved ? "panorama_origin" : "detail_observer_title")
+    var body: some View {
+        Group {
+            if let viewpointName {
+                summit(viewpointName)
+            } else {
+                PositionCaption(title: moved ? Strings.text("panorama_origin") : nil,
+                                latitude: latitude, longitude: longitude, elevationM: moved ? groundM : elevationM, textScale: textScale)
+            }
+        }
+        .accessibilityIdentifier("panoramaPreviewOrigin")
+        .onAppear { left = moved }
+        .onChange(of: moved) { left = $0 }
     }
 
-    var body: some View {
+    private func summit(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: 2 * textScale) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // 山名が長いときは山名の方を省略し、標高は必ず見せる。
                 Text(name).tracking(1)
                     .font(.system(size: 20 * textScale, weight: .bold))
-                if let elevationM = moved ? groundM : elevationM {
+                if let elevationM {
                     // 画面では数字だけにし、読み上げでは「標高」を付ける。
                     let value = groupedInteger(Int(elevationM.rounded()))
                     Text(Strings.format("panorama_origin_elevation", value))
@@ -1935,17 +1954,13 @@ private struct PanoramaPreviewOrigin: View {
                 }
             }
             .lineLimit(1)
-            Text(coordinateLabel(latitude: latitude, longitude: longitude, separator: "　"))
+            PositionText.line(latitude: latitude, longitude: longitude, textScale: textScale)
         }
-        .font(.system(size: 11 * textScale))
         .foregroundStyle(.white)
         .padding(EdgeInsets(top: PreviewOriginFrame.ridgeHeight + 5, leading: 13, bottom: 6, trailing: 8))
         .background(PreviewOriginFrame().padding(.trailing, -PreviewOriginFrame.tail).padding(.top, -2))
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("panoramaPreviewOrigin")
-        .onAppear { left = moved }
-        .onChange(of: moved) { left = $0 }
     }
 }
 

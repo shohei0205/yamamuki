@@ -47,8 +47,8 @@ func elevationListLabel(_ elevationM: Double?) -> String {
 }
 
 /// 詳細表示の緯度経度。狭い画面で途中で折り返さないよう、緯度と経度を改行で分ける。山と現在地で共通に使う。
-func coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n") -> String {
-    let lat = Strings.format(latitude >= 0 ? "detail_latitude_north" : "detail_latitude_south", degreeText(latitude))
-    let lon = Strings.format(longitude >= 0 ? "detail_longitude_east" : "detail_longitude_west", degreeText(longitude))
+func coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n", fractionDigits: Int = 5) -> String {
+    let lat = Strings.format(latitude >= 0 ? "detail_latitude_north" : "detail_latitude_south", degreeText(latitude, fractionDigits: fractionDigits))
+    let lon = Strings.format(longitude >= 0 ? "detail_longitude_east" : "detail_longitude_west", degreeText(longitude, fractionDigits: fractionDigits))
     return "\(lat)\(separator)\(lon)"
 }

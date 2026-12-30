@@ -333,7 +333,7 @@ private struct DroneFrameView: View {
             }
             HStack(alignment: .bottom) {
                 PositionCaption(latitude: latitude, longitude: longitude, elevationM: altitudeM,
-                                fractionDigits: 4, textScale: CGFloat(textScale))
+                                textScale: CGFloat(textScale))
                 Spacer()
                 credit
             }

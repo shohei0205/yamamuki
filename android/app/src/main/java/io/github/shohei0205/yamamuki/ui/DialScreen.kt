@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.hardware.GeomagneticField
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
+import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +38,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.em
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
@@ -267,6 +269,12 @@ private val PreviewRidgeTop = listOf(143.5f to 7.5f, 147.5f to 11f, 151.5f to 7.
 
 /** 左下の地点の飾り枠の帯の色。 */
 private val PreviewOriginPanel = Color(0xFF0E1822)
+
+/** 3D の景色に重ねる緯度経度の、小数点以下の桁数。動いているときも読めて、狭い画面でも 1 行に収まるようにする(約 10m)。 */
+private const val POSITION_FRACTION_DIGITS = 4
+
+/** 3D の景色に重ねる緯度・経度・標高の、英字の見出しの色。 */
+private val PositionLabelColor = Color(0xFFFFB066)
 
 /** 地図の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
 private const val ATTRIBUTION_PANEL_ALPHA = 0.7f
@@ -1575,17 +1583,16 @@ internal fun elevationListLabel(elevationM: Double?): String =
 
 /** 詳細表示の緯度経度。狭い画面で途中で折り返さないよう、緯度と経度を改行で分ける。山と現在地で共通に使う。 */
 @Composable
-private fun coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n"): String {
-    val lat = stringResource(
-        if (latitude >= 0) R.string.detail_latitude_north else R.string.detail_latitude_south,
-        degreeText(latitude),
-    )
-    val lon = stringResource(
-        if (longitude >= 0) R.string.detail_longitude_east else R.string.detail_longitude_west,
-        degreeText(longitude),
-    )
-    return "$lat$separator$lon"
-}
+private fun coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n", fractionDigits: Int = 5): String =
+    "${latitudeLabel(latitude, fractionDigits)}$separator${longitudeLabel(longitude, fractionDigits)}"
+
+@Composable
+private fun latitudeLabel(latitude: Double, fractionDigits: Int = 5): String =
+    stringResource(if (latitude >= 0) R.string.detail_latitude_north else R.string.detail_latitude_south, degreeText(latitude, fractionDigits))
+
+@Composable
+private fun longitudeLabel(longitude: Double, fractionDigits: Int = 5): String =
+    stringResource(if (longitude >= 0) R.string.detail_longitude_east else R.string.detail_longitude_west, degreeText(longitude, fractionDigits))
 
 /**
  * 眺望を作った地点。検索した山([viewpoint])から見ているときはその山の札(タップで山の詳細)、現在地から見ているときは
@@ -1666,9 +1673,9 @@ private fun PanoramaPreviewOverlay(
 }
 
 /**
- * 横画面プレビューの左下に出す、眺望を作った地点の札。1 行目に検索した山の山名([viewpointName])か「現在地」と標高([elevationM])、
- * 2 行目に緯度経度を出す。現在地から作ったあとに、今の現在地 [current] が離れたら、もう現在地ではないので
- * 「眺望の地点」とその地面の高さ([groundM])を出す。標高が分からないときは出さない。
+ * 横画面プレビューの左下に出す、眺望を作った地点の札。検索した山からの眺望では、1 行目に山名([viewpointName])と標高([elevationM])、
+ * 2 行目に緯度経度を出す。現在地からの眺望では、緯度・経度・標高だけを 3 段で出す([PositionCaption])。現在地から作ったあとに、今の現在地 [current] が離れたら、もう現在地ではないので
+ * 「眺望の地点」の見出しと、その地面の高さ([groundM])を出す。標高が分からないときは出さない。
  * 山番組の山名のテロップのような飾り枠([drawPreviewOriginFrame])に、白い文字で出す。詳細は縦画面で見られるので、タップしても何も開かない。
  */
 @Composable
@@ -1687,8 +1694,17 @@ private fun PanoramaPreviewOrigin(
     val moved = viewpointName == null &&
         PanoramaOriginRule.left(left, current?.let { GeoMath.distanceKm(it.latitude, it.longitude, latitude, longitude) })
     SideEffect { left = moved }
-    val shownElevationM = if (moved) groundM else elevationM
-    val name = viewpointName ?: stringResource(if (moved) R.string.panorama_origin else R.string.detail_observer_title)
+    if (viewpointName == null) {
+        PositionCaption(
+            title = if (moved) stringResource(R.string.panorama_origin) else null,
+            latitude = latitude,
+            longitude = longitude,
+            elevationM = if (moved) groundM else elevationM,
+            textScale = textScale,
+            modifier = modifier,
+        )
+        return
+    }
     val detail = TextStyle(fontSize = (11 * textScale).sp, lineHeight = (15 * textScale).sp, color = Color.White)
     Column(
         modifier
@@ -1698,7 +1714,7 @@ private fun PanoramaPreviewOrigin(
         Row {
             // 山名が長いときは山名の方を省略し、標高は必ず見せる。
             Text(
-                name,
+                viewpointName,
                 Modifier.weight(1f, fill = false).alignByBaseline(),
                 style = detail.copy(
                     fontSize = (20 * textScale).sp, lineHeight = (26 * textScale).sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
@@ -1706,11 +1722,11 @@ private fun PanoramaPreviewOrigin(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (shownElevationM != null) {
+            if (elevationM != null) {
                 // 画面では数字だけにし、読み上げでは「標高」を付ける。
-                val spoken = stringResource(R.string.dial_altitude, Math.round(shownElevationM)).trim()
+                val spoken = stringResource(R.string.dial_altitude, Math.round(elevationM)).trim()
                 Text(
-                    stringResource(R.string.panorama_origin_elevation, Math.round(shownElevationM)),
+                    stringResource(R.string.panorama_origin_elevation, Math.round(elevationM)),
                     Modifier.padding(start = 10.dp).alignByBaseline().semantics { contentDescription = spoken },
                     style = detail.copy(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Medium),
                     maxLines = 1,
@@ -1718,9 +1734,123 @@ private fun PanoramaPreviewOrigin(
                 )
             }
         }
-        Text(coordinateLabel(latitude, longitude, separator = "　"), style = detail)
+        PositionLine(latitude, longitude, textScale, detail)
     }
 }
+
+/**
+ * 山頂でない地点から見た 3D の、左下に出す地点の札。航空機の計器のように、緯度・経度・標高を英字の見出しで 3 段に並べる。
+ * 「眺望の地点」のような見出しが要るときだけ、[title] を渡すと上に小さく出す。
+ * 山頂から見たときの札([PanoramaPreviewOrigin])と同じ稜線の飾り枠を使う。数字が変わっても幅や位置が揺れないよう、等幅の文字にする。
+ * 標高([elevationM])が分からなければ出さない。iOS の PositionCaption と同じ。
+ */
+@Composable
+private fun PositionCaption(
+    title: String?,
+    latitude: Double,
+    longitude: Double,
+    elevationM: Double?,
+    textScale: Float,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .semantics(mergeDescendants = true) {}
+            // 札の幅が狭いので、稜線が帯の消える所にかからないよう左へ寄せる。
+            .drawBehind { drawPreviewOriginFrame(ridgeOffset = (-56).dp) }
+            .padding(start = 13.dp, top = PREVIEW_RIDGE_HEIGHT + 6.dp, end = 8.dp, bottom = 7.dp),
+        verticalArrangement = Arrangement.spacedBy((2 * textScale).dp),
+    ) {
+        if (title != null) {
+            Text(
+                title,
+                style = TextStyle(
+                    fontSize = (11 * textScale).sp, lineHeight = (14 * textScale).sp, fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp, color = Color.White,
+                ),
+                maxLines = 1,
+            )
+        }
+        PositionRow(
+            R.string.panorama_position_latitude,
+            latitudeText(latitude),
+            latitudeLabel(latitude, POSITION_FRACTION_DIGITS),
+            textScale,
+        )
+        PositionRow(
+            R.string.panorama_position_longitude,
+            longitudeText(longitude),
+            longitudeLabel(longitude, POSITION_FRACTION_DIGITS),
+            textScale,
+        )
+        if (elevationM != null) {
+            PositionRow(
+                R.string.panorama_position_altitude,
+                stringResource(R.string.panorama_origin_elevation, Math.round(elevationM)),
+                stringResource(R.string.dial_altitude, Math.round(elevationM)).trim(),
+                textScale,
+            )
+        }
+    }
+}
+
+/** [PositionCaption] の 1 段。英字の見出し([label])の幅をそろえ、値の左端を縦に並べる。読み上げは日本語の [spoken] にする。 */
+@Composable
+private fun PositionRow(@StringRes label: Int, value: String, spoken: String, textScale: Float) {
+    val labelWidth = with(LocalDensity.current) { (27 * textScale).sp.toDp() }
+    Row(Modifier.clearAndSetSemantics { contentDescription = spoken }) {
+        Text(
+            stringResource(label),
+            Modifier.width(labelWidth).alignByBaseline(),
+            style = TextStyle(fontFamily = FontFamily.Monospace).merge(positionLabelStyle(textScale)),
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            value,
+            Modifier.alignByBaseline(),
+            style = TextStyle(
+                fontSize = (12 * textScale).sp, lineHeight = (15 * textScale).sp, fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Monospace, color = Color.White,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** 山名の下に 1 行で出す緯度経度。[PositionCaption] と同じ英字の見出しと等幅の数字にし、読み上げは日本語にする。iOS の PositionText.line と同じ。 */
+@Composable
+private fun PositionLine(latitude: Double, longitude: Double, textScale: Float, style: TextStyle) {
+    val spoken = coordinateLabel(latitude, longitude, separator = "　", fractionDigits = POSITION_FRACTION_DIGITS)
+    val latitudeTitle = stringResource(R.string.panorama_position_latitude)
+    val longitudeTitle = stringResource(R.string.panorama_position_longitude)
+    val label = positionLabelStyle(textScale)
+    Text(
+        buildAnnotatedString {
+            // 折り返すときも見出しと数字が別の行に分かれないよう、改行しない空白でつなぐ。
+            withStyle(label) { append(latitudeTitle) }
+            append("\u00A0${latitudeText(latitude)}  ")
+            withStyle(label) { append(longitudeTitle) }
+            append("\u00A0${longitudeText(longitude)}")
+        },
+        Modifier.semantics { contentDescription = spoken },
+        style = style.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium),
+    )
+}
+
+/** 緯度・経度の英字の見出しの書き方。色は飾り枠の稜線の頂に合わせた、暗い帯の上で読める明るい橙。 */
+private fun positionLabelStyle(textScale: Float) = SpanStyle(
+    fontSize = (8.5f * textScale).sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp, color = PositionLabelColor,
+)
+
+@Composable
+private fun latitudeText(latitude: Double): String =
+    stringResource(if (latitude >= 0) R.string.panorama_position_north else R.string.panorama_position_south, degreeText(latitude, POSITION_FRACTION_DIGITS))
+
+@Composable
+private fun longitudeText(longitude: Double): String =
+    stringResource(if (longitude >= 0) R.string.panorama_position_east else R.string.panorama_position_west, degreeText(longitude, POSITION_FRACTION_DIGITS))
 
 /**
  * 縦画面の下部中央に出す、眺望を作った検索した山の札。横画面プレビューの左下の地点([PanoramaPreviewOrigin])と同じ飾り枠と文字で、
@@ -1753,22 +1883,21 @@ private fun PanoramaViewpointCaption(mountain: Mountain, textScale: Float, onCli
                 fontSize = (20 * textScale).sp, lineHeight = (26 * textScale).sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
             ),
         )
-        // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
-        Text(coordinateLabel(mountain.latitude, mountain.longitude, separator = "　").replace(' ', '\u00A0'), style = detail)
+        PositionLine(mountain.latitude, mountain.longitude, textScale, detail)
     }
 }
 
 /**
  * 眺望の地点の飾り枠。景色が透ける暗い帯で、文字の右端([DrawScope.size] の幅)から先は景色に溶けて消える。
  * 上の縁の白い細線は途中で稜線の形([PreviewRidge])に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。
- * [centered] なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。iOS と同じ。
+ * [centered] なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。[ridgeOffset] は稜線を右へずらす長さ。iOS と同じ。
  */
-private fun DrawScope.drawPreviewOriginFrame(centered: Boolean = false) {
+private fun DrawScope.drawPreviewOriginFrame(centered: Boolean = false, ridgeOffset: Dp = 0.dp) {
     val tail = (if (centered) VIEWPOINT_CAPTION_TAIL else PREVIEW_ORIGIN_TAIL).toPx()
     val left = if (centered) -tail else 0f
     val right = size.width + tail
     val base = PREVIEW_RIDGE_HEIGHT.toPx()
-    val shift = if (centered) size.width / 2 - PreviewRidgeTop[1].first.dp.toPx() else 0f
+    val shift = if (centered) size.width / 2 - PreviewRidgeTop[1].first.dp.toPx() else ridgeOffset.toPx()
     fun ridge(point: Pair<Float, Float>) = Offset(shift + point.first.dp.toPx(), base - point.second.dp.toPx())
     fun line(points: List<Offset>) = Path().apply {
         points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }

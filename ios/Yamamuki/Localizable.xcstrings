@@ -1102,6 +1102,83 @@
         }
       }
     },
+    "panorama_position_altitude": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ALT"
+          }
+        }
+      }
+    },
+    "panorama_position_east": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@E"
+          }
+        }
+      }
+    },
+    "panorama_position_latitude": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAT"
+          }
+        }
+      }
+    },
+    "panorama_position_longitude": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LON"
+          }
+        }
+      }
+    },
+    "panorama_position_north": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@N"
+          }
+        }
+      }
+    },
+    "panorama_position_south": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@S"
+          }
+        }
+      }
+    },
+    "panorama_position_west": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@W"
+          }
+        }
+      }
+    },
     "panorama_refresh": {
       "extractionState": "manual",
       "localizations": {
