@@ -685,13 +685,13 @@ class SurfaceTypesTest(unittest.TestCase):
         # 開発用のアプリは datasets の dev が無ければ stable を読むので、タイプの dev は stable だけの種類も指せる。
         pd.validate_catalog(self.catalog({"stable": {"surface": SURFACE}, "dev": {"surface": SURFACE}}))
 
-    def test_site_catalog_types_point_to_stable_surface(self):
+    def test_site_catalog_types_point_to_stable_surface_and_terrain(self):
         root = Path(__file__).resolve().parents[3]
         value = pd.read_catalog(root)
         pd.validate_catalog(value)
-        # 配布用の 1.0.0 が直接読む種類と同じものを、配布用のタイプが指している。
-        self.assertEqual({"surface": "esa-worldcover-z9"}, value[pd.SURFACE_TYPES_KEY]["low"]["stable"])
-        self.assertEqual({"surface": "esa-worldcover-z10"}, value[pd.SURFACE_TYPES_KEY]["standard"]["stable"])
+        # 地表は、配布用の 1.0.0 が直接読む種類と同じものを指している。地形は 1.1.0 からの 3D の眺望に使う。
+        self.assertEqual({"surface": "esa-worldcover-z9", "terrain": "gsi-terrain-z9"}, value[pd.SURFACE_TYPES_KEY]["low"]["stable"])
+        self.assertEqual({"surface": "esa-worldcover-z10", "terrain": "gsi-terrain-z11"}, value[pd.SURFACE_TYPES_KEY]["standard"]["stable"])
 
 
 class SwapKeepsSurfaceTypesTest(SiteTestCase):
