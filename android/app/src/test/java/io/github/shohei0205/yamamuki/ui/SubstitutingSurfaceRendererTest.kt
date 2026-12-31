@@ -37,6 +37,15 @@ class SubstitutingSurfaceRendererTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun transparentMapTileHidesUnderlay() {
+        val transparent = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val tile = paddedTile(transparent, List(SurfaceRaster.tileBorders.size) { null })
+        assertEquals(0xFFFFF4D8.toInt(), tile.getPixel(128, 128))
+        assertEquals(0xFFFFF4D8.toInt(), tile.getPixel(0, 0))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun adjacentTilesInterpolateAcrossTheSharedEdge() {
         fun solid(color: Int) = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
         val black = solid(Color.BLACK)

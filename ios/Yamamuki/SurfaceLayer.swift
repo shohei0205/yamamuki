@@ -24,6 +24,7 @@ struct ScreenSurface {
 struct SurfaceLayers {
     let detail: SurfaceLayerImage?
     let preview: SurfaceLayerImage?
+    var underlay: SurfaceLayerImage? = nil
 }
 
 struct MapTile: Sendable {
@@ -78,10 +79,12 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     private let file: URL
     private let datasetId: String
     private let hillshade: Bool
+    private let palette: SurfacePalette
     private var source: SurfaceTileSource?
     private let decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
 
-    init(file: URL, datasetId: String, hillshade: Bool) {
+    init(file: URL, datasetId: String, hillshade: Bool, palette: SurfacePalette = .dial) {
+        self.palette = palette
         self.file = file
         self.datasetId = datasetId
         self.hillshade = hillshade
@@ -120,7 +123,7 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
             }
         }
         guard !Task.isCancelled, let pixels = try? SurfaceRaster.render(
-            frame, level: level, palette: .dial, shade: shade, size: size, sharpen: !preview, view: view,
+            frame, level: level, palette: palette, shade: shade, size: size, sharpen: !preview, view: view,
             checkCancellation: { try Task.checkCancellation() },
             tile: { load($0) }
         ), !Task.isCancelled, let image = makeImage(pixels, size: view?.width ?? size, height: view?.height) else { return nil }
@@ -136,7 +139,11 @@ private func paddedTile(_ center: CGImage, neighbors: [CGImage?]) -> CGImage? {
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
     context.interpolationQuality = .none
-    context.setBlendMode(.copy)
+    // 届いたタイルの透明部分から仮の地図が透けないようにする。
+    let rgb = SurfacePalette.dial.ground
+    context.setFillColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                         blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: size, height: size))
     func copy(_ image: CGImage, sx: Int, sy: Int, x: Int, y: Int, width: Int, height: Int) {
         let inset = (image.width - side) / 2
         // タイルの座標は左上が原点。描画先の原点は左下にある。
@@ -310,15 +317,17 @@ final class SurfaceLayerModel: ObservableObject {
     /// 貼る画像。地表を表示しないあいだと、最初の画像ができるまでは nil。
     @Published private var detail: SurfaceLayerImage?
     @Published private var preview: SurfaceLayerImage?
+    @Published private var underlay: SurfaceLayerImage?
     var image: SurfaceLayers? {
-        guard detail != nil || preview != nil else { return nil }
+        let background = online ? underlay : nil
+        guard detail != nil || preview != nil || background != nil else { return nil }
         // 地図は同じ区画を重ねず、現在の表示範囲を覆うタイルを一組だけ描く。
         if let preview, preview.tiles != nil, let view = latest, let lat = view.centerLat, let lon = view.centerLon,
            detail?.complete != true || SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm),
            !SurfaceRaster.needsRender(preview.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
-            return SurfaceLayers(detail: preview, preview: nil)
+            return SurfaceLayers(detail: preview, preview: nil, underlay: background)
         }
-        return SurfaceLayers(detail: detail, preview: detail?.tiles != nil ? nil : preview)
+        return SurfaceLayers(detail: detail, preview: detail?.tiles != nil ? nil : preview, underlay: background)
     }
 
     private func accepts(_ level: Int?, complete: Bool) -> Bool {
@@ -363,7 +372,29 @@ final class SurfaceLayerModel: ObservableObject {
     private var pending = false
     private var refresh = false
 
+    private var underlayRenderer: FileSurfaceRenderer?
+    private var underlayTask: Task<Void, Never>?
+
+    // 移動中も作りかけの下地は仕上げ、次は最新の位置だけを描く。
+    private func requestUnderlay() {
+        guard let source = underlayRenderer, underlayTask == nil else { return }
+        underlayTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.underlayTask = nil } }
+            while !Task.isCancelled, let view = self.latest, let lat = view.centerLat, let lon = view.centerLon {
+                let old = self.underlay?.frame
+                guard let frame = SurfaceRaster.previewFrame(old, lat: lat, lon: lon, rangeKm: view.rangeKm) else { return }
+                let size = SurfaceRaster.previewSizeForMove(old, next: frame)
+                guard let image = await source.preview(frame, size: size)?.image, !Task.isCancelled else { return }
+                self.underlay = SurfaceLayerImage(image: Image(decorative: image, scale: 1), frame: frame, complete: true)
+                if self.latest == view { return }
+            }
+        }
+    }
+
     func stopPreview() {
+        underlayTask?.cancel()
+        underlayTask = nil
         tileTask?.cancel()
         tileTask = nil
         previewTask?.cancel()
@@ -477,6 +508,8 @@ final class SurfaceLayerModel: ObservableObject {
             retryNeeded = false
             lastAttempt = nil
             substituteRenderer = nil
+            underlayRenderer = nil
+            underlay = nil
             if let online = request.online {
                 renderer = OnlineSurfaceRenderer(client: onlineClient, surface: online) { [weak self] in
                     Task { @MainActor in
@@ -485,6 +518,8 @@ final class SurfaceLayerModel: ObservableObject {
                     }
                 }
                 if !request.terrain, let file = request.file, let datasetId = request.datasetId {
+                    // 下地を描いている間も、圏外用の詳細画像は別の接続ですぐに作れるようにする。
+                    underlayRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: false, palette: .mapUnderlay)
                     substituteRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
                 }
             } else if request.terrain {
@@ -519,6 +554,7 @@ final class SurfaceLayerModel: ObservableObject {
             return
         }
         let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(request.rangeKm))
+        if !substituted { requestUnderlay() }
         let zoom = request.online.flatMap { SurfaceRaster.chooseLevel($0.levels, frame: frame)?.z }
         while !Task.isCancelled {
             // 通信できないあいだは作り直しても同じなので、待たない。つながったら `connected` が変わり、また呼ばれる。
@@ -550,6 +586,7 @@ final class SurfaceLayerModel: ObservableObject {
                     preview = nil
                     latest = request
                     requestPreview()
+                    if !substitute { requestUnderlay() }
                 }
                 retryNeeded = !rendered.complete
                 substituted = substitute

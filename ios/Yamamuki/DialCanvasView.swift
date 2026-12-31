@@ -308,6 +308,11 @@ struct DialCanvasView: View, Animatable {
 
         var ctx = ctx
         ctx.translateBy(x: origin.x, y: origin.y)
+        if let underlay = surface.underlay, let image = underlay.image {
+            var background = ctx
+            background.rotate(by: .degrees(-imageHeading(underlay, location)))
+            background.draw(image, in: bounds(underlay))
+        }
         if let layer = surface.detail ?? surface.preview, let tiles = layer.tiles {
             let rect = bounds(layer)
             ctx.rotate(by: .degrees(-imageHeading(layer, location)))

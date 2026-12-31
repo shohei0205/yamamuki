@@ -12,6 +12,19 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun mapUnderlayUsesGrayForOpenLandAndForest() {
+        fun draw(forest: Int, water: Int?) = SurfaceRaster.render(
+            SurfaceFrame(0.0, 0.0, 0.1), SurfaceLevel(12, 16), SurfacePalette.MAP_UNDERLAY, null, 32, sharpen = false,
+        ) {
+            SurfaceRaster.TileLayers(ByteArray(256) { forest.toByte() }, null, water?.let { amount -> ByteArray(256) { amount.toByte() } })
+        }.first()
+        assertEquals(0xFFE8E8E8.toInt(), draw(0, null))
+        assertEquals(0xFFE8E8E8.toInt(), draw(255, 0))
+        assertEquals(0xFFBAC8D1.toInt(), draw(255, 255))
+        assertEquals(0xFFD1D8DC.toInt(), draw(255, 128))
+    }
+
+    @Test
     fun cpuPreparesDetailBeforeTheEdgeAndReusesIt() {
         val start = SurfaceRaster.detailFrame(35.0, 139.0, 4.0)
         assertEquals(start, SurfaceRaster.cpuDetailFrame(null, 35.0, 139.0, 4.0))

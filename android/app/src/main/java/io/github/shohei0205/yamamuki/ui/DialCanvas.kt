@@ -380,6 +380,11 @@ private fun DrawScope.drawSurface(
     }
 
     val detail = surface.detail
+    surface.underlay?.let { underlay ->
+        rotate(-underlay.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            paint(underlay, bounds(underlay))
+        }
+    }
     val map = detail ?: surface.preview
     if (map?.tiles != null) {
         val frame = map.frame
