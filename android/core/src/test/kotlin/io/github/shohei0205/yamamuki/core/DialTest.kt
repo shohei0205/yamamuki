@@ -185,10 +185,25 @@ class DialGeometryTest {
     }
 
     @Test
+    fun rotatingNorthUpPointsMatchesProjection() {
+        for (heading in listOf(0.0, 45.0, 180.0, 359.9)) {
+            val forward = DialGeometry.project(1.0, heading, 0.0)
+            val point = DialGeometry.project(320.0, 7.0, 0.0)
+            val rotated = point.rotatedTo(forward)
+            val expected = DialGeometry.project(320.0, 7.0, heading)
+            assertEquals(expected.x, rotated.x, 1e-9)
+            assertEquals(expected.y, rotated.y, 1e-9)
+        }
+    }
+
+    @Test
     fun zoomIsClamped() {
         assertEquals(7.5, DialGeometry.zoomedRange(15.0, 2f), 1e-9)
         assertEquals(DialGeometry.MIN_RANGE_KM, DialGeometry.zoomedRange(3.0, 10f), 1e-9)
-        assertEquals(DialGeometry.MAX_RANGE_KM, DialGeometry.zoomedRange(60.0, 0.1f), 1e-9)
+        assertEquals(160.0, DialGeometry.zoomedRange(80.0, 0.5f), 1e-9)
+        assertEquals(320.0, DialGeometry.zoomedRange(160.0, 0.5f), 1e-9)
+        assertEquals(640.0, DialGeometry.zoomedRange(320.0, 0.5f), 1e-9)
+        assertEquals(640.0, DialGeometry.zoomedRange(80.0, 0.1f), 1e-9)
         assertEquals(15.0, DialGeometry.zoomedRange(15.0, 0f), 1e-9)
     }
 
@@ -196,7 +211,25 @@ class DialGeometryTest {
     fun fetchRadiusCoversScreenCorners() {
         assertEquals(20.0, DialGeometry.fetchRadiusKm(DialGeometry.MIN_RANGE_KM), 1e-9)
         assertEquals(50.0, DialGeometry.fetchRadiusKm(DialGeometry.DEFAULT_RANGE_KM), 1e-9)
-        assertEquals(120.0, DialGeometry.fetchRadiusKm(DialGeometry.MAX_RANGE_KM), 1e-9)
+        assertEquals(120.0, DialGeometry.fetchRadiusKm(80.0), 1e-9)
+        assertEquals(180.0, DialGeometry.fetchRadiusKm(120.0), 1e-9)
+        assertEquals(240.0, DialGeometry.fetchRadiusKm(160.0), 1e-9)
+        assertEquals(340.0, DialGeometry.fetchRadiusKm(240.0), 1e-9)
+        assertEquals(450.0, DialGeometry.fetchRadiusKm(320.0), 1e-9)
+        assertEquals(680.0, DialGeometry.fetchRadiusKm(480.0), 1e-9)
+        assertEquals(900.0, DialGeometry.fetchRadiusKm(DialGeometry.MAX_RANGE_KM), 1e-9)
+    }
+
+    @Test
+    fun panRefetchRespectsLoadedArea() {
+        assertEquals(1.0, DialGeometry.panRefetchKm(40.0, 120.0))
+        assertEquals(2.0, DialGeometry.panRefetchKm(320.0, 450.0))
+        val radius = DialGeometry.fetchRadiusKm(320.0) + DialGeometry.panMarginKm(320.0)
+        assertEquals(32.0, DialGeometry.panRefetchKm(320.0, radius))
+        assertEquals(48.0, DialGeometry.panLayoutStepDp(320.0))
+        assertEquals(96.0, DialGeometry.panLayoutStepDp(640.0))
+        assertEquals(128.0, DialGeometry.panRefetchKm(640.0, 1028.0))
+        assertEquals(1.0, DialGeometry.panRefetchKm(320.0, 240.0))
     }
 
     @Test
@@ -204,6 +237,9 @@ class DialGeometryTest {
         assertEquals(5.0, DialGeometry.ringStepKm(15.0), 1e-9)
         assertEquals(1.0, DialGeometry.ringStepKm(3.0), 1e-9)
         assertEquals(20.0, DialGeometry.ringStepKm(80.0), 1e-9)
+        assertEquals(50.0, DialGeometry.ringStepKm(160.0), 1e-9)
+        assertEquals(100.0, DialGeometry.ringStepKm(320.0), 1e-9)
+        assertEquals(200.0, DialGeometry.ringStepKm(DialGeometry.MAX_RANGE_KM), 1e-9)
         assertEquals(0.5, DialGeometry.ringStepKm(0.5), 1e-9)
         assertEquals("500m", DialGeometry.ringLabel(0.5))
         assertEquals("10km", DialGeometry.ringLabel(10.0))
@@ -233,6 +269,124 @@ class DialGeometryTest {
 }
 
 class PeakLayoutTest {
+    @Test
+    fun iconsCoverSeparateAreasAndKeepTheirPlaces() {
+        fun select(dx: Double, limit: Int, previous: Set<String>): Set<String> {
+            val grid = PeakIconSpacing.forRange(320.0, 600.0, 800.0)!!
+            grid.reserve(20.0 + dx, 50.0)
+            for ((i, x) in listOf(21, 50, 80, 220, 250, 480).withIndex()) {
+                grid.offer(i.toString(), x + dx, 50.0)
+            }
+            return grid.select(limit, previous)
+        }
+        val first = select(0.0, 2, emptySet())
+        assertEquals(setOf("3", "5"), first)
+        assertEquals(first, select(12.0, 2, first))
+        assertEquals(setOf("4", "5"), select(0.0, 2, setOf("4")))
+        assertEquals(setOf("1", "2", "3", "4", "5"), select(0.0, 5, first))
+        assertEquals(4, select(0.0, 4, first).size)
+    }
+
+    @Test
+    fun iconLimitDecreasesAsRangeGrows() {
+        assertEquals(Int.MAX_VALUE, PeakIconSpacing.iconLimit(40.0))
+        assertEquals(225, PeakIconSpacing.iconLimit(60.0))
+        assertEquals(150, PeakIconSpacing.iconLimit(80.0))
+        assertEquals(115, PeakIconSpacing.iconLimit(120.0))
+        assertEquals(80, PeakIconSpacing.iconLimit(160.0))
+        assertEquals(60, PeakIconSpacing.iconLimit(240.0))
+        assertEquals(40, PeakIconSpacing.iconLimit(320.0))
+        assertEquals(40, PeakIconSpacing.iconLimit(640.0))
+    }
+
+    @Test
+    fun panReusesLayoutAtTheBoundaryAndRefreshesAfterRelease() {
+        val pan = PeakPan()
+        val origin = PlanOffset(800.0, 1200.0)
+        val moved = PlanOffset(800.0, 1128.0)
+        // LAVIE では 48 dp が 72 px。指を止めている間は同じ移動量を返す。
+        assertNull(pan.shift(origin, 0.0, 72.0, false))
+        assertEquals(PlanOffset(0.0, -72.0), pan.shift(moved, 0.01, 72.0, true))
+        assertEquals(PlanOffset(0.0, -72.0), pan.shift(moved, 0.06, 72.0, true))
+        assertNull(pan.shift(moved, 0.10, 72.0, true))
+        assertNull(pan.shift(PlanOffset(852.0, 1180.0), 0.12, 72.0, true))
+    }
+
+    @Test
+    fun panUsesTotalShiftUntilStopOrLayoutChange() {
+        val pan = PeakPan()
+        fun step(x: Double, t: Double, reuse: Boolean = true) = pan.shift(PlanOffset(x, 5.0), t, 48.0, reuse)
+        assertNull(step(100.0, 0.0, false))
+        assertEquals(PlanOffset(10.0, 0.0), step(110.0, 0.02))
+        assertEquals(PlanOffset(40.0, 0.0), step(140.0, 0.04))
+        assertNull(step(150.0, 0.06))
+        assertEquals(PlanOffset(-5.0, 0.0), step(145.0, 0.08))
+        assertTrue(pan.moving)
+        assertNull(step(145.0, 0.17))
+        assertEquals(PlanOffset(0.0, 0.0), step(145.0, 0.175))
+        assertFalse(pan.moving)
+        assertNull(step(148.0, 0.18, false))
+    }
+
+    @Test
+    fun panPreparesTheNextLabelsAndFadesOnlyNearButtons() {
+        val view = Box(0f, 100f, 400f, 640f)
+        val prepared = PeakLayout.panBounds(view, 96f)
+        assertFalse(PeakLayout.iconIntersects(view, 510f, 400f, 15f, 25f))
+        assertTrue(PeakLayout.iconIntersects(prepared, 510f, 400f, 15f, 25f))
+        assertTrue(PeakLayout.iconIntersects(view, 510f - 96f, 400f, 15f, 25f))
+        assertEquals(1.0, PeakLayout.bottomAlpha(122.0, 200.0, 72.0, -20.0, 40.0))
+        assertEquals(0.5, PeakLayout.bottomAlpha(67.0, 200.0, 72.0, 12.0, 90.0))
+        assertEquals(0.0, PeakLayout.bottomAlpha(67.0, 200.0, 72.0, -1.0, 90.0))
+        assertEquals(0.0, PeakLayout.bottomAlpha(162.0, 200.0, 72.0, -50.0, 0.0))
+    }
+
+    @Test
+    fun labelsStayOpaqueThroughTheLastPixelAndHiddenLabelsCannotBeTapped() {
+        val view = Box(0f, 100f, 400f, 640f)
+        assertEquals(Box(-40f, 60f, 440f, 640f), PeakLayout.labelBounds(view, 40f, 40f))
+        for (box in listOf(Box(-79f, 101f, 1f, 140f), Box(399f, 101f, 479f, 140f), Box(100f, 61f, 180f, 101f))) {
+            val alpha = PeakLayout.bottomAlpha(box.left.toDouble(), 400.0 - box.right, 72.0, 100.0, 150.0)
+            assertEquals(1.0, alpha)
+            assertTrue(PeakLayout.labelTarget(view, box, alpha.toFloat()))
+        }
+        assertFalse(PeakLayout.labelTarget(view, Box(0f, 60f, 80f, 100f), 1f))
+        val bottom = Box(120f, 570f, 200f, 610f)
+        assertFalse(PeakLayout.labelTarget(view, bottom, 0f))
+        assertTrue(PeakLayout.labelTarget(view, bottom, 0.5f))
+    }
+
+    @Test
+    fun partlyVisibleIconsRemainAtAllFourEdges() {
+        val view = Box(0f, 100f, 400f, 640f)
+        fun visible(x: Float, y: Float) = PeakLayout.iconIntersects(view, x, y, 15f, 25f)
+        assertTrue(visible(200f, 101f))
+        assertTrue(visible(-14f, 300f))
+        assertTrue(visible(414f, 300f))
+        assertTrue(visible(200f, 664f))
+        assertFalse(visible(200f, 100f))
+        assertFalse(visible(-15f, 300f))
+        assertFalse(visible(415f, 300f))
+        assertFalse(visible(200f, 665f))
+        val grid = PeakIconSpacing.forRange(40.1, 400.0, 640.0)!!
+        assertTrue(grid.place(-14.0, 664.0))
+        assertTrue(grid.place(414.0, 664.0))
+        assertFalse(grid.place(413.0, 664.0))
+    }
+
+    @Test
+    fun iconSpacingKeepsPriorityAcrossCellEdges() {
+        assertNull(PeakIconSpacing.forRange(40.0, 400.0, 640.0))
+        val spacing = PeakIconSpacing.forRange(320.0, 400.0, 640.0)!!
+        assertTrue(spacing.place(21.0, 15.0))
+        assertFalse(spacing.place(23.0, 17.0))
+        assertFalse(spacing.place(0.0, 0.0))
+        assertTrue(spacing.place(43.0, 15.0))
+        assertTrue(spacing.place(21.0, 31.0))
+        assertTrue(spacing.place(400.0, 640.0))
+        assertFalse(spacing.place(399.0, 639.0))
+    }
+
     private fun m(name: String, ele: Double?, km: Double) =
         NearbyMountain(Mountain(name, name, 0.0, 0.0, ele), km, 0.0)
 
@@ -352,6 +506,15 @@ class PeakLayoutTest {
     }
 
     @Test
+    fun searchRadiusDuringZoom() {
+        assertEquals(115.0, PeakLayout.searchRadius(100.0, 5.0, 0.0, 0.0))
+        assertEquals(null, PeakLayout.searchRadius(110.0, 5.0, 115.0, 5.0))
+        assertEquals(null, PeakLayout.searchRadius(90.0, 5.0, 115.0, 1.0))
+        assertEquals(126.5, PeakLayout.searchRadius(110.0, 5.0, 115.0, 6.0))
+        assertEquals(25.0, PeakLayout.searchRadius(20.0, 5.0, 115.0, 0.0))
+    }
+
+    @Test
     fun planeDistance() {
         assertEquals(5.0, PeakLayout.planeDistanceKm(3.0, 0.0, 4.0, 90.0), 1e-9)
         assertEquals(2.0, PeakLayout.planeDistanceKm(1.0, 350.0, 1.0, 170.0), 1e-9)
@@ -383,6 +546,377 @@ class PeakLayoutTest {
             margin = margin,
             tagCount = { tags[it] ?: 0 },
         ).map { it.peak to it.members }
+
+    @Test
+    fun groupListKeepsOrderAndRefreshesDistancesInOnePass() {
+        val all = (0 until 17000).map { i ->
+            NearbyMountain(Mountain("$i", "$i", 36.0, 137.0, 1000.0), 10.0, 0.0)
+        }
+        val tapped = all.takeLast(500).reversed()
+        val group = PeakGroupList(tapped)
+        assertTrue(group.peaks === tapped)
+        var reads = 0
+        val latest = object : AbstractList<NearbyMountain>() {
+            override val size = all.size
+            override fun get(index: Int): NearbyMountain {
+                reads++
+                return all[index]
+            }
+        }
+        assertEquals(tapped, group.updated(latest)?.peaks)
+        assertEquals(all.size, reads)
+        val moved = tapped.last().copy(distanceKm = 5.0)
+        val partial = group.updated(listOf(moved, tapped.first()))
+        assertEquals(listOf(tapped.first(), moved), partial?.peaks)
+        assertEquals(tapped, partial?.updated(all)?.peaks)
+        assertTrue(group.updated(emptyList()) == null)
+    }
+
+    @Test
+    fun wideGroupsKeepMembersAcrossViewportEdgesAndReturnTrips() {
+        // 3 km 以上離れた山でも、山名が重なれば画面外の山も含めてまとめる。
+        val peaks = (0..3).map { i ->
+            NearbyMountain(Mountain("$i", "$i", 36.0, 137.0 + i * 0.1, 3000.0 - i), 10.0, 0.0)
+        }
+        fun layout(input: List<NearbyMountain>) = PeakLayout.WideGroups(input, 0f) {
+            val x = it.mountain.id.toInt() * 6f
+            Box(x, 0f, x + 10f, 10f)
+        }
+        val groups = layout(peaks)
+        fun screen(start: Int) = groups.visibleIds { it.toInt() in start..start + 2 }
+        assertEquals(listOf("0", "2"), screen(0))
+        assertEquals(listOf("2"), screen(1))
+        assertEquals(listOf("0", "2"), screen(0))
+        assertEquals(listOf(peaks[1]), groups.members["0"])
+        assertEquals(listOf(peaks[3]), groups.members["2"])
+        assertEquals(mapOf("1" to "0", "3" to "2"), groups.owners)
+        assertEquals(groups.members, layout(peaks.reversed()).members)
+    }
+
+    @Test
+    fun mapLabelsReuseMeasurementsWithoutChangingGroups() {
+        val peaks = (0 until 250).map { i ->
+            val m = Mountain("$i", "山$i", 36.0 + i / 20 * 0.01, 137.0 + i % 20 * 0.01,
+                3000.0 - i % 8, tags = if (i % 7 == 0) listOf("百名山") else emptyList())
+            m.seenFrom(36.05, 137.1)
+        }.reversed()
+        var calls = 0
+        val labels = PeakLayout.MapLabels(peaks) {
+            calls++
+            Box(-26f, -20f, 26f, 22f)
+        }
+        val shape = PeakLayout.LabelShape(10f, 15f)
+        for (scale in listOf(320.0, 32.0, 1.0, 64.0)) {
+            val reused = PeakLayout.WideGroups(labels, 4f, scale, shape)
+            val direct = PeakLayout.WideGroups(peaks, 4f, scale, true, shape) {
+                val o = DialGeometry.project(it.distanceKm, it.bearingDeg, 0.0)
+                val x = (o.x * scale).toFloat()
+                val y = (-o.y * scale).toFloat()
+                Box(x - 26, y - 20, x + 26, y + 22)
+            }
+            assertEquals(direct.ordered, reused.ordered)
+            assertEquals(direct.members, reused.members)
+            assertEquals(direct.owners, reused.owners)
+        }
+        assertEquals(peaks.size, calls)
+    }
+
+    @Test
+    fun rotatePreparedPeaksUntilTheCornersLeaveTheMargin() {
+        val pan = PeakPan()
+        val view = Box(0f, 0f, 100f, 100f)
+        val start = PlanOffset(50.0, 50.0)
+        val moved = PlanOffset(52.0, 51.0)
+        assertNull(pan.shift(start, 0.0, 60.0, false, 359.0, view))
+        val shift = requireNotNull(pan.shift(moved, 0.01, 60.0, true, 29.0, view))
+        val delta = pan.displacement(shift, 70.0, 50.0)
+        assertEquals(52.0 + 10 * kotlin.math.sqrt(3.0), 70.0 + delta.x, 1e-6)
+        assertEquals(41.0, 50.0 + delta.y, 1e-6)
+        assertNull(pan.shift(moved, 0.02, 60.0, true, 89.0, view))
+        assertTrue(pan.shift(moved, 0.03, 60.0, true, 91.0, view) != null)
+        assertNull(pan.shift(moved, 0.12, 60.0, true, 91.0, view))
+    }
+
+    @Test
+    fun prepareManualMapOnlyAtWideRanges() {
+        assertFalse(DialGeometry.prepareManualMap(319.9))
+        assertTrue(DialGeometry.prepareManualMap(320.0))
+        assertTrue(DialGeometry.prepareManualMap(640.0))
+    }
+
+    @Test
+    fun denseMapDrawingKeepsAllRepresentativesAndCounts() {
+        val peaks = (0 until 400).map { i ->
+            Mountain("$i", "山$i", 36.0 + i / 20 * 0.01, 137.0 + i % 20 * 0.01, 3000.0 - i)
+                .seenFrom(36.05, 137.1)
+        }
+        val labels = PeakLayout.MapLabels(peaks) { Box(-26f, -20f, 26f, 22f) }
+        val shape = PeakLayout.LabelShape(10f, 15f)
+        val full = PeakLayout.WideGroups(labels, 4f, 3.0, shape)
+        val dense = PeakLayout.WideGroups(labels, 4f, 3.0, shape, iconScale = 1.5)
+        assertEquals(full.ordered, full.drawing)
+        assertTrue(dense.drawing.size < peaks.size)
+        assertTrue(dense.drawing.containsAll(full.representatives.values))
+        assertEquals(full.members, dense.members)
+        assertEquals(full.owners, dense.owners)
+        assertEquals(dense.drawing.map { DialGeometry.project(it.distanceKm, it.bearingDeg, 0.0) }, dense.drawingNorth)
+    }
+
+    @Test
+    fun headingLayoutKeepsMembersAndOnlyProjectsDrawnPeaks() {
+        fun peak(id: String, height: Double, bearing: Double, distance: Double = 100.0) =
+            NearbyMountain(Mountain(id, id, 36.0, 137.0, height), distance, bearing)
+        val high = peak("high", 3000.0, 0.0)
+        val low = peak("low", 1500.0, 0.0)
+        val south = peak("south", 2000.0, 180.0)
+        val icon = peak("icon", 500.0, 0.0, 40.0)
+        val peaks = listOf(low, high, south, icon)
+        val north = peaks.map { DialGeometry.project(it.distanceKm, it.bearingDeg, 0.0) }
+        fun layout(heading: Double, previous: PeakLayout.HeadingLayout? = null) = PeakLayout.HeadingLayout(
+            peaks, north, heading, 200.0, 600.0, 900.0, 800.0, 0.0, 1, previous, 4f,
+            icon = { Box(-15f, -25f, 15f, 0f) }, label = { Box(-25f, -25f, 25f, 20f) })
+        val first = layout(359.0)
+        assertEquals(setOf("high"), first.representatives.keys)
+        assertEquals(listOf(low), first.members["high"])
+        assertEquals("high", first.owners["low"])
+        assertEquals(setOf("icon"), first.icons)
+        assertEquals(setOf(high, icon), first.ordered.toSet())
+        assertEquals(listOf(south), layout(180.0, first).ordered)
+    }
+
+    @Test
+    fun rapidZoomOutDoesNotDrawAllPreviousLabels() {
+        val peaks = (0 until 1600).map { i ->
+            NearbyMountain(Mountain("$i", "$i", 36.0 + i / 40 * 0.01, 137.0 + i % 40 * 0.01, 3000.0 - i), 1.0, 0.0)
+        }
+        val groups = PeakLayout.WideGroups(peaks, 4f, scale = 320.0, rotatable = true) {
+            val i = it.mountain.id.toInt()
+            val x = i % 40 * 100f
+            val y = i / 40 * 100f
+            Box(x - 20, y - 12, x + 20, y)
+        }
+        assertEquals(1600, groups.representatives.size)
+        assertEquals(peaks, groups.duringZoom(peaks, 310.0))
+        assertEquals(listOf(peaks.first()), groups.duringZoom(peaks, 1.0))
+        assertEquals(peaks, groups.duringZoom(peaks, 320.0))
+    }
+
+    @Test
+    fun rotationWithPinchNoiseKeepsLayoutScaleAndIconSpacing() {
+        assertEquals(100.0, PeakLayout.groupScale(100.0, null))
+        for (angle in 0..360 step 5) {
+            val forward = DialGeometry.project(1.0, angle.toDouble(), 0.0)
+            val scale = PeakLayout.groupScale(100.0 + 3.0 * forward.x, 100.0)
+            assertEquals(100.0, scale)
+            val spacing = PeakIconSpacing.forMap(160.0, 320.0, 640.0, forward)!!
+            spacing.reserve(160.0, 320.0)
+            // 横の 19 dp は間引き、縦の 19 dp は残す。回転しても同じ 1 山を残す。
+            val east = PlanOffset(19.0, 0.0).rotatedTo(forward)
+            val north = PlanOffset(0.0, 19.0).rotatedTo(forward)
+            spacing.offer("east", 160 + east.x, 320 - east.y)
+            spacing.offer("north", 160 + north.x, 320 - north.y)
+            assertEquals(setOf("north"), spacing.select(40, emptySet()))
+        }
+        assertEquals(95.0, PeakLayout.groupScale(95.0, 100.0))
+        assertEquals(105.0, PeakLayout.groupScale(105.0, 100.0))
+    }
+
+    @Test
+    fun roundedLabelsLeaveRoomBesideIconsWhileRotating() {
+        val high = NearbyMountain(Mountain("a", "槍ヶ岳", 36.34, 137.65, 3180.0), 0.0, 0.0)
+        val low = NearbyMountain(Mountain("b", "大喰岳", 36.33, 137.65, 3101.0), 1.0, 0.0)
+        val shape = PeakLayout.LabelShape(10f, 15f)
+        fun layout(angle: Double, gap: Double) = PeakLayout.WideGroups(
+            listOf(low, high), 4f, scale = gap, rotatable = true, shape = shape,
+        ) {
+            val p = DialGeometry.project(it.distanceKm * gap, it.bearingDeg, angle)
+            val x = p.x.toFloat()
+            val y = p.y.toFloat()
+            Box(x - 26.5f, y - 25, x + 26.5f, y + 22)
+        }
+        for (angle in 0..360 step 5) {
+            val groups = layout(angle.toDouble(), 65.0)
+            assertEquals(listOf(high, low), groups.representatives.values.toList())
+            assertEquals(listOf(high, low), groups.duringZoom(groups.ordered, 65.0))
+            assertEquals(listOf(high), groups.duringZoom(groups.ordered, 60.0))
+            assertEquals(listOf(low), layout(angle.toDouble(), 60.0).members["a"])
+        }
+    }
+
+    @Test
+    fun rotationKeepsRepresentativesMembersAndCounts() {
+        val peaks = listOf(0.0, 32.0, 47.0, 48.0, 150.0, 151.0).mapIndexed { i, km ->
+            NearbyMountain(Mountain("$i", "$i", 36.0, 137.0 + km / 90, 3000.0 - i), km, 90.0)
+        }
+        for (angle in 0..360 step 5) {
+            val groups = PeakLayout.WideGroups(peaks, 0f, rotatable = true) {
+                val o = DialGeometry.project(it.distanceKm, it.bearingDeg, angle.toDouble())
+                val x = o.x.toFloat()
+                val y = -o.y.toFloat()
+                Box(x - 20, y - 12, x + 20, y)
+            }
+            assertEquals(listOf("0", "2", "4"), groups.visibleIds { true })
+            assertEquals(mapOf("1" to "0", "3" to "2", "5" to "4"), groups.owners)
+            assertEquals(listOf(1, 1, 1), groups.visibleIds { true }.map(groups::otherCount))
+        }
+    }
+
+    @Test
+    fun nameTakesPriorityOverCountForIconOverlap() {
+        val names = listOf(Box(0f, 0f, 20f, 10f))
+        val counts = listOf(Box(0f, 10f, 20f, 20f))
+        fun overlap(y: Float) = PeakLayout.iconOverlap(Box(5f, y, 15f, y + 8f), names, counts)
+        assertEquals(PeakLayout.IconOverlap.COUNT, overlap(11f))
+        assertEquals(PeakLayout.IconOverlap.NAME, overlap(6f))
+        assertEquals(PeakLayout.IconOverlap.NONE, overlap(21f))
+    }
+
+    @Test
+    fun showCountsForAllGroupedPeaks() {
+        val peaks = listOf(0.0, 1.0, 45.0, 46.0, 120.0).mapIndexed { i, km ->
+            NearbyMountain(Mountain("$i", "$i", 36.0, 137.0 + km / 90, 3000.0 - i), km, 90.0)
+        }
+        val groups = PeakLayout.WideGroups(peaks, 0f, rotatable = true) {
+            val x = it.distanceKm.toFloat()
+            Box(x - 20, -12f, x + 20, 0f)
+        }
+        assertEquals(listOf(1, 1, 0), groups.visibleIds { true }.map(groups::otherCount))
+        assertEquals(mapOf("1" to "0", "3" to "2"), groups.owners)
+    }
+
+    @Test
+    fun countVisibilityDoesNotDependOnTheNextLabelBeingOnScreen() {
+        val peaks = (0..3).map { i ->
+            NearbyMountain(Mountain("$i", "$i", 36.0, 137.0 + i * 0.05, 3000.0 - i), 10.0, 0.0)
+        }
+        val groups = PeakLayout.WideGroups(peaks, 0f) {
+            val y = if (it.mountain.id.toInt() < 2) 0f else 14f
+            Box(0f, y, 10f, y + 10f)
+        }
+        assertEquals(listOf(1, 1), groups.visibleIds { true }.map(groups::otherCount))
+        assertEquals(listOf("0"), groups.visibleIds { it == "0" })
+        assertEquals(listOf("0", "2"), groups.visibleIds { true })
+        assertEquals(listOf(1, 1), groups.visibleIds { true }.map(groups::otherCount))
+        assertEquals(listOf(peaks[1]), groups.members["0"])
+    }
+
+    @Test
+    fun manualGroupsFollowLabelOverlapAtEveryScale() {
+        val peaks = listOf(0.0, 0.01, 0.5).mapIndexed { i, km ->
+            NearbyMountain(Mountain("$i", "$i", 36.0, 137.0 + km / 90, 3000.0 - i), km, 90.0)
+        }
+        for (range in listOf(2.0, 20.0, 39.9, 40.0, 40.1, 160.0, 640.0)) {
+            val groups = PeakLayout.WideGroups(peaks, 4f) {
+                val x = (it.distanceKm * 640 / range).toFloat()
+                Box(x - 20, 0f, x + 20, 30f)
+            }
+            assertEquals("0", groups.owners["1"])
+            assertEquals(if (range == 2.0) listOf("0", "2") else listOf("0"), groups.visibleIds { true })
+            assertEquals(emptyList(), groups.visibleIds { it == "1" })
+            assertEquals(peaks.size, groups.representatives.size + groups.owners.size)
+        }
+    }
+
+    @Test
+    fun widePanKeepsAllRepresentativesBeyondTheSettingsLimit() {
+        val peaks = (0..49).map { i ->
+            NearbyMountain(Mountain("$i", "$i", 36.0, 137.0 + i * 0.05, 3000.0 - i), 10.0, 0.0)
+        }
+        val groups = PeakLayout.WideGroups(peaks, 0f) {
+            val x = it.mountain.id.toInt() * 20f
+            Box(x, 0f, x + 10f, 10f)
+        }
+        val before = groups.visibleIds { it.toInt() >= 10 }
+        val after = groups.visibleIds { true }
+        assertEquals(40, before.size)
+        assertEquals(50, after.size)
+        assertEquals(before, after.filter { it.toInt() >= 10 })
+    }
+
+    @Test
+    fun wideGridMatchesFullScanAtNegativeCoordinatesAndMargins() {
+        val peaks = (0 until 120).map { i ->
+            NearbyMountain(Mountain("$i", "$i", 35.0, 130.0 + i * 0.05, 3000.0 - i), 10.0, 0.0)
+        }
+        fun box(m: NearbyMountain): Box {
+            val i = m.mountain.id.toInt()
+            val x = (i % 12 - 6) * 10f
+            val y = (i / 12 - 5) * 9f
+            return Box(x, y, x + 8 + i % 3, y + 7)
+        }
+        val expected = PeakLayout.placeVisible(peaks, peaks.size, ::box, { false }, PeakLayout::areNeighbors,
+            { it.mountain.elevationM }, margin = 3f, mountain = { it.mountain })
+        val groups = PeakLayout.WideGroups(peaks, 3f, box = ::box)
+        assertEquals(expected.associate { it.peak.mountain.id to it.members }, groups.members)
+        assertEquals(peaks.size, groups.representatives.size + groups.owners.size)
+    }
+
+    @Test
+    fun wideGroupsUseVisibleOwnersOnly() {
+        val peaks = listOf(2000.0, 3000.0, 1000.0).mapIndexed { i, height ->
+            val m = Mountain("$i", "$i", 36.0, 137.0 + i * 0.005, height)
+            NearbyMountain(m, 10.0, 0.0)
+        }
+        val owners = PeakLayout.nearbyOwners(peaks)
+        assertEquals(mapOf("0" to "1", "2" to "1"), owners)
+        fun place(input: List<NearbyMountain>, gap: Float) = PeakLayout.placeVisible(
+            input, 3,
+            box = {
+                val x = it.mountain.id.toInt() * gap
+                Box(x, 0f, x + 10f, 10f)
+            },
+            drawnBefore = { false },
+            neighbors = { _, _ -> error("距離の再計算") },
+            elevationM = { it.mountain.elevationM },
+            nearbyOwners = owners,
+            mountain = { it.mountain },
+        )
+        assertEquals(peaks[1], place(peaks, 0f).single().peak)
+        assertEquals(peaks[0], place(listOf(peaks[0], peaks[2]), 0f).single().peak)
+        assertEquals(3, place(peaks, 20f).size)
+    }
+
+    @Test
+    fun overlappingPeakBelongsToHighestNeighbor() {
+        val peaks = listOf(2000.0, 3000.0, 1000.0).mapIndexed { i, height ->
+            val m = Mountain("$i", "$i", 36.0, 137.0 + i * 0.005, height)
+            NearbyMountain(m, 10.0, 0.0)
+        }
+        val groups = PeakLayout.placeVisible(
+            peaks, 2,
+            box = {
+                val x = listOf(0f, 12f, 6f)[it.mountain.id.toInt()]
+                Box(x, 0f, x + 10f, 10f)
+            },
+            drawnBefore = { false },
+            neighbors = PeakLayout::areNeighbors,
+            elevationM = { it.mountain.elevationM },
+            mountain = { it.mountain },
+        )
+        assertEquals(listOf(PeakGroup(peaks[0], emptyList()), PeakGroup(peaks[1], listOf(peaks[2]))), groups)
+    }
+
+    @Test
+    fun nearbyCellsPreserveGroupsAndReduceDistanceChecks() {
+        val peaks = (0 until 400).map { i ->
+            val m = Mountain("$i", "$i", 36.0 + i / 20 * 0.02, 137.0 + i % 20 * 0.02, 1000.0 + i)
+            NearbyMountain(m, 10.0, 0.0)
+        }
+        var checks = 0
+        fun place(indexed: Boolean) = PeakLayout.placeVisible(
+            peaks, 15,
+            box = { Box(0f, 0f, 10f, 10f) },
+            drawnBefore = { false },
+            neighbors = { a, b -> checks++; PeakLayout.areNeighbors(a, b) },
+            elevationM = { it.mountain.elevationM },
+            mountain = if (indexed) { m -> m.mountain } else null,
+        )
+        val expected = place(false)
+        val allChecks = checks
+        checks = 0
+        assertEquals(expected, place(true))
+        assertTrue(checks < allChecks / 4)
+    }
 
     @Test
     fun placeVisibleGroupsOverlapsAtCurrentHeading() {
@@ -485,6 +1019,16 @@ class PeakLayoutTest {
         // 上限に達しているときも、タグの付いた山を先に残す。
         assertEquals(listOf("B800" to listOf("A1000")),
             place(listOf("B800", "A1000", "C1"), xs, limit = 1, drawn = setOf("A1000", "C1"), tags = mapOf("B800" to 1)))
+    }
+
+    @Test
+    fun iconAlpha() {
+        assertEquals(0.32f, PeakLayout.iconAlpha(-1.0))
+        assertEquals(0.52f, PeakLayout.iconAlpha(1.5))
+        assertEquals(0.72f, PeakLayout.iconAlpha(4.0))
+        assertEquals(0.15f, PeakLayout.iconAlpha(4.0, PeakLayout.IconOverlap.NAME))
+        assertEquals(0.32f, PeakLayout.iconAlpha(0.0))
+        assertEquals(0.72f, PeakLayout.iconAlpha(3.0, PeakLayout.IconOverlap.COUNT))
     }
 
     @Test

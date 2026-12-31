@@ -22,6 +22,17 @@ class MountainRepositoryTest {
     }
 
     @Test
+    fun checksMissingTilesSeparatelyFromTheMountainList() = runTest {
+        val cache = InMemoryMountainCache()
+        val repository = MountainRepository(cache)
+        val box = BoundingBox.around(lat, lon, 50.0)
+        assertTrue(repository.isIncomplete(box) { false })
+        assertFalse(repository.isIncomplete(box) { true })
+        cache.replaceTiles(Tile.covering(box), listOf(near), fetchedAtMillis = 1)
+        assertFalse(repository.isIncomplete(box) { false })
+    }
+
+    @Test
     fun returnsMountainsInRangeNearestFirst() = runTest {
         val result = MountainRepository(installed(fuji, near, far)).mountainsAround(lat, lon, radiusKm = 50.0)
         assertEquals(listOf("岩殿山", "富士山"), result.mountains.map { it.mountain.name })
@@ -49,6 +60,40 @@ class MountainRepositoryTest {
         val result = MountainRepository(cache).mountainsAround(lat, lon, 50.0)
         assertEquals(listOf("岩殿山"), result.mountains.map { it.mountain.name })
         assertTrue(result.incomplete)
+    }
+
+    @Test
+    fun foreignLandWarningsFollowTheVisibleMapNotTheFetchRadius() {
+        val tsushima = MapCenter(34.4, 129.3)
+        fun visible(heading: Double, range: Double, width: Double = 360.0) =
+            PeakCoverage.showsUnservedLand(tsushima, tsushima, heading, range, width, 800.0, 100.0)
+
+        assertTrue(visible(340.0, 120.0)) // 釜山が見える
+        assertFalse(visible(160.0, 120.0)) // 同じ位置から反対向き
+        assertFalse(visible(340.0, 30.0)) // 海峡だけが見える
+        assertFalse(visible(90.0, 100.0))
+        assertTrue(visible(90.0, 100.0, 1100.0)) // 横に広げると朝鮮半島が入る
+        val alps = MapCenter(36.3, 137.65)
+        assertFalse(PeakCoverage.showsUnservedLand(alps, alps, 0.0, 160.0, 360.0, 800.0, 100.0))
+    }
+
+    @Test
+    fun widestMapChecksOnlyDistributedTilesWhenCenteredInJapan() = runTest {
+        val range = DialGeometry.MAX_RANGE_KM
+        val radius = DialGeometry.fetchRadiusKm(range) + DialGeometry.panMarginKm(range)
+        val box = BoundingBox.around(37.5, 138.0, radius)
+        val ignore = PeakData.ignoresMissing(37.5, 138.0)
+        val repo = MountainRepository(installed(fuji))
+        assertTrue(repo.isIncomplete(box) { false })
+        assertFalse(repo.isIncomplete(box, ignore))
+        assertFalse(ignore(Tile.of(46.0, 140.0)))
+        assertTrue(ignore(Tile.of(46.5, 140.0)))
+        assertFalse(PeakData.ignoresMissing(47.0, 140.0)(Tile.of(47.0, 140.0)))
+
+        val partial = InMemoryMountainCache()
+        val tiles = PeakData.tilesOf(listOf(fuji)) - Tile.of(37.5, 138.0)
+        partial.replaceTiles(tiles, listOf(fuji), fetchedAtMillis = 1)
+        assertTrue(MountainRepository(partial).isIncomplete(box, ignore))
     }
 
     @Test

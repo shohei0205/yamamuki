@@ -186,7 +186,12 @@ final class DialModel: ObservableObject {
     )
     private let locationService = LocationService()
     private let networkMonitor = NetworkMonitor()
-    private var peaks: [Mountain] = []
+    private var useNationwide: Bool { !panorama && (exploring || DialGeometry.prepareManualMap(rangeKm)) }
+    private var requestedNationwide = false
+    private var loadedNationwide = false
+    private var peaks: [Mountain] = [] {
+        didSet { loadedNationwide = false }
+    }
     /// 現在地へ戻る動きの通し番号。取り消された古い動きが、新しく始めた動きの [returning] を消さないようにする。
     private var returnGeneration = 0
     private var fetchedCenter: GeoPoint?
@@ -206,14 +211,32 @@ final class DialModel: ObservableObject {
     /// 方位盤の描画原点(双眼鏡)の画面下端からの高さ(pt)。下部中央の 2D/3D の切り替えの上に載るよう、画面が
     /// ボタンの位置から決めて伝える。山頂を中央に置く計算やコンパスで回す計算に使う。描き直しは要らないので公開しない。
     var originBottom = DialGeometry.originBottom
-    /// 検索画面を開いている間だけ持つ、全件の山の検索の下ごしらえ。
-    private var searchIndex: MountainSearch?
+    // 地図と検索で全国分の読み込みを共有する。保持するのは選択中の山データ 1 種類だけ。
+    private var nationwideList: Task<[Mountain], Never>?
+    private struct SearchIndex: Sendable {
+        let selected: Set<String>
+        let groups: [String]
+        let index: MountainSearch
+    }
+    private var searchIndex: SearchIndex?
+
+    private func nationwideMountains() -> Task<[Mountain], Never> {
+        if let nationwideList { return nationwideList }
+        let cache = cache
+        let task = Task { await cache.allMountains() }
+        nationwideList = task
+        return task
+    }
+
+    private func discardMountainList() {
+        nationwideList?.cancel()
+        nationwideList = nil
+        searchIndex = nil
+    }
+
     private var searchQuery = ""
     private var searchTask: Task<Void, Never>?
     private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category: "DialModel")
-
-    /// これ以上移動したら、保存済みのデータを読み直す。
-    private static let refetchDistanceKm = 1.0
 
     /// 山データの読み先。Release はカタログの stable、Debug はカタログの dev(無ければ stable)。
     #if DEBUG
@@ -326,10 +349,11 @@ final class DialModel: ObservableObject {
         let msl = gps?.altitudeM ?? gpsLocation?.mslAltitudeM
         let point = GeoPoint(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude, mslAltitudeM: msl,
                              gpsAltitude: gps)
+        let moved = gpsLocation?.latitude != point.latitude || gpsLocation?.longitude != point.longitude
         gpsLocation = point
         // 手動位置モードでは表示範囲を動かさず、双眼鏡と山までの距離だけを現在地に合わせる。
         // 検索位置モードでは双眼鏡は山頂に置いたままなので、現在地を覚えるだけにする。
-        if viewpoint == nil { updatePeaks(at: point) }
+        if viewpoint == nil && moved { updatePeaks(at: point) }
         guard !exploring else { return }
         location = point
         if movedFromFetched(point) { fetch() }
@@ -348,7 +372,7 @@ final class DialModel: ObservableObject {
         // 慣性からも呼ぶので、慣性は止めない(指が触れたときに止めてある)。
         northUpTask?.cancel()
         rangeKm = DialGeometry.zoomedRange(rangeKm, zoom: zoom)
-        if fetchRadiusKm > fetchedRadiusKm { fetch() }
+        if useNationwide { fetchForViewport() } else if requestedNationwide || fetchRadiusKm > fetchedRadiusKm { fetch() }
     }
 
     /// 一本指のドラッグ。モードは右下のボタンだけで切り替えるので、ヘディングアップ中は何もしない。
@@ -371,6 +395,7 @@ final class DialModel: ObservableObject {
         stopMoving()
         guard location != nil, !panorama else { return }
         beginExploring()
+        if useNationwide != requestedNationwide { fetch() }
     }
 
     private func beginExploring() {
@@ -496,6 +521,7 @@ final class DialModel: ObservableObject {
         exploring = true
         returning = false
         // 読み込みが終わるまでは、前の場所の山を残さず、選んだ山頂だけを出す。
+        mapPeaks = nil
         peaks = [mountain]
         updatePeaks(at: GeoPoint(latitude: mountain.latitude, longitude: mountain.longitude, mslAltitudeM: mountain.elevationM))
         fetchedCenter = nil
@@ -513,6 +539,7 @@ final class DialModel: ObservableObject {
             location = nil
             lockedHeading = nil
             exploring = false
+            mapPeaks = nil
             peaks = []
             mountains = []
             summit = nil
@@ -535,12 +562,27 @@ final class DialModel: ObservableObject {
         resetCenter()
     }
 
+    // 3D で周辺の山だけを読み込んでも、2D に戻る瞬間に全国分を復元する。
+    private struct MapPeaks {
+        let raw: [Mountain]
+        let mountains: [NearbyMountain]
+        let summit: NearbyMountain?
+        let observer: GeoPoint?
+        let settings: Settings
+        let groups: [TagGroup]?
+        let incomplete: Bool
+    }
+    private var mapPeaks: MapPeaks?
     private var manualBeforePanorama: (location: GeoPoint, heading: Double)?
 
     /// 3D では双眼鏡の位置を基準に山を読み込み、2D では選択した山頂を中央に置くか、手動で動かした地図を復元する。
     func setPanorama(_ on: Bool, canvasHeight: Double) {
         guard on != panorama else { return }
         stopMoving()
+        if on && exploring && useNationwide && loadedNationwide && !returning {
+            mapPeaks = MapPeaks(raw: peaks, mountains: mountains, summit: summit, observer: observer,
+                settings: settings, groups: peakGroups, incomplete: incomplete)
+        }
         panorama = on
         if on {
             if viewpoint == nil, !returning, let location, let lockedHeading {
@@ -564,26 +606,57 @@ final class DialModel: ObservableObject {
             exploring = true
             manualBeforePanorama = nil
         }
+        if !on {
+            if exploring && useNationwide {
+                if let saved = mapPeaks, saved.observer?.latitude == observer?.latitude,
+                   saved.observer?.longitude == observer?.longitude, saved.settings.peakDataset == settings.peakDataset,
+                   saved.settings.minElevationM == settings.minElevationM, saved.settings.peakGroups == settings.peakGroups,
+                   saved.groups == peakGroups {
+                    peaks = saved.raw
+                    loadedNationwide = true
+                    mountains = saved.mountains
+                    summit = saved.summit
+                    incomplete = saved.incomplete
+                } else {
+                    peaks = []
+                    mountains = []
+                    summit = nil
+                    incomplete = false
+                }
+            }
+            mapPeaks = nil
+        }
         fetch()
     }
 
     /// 山の検索画面を開き、端末に保存している山を読み込む。
     func openSearch() {
         searchTask?.cancel()
-        searchQuery = ""
+        if search == nil { searchQuery = "" }
+        let selected = settings.peakGroups
         search = SearchState()
+        if let searchIndex, searchIndex.selected == selected {
+            search?.groups = searchIndex.groups
+            search?.loading = false
+            if !searchQuery.isEmpty { runSearch() }
+            return
+        }
+        searchIndex = nil
         searchTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let all = await cache.allMountains()
-            // 方位盤と同じく、設定の「フィルター」で選んだグループの山だけから探す。
-            let groups = TagGroups.effective(selected: settings.peakGroups, groups: TagGroups.of(all.map(\.tags)))
-            let targets = all.filter { $0.inTagGroups(groups) }
-            let index = await Task.detached { MountainSearch(targets) }.value
-            guard !Task.isCancelled, search != nil else { return }
-            searchIndex = index
+            let list = nationwideMountains()
+            let all = await list.value
+            guard !Task.isCancelled, !list.isCancelled else { return }
+            let prepared = await Task.detached {
+                let groups = selected.isEmpty ? [] : TagGroups.effective(selected: selected, groups: TagGroups.of(all.map(\.tags)))
+                let targets = groups.isEmpty ? all : all.filter { $0.inTagGroups(groups) }
+                return SearchIndex(selected: selected, groups: groups, index: MountainSearch(targets))
+            }.value
+            guard !Task.isCancelled, !list.isCancelled, search != nil else { return }
+            if !all.isEmpty { searchIndex = prepared }
             search?.loading = false
             search?.noData = all.isEmpty
-            search?.groups = groups
+            search?.groups = prepared.groups
             runSearch()
         }
     }
@@ -619,10 +692,9 @@ final class DialModel: ObservableObject {
         runSearch()
     }
 
-    /// 検索画面を閉じる。読み込んだ山は持ち続けない。
+    /// 検索画面を閉じる。次回のために検索用の索引だけ残す。
     func closeSearch() {
         searchTask?.cancel()
-        searchIndex = nil
         searchQuery = ""
         search = nil
     }
@@ -630,18 +702,24 @@ final class DialModel: ObservableObject {
     private func runSearch() {
         guard let searchIndex, search != nil else { return }
         // 並びは実際の現在地から近い順(検索位置モードでも山頂からではなく現在地から)。
-        search?.results = searchIndex.search(searchQuery, latitude: gpsLocation?.latitude, longitude: gpsLocation?.longitude)
+        search?.results = searchIndex.index.search(searchQuery, latitude: gpsLocation?.latitude, longitude: gpsLocation?.longitude)
     }
 
     private func fetchForViewport() {
         guard let here = location else { return }
-        if movedFromFetched(here) || fetchRadiusKm > fetchedRadiusKm { fetch() }
+        // 読み込み中の全国分は、移動しても取り消さない。
+        if useNationwide && requestedNationwide && !loadedNationwide && loading { return }
+        if useNationwide != requestedNationwide || movedFromFetched(here) || fetchRadiusKm > fetchedRadiusKm { fetch() }
     }
 
-    /// まだ読み込んでいないか、前回読み込んだ地点から `refetchDistanceKm` より離れた。
+    /// 手動の広域表示だけ、先読みした範囲で移動をまとめる。
     private func movedFromFetched(_ p: GeoPoint) -> Bool {
         guard let center = fetchedCenter else { return true }
-        return GeoMath.distanceKm(center.latitude, center.longitude, p.latitude, p.longitude) > Self.refetchDistanceKm
+        // 広域の先読み幅より短い移動でも、配信地域の境を越えたら警告を判定し直す。
+        if useNationwide && PeakData.outsideCoverage(Tile.of(center.latitude, center.longitude)) !=
+            PeakData.outsideCoverage(Tile.of(p.latitude, p.longitude)) { return true }
+        let step = exploring && !panorama ? DialGeometry.panRefetchKm(rangeKm, loadedKm: fetchedRadiusKm) : 1
+        return GeoMath.distanceKm(center.latitude, center.longitude, p.latitude, p.longitude) > step
     }
 
     /// 通信エラーの知らせを閉じる。
@@ -677,7 +755,7 @@ final class DialModel: ObservableObject {
         // 起動時の範囲を変えたら、試しやすいよう今の表示にもすぐ反映する。
         if after.initialRangeKm != before.initialRangeKm {
             rangeKm = Double(after.initialRangeKm)
-            if DialGeometry.fetchRadiusKm(rangeKm) > fetchedRadiusKm { fetch() }
+            if useNationwide != requestedNationwide || fetchRadiusKm > fetchedRadiusKm { fetch() }
         }
         // 「眺望の距離」を延ばしたら、遠くの山も読み込む。
         if after.panoramaDistanceKm != before.panoramaDistanceKm, fetchRadiusKm > fetchedRadiusKm { fetch() }
@@ -691,6 +769,8 @@ final class DialModel: ObservableObject {
     private func onDatasetChanged() {
         fetchTask?.cancel()
         closeSearch()
+        discardMountainList()
+        mapPeaks = nil
         peaks = []
         fetchedCenter = nil
         viewpoint = nil
@@ -720,10 +800,10 @@ final class DialModel: ObservableObject {
     /// 保存している山データから山のグループの一覧を作り直し、方位盤の絞り込みにも反映する。
     private func refreshPeakGroups() {
         let dataset = dataset
-        let cache = cache
+        let list = nationwideMountains()
         Task { @MainActor [weak self] in
-            let groups = TagGroups.of(await cache.allMountains().map(\.tags))
-            guard let self, dataset == self.dataset else { return }
+            let groups = await Task.detached { TagGroups.of(await list.value.map(\.tags)) }.value
+            guard let self, !list.isCancelled, dataset == self.dataset else { return }
             peakGroups = groups
             if let here = observer { updatePeaks(at: here) }
         }
@@ -846,6 +926,8 @@ final class DialModel: ObservableObject {
                 peakData = nil
                 peakDataNotice = nil
                 peakDataUpdateFound = false
+                discardMountainList()
+                mapPeaks = nil
                 peaks = []
                 mountains = []
                 summit = nil
@@ -865,13 +947,15 @@ final class DialModel: ObservableObject {
     /// 通信せず、保存済みのデータだけで今の周辺を読み直す。
     /// 取得中の通信や、出ている知らせには触れない。
     private func reloadFromCache() {
+        discardMountainList()
+        if search != nil { openSearch() }
+        mapPeaks = nil
         guard let here = location else { return }
-        let radius = fetchRadiusKm
+        let radius = readRadiusKm
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 incomplete = try await loadPeaks(around: here, radiusKm: radius)
-                updatePeaks(at: observer ?? here)
             } catch {
                 logger.error("山データの読み直しに失敗: \(String(describing: error), privacy: .public)")
             }
@@ -882,19 +966,21 @@ final class DialModel: ObservableObject {
     /// (山データは初回の問い合わせか設定画面で、yamamuki-data から全国分をまとめて取得する)。
     private func fetch() {
         guard let here = location else { return }
-        let radius = fetchRadiusKm
+        let radius = readRadiusKm
+        requestedNationwide = useNationwide
         fetchedCenter = here
         fetchedRadiusKm = radius
         fetchTask?.cancel()
         fetchTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            loading = true
+            let checking = useNationwide && loadedNationwide
+            loading = !checking
             do {
-                // 手動移動中の連続した読み込みをまとめる。
-                if exploring { try await Task.sleep(nanoseconds: 250_000_000) }
-                incomplete = try await loadPeaks(around: here, radiusKm: radius)
-                updatePeaks(at: observer ?? here)
+                // 全国分の初回読み込みは地図の中心に依存しないので、スクロールの停止を待たない。
+                if exploring && (!useNationwide || checking) { try await Task.sleep(nanoseconds: 250_000_000) }
+                incomplete = try await loadPeaks(around: here, radiusKm: radius, reuseNationwide: true)
                 loading = false
+                if useNationwide && !checking && loadedNationwide { fetchForViewport() }
             } catch {
                 guard !Task.isCancelled else { return }
                 logger.error("山データの読み込みに失敗: \(String(describing: error), privacy: .public)")
@@ -906,14 +992,56 @@ final class DialModel: ObservableObject {
     /// `here` から `radius` の範囲の山を保存済みのデータから読み、方位盤に出す候補にする(通信はしない)。
     /// 範囲内に一度も取得できていない地域があれば true を返す。
     /// 新しい読み込みに置き換わって取り消されていたら、古い結果で上書きせずに CancellationError を投げる。
-    @MainActor private func loadPeaks(around here: GeoPoint, radiusKm radius: Double) async throws -> Bool {
-        let result = try await repository.mountainsAround(
-            latitude: here.latitude, longitude: here.longitude, radiusKm: radius,
-            ignoreMissing: PeakData.ignoresMissing(latitude: here.latitude, longitude: here.longitude)
-        )
+    @MainActor private func loadPeaks(around here: GeoPoint, radiusKm radius: Double, reuseNationwide: Bool = false) async throws -> Bool {
+        let source = dataset
+        let nationwide = useNationwide
+        let ignoreMissing = PeakData.ignoresMissing(latitude: here.latitude, longitude: here.longitude)
+        let missing: Bool
+        let nearby: [NearbyMountain]?
+        let loaded: [Mountain]
+        if nationwide {
+            // 移動で変わるのは未取得区画の有無だけ。保存データの更新時は全国分も読み直す。
+            let box = BoundingBox.around(here.latitude, here.longitude, radiusKm: radius)
+            missing = try await repository.isIncomplete(box, ignoreMissing: ignoreMissing)
+            try Task.checkCancellation()
+            if reuseNationwide && loadedNationwide { return missing }
+            let list = nationwideMountains()
+            loaded = await list.value
+            if list.isCancelled { throw CancellationError() }
+            nearby = nil
+        } else {
+            let result = try await repository.mountainsAround(latitude: here.latitude, longitude: here.longitude,
+                radiusKm: radius, ignoreMissing: ignoreMissing)
+            missing = result.incomplete
+            nearby = result.mountains
+            loaded = result.mountains.map(\.mountain)
+        }
         try Task.checkCancellation()
-        peaks = result.mountains.map(\.mountain)
-        return result.incomplete
+        let eye = observer ?? here
+        let elevation = settings.minElevationM
+        let groups = TagGroups.effective(selected: settings.peakGroups, groups: peakGroups)
+        let (top, filtered) = await Task.detached {
+            let all: [NearbyMountain]
+            if let nearby, eye.latitude == here.latitude && eye.longitude == here.longitude {
+                all = nearby
+            } else {
+                all = loaded.map { $0.seen(fromLatitude: eye.latitude, longitude: eye.longitude) }
+            }
+            return Self.selectPeaks(all, minElevation: elevation, groups: groups)
+        }.value
+        try Task.checkCancellation()
+        guard dataset == source && nationwide == useNationwide else { throw CancellationError() }
+        peaks = loaded
+        loadedNationwide = nationwide
+        let point = observer ?? here
+        if point.latitude == eye.latitude && point.longitude == eye.longitude && settings.minElevationM == elevation
+            && TagGroups.effective(selected: settings.peakGroups, groups: peakGroups) == groups {
+            mountains = filtered
+            summit = top
+        } else {
+            updatePeaks(at: point)
+        }
+        return missing
     }
 
     /// アプリの更新で山データの読み込み処理が新しくなっていたら、残した gz から通信せずに保存データを作り直す。
@@ -1110,6 +1238,10 @@ final class DialModel: ObservableObject {
         return [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff].contains(e.code)
     }
 
+    private var readRadiusKm: Double {
+        fetchRadiusKm + (exploring && !panorama ? DialGeometry.panMarginKm(rangeKm) : 0)
+    }
+
     /// 山を読み込む半径。眺望では「眺望の距離」まで、方位盤では表示範囲に応じて。
     private var fetchRadiusKm: Double {
         panorama ? Double(settings.panoramaDistanceKm) : DialGeometry.fetchRadiusKm(rangeKm)
@@ -1118,14 +1250,18 @@ final class DialModel: ObservableObject {
     /// [p] から見た山の一覧と、山頂にいるならその山を入れ直す。
     private func updatePeaks(at p: GeoPoint) {
         let all = peaks.map { $0.seen(fromLatitude: p.latitude, longitude: p.longitude) }
-        let top = summitAt(all)
-        let minElevation = settings.minElevationM
         let groups = TagGroups.effective(selected: settings.peakGroups, groups: peakGroups)
-        mountains = all.filter {
+        (summit, mountains) = Self.selectPeaks(all, minElevation: settings.minElevationM, groups: groups)
+    }
+
+    private static func selectPeaks(_ all: [NearbyMountain], minElevation: Int, groups: [String])
+        -> (NearbyMountain?, [NearbyMountain]) {
+        let top = summitAt(all)
+        let filtered = all.filter {
             $0.mountain.id != top?.mountain.id
                 && $0.mountain.meetsMinElevation(minElevation)
                 && $0.mountain.inTagGroups(groups)
         }
-        summit = top
+        return (top, filtered)
     }
 }

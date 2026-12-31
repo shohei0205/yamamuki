@@ -3,7 +3,7 @@
 
 import Foundation
 
-public struct MapCenter: Equatable, Sendable {
+public struct MapCenter: Hashable, Sendable {
     public let latitude: Double
     public let longitude: Double
     public init(_ latitude: Double, _ longitude: Double) {

@@ -9,7 +9,7 @@ final class FlingTests: XCTestCase {
     func testZoomPullAtBothLimits() {
         for panorama in [false, true] {
             let near = panorama ? 15.0 : 2.0
-            let far = panorama ? 120.0 : 80.0
+            let far = panorama ? 120.0 : DialGeometry.maxRangeKm
             for (edge, factor) in [(near, 2.0), (far, 0.5)] {
                 let (step, pull) = EdgePull().zoom(factor * factor, span: edge * factor, panorama: panorama)
                 XCTAssertEqual(step, factor, accuracy: 1e-9)
@@ -24,7 +24,7 @@ final class FlingTests: XCTestCase {
 
     func testMapKeepsFirstMidpointWhileStretchedAndReturning() {
         let anchor = PlanOffset(x: 80, y: -260)
-        for (span, factor) in [(2.0, 1.2), (80.0, 0.8)] {
+        for (span, factor) in [(2.0, 1.2), (DialGeometry.maxRangeKm, 0.8)] {
             let (_, first) = EdgePull().zoom(factor, span: span, panorama: false, midpoint: anchor)
             let (step, more) = first.zoom(factor, span: span, panorama: false, midpoint: PlanOffset(x: 90, y: -280))
             XCTAssertEqual(step, 1)
@@ -39,12 +39,12 @@ final class FlingTests: XCTestCase {
     }
 
     func testRotationContinuesThroughZoomLimitAndReturn() {
-        for (range, factor) in [(72.0, 0.8), (2.2, 1.2)] {
+        for (range, factor) in [(DialGeometry.maxRangeKm * 0.9, 0.8), (2.2, 1.2)] {
             var rotation = MapRotation()
             let center = PlanOffset(x: 20, y: -150)
             for _ in 0..<4 { XCTAssertEqual(rotation.step(1, pull: EdgePull()), 1) }
             let (zoom, pull) = EdgePull().zoom(factor, span: range, panorama: false, midpoint: center)
-            XCTAssertEqual(range / zoom, range > 10 ? 80 : 2, accuracy: 1e-9)
+            XCTAssertEqual(range / zoom, range > 10 ? DialGeometry.maxRangeKm : 2, accuracy: 1e-9)
             XCTAssertEqual(rotation.step(0.5, pull: pull), 0.5)
             let (stopped, more) = pull.zoom(factor, span: range / zoom, panorama: false, midpoint: PlanOffset(x: 32, y: -130))
             XCTAssertEqual(stopped, 1, accuracy: 1e-9)

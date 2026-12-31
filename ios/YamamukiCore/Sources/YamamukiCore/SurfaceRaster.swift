@@ -10,7 +10,15 @@ public struct SurfaceFrame: Hashable, Sendable {
     public let centerLon: Double
     public let radiusKm: Double
 
-    public init(centerLat: Double, centerLon: Double, radiusKm: Double) {
+    public let onlineLevel: SurfaceLevel?
+    public var onlineView: SurfaceRaster.Viewport?
+
+    // 取得範囲が移っても、タイルは山と同じ観測点から投影する。
+    public var onlineOrigin: MapCenter?
+    public var projectionCenter: MapCenter { onlineOrigin ?? MapCenter(centerLat, centerLon) }
+
+    public init(centerLat: Double, centerLon: Double, radiusKm: Double, onlineLevel: SurfaceLevel? = nil) {
+        self.onlineLevel = onlineLevel
         self.centerLat = centerLat
         self.centerLon = centerLon
         self.radiusKm = radiusKm
@@ -20,7 +28,7 @@ public struct SurfaceFrame: Hashable, Sendable {
 /// 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
 ///
 /// タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
-/// そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。オンライン地図では表示範囲を画面の解像度に合わせて描き直す。
+/// そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。オンライン地図では実画面の縮尺で選んだタイルを直接描く。
 /// 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す(`needsRender`)。
 public enum SurfaceRaster {
     /// 画像の一辺の画素数。
@@ -69,6 +77,17 @@ public enum SurfaceRaster {
         return frame.radiusKm > radiusKm(rangeKm) * limit
     }
 
+    // 拡大前の画像は、今の下絵が画面を覆えず、元の画像なら端まで届く間だけ使う。
+    // 粗さは問わず、描画原点から最も遠い角までの距離で判定する。
+    public static func useWiderPreview(_ current: SurfaceFrame?, wider: SurfaceFrame, lat: Double, lon: Double, reachKm: Double) -> Bool {
+        func covers(_ frame: SurfaceFrame) -> Bool {
+            frame.radiusKm >= reachKm &&
+                GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) <= frame.radiusKm - reachKm
+        }
+        if let current, current.radiusKm >= wider.radiusKm || covers(current) { return false }
+        return covers(wider)
+    }
+
     // CPU でも余白がなくなる前に次の詳細画像を準備し、同じ範囲は二度描かない。
     public static func cpuDetailFrame(_ current: SurfaceFrame?, _ lat: Double, _ lon: Double, _ rangeKm: Double) -> SurfaceFrame? {
         guard needsRender(current, centerLat: lat, centerLon: lon, rangeKm: rangeKm, prefetch: true) else { return nil }
@@ -113,11 +132,14 @@ public enum SurfaceRaster {
 
     /// 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。
     public struct TileMesh: Sendable {
+        public let tile: SurfaceTile
         public let divisions: Int
         public let vertices: [PlanOffset]
 
         public init(_ frame: SurfaceFrame, tile: SurfaceTile) {
+            self.tile = tile
             divisions = 1 << min(3, max(0, 13 - tile.z))
+            let origin = frame.projectionCenter
             let count = SurfaceTiles.tileCount(tile.z) * Double(divisions)
             var points: [PlanOffset] = []
             for y in 0...divisions {
@@ -125,8 +147,8 @@ public enum SurfaceRaster {
                 for x in 0...divisions {
                     let lon = SurfaceTiles.longitude(Double(tile.x * divisions + x) / count)
                     let p = DialGeometry.project(
-                        distanceKm: GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon),
-                        bearingDeg: GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon), headingDeg: 0)
+                        distanceKm: GeoMath.distanceKm(origin.latitude, origin.longitude, lat, lon),
+                        bearingDeg: GeoMath.bearingDeg(origin.latitude, origin.longitude, lat, lon), headingDeg: 0)
                     points.append(PlanOffset(x: p.x, y: -p.y))
                 }
             }
@@ -170,13 +192,17 @@ public enum SurfaceRaster {
         }
     }
 
-    // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
+    // 広い範囲では一度のフリックで数百 km 動くので、広域画像の更新を早める。
+    public static func fastPreview(_ rangeKm: Double) -> Bool { rangeKm >= 160 }
+
+    // 広域画像の中心を進行方向にずらした直後は、同じ場所で作り直さないだけの余裕を残す。
     public static func previewFrame(_ previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double, online: Bool = false) -> SurfaceFrame? {
         let radius = radiusKm(rangeKm)
         // オンライン地図は拡大したら新しい縮尺のキャッシュを探す。
         let maxRadius = online ? 2 * radius : 4 * radius
+        let reserve = !online && fastPreview(rangeKm) ? 1.25 * radius : radius
         if let previous, previous.radiusKm <= maxRadius,
-           GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm {
+           GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + reserve <= previous.radiusKm {
             return nil
         }
         // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
@@ -193,14 +219,29 @@ public enum SurfaceRaster {
         frame.radiusKm * 2000 / Double(size)
     }
 
-    /// `frame` の画像を作るのに読むズーム。画像の 1 画素より細かい段のうち、最も粗い段を選ぶ(読むタイルを増やさずに、
-    /// 画像をぼかさない)。どの段も画像より粗いときは、最も細かい段。段が無ければ nil。
-    public static func chooseLevel(_ levels: [SurfaceLevel], frame: SurfaceFrame, size: Int = SurfaceRaster.size) -> SurfaceLevel? {
-        let target = metersPerPixel(frame, size: size)
+    /// 出力の 2 画素分の距離に収まる最も粗い段を選ぶ。該当しなければ最も細かい段、段が無ければ nil。
+    public static func chooseLevel(_ levels: [SurfaceLevel], frame: SurfaceFrame, size: Int = SurfaceRaster.size,
+                                   view: Viewport? = nil) -> SurfaceLevel? {
+        // 操作停止後は、画面用画像の画素数の上限を反映した倍率を使う。
+        let target = view.map { 1000.0 / $0.pixelsPerKm } ?? metersPerPixel(frame, size: size)
+        return chooseLevel(levels, frame: frame, target: 2 * target)
+    }
+
+    // 移動中と停止後で地名や道路が切り替わらないよう、実画面の縮尺で一度だけ選ぶ。
+    public static func onlineFrame(_ surface: OnlineSurface, lat: Double, lon: Double, rangeKm: Double,
+                                   chartPixels: Double) -> SurfaceFrame {
+        let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: radiusKm(rangeKm))
+        let level = chooseLevel(surface.levels, frame: frame, target: 4000 * rangeKm / chartPixels)
+        return SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: frame.radiusKm, onlineLevel: level)
+    }
+
+    private static func chooseLevel(_ levels: [SurfaceLevel], frame: SurfaceFrame, target: Double) -> SurfaceLevel? {
         let coarseFirst = levels.sorted {
             SurfaceTiles.metersPerPixel($0, lat: frame.centerLat) > SurfaceTiles.metersPerPixel($1, lat: frame.centerLat)
         }
-        return coarseFirst.first { SurfaceTiles.metersPerPixel($0, lat: frame.centerLat) <= target } ?? coarseFirst.last
+        // 単位換算で境界値が丸められても、同じ解像度なら粗い段を選ぶ。
+        let limit = target.nextUp
+        return coarseFirst.first { SurfaceTiles.metersPerPixel($0, lat: frame.centerLat) <= limit } ?? coarseFirst.last
     }
 
     /// 補間の重みを整数で持つときの 1.0。
@@ -398,14 +439,16 @@ public enum SurfaceRaster {
         let last = Int(tileCount) - 1
         let tilePixels = level.tilePixels
         let painter = SurfaceCompositor.Painter(palette: palette, shade: shade)
-        let waterGain = sharpen ? Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded()) : gainOne
-        // 水域の輪郭は詳細画像とそろえ、森林と陰影は画面上の拡大率で補間する。
+        // 水域・森林・陰影は画面上の拡大率で補間する。
         let gain: Int
-        if let view, sharpen {
+        if !sharpen {
+            gain = gainOne
+        } else if let view {
             let scale = SurfaceTiles.metersPerPixel(level, lat: frame.centerLat) * view.pixelsPerKm / 1000
             gain = Int((min(max(scale, 1), maxSharpness) * Double(gainOne)).rounded())
-        } else { gain = waterGain }
-        let waterContrast = Contrast(waterGain)
+        } else {
+            gain = Int((magnification(frame, level: level, size: size) * Double(gainOne)).rounded())
+        }
         let blend = min(1.0, Double(gain) / Double(gainOne) - 1.0)
         let contrast = Contrast(gain)
         let shadeBlend = shade == nil ? 0.0 : blend
@@ -480,8 +523,8 @@ public enum SurfaceRaster {
                             }
                         }
                     }
-                    if let source = layers, let raw = source.water, waterGain > gainOne {
-                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: waterGain,
+                    if let source = layers, let raw = source.water, gain > gainOne {
+                        let mask = try waterMask(keyTile, side: tilePixels, raw: raw, gain: gain,
                                                  columns: local(xs, tx), rows: local(ys, ty), load: original)
                         layers = TileLayers(forest: source.forest, hillshade: source.hillshade, water: mask)
                     }
@@ -619,7 +662,7 @@ public enum SurfaceRaster {
                     ground: (groundValue + unit / 2) / unit,
                     forest: contrast.apply(forestValue),
                     hillshade: shadeValue,
-                    water: waterContrast.apply(waterValue)
+                    water: contrast.apply(waterValue)
                 )
             }
         }
@@ -628,7 +671,7 @@ public enum SurfaceRaster {
 
     /// 画像の格子の点ごとの、世界全体を 0〜1 とした位置。格子の間隔は `grid` 画素で、間の画素は格子の値から直線で求める。
     /// 画面の実画素で指定する描画範囲。原点は方位盤の中心で、上方向が heading 度。
-    public struct Viewport: Equatable, Sendable {
+    public struct Viewport: Hashable, Sendable {
         public let width: Int
         public let height: Int
         public let originX: Double
@@ -636,7 +679,52 @@ public enum SurfaceRaster {
         public let pixelsPerKm: Double
         public let heading: Double
 
-        public init(width: Int, height: Int, originX: Double, originY: Double, pixelsPerKm: Double, heading: Double) {
+        public let margin: Int
+
+        // 余白を取り除いても縮尺と格子の基準は変えない。
+        public var visible: Viewport {
+            guard margin > 0 else { return self }
+            return Viewport(width: width - 2 * margin, height: height - 2 * margin,
+                            originX: originX - Double(margin), originY: originY - Double(margin),
+                            pixelsPerKm: pixelsPerKm, heading: heading)
+        }
+
+        // 向きの変化で四隅が動く距離も見込み、余白が短辺の 1/8 を切る前に再確認する。
+        public func coversOnline(_ view: Viewport) -> Bool {
+            guard pixelsPerKm == view.pixelsPerKm else { return false }
+            let radius = hypot(max(view.originX, Double(view.width) - view.originX),
+                               max(view.originY, Double(view.height) - view.originY))
+            let pad = Double(min(view.width, view.height)) / 8 + radius * abs(heading - view.heading) * .pi / 180
+            return originX - view.originX >= pad && Double(width - view.width) - originX + view.originX >= pad &&
+                originY - view.originY >= pad && Double(height - view.height) - originY + view.originY >= pad
+        }
+
+        // 移動方向にだけ先読みを延ばす。画面内の取得範囲や地図のズームは変えない。
+        public func onlineAhead(_ previous: Viewport?) -> Viewport {
+            let area = onlineMargin
+            guard let previous, previous.pixelsPerKm == pixelsPerKm,
+                  previous.width == width, previous.height == height,
+                  abs(previous.heading - heading) <= 1 else { return area }
+            let limit = Double(min(width, height) / 2)
+            let dx = Int(max(-limit, min(limit, (originX - previous.originX) * 16)))
+            let dy = Int(max(-limit, min(limit, (originY - previous.originY) * 16)))
+            return Viewport(width: area.width + abs(dx), height: area.height + abs(dy),
+                            originX: area.originX + Double(max(dx, 0)), originY: area.originY + Double(max(dy, 0)),
+                            pixelsPerKm: pixelsPerKm, heading: heading)
+        }
+
+        // オンライン地図は画面内を表示した後だけ、同じズームのまま短辺の 1/4 まで備える。
+        public var onlineMargin: Viewport {
+            let extra = (min(width, height) - 2 * margin) / 4 - margin
+            guard extra > 0 else { return self }
+            return Viewport(width: width + 2 * extra, height: height + 2 * extra,
+                            originX: originX + Double(extra), originY: originY + Double(extra),
+                            pixelsPerKm: pixelsPerKm, heading: heading, margin: margin + extra)
+        }
+
+        public init(width: Int, height: Int, originX: Double, originY: Double, pixelsPerKm: Double, heading: Double,
+                    margin: Int = 0) {
+            self.margin = margin
             precondition(width > 0 && height > 0 && width <= Int.max / height)
             precondition(pixelsPerKm.isFinite && pixelsPerKm > 0 && heading.isFinite)
             precondition(originX.isFinite && originY.isFinite)
@@ -649,6 +737,78 @@ public enum SurfaceRaster {
         }
     }
 
+    // 北を上にした広域画像を、画面用画像と同じ座標変換で背面に貼る。
+    public static func backdropViewport(_ frame: SurfaceFrame, size: Int) -> Viewport {
+        Viewport(width: size, height: size, originX: Double(size) / 2, originY: Double(size) / 2,
+                 pixelsPerKm: Double(size) / (2 * frame.radiusKm), heading: 0)
+    }
+
+    // 画面に合わせて取得した下地は、位置や向きが変わったら画面端のタイルを確認する。
+    public static func coversViewport(_ frame: SurfaceFrame, view: Viewport) -> Bool {
+        if let original = frame.onlineView { return original == view }
+        let x = max(view.originX, Double(view.width) - view.originX)
+        let y = max(view.originY, Double(view.height) - view.originY)
+        return hypot(x, y) <= frame.radiusKm * view.pixelsPerKm
+    }
+
+    /// 描画に使った原点と向きを残し、下地が切り替わっても同じ場所に貼る。
+    public struct ScreenImage<T> {
+        public let frame: SurfaceFrame
+        public let view: Viewport
+        public let image: T
+        public let origin: MapCenter
+        private let middle: MapCenter
+
+        public init(frame: SurfaceFrame, view: Viewport, image: T) {
+            self.frame = frame
+            self.view = view
+            self.image = image
+            origin = MapCenter(frame.centerLat, frame.centerLon)
+            let x = Double(view.width) / 2 - view.originX
+            let y = view.originY - Double(view.height) / 2
+            let point = GeoMath.destination(frame.centerLat, frame.centerLon,
+                distanceKm: hypot(x, y) / view.pixelsPerKm, bearingDeg: view.heading + atan2(x, y) * 180 / .pi)
+            middle = MapCenter(point.lat, point.lon)
+        }
+
+        // 拡大で下地が切り替わっても、直前の画面用画像の方が細かいうちは残す。
+        public func canDrawOver(_ detail: SurfaceFrame) -> Bool {
+            frame.radiusKm == detail.radiusKm ||
+                (frame.radiusKm > detail.radiusKm && 1000 / view.pixelsPerKm <= SurfaceRaster.metersPerPixel(detail))
+        }
+
+        // 現在の表示原点が、保存した画像の左上から何画素目にあるか。
+        public func pixelAt(_ center: MapCenter) -> PlanOffset {
+            let offset = PanGeometry.observerOffset(origin, viewport: center, heading: view.heading)
+            return PlanOffset(x: view.originX - offset.x * view.pixelsPerKm, y: view.originY + offset.y * view.pixelsPerKm)
+        }
+
+        // 少しずつ動くたびに同じ地域で枠を埋めない。約 400 万画素の画像を最大 3 枚に抑える。
+        // 小刻みに動いても、移動前の端を覆う画像を 1 枚残す。同じ位置の余白付き画像は入れ替える。
+        public func addingTo(_ previous: [Self]) -> [Self] {
+            let near = Double(min(view.width, view.height)) * 0.25
+            var kept = [Self]()
+            var anchor: Self?
+            for old in previous {
+                let shift = GeoMath.distanceKm(middle.latitude, middle.longitude,
+                    old.middle.latitude, old.middle.longitude) * view.pixelsPerKm
+                if frame.radiusKm != old.frame.radiusKm || shift >= near {
+                    kept.append(old)
+                } else if shift >= 0.5 || view.heading != old.view.heading || view.pixelsPerKm != old.view.pixelsPerKm {
+                    anchor = old
+                }
+            }
+            if let anchor { kept.insert(anchor, at: 0) }
+            // 拡大してから縮小したときのために、最大の表示範囲を 1 枚残す。
+            if kept.count > 2, let widest = kept.max(by: { $0.frame.radiusKm < $1.frame.radiusKm }),
+               widest.frame.radiusKm > frame.radiusKm,
+               kept.prefix(2).allSatisfy({ $0.frame.radiusKm < widest.frame.radiusKm }) {
+                return [self, kept[0], widest]
+            }
+            return [self] + kept.prefix(2)
+        }
+    }
+
     /// 広域画像と同じ投影で、画面と短辺の 8% の余白だけを描く。大画面では約 400 万画素に抑える。
     public static func screenViewport(_ frame: SurfaceFrame, observer: MapCenter, center: MapCenter, heading: Double,
                                       width: Double, height: Double, originY: Double, pixelsPerKm: Double) -> Viewport? {
@@ -657,15 +817,16 @@ public enum SurfaceRaster {
         let w = width + 2 * margin
         let h = height + 2 * margin
         let scale = min(1.0, sqrt(4_000_000.0 / (w * h)), 4096.0 / max(w, h))
+        let origin = frame.projectionCenter
         let angle = PanGeometry.imageHeading(observer, viewport: center,
-            imageCenter: MapCenter(frame.centerLat, frame.centerLon), heading: heading)
+            imageCenter: origin, heading: heading)
         let offset = DialGeometry.project(
-            distanceKm: GeoMath.distanceKm(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
-            bearingDeg: GeoMath.bearingDeg(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
+            distanceKm: GeoMath.distanceKm(origin.latitude, origin.longitude, center.latitude, center.longitude),
+            bearingDeg: GeoMath.bearingDeg(origin.latitude, origin.longitude, center.latitude, center.longitude),
             headingDeg: angle)
         return Viewport(width: Int(ceil(w * scale)), height: Int(ceil(h * scale)),
             originX: (w / 2 - offset.x * pixelsPerKm) * scale, originY: (originY + margin + offset.y * pixelsPerKm) * scale,
-            pixelsPerKm: pixelsPerKm * scale, heading: angle)
+            pixelsPerKm: pixelsPerKm * scale, heading: angle, margin: Int(margin * scale))
     }
 
     private struct WorldGrid {
@@ -678,6 +839,7 @@ public enum SurfaceRaster {
             let rows = ((view?.height ?? size) + grid - 1) / grid + 1
             us = [Double](repeating: 0, count: nodes * rows)
             vs = [Double](repeating: 0, count: nodes * rows)
+            let origin = frame.projectionCenter
             let kmPerPixel = view.map { 1.0 / $0.pixelsPerKm } ?? (frame.radiusKm * 2 / Double(size))
             let angle = (view?.heading ?? 0) * Double.pi / 180
             let c = cos(angle), s = sin(angle)
@@ -690,7 +852,7 @@ public enum SurfaceRaster {
                     let east = right * c + up * s
                     let north = up * c - right * s
                     let point = GeoMath.destination(
-                        frame.centerLat, frame.centerLon, distanceKm: hypot(east, north), bearingDeg: degrees(atan2(east, north))
+                        origin.latitude, origin.longitude, distanceKm: hypot(east, north), bearingDeg: degrees(atan2(east, north))
                     )
                     us[b * nodes + a] = SurfaceTiles.worldU(point.lon)
                     vs[b * nodes + a] = SurfaceTiles.worldV(point.lat)
@@ -709,9 +871,44 @@ public enum SurfaceRaster {
 
     /// 2D 地図は、中央に近いタイルから取る。
     public static func detailTiles(_ frame: SurfaceFrame, level: SurfaceLevel) -> [SurfaceTile] {
+        if let view = frame.onlineView { return screenTiles(frame, view: view.visible) }
         let center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, z: level.z)
         func distance(_ tile: SurfaceTile) -> Int { abs(tile.x - center.x) + abs(tile.y - center.y) }
         return imageTiles(frame, level: level).sorted { distance($0) < distance($1) }
+    }
+
+    // 画面から出た順に新しいものを残す。読み込みや完成判定の対象には加えない。
+    public static func offscreenTiles(_ previous: [SurfaceTile], requested: [SurfaceTile]) -> [SurfaceTile] {
+        guard let zoom = requested.first?.z else { return [] }
+        let current = Set(requested)
+        return Array(previous.lazy.filter { $0.z == zoom && !current.contains($0) }.prefix(24))
+    }
+
+    // 画面と余白を覆う区画だけを中央から取る。回転した画面を囲む長方形の四隅は含めない。
+    public static func screenTiles(_ frame: SurfaceFrame, view: Viewport) -> [SurfaceTile] {
+        guard let z = frame.onlineLevel?.z else { return [] }
+        let grid = WorldGrid(frame, size: size, view: view)
+        let columns = grid.nodes
+        let center = (grid.us.count / columns / 2) * columns + columns / 2
+        let n = Int(SurfaceTiles.tileCount(z))
+        func index(_ v: Double) -> Int { min(max(Int(v * Double(n)), 0), n - 1) }
+        let xs = grid.us.map(index), ys = grid.vs.map(index)
+        var tiles = Set<SurfaceTile>()
+        for i in (columns + 1)..<xs.count where i % columns != 0 {
+            let j = i - columns
+            let left = min(xs[i], xs[i - 1], xs[j], xs[j - 1])
+            let right = max(xs[i], xs[i - 1], xs[j], xs[j - 1])
+            let top = min(ys[i], ys[i - 1], ys[j], ys[j - 1])
+            let bottom = max(ys[i], ys[i - 1], ys[j], ys[j - 1])
+            for y in top...bottom {
+                for x in left...right {
+                    tiles.insert(SurfaceTile(z: z, x: x, y: y))
+                    if tiles.count > 256 { return [] }
+                }
+            }
+        }
+        func distance(_ tile: SurfaceTile) -> Int { abs(tile.x - xs[center]) + abs(tile.y - ys[center]) }
+        return tiles.sorted { (distance($0), $0.y, $0.x) < (distance($1), $1.y, $1.x) }
     }
 
     private static func tileBounds(_ worldGrid: WorldGrid, level: SurfaceLevel) -> (ClosedRange<Int>, ClosedRange<Int>) {

@@ -15,7 +15,7 @@ let package = Package(
         // 地形データ(gsi-terrain)の Zstandard の展開に使う、zstd 1.5.7 の展開部分(BSD ライセンス、LICENSE を参照)。
         // build/single_file_libs/combine.py で 1 つのファイルにまとめたもの。中身は書き換えない。
         .target(name: "CZstd", exclude: ["LICENSE"]),
-        .target(name: "YamamukiCore", dependencies: ["CZstd"]),
+        .target(name: "YamamukiCore", dependencies: ["CZstd"], resources: [.copy("Resources/peak-land.txt")]),
         .testTarget(name: "YamamukiCoreTests", dependencies: ["YamamukiCore"]),
     ]
 )

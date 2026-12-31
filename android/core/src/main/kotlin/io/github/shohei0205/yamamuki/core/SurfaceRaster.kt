@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.atan2
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.nextUp
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -19,13 +20,21 @@ import kotlin.math.sqrt
  * 方位盤の背景に貼る地表の画像 1 枚の範囲。中心から東西南北へ [radiusKm] の正方形で、北が上。
  * 画像の中の位置は、山と同じく中心からの距離と方位で決める(方位盤の上で山とずれないように)。
  */
-data class SurfaceFrame(val centerLat: Double, val centerLon: Double, val radiusKm: Double)
+data class SurfaceFrame(
+    val centerLat: Double, val centerLon: Double, val radiusKm: Double,
+    val onlineLevel: SurfaceLevel? = null,
+    val onlineView: SurfaceRaster.Viewport? = null,
+    // 取得範囲が移っても、タイルは山と同じ観測点から投影する。
+    val onlineOrigin: MapCenter? = null,
+) {
+    val projectionCenter: MapCenter get() = onlineOrigin ?: MapCenter(centerLat, centerLon)
+}
 
 /**
  * 地表のタイルを、方位盤に貼る 1 枚の画像に並べ直す。
  *
  * タイルは Web メルカトルで、方位盤は現在地からの距離と方位の平面図なので、タイルをそのまま貼ると継ぎ目がずれる。
- * そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。オンライン地図では表示範囲を画面の解像度に合わせて描き直す。
+ * そこで、表示している場所を中心に北が上の広域画像と詳細画像を作り、方位盤では一緒に回して貼る。オンライン地図では実画面の縮尺で選んだタイルを直接描く。
  * 画像は、表示する場所や表示範囲が大きく変わったときだけ作り直す([needsRender])。
  */
 object SurfaceRaster {
@@ -78,6 +87,14 @@ object SurfaceRaster {
         return frame.radiusKm > radiusKm(rangeKm) * limit
     }
 
+    // 拡大前の画像は、今の下絵が画面を覆えず、元の画像なら端まで届く間だけ使う。
+    // 粗さは問わず、描画原点から最も遠い角までの距離で判定する。
+    fun useWiderPreview(current: SurfaceFrame?, wider: SurfaceFrame, lat: Double, lon: Double, reachKm: Double): Boolean {
+        fun covers(frame: SurfaceFrame) = frame.radiusKm >= reachKm &&
+            GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon) <= frame.radiusKm - reachKm
+        return (current == null || (current.radiusKm < wider.radiusKm && !covers(current))) && covers(wider)
+    }
+
     // CPU でも余白がなくなる前に次の詳細画像を準備し、同じ範囲は二度描かない。
     fun cpuDetailFrame(current: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double): SurfaceFrame? {
         if (!needsRender(current, lat, lon, rangeKm, prefetch = true)) return null
@@ -116,19 +133,20 @@ object SurfaceRaster {
     }
 
     /** 隣り合う区画の辺は同じ世界座標から計算する。頂点は中心から東・南への距離（km）。 */
-    class TileMesh(frame: SurfaceFrame, tile: SurfaceTile) {
+    class TileMesh(frame: SurfaceFrame, val tile: SurfaceTile) {
         val divisions = 1 shl (13 - tile.z).coerceIn(0, 3)
         val vertices = FloatArray((divisions + 1) * (divisions + 1) * 2)
         init {
             val count = SurfaceTiles.tileCount(tile.z) * divisions
+            val origin = frame.projectionCenter
             var i = 0
             for (y in 0..divisions) {
                 val lat = SurfaceTiles.latitude((tile.y * divisions + y) / count)
                 for (x in 0..divisions) {
                     val lon = SurfaceTiles.longitude((tile.x * divisions + x) / count)
                     val p = DialGeometry.project(
-                        GeoMath.distanceKm(frame.centerLat, frame.centerLon, lat, lon),
-                        GeoMath.bearingDeg(frame.centerLat, frame.centerLon, lat, lon), 0.0,
+                        GeoMath.distanceKm(origin.latitude, origin.longitude, lat, lon),
+                        GeoMath.bearingDeg(origin.latitude, origin.longitude, lat, lon), 0.0,
                     )
                     vertices[i++] = p.x.toFloat()
                     vertices[i++] = -p.y.toFloat()
@@ -167,13 +185,17 @@ object SurfaceRaster {
         }
     }
 
-    // 詳細画像の範囲が広域画像に収まる間は、小さな移動で作り直さない。
+    // 広い範囲では一度のフリックで数百 km 動くので、広域画像の更新を早める。
+    fun fastPreview(rangeKm: Double) = rangeKm >= 160.0
+
+    // 広域画像の中心を進行方向にずらした直後は、同じ場所で作り直さないだけの余裕を残す。
     fun previewFrame(previous: SurfaceFrame?, lat: Double, lon: Double, rangeKm: Double, online: Boolean = false): SurfaceFrame? {
         val radius = radiusKm(rangeKm)
         // オンライン地図は拡大したら新しい縮尺のキャッシュを探す。
         val maxRadius = if (online) 2 * radius else 4 * radius
+        val reserve = if (!online && fastPreview(rangeKm)) 1.25 * radius else radius
         if (previous != null && previous.radiusKm <= maxRadius &&
-            GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + radius <= previous.radiusKm
+            GeoMath.distanceKm(previous.centerLat, previous.centerLon, lat, lon) + reserve <= previous.radiusKm
         ) return null
         // 同じ縮尺で移動したら、後方の詳細範囲を残しつつ進行方向を先読みする。
         if (previous != null && previous.radiusKm == 2 * radius) {
@@ -188,13 +210,28 @@ object SurfaceRaster {
     fun metersPerPixel(frame: SurfaceFrame, size: Int = SIZE): Double = frame.radiusKm * 2000.0 / size
 
     /**
-     * [frame] の画像を作るのに読むズーム。画像の 1 画素より細かい段のうち、最も粗い段を選ぶ(読むタイルを増やさずに、
-     * 画像をぼかさない)。どの段も画像より粗いときは、最も細かい段。段が無ければ null。
+     * 出力の 2 画素分の距離に収まる最も粗い段を選ぶ。該当しなければ最も細かい段、段が無ければ null。
      */
-    fun chooseLevel(levels: List<SurfaceLevel>, frame: SurfaceFrame, size: Int = SIZE): SurfaceLevel? {
-        val target = metersPerPixel(frame, size)
+    fun chooseLevel(
+        levels: List<SurfaceLevel>, frame: SurfaceFrame, size: Int = SIZE, view: Viewport? = null,
+    ): SurfaceLevel? {
+        // 操作停止後は、画面用画像の画素数の上限を反映した倍率を使う。
+        val target = if (view != null) 1000.0 / view.pixelsPerKm else metersPerPixel(frame, size)
+        return chooseLevel(levels, frame, 2 * target)
+    }
+
+    // 移動中と停止後で地名や道路が切り替わらないよう、実画面の縮尺で一度だけ選ぶ。
+    fun onlineFrame(surface: OnlineSurface, lat: Double, lon: Double, rangeKm: Double, chartPixels: Double): SurfaceFrame {
+        val frame = SurfaceFrame(lat, lon, radiusKm(rangeKm))
+        val level = chooseLevel(surface.levels, frame, target = 4000.0 * rangeKm / chartPixels)
+        return frame.copy(onlineLevel = level)
+    }
+
+    private fun chooseLevel(levels: List<SurfaceLevel>, frame: SurfaceFrame, target: Double): SurfaceLevel? {
         val coarseFirst = levels.sortedByDescending { SurfaceTiles.metersPerPixel(it, frame.centerLat) }
-        return coarseFirst.firstOrNull { SurfaceTiles.metersPerPixel(it, frame.centerLat) <= target } ?: coarseFirst.lastOrNull()
+        // 単位換算で境界値が丸められても、同じ解像度なら粗い段を選ぶ。
+        val limit = target.nextUp()
+        return coarseFirst.firstOrNull { SurfaceTiles.metersPerPixel(it, frame.centerLat) <= limit } ?: coarseFirst.lastOrNull()
     }
 
     /** 補間の重みを整数で持つときの 1.0。 */
@@ -391,7 +428,7 @@ object SurfaceRaster {
         return drawDetail(RenderPlan(frame, level, palette, shade, size, true, tile))
     }
 
-    // 水域の輪郭は詳細画像とそろえ、森林と陰影は画面上の拡大率で補間する。
+    // 水域・森林・陰影は画面上の拡大率で補間する。
     suspend fun renderViewport(
         frame: SurfaceFrame, level: SurfaceLevel, palette: SurfacePalette, shade: SurfaceShade?,
         view: Viewport, tile: (SurfaceTile) -> TileLayers?,
@@ -437,11 +474,12 @@ object SurfaceRaster {
         val last = SurfaceTiles.tileCount(level.z).toInt() - 1
         val tilePixels = level.tilePixels
         val painter = SurfaceCompositor.Painter(palette, shade)
-        private val waterGain = if (sharpen) (magnification(frame, level, size) * GAIN_ONE).roundToInt() else GAIN_ONE
-        private val gain = if (view == null) waterGain else
-            ((SurfaceTiles.metersPerPixel(level, frame.centerLat) * view.pixelsPerKm / 1000)
+        private val gain = when {
+            !sharpen -> GAIN_ONE
+            view == null -> (magnification(frame, level, size) * GAIN_ONE).roundToInt()
+            else -> ((SurfaceTiles.metersPerPixel(level, frame.centerLat) * view.pixelsPerKm / 1000)
                 .coerceIn(1.0, MAX_SHARPNESS) * GAIN_ONE).roundToInt()
-        val waterContrast = Contrast(waterGain)
+        }
         val blend = minOf(1.0, gain.toDouble() / GAIN_ONE - 1.0)
         val contrast = Contrast(gain)
         val shadeBlend = if (shade == null) 0.0 else blend
@@ -476,10 +514,25 @@ object SurfaceRaster {
             val height = rows.last - rows.first + 1
             if (width !in 1L..8L || height !in 1L..8L ||
                 width * height * tilePixels * tilePixels > 16_000_000L) return false
-            for (y in rows) {
-                for (x in columns) {
-                    checkCancellation()
-                    load(y * (last + 1L) + x, x.toInt(), y.toInt())
+            // 回転した画面を囲む長方形の四隅は読まない。補間に使う外側 2 画素は含める。
+            val stride = grid.nodes
+            fun index(v: Double, offset: Int) =
+                ((floor(v * world).toLong() + offset) / tilePixels).toInt().coerceIn(0, last)
+            for (i in stride + 1 until grid.us.size) {
+                if (i % stride == 0) continue
+                val j = i - stride
+                fun span(a: DoubleArray): IntRange {
+                    val lo = minOf(a[i], a[i - 1], a[j], a[j - 1])
+                    val hi = maxOf(a[i], a[i - 1], a[j], a[j - 1])
+                    return index(lo, -2)..index(hi, 2)
+                }
+                val xs = span(grid.us)
+                for (y in span(grid.vs)) for (x in xs) {
+                    val key = y * (last + 1L) + x
+                    if (key !in loaded) {
+                        checkCancellation()
+                        load(key, x, y)
+                    }
                 }
             }
             originals.clear()
@@ -504,9 +557,9 @@ object SurfaceRaster {
                 }
             }
             val waterLayer = layers?.water
-            if (layers != null && waterLayer != null && waterGain > GAIN_ONE) {
+            if (layers != null && waterLayer != null && gain > GAIN_ONE) {
                 // 描かない区画の水際を補正するためだけに、隣のタイルを復号しない。
-                val water = waterMask(keyTile, tilePixels, waterLayer, waterGain, local(xs, tx), local(ys, ty), ::original)
+                val water = waterMask(keyTile, tilePixels, waterLayer, gain, local(xs, tx), local(ys, ty), ::original)
                 layers = TileLayers(layers.forest, layers.hillshade, water)
             }
             loaded[key] = layers
@@ -695,7 +748,7 @@ object SurfaceRaster {
                     ground = (groundValue + WEIGHT_ONE * WEIGHT_ONE / 2) / (WEIGHT_ONE * WEIGHT_ONE),
                     forest = contrast.apply(forestValue),
                     hillshade = shadeValue,
-                    water = waterContrast.apply(waterValue),
+                    water = contrast.apply(waterValue),
                 )
             }
         }
@@ -713,12 +766,107 @@ object SurfaceRaster {
     /** 画面の実画素で指定する描画範囲。原点は方位盤の中心で、上方向が [heading] 度。 */
     data class Viewport(
         val width: Int, val height: Int, val originX: Double, val originY: Double,
-        val pixelsPerKm: Double, val heading: Double,
+        val pixelsPerKm: Double, val heading: Double, val margin: Int = 0,
     ) {
+        // 余白を取り除いても縮尺と格子の基準は変えない。
+        fun visible(): Viewport = if (margin == 0) this else copy(
+            width = width - 2 * margin, height = height - 2 * margin,
+            originX = originX - margin, originY = originY - margin, margin = 0,
+        )
+
+        // 向きの変化で四隅が動く距離も見込み、余白が短辺の 1/8 を切る前に再確認する。
+        fun coversOnline(view: Viewport): Boolean {
+            if (pixelsPerKm != view.pixelsPerKm) return false
+            val radius = hypot(maxOf(view.originX, view.width - view.originX), maxOf(view.originY, view.height - view.originY))
+            val pad = minOf(view.width, view.height) / 8.0 + radius * Math.toRadians(kotlin.math.abs(heading - view.heading))
+            return originX - view.originX >= pad && width - originX - (view.width - view.originX) >= pad &&
+                originY - view.originY >= pad && height - originY - (view.height - view.originY) >= pad
+        }
+
+        // 移動方向にだけ先読みを延ばす。画面内の取得範囲や地図のズームは変えない。
+        fun onlineAhead(previous: Viewport?): Viewport {
+            val area = onlineMargin()
+            if (previous == null || previous.pixelsPerKm != pixelsPerKm ||
+                previous.width != width || previous.height != height ||
+                kotlin.math.abs(previous.heading - heading) > 1.0) return area
+            val limit = minOf(width, height) / 2
+            val dx = ((originX - previous.originX) * 16).toInt().coerceIn(-limit, limit)
+            val dy = ((originY - previous.originY) * 16).toInt().coerceIn(-limit, limit)
+            return area.copy(width = area.width + kotlin.math.abs(dx), height = area.height + kotlin.math.abs(dy),
+                originX = area.originX + maxOf(dx, 0), originY = area.originY + maxOf(dy, 0), margin = 0)
+        }
+
+        // オンライン地図は画面内を表示した後だけ、同じズームのまま短辺の 1/4 まで備える。
+        fun onlineMargin(): Viewport {
+            val extra = (minOf(width, height) - 2 * margin) / 4 - margin
+            return if (extra <= 0) this else copy(width = width + 2 * extra, height = height + 2 * extra,
+                originX = originX + extra, originY = originY + extra, margin = margin + extra)
+        }
+
         init {
             require(width > 0 && height > 0 && width <= Int.MAX_VALUE / height)
             require(pixelsPerKm.isFinite() && pixelsPerKm > 0 && heading.isFinite())
             require(originX.isFinite() && originY.isFinite())
+        }
+    }
+
+    // 北を上にした広域画像を、画面用画像と同じ座標変換で背面に貼る。
+    fun backdropViewport(frame: SurfaceFrame, size: Int): Viewport =
+        Viewport(size, size, size / 2.0, size / 2.0, size / (2 * frame.radiusKm), 0.0)
+
+    // 画面に合わせて取得した下地は、位置や向きが変わったら画面端のタイルを確認する。
+    fun coversViewport(frame: SurfaceFrame, view: Viewport): Boolean {
+        frame.onlineView?.let { return it == view }
+        val x = maxOf(view.originX, view.width - view.originX)
+        val y = maxOf(view.originY, view.height - view.originY)
+        return hypot(x, y) <= frame.radiusKm * view.pixelsPerKm
+    }
+
+    /** 描画に使った原点と向きを残し、下地が切り替わっても同じ場所に貼る。 */
+    class ScreenImage<T>(val frame: SurfaceFrame, val view: Viewport, val image: T) {
+        val origin = MapCenter(frame.centerLat, frame.centerLon)
+        private val middle: MapCenter
+
+        init {
+            val x = view.width / 2.0 - view.originX
+            val y = view.originY - view.height / 2.0
+            val (lat, lon) = GeoMath.destination(origin.latitude, origin.longitude,
+                hypot(x, y) / view.pixelsPerKm, view.heading + Math.toDegrees(atan2(x, y)))
+            middle = MapCenter(lat, lon)
+        }
+
+        // 拡大で下地が切り替わっても、直前の画面用画像の方が細かいうちは残す。
+        fun canDrawOver(detail: SurfaceFrame): Boolean =
+            frame.radiusKm == detail.radiusKm ||
+                (frame.radiusKm > detail.radiusKm && 1000.0 / view.pixelsPerKm <= metersPerPixel(detail))
+
+        // 現在の表示原点が、保存した画像の左上から何画素目にあるか。
+        fun pixelAt(center: MapCenter): PlanOffset {
+            val offset = PanGeometry.observerOffset(origin, center, view.heading)
+            return PlanOffset(view.originX - offset.x * view.pixelsPerKm, view.originY + offset.y * view.pixelsPerKm)
+        }
+
+        // 小刻みに動いても、移動前の端を覆う画像を 1 枚残す。同じ位置の余白付き画像は入れ替える。
+        fun addingTo(previous: List<ScreenImage<T>>): List<ScreenImage<T>> {
+            val near = minOf(view.width, view.height) * 0.25
+            val kept = mutableListOf<ScreenImage<T>>()
+            var anchor: ScreenImage<T>? = null
+            for (old in previous) {
+                val shift = GeoMath.distanceKm(middle.latitude, middle.longitude,
+                    old.middle.latitude, old.middle.longitude) * view.pixelsPerKm
+                if (frame.radiusKm != old.frame.radiusKm || shift >= near) {
+                    kept.add(old)
+                } else if (shift >= 0.5 || view.heading != old.view.heading || view.pixelsPerKm != old.view.pixelsPerKm) {
+                    anchor = old
+                }
+            }
+            if (anchor != null) kept.add(0, anchor)
+            // 拡大してから縮小したときのために、最大の表示範囲を 1 枚残す。
+            val widest = kept.maxByOrNull { it.frame.radiusKm }
+            if (widest != null && widest.frame.radiusKm > frame.radiusKm && widest !in kept.take(2)) {
+                return listOf(this, kept.first(), widest)
+            }
+            return listOf(this) + kept.take(2)
         }
     }
 
@@ -732,15 +880,16 @@ object SurfaceRaster {
         val w = width + 2 * margin
         val h = height + 2 * margin
         val scale = minOf(1.0, kotlin.math.sqrt(4_000_000.0 / (w * h)), 4096.0 / maxOf(w, h))
-        val angle = PanGeometry.imageHeading(observer, center, MapCenter(frame.centerLat, frame.centerLon), heading)
+        val origin = frame.projectionCenter
+        val angle = PanGeometry.imageHeading(observer, center, origin, heading)
         val offset = DialGeometry.project(
-            GeoMath.distanceKm(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
-            GeoMath.bearingDeg(frame.centerLat, frame.centerLon, center.latitude, center.longitude), angle,
+            GeoMath.distanceKm(origin.latitude, origin.longitude, center.latitude, center.longitude),
+            GeoMath.bearingDeg(origin.latitude, origin.longitude, center.latitude, center.longitude), angle,
         )
         return Viewport(
             kotlin.math.ceil(w * scale).toInt(), kotlin.math.ceil(h * scale).toInt(),
             (w / 2 - offset.x * pixelsPerKm) * scale, (originY + margin + offset.y * pixelsPerKm) * scale,
-            pixelsPerKm * scale, angle,
+            pixelsPerKm * scale, angle, floor(margin * scale).toInt(),
         )
     }
 
@@ -751,6 +900,7 @@ object SurfaceRaster {
         val vs = DoubleArray(nodes * rows)
 
         init {
+            val origin = frame.projectionCenter
             val kmPerPixel = if (view == null) frame.radiusKm * 2.0 / size else 1.0 / view.pixelsPerKm
             val angle = Math.toRadians(view?.heading ?: 0.0)
             val c = kotlin.math.cos(angle)
@@ -764,7 +914,7 @@ object SurfaceRaster {
                     val east = right * c + up * s
                     val north = up * c - right * s
                     val (lat, lon) = GeoMath.destination(
-                        frame.centerLat, frame.centerLon, hypot(east, north), Math.toDegrees(atan2(east, north)),
+                        origin.latitude, origin.longitude, hypot(east, north), Math.toDegrees(atan2(east, north)),
                     )
                     us[b * nodes + a] = SurfaceTiles.worldU(lon)
                     vs[b * nodes + a] = SurfaceTiles.worldV(lat)
@@ -784,10 +934,44 @@ object SurfaceRaster {
 
     /** 2D 地図は、中央に近いタイルから取る。 */
     fun detailTiles(frame: SurfaceFrame, level: SurfaceLevel): List<SurfaceTile> {
+        frame.onlineView?.let { return screenTiles(frame, it.visible()) }
         val center = SurfaceTiles.tileAt(frame.centerLat, frame.centerLon, level.z)
         return imageTiles(frame, level).sortedBy {
             kotlin.math.abs(it.x - center.x) + kotlin.math.abs(it.y - center.y)
         }
+    }
+
+    // 画面から出た順に新しいものを残す。読み込みや完成判定の対象には加えない。
+    fun offscreenTiles(previous: List<SurfaceTile>, requested: List<SurfaceTile>): List<SurfaceTile> {
+        val zoom = requested.firstOrNull()?.z ?: return emptyList()
+        val current = requested.toHashSet()
+        return previous.asSequence().filter { it.z == zoom && it !in current }.take(24).toList()
+    }
+
+    // 画面と余白を覆う区画だけを中央から取る。回転した画面を囲む長方形の四隅は含めない。
+    fun screenTiles(frame: SurfaceFrame, view: Viewport): List<SurfaceTile> {
+        val z = frame.onlineLevel?.z ?: return emptyList()
+        val grid = WorldGrid(frame, SIZE, view)
+        val stride = grid.nodes
+        val center = (grid.us.size / stride / 2) * stride + stride / 2
+        val n = SurfaceTiles.tileCount(z).toInt()
+        fun index(v: Double) = (v * n).toInt().coerceIn(0, n - 1)
+        val xs = IntArray(grid.us.size) { index(grid.us[it]) }
+        val ys = IntArray(grid.vs.size) { index(grid.vs[it]) }
+        val tiles = linkedSetOf<SurfaceTile>()
+        for (i in stride + 1 until xs.size) {
+            if (i % stride == 0) continue
+            val j = i - stride
+            val left = minOf(xs[i], xs[i - 1], xs[j], xs[j - 1])
+            val right = maxOf(xs[i], xs[i - 1], xs[j], xs[j - 1])
+            val top = minOf(ys[i], ys[i - 1], ys[j], ys[j - 1])
+            val bottom = maxOf(ys[i], ys[i - 1], ys[j], ys[j - 1])
+            for (y in top..bottom) for (x in left..right) {
+                tiles.add(SurfaceTile(z, x, y))
+                if (tiles.size > 256) return emptyList()
+            }
+        }
+        return tiles.sortedBy { kotlin.math.abs(it.x - xs[center]) + kotlin.math.abs(it.y - ys[center]) }
     }
 
     private class TileBounds(val x: IntRange, val y: IntRange)

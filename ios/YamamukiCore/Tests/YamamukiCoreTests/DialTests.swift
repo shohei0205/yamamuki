@@ -119,23 +119,57 @@ final class DialGeometryTests: XCTestCase {
         XCTAssertEqual(behind.y, -3, accuracy: 1e-9)
     }
 
+    func testRotatingNorthUpPointsMatchesProjection() {
+        for heading in [0.0, 45.0, 180.0, 359.9] {
+            let forward = DialGeometry.project(distanceKm: 1, bearingDeg: heading, headingDeg: 0)
+            let point = DialGeometry.project(distanceKm: 320, bearingDeg: 7, headingDeg: 0)
+            let rotated = point.rotatedTo(forward)
+            let expected = DialGeometry.project(distanceKm: 320, bearingDeg: 7, headingDeg: heading)
+            XCTAssertEqual(expected.x, rotated.x, accuracy: 1e-9)
+            XCTAssertEqual(expected.y, rotated.y, accuracy: 1e-9)
+        }
+    }
+
     func testZoomIsClamped() {
         XCTAssertEqual(DialGeometry.zoomedRange(15, zoom: 2), 7.5, accuracy: 1e-9)
         XCTAssertEqual(DialGeometry.zoomedRange(3, zoom: 10), DialGeometry.minRangeKm, accuracy: 1e-9)
-        XCTAssertEqual(DialGeometry.zoomedRange(60, zoom: 0.1), DialGeometry.maxRangeKm, accuracy: 1e-9)
+        XCTAssertEqual(DialGeometry.zoomedRange(80, zoom: 0.5), 160, accuracy: 1e-9)
+        XCTAssertEqual(DialGeometry.zoomedRange(160, zoom: 0.5), 320, accuracy: 1e-9)
+        XCTAssertEqual(DialGeometry.zoomedRange(320, zoom: 0.5), 640, accuracy: 1e-9)
+        XCTAssertEqual(DialGeometry.zoomedRange(80, zoom: 0.1), 640, accuracy: 1e-9)
         XCTAssertEqual(DialGeometry.zoomedRange(15, zoom: 0), 15, accuracy: 1e-9)
     }
 
     func testFetchRadiusCoversScreenCorners() {
         XCTAssertEqual(DialGeometry.fetchRadiusKm(DialGeometry.minRangeKm), 20)
         XCTAssertEqual(DialGeometry.fetchRadiusKm(DialGeometry.defaultRangeKm), 50)
-        XCTAssertEqual(DialGeometry.fetchRadiusKm(DialGeometry.maxRangeKm), 120)
+        XCTAssertEqual(DialGeometry.fetchRadiusKm(80), 120)
+        XCTAssertEqual(DialGeometry.fetchRadiusKm(120), 180)
+        XCTAssertEqual(DialGeometry.fetchRadiusKm(160), 240)
+        XCTAssertEqual(DialGeometry.fetchRadiusKm(240), 340)
+        XCTAssertEqual(DialGeometry.fetchRadiusKm(320), 450)
+        XCTAssertEqual(DialGeometry.fetchRadiusKm(480), 680)
+        XCTAssertEqual(DialGeometry.fetchRadiusKm(DialGeometry.maxRangeKm), 900)
+    }
+
+    func testPanRefetchRespectsLoadedArea() {
+        XCTAssertEqual(DialGeometry.panRefetchKm(40, loadedKm: 120), 1)
+        XCTAssertEqual(DialGeometry.panRefetchKm(320, loadedKm: 450), 2)
+        let radius = DialGeometry.fetchRadiusKm(320) + DialGeometry.panMarginKm(320)
+        XCTAssertEqual(DialGeometry.panRefetchKm(320, loadedKm: radius), 32)
+        XCTAssertEqual(DialGeometry.panLayoutStepDp(320), 48)
+        XCTAssertEqual(DialGeometry.panLayoutStepDp(640), 96)
+        XCTAssertEqual(DialGeometry.panRefetchKm(640, loadedKm: 1028), 128)
+        XCTAssertEqual(DialGeometry.panRefetchKm(320, loadedKm: 240), 1)
     }
 
     func testRingSteps() {
         XCTAssertEqual(DialGeometry.ringStepKm(15), 5)
         XCTAssertEqual(DialGeometry.ringStepKm(3), 1)
         XCTAssertEqual(DialGeometry.ringStepKm(80), 20)
+        XCTAssertEqual(DialGeometry.ringStepKm(160), 50)
+        XCTAssertEqual(DialGeometry.ringStepKm(320), 100)
+        XCTAssertEqual(DialGeometry.ringStepKm(DialGeometry.maxRangeKm), 200)
         XCTAssertEqual(DialGeometry.ringStepKm(0.5), 0.5)
         XCTAssertEqual(DialGeometry.ringLabel(0.5), "500m")
         XCTAssertEqual(DialGeometry.ringLabel(10), "10km")
@@ -257,6 +291,14 @@ final class PeakLayoutTests: XCTestCase {
         XCTAssertEqual(PeakLayout.priorityOrder([near, far], observerAltitudeM: 0, rangeKm: 80).map(\.mountain.name), ["遠くの高い山", "近くの低い山"])
     }
 
+    func testSearchRadiusDuringZoom() {
+        XCTAssertEqual(PeakLayout.searchRadius(required: 100, padding: 5, previous: 0, moved: 0), 115)
+        XCTAssertNil(PeakLayout.searchRadius(required: 110, padding: 5, previous: 115, moved: 5))
+        XCTAssertNil(PeakLayout.searchRadius(required: 90, padding: 5, previous: 115, moved: 1))
+        XCTAssertEqual(PeakLayout.searchRadius(required: 110, padding: 5, previous: 115, moved: 6), 126.5)
+        XCTAssertEqual(PeakLayout.searchRadius(required: 20, padding: 5, previous: 115, moved: 0), 25)
+    }
+
     func testPlaneDistance() {
         XCTAssertEqual(PeakLayout.planeDistanceKm(3, 0, 4, 90), 5, accuracy: 1e-9)
         XCTAssertEqual(PeakLayout.planeDistanceKm(1, 350, 1, 170), 2, accuracy: 1e-9)
@@ -292,6 +334,495 @@ final class PeakLayoutTests: XCTestCase {
             margin: margin,
             tagCount: { tags[$0] ?? 0 }
         ).map { Group($0.peak, $0.members) }
+    }
+
+    func testIconsCoverSeparateAreasAndKeepTheirPlaces() throws {
+        func select(_ dx: Double, _ limit: Int, _ previous: Set<String>) throws -> Set<String> {
+            let grid = try XCTUnwrap(PeakIconSpacing(rangeKm: 320, width: 600, height: 800))
+            grid.reserve(x: 20 + dx, y: 50)
+            for (i, x) in [21, 50, 80, 220, 250, 480].enumerated() {
+                grid.offer(id: String(i), x: Double(x) + dx, y: 50)
+            }
+            return grid.select(limit: limit, previous: previous)
+        }
+        let first = try select(0, 2, [])
+        XCTAssertEqual(first, ["3", "5"])
+        XCTAssertEqual(try select(12, 2, first), first)
+        XCTAssertEqual(try select(0, 2, ["4"]), ["4", "5"])
+        XCTAssertEqual(try select(0, 5, first), ["1", "2", "3", "4", "5"])
+        XCTAssertEqual(try select(0, 4, first).count, 4)
+    }
+
+    func testIconLimitDecreasesAsRangeGrows() {
+        XCTAssertEqual(PeakIconSpacing.iconLimit(40), Int.max)
+        XCTAssertEqual(PeakIconSpacing.iconLimit(60), 225)
+        XCTAssertEqual(PeakIconSpacing.iconLimit(80), 150)
+        XCTAssertEqual(PeakIconSpacing.iconLimit(120), 115)
+        XCTAssertEqual(PeakIconSpacing.iconLimit(160), 80)
+        XCTAssertEqual(PeakIconSpacing.iconLimit(240), 60)
+        XCTAssertEqual(PeakIconSpacing.iconLimit(320), 40)
+        XCTAssertEqual(PeakIconSpacing.iconLimit(640), 40)
+    }
+
+    func testPanReusesLayoutAtTheBoundaryAndRefreshesAfterRelease() {
+        let pan = PeakPan()
+        let origin = PlanOffset(x: 800, y: 1200)
+        let moved = PlanOffset(x: 800, y: 1152)
+        XCTAssertNil(pan.shift(origin, time: 0, limit: 48, canReuse: false))
+        XCTAssertEqual(pan.shift(moved, time: 0.01, limit: 48, canReuse: true), PlanOffset(x: 0, y: -48))
+        XCTAssertEqual(pan.shift(moved, time: 0.06, limit: 48, canReuse: true), PlanOffset(x: 0, y: -48))
+        XCTAssertNil(pan.shift(moved, time: 0.10, limit: 48, canReuse: true))
+        XCTAssertNil(pan.shift(PlanOffset(x: 835, y: 1187), time: 0.12, limit: 48, canReuse: true))
+    }
+
+    func testPanUsesTotalShiftUntilStopOrLayoutChange() {
+        let pan = PeakPan()
+        func step(_ x: Double, _ t: Double, _ reuse: Bool = true) -> PlanOffset? {
+            pan.shift(PlanOffset(x: x, y: 5), time: t, limit: 48, canReuse: reuse)
+        }
+        XCTAssertNil(step(100, 0, false))
+        XCTAssertEqual(step(110, 0.02), PlanOffset(x: 10, y: 0))
+        XCTAssertEqual(step(140, 0.04), PlanOffset(x: 40, y: 0))
+        XCTAssertNil(step(150, 0.06))
+        XCTAssertEqual(step(145, 0.08), PlanOffset(x: -5, y: 0))
+        XCTAssertTrue(pan.moving)
+        XCTAssertNil(step(145, 0.17))
+        XCTAssertEqual(step(145, 0.175), PlanOffset(x: 0, y: 0))
+        XCTAssertFalse(pan.moving)
+        XCTAssertNil(step(148, 0.18, false))
+    }
+
+    func testPanPreparesTheNextLabelsAndFadesOnlyNearButtons() {
+        let view = ScreenBox(left: 0, top: 100, right: 400, bottom: 640)
+        let prepared = PeakLayout.panBounds(view, step: 96)
+        XCTAssertFalse(PeakLayout.iconIntersects(view, x: 510, y: 400, halfWidth: 15, height: 25))
+        XCTAssertTrue(PeakLayout.iconIntersects(prepared, x: 510, y: 400, halfWidth: 15, height: 25))
+        XCTAssertTrue(PeakLayout.iconIntersects(view, x: 510 - 96, y: 400, halfWidth: 15, height: 25))
+        XCTAssertEqual(PeakLayout.bottomAlpha(left: 122, right: 200, sideWidth: 72, aboveSide: -20, aboveCenter: 40), 1)
+        XCTAssertEqual(PeakLayout.bottomAlpha(left: 67, right: 200, sideWidth: 72, aboveSide: 12, aboveCenter: 90), 0.5)
+        XCTAssertEqual(PeakLayout.bottomAlpha(left: 67, right: 200, sideWidth: 72, aboveSide: -1, aboveCenter: 90), 0)
+        XCTAssertEqual(PeakLayout.bottomAlpha(left: 162, right: 200, sideWidth: 72, aboveSide: -50, aboveCenter: 0), 0)
+    }
+
+    func testLabelsStayOpaqueThroughTheLastPixelAndHiddenLabelsCannotBeTapped() {
+        let view = ScreenBox(left: 0, top: 100, right: 400, bottom: 640)
+        XCTAssertEqual(PeakLayout.labelBounds(view, halfWidth: 40, height: 40),
+                       ScreenBox(left: -40, top: 60, right: 440, bottom: 640))
+        for box in [ScreenBox(left: -79, top: 101, right: 1, bottom: 140),
+                    ScreenBox(left: 399, top: 101, right: 479, bottom: 140),
+                    ScreenBox(left: 100, top: 61, right: 180, bottom: 101)] {
+            let alpha = PeakLayout.bottomAlpha(left: box.left, right: 400 - box.right, sideWidth: 72, aboveSide: 100, aboveCenter: 150)
+            XCTAssertEqual(alpha, 1)
+            XCTAssertTrue(PeakLayout.labelTarget(view, box: box, alpha: alpha))
+        }
+        XCTAssertFalse(PeakLayout.labelTarget(view, box: ScreenBox(left: 0, top: 60, right: 80, bottom: 100), alpha: 1))
+        let bottom = ScreenBox(left: 120, top: 570, right: 200, bottom: 610)
+        XCTAssertFalse(PeakLayout.labelTarget(view, box: bottom, alpha: 0))
+        XCTAssertTrue(PeakLayout.labelTarget(view, box: bottom, alpha: 0.5))
+    }
+
+    func testPartlyVisibleIconsRemainAtAllFourEdges() throws {
+        let view = ScreenBox(left: 0, top: 100, right: 400, bottom: 640)
+        func visible(_ x: Double, _ y: Double) -> Bool {
+            PeakLayout.iconIntersects(view, x: x, y: y, halfWidth: 15, height: 25)
+        }
+        XCTAssertTrue(visible(200, 101))
+        XCTAssertTrue(visible(-14, 300))
+        XCTAssertTrue(visible(414, 300))
+        XCTAssertTrue(visible(200, 664))
+        XCTAssertFalse(visible(200, 100))
+        XCTAssertFalse(visible(-15, 300))
+        XCTAssertFalse(visible(415, 300))
+        XCTAssertFalse(visible(200, 665))
+        let grid = try XCTUnwrap(PeakIconSpacing(rangeKm: 40.1, width: 400, height: 640))
+        XCTAssertTrue(grid.place(x: -14, y: 664))
+        XCTAssertTrue(grid.place(x: 414, y: 664))
+        XCTAssertFalse(grid.place(x: 413, y: 664))
+    }
+
+    func testIconSpacingKeepsPriorityAcrossCellEdges() throws {
+        XCTAssertNil(PeakIconSpacing(rangeKm: 40, width: 400, height: 640))
+        let spacing = try XCTUnwrap(PeakIconSpacing(rangeKm: 320, width: 400, height: 640))
+        XCTAssertTrue(spacing.place(x: 21, y: 15))
+        XCTAssertFalse(spacing.place(x: 23, y: 17))
+        XCTAssertFalse(spacing.place(x: 0, y: 0))
+        XCTAssertTrue(spacing.place(x: 43, y: 15))
+        XCTAssertTrue(spacing.place(x: 21, y: 31))
+        XCTAssertTrue(spacing.place(x: 400, y: 640))
+        XCTAssertFalse(spacing.place(x: 399, y: 639))
+    }
+
+    func testGroupListKeepsOrderAndRefreshesDistances() {
+        let all = (0..<17000).map { i -> NearbyMountain in
+            let mountain = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137, elevationM: 1000)
+            return NearbyMountain(mountain: mountain, distanceKm: 10, bearingDeg: 0)
+        }
+        let tapped = Array(all.suffix(500).reversed())
+        let group = PeakGroupList(tapped)
+        XCTAssertEqual(group.peaks, tapped)
+        XCTAssertEqual(group.updated(all)?.peaks, tapped)
+        let moved = NearbyMountain(mountain: tapped.last!.mountain, distanceKm: 5, bearingDeg: 0)
+        let partial = group.updated([moved, tapped[0]])
+        XCTAssertEqual(partial?.peaks, [tapped[0], moved])
+        XCTAssertEqual(partial?.updated(all)?.peaks, tapped)
+        XCTAssertNil(group.updated([]))
+    }
+
+    func testWideGroupsKeepMembersAcrossViewportEdgesAndReturnTrips() {
+        // 3 km 以上離れた山でも、山名が重なれば画面外の山も含めてまとめる。
+        let peaks = (0...3).map { i -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + Double(i) * 0.1, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: 10, bearingDeg: 0)
+        }
+        func layout(_ input: [NearbyMountain]) -> PeakLayout.WideGroups {
+            PeakLayout.WideGroups(input, margin: 0) {
+                let x = Double($0.mountain.id)! * 6
+                return ScreenBox(left: x, top: 0, right: x + 10, bottom: 10)
+            }
+        }
+        let groups = layout(peaks)
+        func screen(_ start: Int) -> [String] {
+            groups.visibleIds { (start...(start + 2)).contains(Int($0)!) }
+        }
+        XCTAssertEqual(screen(0), ["0", "2"])
+        XCTAssertEqual(screen(1), ["2"])
+        XCTAssertEqual(screen(0), ["0", "2"])
+        XCTAssertEqual(groups.members["0"], [peaks[1]])
+        XCTAssertEqual(groups.members["2"], [peaks[3]])
+        XCTAssertEqual(groups.owners, ["1": "0", "3": "2"])
+        XCTAssertEqual(groups.members, layout(Array(peaks.reversed())).members)
+    }
+
+    func testMapLabelsReuseMeasurementsWithoutChangingGroups() {
+        var peaks: [NearbyMountain] = []
+        for i in (0..<250).reversed() {
+            let lat = 36 + Double(i / 20) * 0.01
+            let lon = 137 + Double(i % 20) * 0.01
+            let m = Mountain(id: String(i), name: "山\(i)", latitude: lat, longitude: lon,
+                elevationM: 3000 - Double(i % 8), tags: i % 7 == 0 ? ["百名山"] : [])
+            peaks.append(m.seen(fromLatitude: 36.05, longitude: 137.1))
+        }
+        var calls = 0
+        let labels = PeakLayout.MapLabels(peaks) { _ in
+            calls += 1
+            return ScreenBox(left: -26, top: -20, right: 26, bottom: 22)
+        }
+        let shape = PeakLayout.LabelShape(radius: 10, iconHalfWidth: 15)
+        for scale in [320.0, 32.0, 1.0, 64.0] {
+            let reused = PeakLayout.WideGroups(labels, margin: 4, scale: scale, shape: shape)
+            let direct = PeakLayout.WideGroups(peaks, margin: 4, scale: scale, rotatable: true, shape: shape) {
+                let o = DialGeometry.project(distanceKm: $0.distanceKm, bearingDeg: $0.bearingDeg, headingDeg: 0)
+                let x = o.x * scale, y = -o.y * scale
+                return ScreenBox(left: x - 26, top: y - 20, right: x + 26, bottom: y + 22)
+            }
+            XCTAssertEqual(direct.ordered, reused.ordered)
+            XCTAssertEqual(direct.members, reused.members)
+            XCTAssertEqual(direct.owners, reused.owners)
+        }
+        XCTAssertEqual(peaks.count, calls)
+    }
+
+    func testRotatePreparedPeaksUntilTheCornersLeaveTheMargin() throws {
+        let pan = PeakPan()
+        let view = ScreenBox(left: 0, top: 0, right: 100, bottom: 100)
+        let start = PlanOffset(x: 50, y: 50)
+        let moved = PlanOffset(x: 52, y: 51)
+        XCTAssertNil(pan.shift(start, time: 0, limit: 60, canReuse: false, heading: 359, view: view))
+        let shift = try XCTUnwrap(pan.shift(moved, time: 0.01, limit: 60, canReuse: true, heading: 29, view: view))
+        let delta = pan.displacement(shift, x: 70, y: 50)
+        XCTAssertEqual(52 + 10 * sqrt(3.0), 70 + delta.x, accuracy: 1e-6)
+        XCTAssertEqual(41, 50 + delta.y, accuracy: 1e-6)
+        XCTAssertNil(pan.shift(moved, time: 0.02, limit: 60, canReuse: true, heading: 89, view: view))
+        XCTAssertNotNil(pan.shift(moved, time: 0.03, limit: 60, canReuse: true, heading: 91, view: view))
+        XCTAssertNil(pan.shift(moved, time: 0.12, limit: 60, canReuse: true, heading: 91, view: view))
+    }
+
+    func testPrepareManualMapOnlyAtWideRanges() {
+        XCTAssertFalse(DialGeometry.prepareManualMap(319.9))
+        XCTAssertTrue(DialGeometry.prepareManualMap(320))
+        XCTAssertTrue(DialGeometry.prepareManualMap(640))
+    }
+
+    func testDenseMapDrawingKeepsAllRepresentativesAndCounts() {
+        var peaks: [NearbyMountain] = []
+        for i in 0..<400 {
+            let lat = 36 + Double(i / 20) * 0.01
+            let lon = 137 + Double(i % 20) * 0.01
+            let mountain = Mountain(id: String(i), name: "山\(i)", latitude: lat, longitude: lon, elevationM: 3000 - Double(i))
+            peaks.append(mountain.seen(fromLatitude: 36.05, longitude: 137.1))
+        }
+        let labels = PeakLayout.MapLabels(peaks) { _ in ScreenBox(left: -26, top: -20, right: 26, bottom: 22) }
+        let shape = PeakLayout.LabelShape(radius: 10, iconHalfWidth: 15)
+        let full = PeakLayout.WideGroups(labels, margin: 4, scale: 3, shape: shape)
+        let dense = PeakLayout.WideGroups(labels, margin: 4, scale: 3, shape: shape, iconScale: 1.5)
+        XCTAssertEqual(full.ordered, full.drawing)
+        XCTAssertLessThan(dense.drawing.count, peaks.count)
+        XCTAssertTrue(full.representatives.values.allSatisfy { dense.drawing.contains($0) })
+        XCTAssertEqual(full.members, dense.members)
+        XCTAssertEqual(full.owners, dense.owners)
+        XCTAssertEqual(dense.drawing.map { DialGeometry.project(distanceKm: $0.distanceKm, bearingDeg: $0.bearingDeg, headingDeg: 0) }, dense.drawingNorth)
+    }
+
+    func testHeadingLayoutKeepsMembersAndOnlyProjectsDrawnPeaks() {
+        func peak(_ id: String, _ height: Double, _ bearing: Double, _ distance: Double = 100) -> NearbyMountain {
+            let mountain = Mountain(id: id, name: id, latitude: 36, longitude: 137, elevationM: height)
+            return NearbyMountain(mountain: mountain, distanceKm: distance, bearingDeg: bearing)
+        }
+        let high = peak("high", 3000, 0), low = peak("low", 1500, 0)
+        let south = peak("south", 2000, 180), icon = peak("icon", 500, 0, 40)
+        let peaks = [low, high, south, icon]
+        let north = peaks.map { DialGeometry.project(distanceKm: $0.distanceKm, bearingDeg: $0.bearingDeg, headingDeg: 0) }
+        func layout(_ heading: Double, _ previous: PeakLayout.HeadingLayout? = nil) -> PeakLayout.HeadingLayout {
+            PeakLayout.HeadingLayout(peaks, north: north, heading: heading, rangeKm: 200, width: 600, height: 900,
+                bottom: 800, altitude: 0, limit: 1, previous: previous, margin: 4,
+                icon: { _ in ScreenBox(left: -15, top: -25, right: 15, bottom: 0) },
+                label: { _ in ScreenBox(left: -25, top: -25, right: 25, bottom: 20) })
+        }
+        let first = layout(359)
+        XCTAssertEqual(Set(first.representatives.keys), ["high"])
+        XCTAssertEqual(first.members["high"], [low])
+        XCTAssertEqual(first.owners["low"], "high")
+        XCTAssertEqual(first.icons, ["icon"])
+        XCTAssertEqual(Set(first.ordered.map { $0.mountain.id }), ["high", "icon"])
+        XCTAssertEqual(layout(180, first).ordered, [south])
+    }
+
+    func testRapidZoomOutDoesNotDrawAllPreviousLabels() {
+        let peaks = (0..<1600).map { i -> NearbyMountain in
+            let lat = 36 + Double(i / 40) * 0.01
+            let lon = 137 + Double(i % 40) * 0.01
+            let m = Mountain(id: String(i), name: String(i), latitude: lat, longitude: lon, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: 1, bearingDeg: 0)
+        }
+        let groups = PeakLayout.WideGroups(peaks, margin: 4, scale: 320, rotatable: true) {
+            let i = Int($0.mountain.id)!
+            let x = Double(i % 40) * 100
+            let y = Double(i / 40) * 100
+            return ScreenBox(left: x - 20, top: y - 12, right: x + 20, bottom: y)
+        }
+        XCTAssertEqual(groups.representatives.count, 1600)
+        XCTAssertEqual(groups.duringZoom(peaks, current: 310), peaks)
+        XCTAssertEqual(groups.duringZoom(peaks, current: 1), [peaks[0]])
+        XCTAssertEqual(groups.duringZoom(peaks, current: 320), peaks)
+    }
+
+    func testRotationWithPinchNoiseKeepsLayoutScaleAndIconSpacing() throws {
+        XCTAssertEqual(PeakLayout.groupScale(100, previous: nil), 100)
+        for angle in stride(from: 0, through: 360, by: 5) {
+            let forward = DialGeometry.project(distanceKm: 1, bearingDeg: Double(angle), headingDeg: 0)
+            XCTAssertEqual(PeakLayout.groupScale(100 + 3 * forward.x, previous: 100), 100)
+            let spacing = try XCTUnwrap(PeakIconSpacing(rangeKm: 160, width: 320, height: 640, forward: forward))
+            spacing.reserve(x: 160, y: 320)
+            // 横の 19 pt は間引き、縦の 19 pt は残す。回転しても同じ 1 山を残す。
+            let east = PlanOffset(x: 19, y: 0).rotatedTo(forward)
+            let north = PlanOffset(x: 0, y: 19).rotatedTo(forward)
+            spacing.offer(id: "east", x: 160 + east.x, y: 320 - east.y)
+            spacing.offer(id: "north", x: 160 + north.x, y: 320 - north.y)
+            XCTAssertEqual(spacing.select(limit: 40, previous: []), ["north"])
+        }
+        XCTAssertEqual(PeakLayout.groupScale(95, previous: 100), 95)
+        XCTAssertEqual(PeakLayout.groupScale(105, previous: 100), 105)
+    }
+
+    func testRoundedLabelsLeaveRoomBesideIconsWhileRotating() {
+        let high = NearbyMountain(mountain: Mountain(id: "a", name: "槍ヶ岳", latitude: 36.34, longitude: 137.65,
+            elevationM: 3180), distanceKm: 0, bearingDeg: 0)
+        let low = NearbyMountain(mountain: Mountain(id: "b", name: "大喰岳", latitude: 36.33, longitude: 137.65,
+            elevationM: 3101), distanceKm: 1, bearingDeg: 0)
+        let shape = PeakLayout.LabelShape(radius: 10, iconHalfWidth: 15)
+        func layout(_ angle: Double, _ gap: Double) -> PeakLayout.WideGroups {
+            PeakLayout.WideGroups([low, high], margin: 4, scale: gap, rotatable: true, shape: shape) {
+                let p = DialGeometry.project(distanceKm: $0.distanceKm * gap, bearingDeg: $0.bearingDeg, headingDeg: angle)
+                return ScreenBox(left: p.x - 26.5, top: p.y - 25, right: p.x + 26.5, bottom: p.y + 22)
+            }
+        }
+        for angle in stride(from: 0, through: 360, by: 5) {
+            let groups = layout(Double(angle), 65)
+            XCTAssertEqual(groups.visibleIds { _ in true }, ["a", "b"])
+            XCTAssertEqual(groups.duringZoom(groups.ordered, current: 65), [high, low])
+            XCTAssertEqual(groups.duringZoom(groups.ordered, current: 60), [high])
+            XCTAssertEqual(layout(Double(angle), 60).members["a"], [low])
+        }
+    }
+
+    func testRotationKeepsRepresentativesMembersAndCounts() {
+        let peaks = [0.0, 32.0, 47.0, 48.0, 150.0, 151.0].enumerated().map { i, km -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + km / 90, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: km, bearingDeg: 90)
+        }
+        for angle in stride(from: 0, through: 360, by: 5) {
+            let groups = PeakLayout.WideGroups(peaks, margin: 0, rotatable: true) {
+                let o = DialGeometry.project(distanceKm: $0.distanceKm, bearingDeg: $0.bearingDeg, headingDeg: Double(angle))
+                return ScreenBox(left: o.x - 20, top: -o.y - 12, right: o.x + 20, bottom: -o.y)
+            }
+            XCTAssertEqual(groups.visibleIds { _ in true }, ["0", "2", "4"])
+            XCTAssertEqual(groups.owners, ["1": "0", "3": "2", "5": "4"])
+            XCTAssertEqual(groups.visibleIds { _ in true }.map(groups.otherCount), [1, 1, 1])
+        }
+    }
+
+    func testNameTakesPriorityOverCountForIconOverlap() {
+        let names = [ScreenBox(left: 0, top: 0, right: 20, bottom: 10)]
+        let counts = [ScreenBox(left: 0, top: 10, right: 20, bottom: 20)]
+        func overlap(_ y: Double) -> PeakLayout.IconOverlap {
+            PeakLayout.iconOverlap(ScreenBox(left: 5, top: y, right: 15, bottom: y + 8), names: names, counts: counts)
+        }
+        XCTAssertEqual(overlap(11), .count)
+        XCTAssertEqual(overlap(6), .name)
+        XCTAssertEqual(overlap(21), .none)
+    }
+
+    func testShowCountsForAllGroupedPeaks() {
+        let peaks = [0.0, 1.0, 45.0, 46.0, 120.0].enumerated().map { i, km -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + km / 90, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: km, bearingDeg: 90)
+        }
+        let groups = PeakLayout.WideGroups(peaks, margin: 0, rotatable: true) {
+            ScreenBox(left: $0.distanceKm - 20, top: -12, right: $0.distanceKm + 20, bottom: 0)
+        }
+        XCTAssertEqual(groups.visibleIds { _ in true }.map(groups.otherCount), [1, 1, 0])
+        XCTAssertEqual(groups.owners, ["1": "0", "3": "2"])
+    }
+
+    func testCountVisibilityDoesNotDependOnTheNextLabelBeingOnScreen() {
+        let peaks = (0...3).map { i -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + Double(i) * 0.05, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: 10, bearingDeg: 0)
+        }
+        let groups = PeakLayout.WideGroups(peaks, margin: 0) {
+            let y = Int($0.mountain.id)! < 2 ? 0.0 : 14.0
+            return ScreenBox(left: 0, top: y, right: 10, bottom: y + 10)
+        }
+        XCTAssertEqual(groups.visibleIds { _ in true }.map(groups.otherCount), [1, 1])
+        XCTAssertEqual(groups.visibleIds { $0 == "0" }, ["0"])
+        XCTAssertEqual(groups.visibleIds { _ in true }, ["0", "2"])
+        XCTAssertEqual(groups.visibleIds { _ in true }.map(groups.otherCount), [1, 1])
+        XCTAssertEqual(groups.members["0"], [peaks[1]])
+    }
+
+    func testManualGroupsFollowLabelOverlapAtEveryScale() {
+        let peaks = [0.0, 0.01, 0.5].enumerated().map { i, km -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + km / 90, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: km, bearingDeg: 90)
+        }
+        for range in [2.0, 20.0, 39.9, 40.0, 40.1, 160.0, 640.0] {
+            let groups = PeakLayout.WideGroups(peaks, margin: 4) {
+                let x = $0.distanceKm * 640 / range
+                return ScreenBox(left: x - 20, top: 0, right: x + 20, bottom: 30)
+            }
+            XCTAssertEqual(groups.owners["1"], "0")
+            XCTAssertEqual(groups.visibleIds { _ in true }, range == 2 ? ["0", "2"] : ["0"])
+            XCTAssertEqual(groups.visibleIds { $0 == "1" }, [])
+            XCTAssertEqual(groups.representatives.count + groups.owners.count, peaks.count)
+        }
+    }
+
+    func testWidePanKeepsAllRepresentativesBeyondTheSettingsLimit() {
+        let peaks = (0...49).map { i -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + Double(i) * 0.05, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: 10, bearingDeg: 0)
+        }
+        let groups = PeakLayout.WideGroups(peaks, margin: 0) {
+            let x = Double($0.mountain.id)! * 20
+            return ScreenBox(left: x, top: 0, right: x + 10, bottom: 10)
+        }
+        let before = groups.visibleIds { Int($0)! >= 10 }
+        let after = groups.visibleIds { _ in true }
+        XCTAssertEqual(before.count, 40)
+        XCTAssertEqual(after.count, 50)
+        XCTAssertEqual(before, after.filter { Int($0)! >= 10 })
+    }
+
+    func testWideGridMatchesFullScanAtNegativeCoordinatesAndMargins() {
+        let peaks = (0..<120).map { i -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 35, longitude: 130 + Double(i) * 0.05, elevationM: 3000 - Double(i))
+            return NearbyMountain(mountain: m, distanceKm: 10, bearingDeg: 0)
+        }
+        func box(_ m: NearbyMountain) -> ScreenBox {
+            let i = Int(m.mountain.id)!
+            let x = Double(i % 12 - 6) * 10
+            let y = Double(i / 12 - 5) * 9
+            return ScreenBox(left: x, top: y, right: x + 8 + Double(i % 3), bottom: y + 7)
+        }
+        let expected = PeakLayout.placeVisible(peaks, limit: peaks.count, box: box, drawnBefore: { _ in false },
+            neighbors: PeakLayout.areNeighbors, elevationM: { $0.mountain.elevationM }, margin: 3, mountain: { $0.mountain })
+        let groups = PeakLayout.WideGroups(peaks, margin: 3, box: box)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: expected.map { ($0.peak.mountain.id, $0.members) }), groups.members)
+        XCTAssertEqual(peaks.count, groups.representatives.count + groups.owners.count)
+    }
+
+    func testWideGroupsUseVisibleOwnersOnly() {
+        let peaks = [2000.0, 3000.0, 1000.0].enumerated().map { i, height -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + Double(i) * 0.005, elevationM: height)
+            return NearbyMountain(mountain: m, distanceKm: 10, bearingDeg: 0)
+        }
+        let owners = PeakLayout.nearbyOwners(peaks)
+        XCTAssertEqual(owners, ["0": "1", "2": "1"])
+        func place(_ input: [NearbyMountain], _ gap: Double) -> [NearbyMountain] {
+            PeakLayout.placeVisible(
+                input, limit: 3,
+                box: {
+                    let x = Double($0.mountain.id)! * gap
+                    return ScreenBox(left: x, top: 0, right: x + 10, bottom: 10)
+                },
+                drawnBefore: { _ in false },
+                neighbors: { _, _ in XCTFail("距離の再計算"); return false },
+                elevationM: { $0.mountain.elevationM },
+                nearbyOwners: owners,
+                mountain: { $0.mountain }
+            ).map { $0.peak }
+        }
+        XCTAssertEqual(place(peaks, 0), [peaks[1]])
+        XCTAssertEqual(place([peaks[0], peaks[2]], 0), [peaks[0]])
+        XCTAssertEqual(place(peaks, 20).count, 3)
+    }
+
+    func testOverlappingPeakBelongsToHighestNeighbor() {
+        let peaks = [2000.0, 3000.0, 1000.0].enumerated().map { i, height -> NearbyMountain in
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + Double(i) * 0.005, elevationM: height)
+            return NearbyMountain(mountain: m, distanceKm: 10, bearingDeg: 0)
+        }
+        let groups = PeakLayout.placeVisible(
+            peaks, limit: 2,
+            box: {
+                let x = [0.0, 12.0, 6.0][Int($0.mountain.id)!]
+                return ScreenBox(left: x, top: 0, right: x + 10, bottom: 10)
+            },
+            drawnBefore: { _ in false },
+            neighbors: { PeakLayout.areNeighbors($0, $1) },
+            elevationM: { $0.mountain.elevationM },
+            mountain: { $0.mountain }
+        )
+        XCTAssertEqual(groups.map { $0.peak }, [peaks[0], peaks[1]])
+        XCTAssertEqual(groups.map { $0.members }, [[], [peaks[2]]])
+    }
+
+    func testNearbyCellsPreserveGroupsAndReduceDistanceChecks() {
+        let peaks = (0..<400).map { i -> NearbyMountain in
+            let lat = 36.0 + Double(i / 20) * 0.02
+            let lon = 137.0 + Double(i % 20) * 0.02
+            let m = Mountain(id: String(i), name: String(i), latitude: lat, longitude: lon, elevationM: 1000 + Double(i))
+            return NearbyMountain(mountain: m, distanceKm: 10, bearingDeg: 0)
+        }
+        var checks = 0
+        func place(_ mountain: ((NearbyMountain) -> Mountain)?) -> [Group] {
+            PeakLayout.placeVisible(
+                peaks, limit: 15,
+                box: { _ in ScreenBox(left: 0, top: 0, right: 10, bottom: 10) },
+                drawnBefore: { _ in false },
+                neighbors: { a, b in
+                    checks += 1
+                    return PeakLayout.areNeighbors(a, b)
+                },
+                elevationM: { $0.mountain.elevationM },
+                mountain: mountain
+            ).map { Group($0.peak.mountain.id, $0.members.map { $0.mountain.id }) }
+        }
+        let expected = place(nil)
+        let allChecks = checks
+        checks = 0
+        XCTAssertEqual(place { $0.mountain }, expected)
+        XCTAssertLessThan(checks, allChecks / 4)
     }
 
     func testPlaceVisibleGroupsOverlapsAtCurrentHeading() {
@@ -384,6 +915,15 @@ final class PeakLayoutTests: XCTestCase {
         XCTAssertEqual(place(["B800", "A1000", "C1"], xs, drawn: ["A1000", "C1"], tags: ["B800": 1]), [Group("B800", ["A1000"]), Group("C1")])
         // 上限に達しているときも、タグの付いた山を先に残す。
         XCTAssertEqual(place(["B800", "A1000", "C1"], xs, limit: 1, drawn: ["A1000", "C1"], tags: ["B800": 1]), [Group("B800", ["A1000"])])
+    }
+
+    func testIconAlpha() {
+        XCTAssertEqual(PeakLayout.iconAlpha(-1), 0.32)
+        XCTAssertEqual(PeakLayout.iconAlpha(1.5), 0.52, accuracy: 1e-8)
+        XCTAssertEqual(PeakLayout.iconAlpha(4), 0.72, accuracy: 1e-8)
+        XCTAssertEqual(PeakLayout.iconAlpha(4, .name), 0.15)
+        XCTAssertEqual(PeakLayout.iconAlpha(0), 0.32)
+        XCTAssertEqual(PeakLayout.iconAlpha(3, .count), 0.72, accuracy: 1e-8)
     }
 
     func testElevationClass() {

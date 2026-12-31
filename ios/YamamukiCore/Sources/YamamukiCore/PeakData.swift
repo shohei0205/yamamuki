@@ -539,12 +539,16 @@ public enum PeakData {
         )).filter { withMountains.contains($0) || !isForeign($0) }
     }
 
-    /// 方位盤で、取得していなくても欠けたものとして数えないタイル。現在地が日本側なら、`foreignAreas` のタイルは
-    /// 配信データに無いのが当たり前なので数えない(国境の近くで「一部の山データがありません」が出続けないように)。
-    /// 現在地が `foreignAreas` の中なら、どのタイルも数えて「データがありません」と知らせる。
+    /// Tile.covering と同じく、北端・東端の座標が属する区画も配信対象に含める。
+    public static func outsideCoverage(_ tile: Tile) -> Bool {
+        let b = tile.bounds
+        return !coverage.contains(b.south, b.west) || isForeign(tile)
+    }
+
+    /// 中心が配信地域内なら、広域表示や先読みで範囲外にかかった区画は欠落に数えない。
     public static func ignoresMissing(latitude: Double, longitude: Double) -> @Sendable (Tile) -> Bool {
-        if isForeign(Tile.of(latitude, longitude)) { return { _ in false } }
-        return { PeakData.isForeign($0) }
+        if outsideCoverage(Tile.of(latitude, longitude)) { return { _ in false } }
+        return { PeakData.outsideCoverage($0) }
     }
 
     /// タイルの中心が `foreignAreas` に入るか。

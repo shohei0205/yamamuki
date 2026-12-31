@@ -37,12 +37,18 @@ public final class MountainRepository: Sendable {
         ignoreMissing: (Tile) -> Bool = { _ in false }
     ) async throws -> MountainQueryResult {
         let box = BoundingBox.around(latitude, longitude, radiusKm: radiusKm)
-        let tiles = Tile.covering(box)
-        let fetched = try await cache.fetchedAt(tiles)
+        let incomplete = try await isIncomplete(box, ignoreMissing: ignoreMissing)
         let nearby = try await cache.mountains(in: box)
             .map { $0.seen(fromLatitude: latitude, longitude: longitude) }
             .filter { $0.distanceKm <= radiusKm }
             .sorted { $0.distanceKm < $1.distanceKm }
-        return MountainQueryResult(mountains: nearby, incomplete: tiles.contains { fetched[$0] == nil && !ignoreMissing($0) })
+        return MountainQueryResult(mountains: nearby, incomplete: incomplete)
+    }
+
+    /// 広域で山の一覧を固定している間も、移動先の未取得区画だけは確認する。
+    public func isIncomplete(_ box: BoundingBox, ignoreMissing: (Tile) -> Bool) async throws -> Bool {
+        let tiles = Tile.covering(box)
+        let fetched = try await cache.fetchedAt(tiles)
+        return tiles.contains { fetched[$0] == nil && !ignoreMissing($0) }
     }
 }

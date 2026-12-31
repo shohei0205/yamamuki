@@ -16,7 +16,7 @@ class FlingTest {
     fun zoomPullAtBothLimits() {
         for (panorama in listOf(false, true)) {
             val near = if (panorama) 15.0 else 2.0
-            val far = if (panorama) 120.0 else 80.0
+            val far = if (panorama) 120.0 else DialGeometry.MAX_RANGE_KM
             for ((edge, factor) in listOf(near to 2.0, far to 0.5)) {
                 val (step, pull) = EdgePull().zoom(factor * factor, edge * factor, panorama)
                 assertEquals(factor, step, 1e-9)
@@ -32,7 +32,7 @@ class FlingTest {
     @Test
     fun mapKeepsFirstMidpointWhileStretchedAndReturning() {
         val anchor = PlanOffset(80.0, -260.0)
-        for ((span, factor) in listOf(2.0 to 1.2, 80.0 to 0.8)) {
+        for ((span, factor) in listOf(2.0 to 1.2, DialGeometry.MAX_RANGE_KM to 0.8)) {
             val (_, first) = EdgePull().zoom(factor, span, false, anchor)
             val (step, more) = first.zoom(factor, span, false, PlanOffset(90.0, -280.0))
             assertEquals(1.0, step)
@@ -48,12 +48,12 @@ class FlingTest {
 
     @Test
     fun rotationContinuesThroughZoomLimitAndReturn() {
-        for ((range, factor) in listOf(72.0 to 0.8, 2.2 to 1.2)) {
+        for ((range, factor) in listOf(DialGeometry.MAX_RANGE_KM * 0.9 to 0.8, 2.2 to 1.2)) {
             val rotation = MapRotation()
             val center = PlanOffset(20.0, -150.0)
             repeat(4) { assertEquals(1.0, rotation.step(1.0, EdgePull())) }
             val (zoom, pull) = EdgePull().zoom(factor, range, false, center)
-            assertEquals(if (range > 10) 80.0 else 2.0, range / zoom, 1e-9)
+            assertEquals(if (range > 10) DialGeometry.MAX_RANGE_KM else 2.0, range / zoom, 1e-9)
             assertEquals(0.5, rotation.step(0.5, pull))
             val (stopped, more) = pull.zoom(factor, range / zoom, false, PlanOffset(32.0, -130.0))
             assertEquals(1.0, stopped, 1e-9)

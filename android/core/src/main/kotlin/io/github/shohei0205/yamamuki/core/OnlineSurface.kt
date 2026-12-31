@@ -72,14 +72,17 @@ enum class OnlineSurface(val id: String, private val path: String, private val e
 class OnlineSurfaceClient(
     private val http: HttpClient,
     private val userAgent: String,
-    private val maxCachedTiles: Int = 256,
+    private val maxCachedTiles: Int = 4096,
     parallelism: Int = 6,
     private val allowed: () -> Boolean = { true },
 ) {
     /** 取ったタイルの画像。最後に使った順に並ぶ。タイルが無かった(404)ときは空の配列。 */
-    private val cache = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
+    private val cache = object : LinkedHashMap<String, ByteArray>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > maxCachedTiles
     }
+    // 広域画像では使用順を変えずに必要な分だけ読む。通常の読み出しでは末尾に移す。
+    private fun cached(url: String): ByteArray? = cache.remove(url)?.also { cache[url] = it }
+
     private val semaphore = Semaphore(parallelism)
 
     /** 取った結果。[tiles] はタイルごとの画像(タイルが無い場所は入らない)、[failed] は通信に失敗して取れなかった枚数。 */
@@ -89,7 +92,7 @@ class OnlineSurfaceClient(
     fun cachedDetail(surface: OnlineSurface, tiles: List<SurfaceTile>): Result? = synchronized(cache) {
         val found = mutableMapOf<SurfaceTile, ByteArray>()
         for (tile in tiles) {
-            val bytes = cache[surface.url(tile)] ?: return@synchronized null
+            val bytes = cached(surface.url(tile)) ?: return@synchronized null
             if (bytes.isNotEmpty()) found[tile] = bytes
         }
         Result(found, 0)
@@ -97,10 +100,11 @@ class OnlineSurfaceClient(
 
     /** 広域画像用に手元のタイルだけを返す。通信もキャッシュの使用順の変更もしない。 */
     fun cachedTiles(surface: OnlineSurface, tiles: List<SurfaceTile>): Map<SurfaceTile, ByteArray> {
-        val snapshot = synchronized(cache) { cache.toMap() }
-        return tiles.mapNotNull { tile ->
-            snapshot[surface.url(tile)]?.takeIf { it.isNotEmpty() }?.let { tile to it }
-        }.toMap()
+        return synchronized(cache) {
+            tiles.mapNotNull { tile ->
+                cache[surface.url(tile)]?.takeIf { it.isNotEmpty() }?.let { tile to it }
+            }.toMap()
+        }
     }
 
     /**
@@ -130,7 +134,7 @@ class OnlineSurfaceClient(
     /** 1 枚を取る。タイルが無い(404)ときは空の配列。通信に失敗したら例外。 */
     private suspend fun fetchOne(surface: OnlineSurface, tile: SurfaceTile, onTile: (() -> Unit)?): ByteArray {
         val url = surface.url(tile)
-        synchronized(cache) { cache[url] }?.let { return it }
+        synchronized(cache) { cached(url) }?.let { return it }
         if (!allowed()) throw IllegalStateException("今の回線では地図を取らない設定です")
         val response = http.get(url) { header(HttpHeaders.UserAgent, userAgent) }
         val bytes = when {

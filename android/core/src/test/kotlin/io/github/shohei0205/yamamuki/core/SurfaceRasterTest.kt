@@ -12,6 +12,53 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun zoomBackUsesWidePreviewUntilTheNewOneCoversTheCorners() {
+        val wide = requireNotNull(SurfaceRaster.previewFrame(null, 36.0, 138.0, 320.0))
+        val close = requireNotNull(SurfaceRaster.previewFrame(wide, 36.0, 138.0, 2.0))
+        val reach = 320.0 * SurfaceRaster.REACH
+        assertFalse(SurfaceRaster.useWiderPreview(close, wide, 36.0, 138.0, 2.4))
+        assertTrue(SurfaceRaster.useWiderPreview(close, wide, 36.0, 138.0, reach))
+        assertTrue(SurfaceRaster.useWiderPreview(close, wide, 37.0, 139.0, reach * 1.3))
+        assertFalse(SurfaceRaster.useWiderPreview(close, wide, 16.0, 138.0, reach))
+        val next = requireNotNull(SurfaceRaster.previewFrame(close, 36.0, 138.0, 160.0))
+        assertFalse(SurfaceRaster.useWiderPreview(next, wide, 36.0, 138.0, reach))
+    }
+
+    @Test
+    fun widePreviewStartsEarlyAndFollowsFastScroll() {
+        val old = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 320.0))
+        val radius = old.radiusKm / 2
+        val (lat, lon) = GeoMath.destination(35.0, 139.0, radius * 0.8, 0.0)
+        assertNull(SurfaceRaster.previewFrame(old, lat, lon, 320.0, online = true))
+        val next = requireNotNull(SurfaceRaster.previewFrame(old, lat, lon, 320.0))
+        assertTrue(next.centerLat > lat)
+        assertNull(SurfaceRaster.previewFrame(next, lat, lon, 320.0))
+        val back = requireNotNull(SurfaceRaster.previewFrame(next, 35.0, 139.0, 320.0))
+        assertTrue(back.centerLat < 35.0)
+        assertNull(SurfaceRaster.previewFrame(back, 35.0, 139.0, 320.0))
+        val smaller = requireNotNull(SurfaceRaster.previewFrame(null, 35.0, 139.0, 160.0))
+        assertEquals(old, SurfaceRaster.previewFrame(smaller, 35.0, 139.0, 320.0))
+        assertFalse(SurfaceRaster.fastPreview(80.0))
+        assertTrue(SurfaceRaster.fastPreview(160.0))
+    }
+
+    @Test
+    fun fastScrollReusesMovingSurfaceAcrossFrames() {
+        var image: SurfaceFrame? = null
+        var builds = 0
+        for (i in 0..180) {
+            val lat = 43.06 + (32.8 - 43.06) * i / 180
+            val lon = 141.35 + (130.7 - 141.35) * i / 180
+            SurfaceRaster.cpuDetailFrame(image, lat, lon, 640.0)?.let {
+                image = it
+                builds++
+            }
+            assertFalse(SurfaceRaster.needsRender(image, lat, lon, 640.0))
+        }
+        assertTrue(builds in 2..8)
+    }
+
+    @Test
     fun cpuPreparesDetailBeforeTheEdgeAndReusesIt() {
         val start = SurfaceRaster.detailFrame(35.0, 139.0, 4.0)
         assertEquals(start, SurfaceRaster.cpuDetailFrame(null, 35.0, 139.0, 4.0))
@@ -163,6 +210,16 @@ class SurfaceRasterTest {
         }
         kotlin.test.assertContentEquals(expected, first)
         kotlin.test.assertContentEquals(expected, second)
+    }
+
+    @Test
+    fun previewChoosesLevelByResolution() {
+        val levels = (5..9).map { SurfaceLevel(it, 512) }
+        val frame = SurfaceFrame(36.0, 138.0, 64.0)
+        assertEquals(7, SurfaceRaster.chooseLevel(levels, frame, 320)?.z)
+        assertEquals(8, SurfaceRaster.chooseLevel(levels, frame, 640)?.z)
+        val wide = requireNotNull(SurfaceRaster.previewFrame(null, 36.0, 138.0, 320.0))
+        assertEquals(5, SurfaceRaster.chooseLevel(levels, wide, 640)?.z)
     }
 
     @Test
@@ -328,6 +385,125 @@ class SurfaceRasterTest {
             SurfaceRaster.renderDetail(frame, level, gray, null, 65) { error("読込失敗") }
         }
         Unit
+    }
+
+    @Test
+    fun zoomKeepsScreenUntilDetailIsFiner() {
+        val frame = SurfaceFrame(36.3, 137.65, 640.0)
+        val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 2100.0, 4.0, 0.0)
+        val screen = SurfaceRaster.ScreenImage(frame, view, Unit)
+        // 画面用画像は 250 m/画素。詳細画像が 500 m/画素になっても前の画像を使う。
+        assertTrue(screen.canDrawOver(frame))
+        assertTrue(screen.canDrawOver(frame.copy(radiusKm = 320.0)))
+        assertTrue(screen.canDrawOver(frame.copy(radiusKm = 160.0)))
+        assertTrue(!screen.canDrawOver(frame.copy(radiusKm = 80.0)))
+        assertTrue(!screen.canDrawOver(frame.copy(radiusKm = 1280.0)))
+    }
+
+    @Test
+    fun offscreenTilesKeepRecentKeysAtCurrentZoomOnly() {
+        val keys = (0..40).map { SurfaceTile(8, it, 100) }
+        val visible = listOf(keys[1], keys[4])
+        val older = listOf(SurfaceTile(7, 0, 50)) + keys
+        assertEquals((keys - visible.toSet()).take(24), SurfaceRaster.offscreenTiles(older, visible))
+        assertTrue(SurfaceRaster.offscreenTiles(keys, emptyList()).isEmpty())
+    }
+
+    @Test
+    fun onlineTilesStayAlignedWhenTheBaseMovesNorth() {
+        val observer = MapCenter(32.8, 130.7)
+        val center = MapCenter(43.06, 141.35)
+        val before = SurfaceRaster.onlineFrame(OnlineSurface.GSI_STD, 35.3, 136.0, 640.0, 1800.0)
+            .copy(onlineOrigin = observer)
+        val after = before.copy(centerLat = center.latitude, centerLon = center.longitude)
+        fun view(frame: SurfaceFrame) = requireNotNull(SurfaceRaster.screenViewport(
+            frame, observer, center, 37.0, 1200.0, 2000.0, 1700.0, 3.0,
+        ))
+        val visible = view(before)
+        assertEquals(visible, view(after))
+        val keys = SurfaceRaster.screenTiles(before, visible)
+        assertEquals(keys, SurfaceRaster.screenTiles(after, visible))
+        val tile = keys.first()
+        assertTrue(SurfaceRaster.TileMesh(before, tile).vertices.contentEquals(SurfaceRaster.TileMesh(after, tile).vertices))
+    }
+
+    @Test
+    fun onlineAheadKeepsZoomAndFollowsPan() {
+        val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 2100.0, 4.0, 45.0)
+        val area = view.onlineAhead(view.copy(originX = 500.0, originY = 2200.0))
+        assertEquals(2400, area.width)
+        assertEquals(3600, area.height)
+        assertEquals(1500.0, area.originX)
+        assertEquals(2400.0, area.originY)
+        assertTrue(area.coversOnline(view.copy(originX = 1200.0, originY = 1500.0)))
+        assertFalse(area.coversOnline(view.copy(originX = 300.0)))
+        assertFalse(area.coversOnline(view.copy(heading = 90.0)))
+        assertFalse(area.coversOnline(view.copy(pixelsPerKm = 8.0)))
+        assertEquals(view.onlineMargin(), view.onlineAhead(view.copy(pixelsPerKm = 8.0)))
+        val frame = SurfaceRaster.onlineFrame(OnlineSurface.GSI_PALE, 36.3, 137.65, 640.0, 1800.0)
+        val keys = SurfaceRaster.screenTiles(frame, area)
+        assertTrue(keys.isNotEmpty() && keys.all { it.z == frame.onlineLevel?.z })
+        assertTrue(keys.containsAll(SurfaceRaster.screenTiles(frame, view)))
+    }
+
+    @Test
+    fun motionBackdropAddsSpaceWithoutMovingTheCenter() {
+        val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 2100.0, 4.0, 45.0)
+        assertEquals(view, view.onlineMargin().visible())
+        assertEquals(300, view.onlineMargin().margin)
+        val frame = requireNotNull(SurfaceRaster.previewFrame(null, 43.06, 141.35, 640.0))
+        val small = SurfaceRaster.backdropViewport(frame, SurfaceRaster.PREVIEW_SIZE)
+        assertEquals(frame.radiusKm, small.originX / small.pixelsPerKm, 1e-6)
+        assertEquals(frame.radiusKm, small.originY / small.pixelsPerKm, 1e-6)
+        val image = SurfaceRaster.ScreenImage(frame, small, Unit)
+        val end = image.pixelAt(MapCenter(32.8, 130.7))
+        assertTrue(end.x in 0.0..small.width.toDouble() && end.y in 0.0..small.height.toDouble())
+    }
+
+    @Test
+    fun smallPansKeepAnImageBehindTheMovingEdge() {
+        val frame = SurfaceRaster.detailFrame(36.3, 137.65, 350.0)
+        val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 2100.0, 4.0, 0.0)
+        var history = emptyList<SurfaceRaster.ScreenImage<Int>>()
+        for (x in 0..120) {
+            val moved = view.copy(originX = view.originX + x)
+            history = SurfaceRaster.ScreenImage(frame, moved, x).addingTo(history)
+        }
+        assertEquals(listOf(120, 0), history.map { it.image })
+        val padded = SurfaceRaster.Viewport(1400, 2600, 820.0, 2200.0, 4.0, 0.0, 100)
+        val ready = SurfaceRaster.ScreenImage(frame, padded, 121).addingTo(history)
+        assertEquals(listOf(121, 0), ready.map { it.image })
+    }
+
+    @Test
+    fun zoomingInKeepsWidestScreen() {
+        var screens = emptyList<SurfaceRaster.ScreenImage<Int>>()
+        for (range in listOf(640, 80, 10, 1)) {
+            val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 2100.0, 1800.0 / range, 0.0)
+            val frame = SurfaceRaster.detailFrame(36.3, 137.65, range.toDouble())
+            screens = SurfaceRaster.ScreenImage(frame, view, range).addingTo(screens)
+        }
+        assertEquals(listOf(1, 10, 640), screens.map { it.image })
+    }
+
+    @Test
+    fun surfaceScreensKeepDistantRegionsAndPreviousView() {
+        val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 2100.0, 3.0, 90.0)
+        fun screen(lat: Double, lon: Double) = SurfaceRaster.ScreenImage(
+            SurfaceRaster.detailFrame(lat, lon, 640.0), view, lat,
+        )
+        val north = screen(43.06, 141.35)
+        val south = screen(32.8, 130.7)
+        val moved = screen(32.81, 130.7)
+        val history = moved.addingTo(south.addingTo(listOf(north)))
+        assertEquals(listOf(moved, south, north), history)
+        val point = GeoMath.destination(43.06, 141.35, 50.0, 90.0)
+        val pixel = history.last().pixelAt(MapCenter(point.first, point.second))
+        assertEquals(600.0, pixel.x, 0.001)
+        assertEquals(1950.0, pixel.y, 0.001)
+        val tokyo = screen(35.68, 139.76)
+        val osaka = screen(34.69, 135.5)
+        assertEquals(listOf(osaka, tokyo, moved), osaka.addingTo(tokyo.addingTo(history)))
     }
 
     @Test
@@ -557,13 +733,109 @@ class SurfaceRasterTest {
     }
 
     @Test
-    fun levelIsTheCoarsestOneFinerThanTheImage() {
+    fun onlineScreenTilesFollowRotatedViewportAndRespectZoomLimit() {
+        val map = OnlineSurface.GSI_PALE
+        val frame = SurfaceRaster.onlineFrame(map, 36.3, 137.65, 640.0, 1800.0)
+        val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 1200.0, 1800.0 / 640, 45.0)
+        val tiles = SurfaceRaster.screenTiles(frame, view)
+        assertEquals(8, SurfaceRaster.chooseLevel(map.levels, frame, view = view)?.z)
+        val level = map.levels.first { it.z == 7 }
+        val bounds = SurfaceRaster.imageTiles(frame, level, view = view)
+        assertEquals(SurfaceTiles.tileAt(36.3, 137.65, 7), tiles.first())
+        assertEquals(tiles.size, tiles.toSet().size)
+        assertTrue(tiles.size < bounds.size && bounds.containsAll(tiles))
+        assertTrue(tiles.size <= 256)
+        val close = SurfaceRaster.onlineFrame(map, 36.3, 137.65, 0.09, 1800.0)
+        assertEquals(18, SurfaceRaster.screenTiles(close, view.copy(pixelsPerKm = 20000.0)).first().z)
+    }
+
+    @Test
+    fun onlineBaseUsesOnlyRotatedScreenAndMargin() {
+        val center = MapCenter(36.3, 137.65)
+        for (range in listOf(10.0, 350.0, 640.0)) {
+            val frame = SurfaceRaster.onlineFrame(OnlineSurface.GSI_PALE, 36.3, 137.65, range, 2000.0)
+            val level = requireNotNull(frame.onlineLevel)
+            val square = SurfaceRaster.imageTiles(frame, level)
+            for (angle in listOf(0.0, 45.0, 90.0)) {
+                val view = requireNotNull(SurfaceRaster.screenViewport(frame, center, center, angle,
+                    1600.0, 2560.0, 2240.0, 2000.0 / range))
+                val request = frame.copy(onlineView = view)
+                val tiles = SurfaceRaster.detailTiles(request, level)
+                assertEquals(SurfaceRaster.screenTiles(frame, view.visible()), tiles)
+                assertTrue(view.visible().width < view.width)
+                assertEquals(view.pixelsPerKm, view.visible().pixelsPerKm)
+                assertTrue(tiles.isNotEmpty() && tiles.size < square.size)
+                assertTrue(SurfaceRaster.coversViewport(request, view))
+                assertFalse(SurfaceRaster.coversViewport(request, view.copy(heading = angle + 45)))
+            }
+        }
+    }
+
+    @Test
+    fun localSurfaceReadsVisibleTilesBeforeMargin() = kotlinx.coroutines.runBlocking {
+        val center = MapCenter(36.3, 137.65)
+        val frame = SurfaceRaster.detailFrame(36.3, 137.65, 350.0)
+        val padded = requireNotNull(SurfaceRaster.screenViewport(frame, center, center, 45.0,
+            1600.0, 2560.0, 2240.0, 2000.0 / 350))
+        val level = requireNotNull(SurfaceRaster.chooseLevel(z9Levels, frame, view = padded))
+        suspend fun read(view: SurfaceRaster.Viewport): Set<SurfaceTile> {
+            val keys = mutableSetOf<SurfaceTile>()
+            SurfaceRaster.renderViewport(frame, level, SurfacePalette.DIAL, null, view) { keys.add(it); null }
+            return keys
+        }
+        val visible = read(padded.visible())
+        val all = read(padded)
+        val square = SurfaceRaster.imageTiles(frame, level)
+        assertTrue(all.size < SurfaceRaster.imageTiles(frame, level, view = padded).size)
+        assertTrue(visible.size < all.size)
+        assertTrue(visible.isNotEmpty() && all.containsAll(visible))
+        assertTrue(visible.size < square.size)
+        assertEquals(padded.margin.toDouble(), padded.originY - padded.visible().originY, 1e-6)
+    }
+
+    @Test
+    fun onlineMapKeepsDisplayZoomWhenViewportIsDownscaled() {
+        val map = OnlineSurface.GSI_PALE
+        val frame = SurfaceRaster.onlineFrame(map, 36.3, 137.65, 640.0, 3600.0)
+        val level = requireNotNull(frame.onlineLevel)
+        assertEquals(8, level.z)
+        val view = SurfaceRaster.Viewport(1200, 2400, 600.0, 1200.0, 1800.0 / 640, 45.0)
+        assertTrue(SurfaceRaster.coversViewport(frame, view))
+        assertFalse(SurfaceRaster.coversViewport(frame, view.copy(originX = -4000.0)))
+        assertEquals(setOf(level.z), SurfaceRaster.detailTiles(frame, level).map { it.z }.toSet())
+        assertEquals(setOf(level.z), SurfaceRaster.screenTiles(frame, view).map { it.z }.toSet())
+    }
+
+    @Test
+    fun viewportChoosesLevelByScreenScaleWithinAvailableLevels() {
+        val levels = (5..12).map { SurfaceLevel(it, if (it <= 9) 512 else 384) }
+        for (i in 0..4) {
+            val range = 640.0 / (1 shl i)
+            val frame = SurfaceFrame(36.3, 137.65, SurfaceRaster.radiusKm(range))
+            val view = SurfaceRaster.Viewport(1080, 2404, 540.0, 2100.0, 1800.0 / range, 0.0)
+            assertEquals(maxOf(5, 4 + i), SurfaceRaster.chooseLevel(levels, frame)?.z)
+            assertEquals(7 + i, SurfaceRaster.chooseLevel(levels, frame, view = view)?.z)
+            assertEquals(minOf(9, 7 + i), SurfaceRaster.chooseLevel(z9Levels, frame, view = view)?.z)
+            assertNull(SurfaceRaster.chooseLevel(emptyList(), frame, view = view))
+        }
+    }
+
+    @Test
+    fun twoPixelThresholdIncludesExactMatch() {
+        val meters = SurfaceTiles.metersPerPixel(SurfaceLevel(7, 512), 36.0)
+        fun level(factor: Double) = SurfaceRaster.chooseLevel(z9Levels, SurfaceFrame(36.0, 138.0, meters * factor), 4000)?.z
+        assertEquals(7, level(1.0))
+        assertEquals(8, level(0.999))
+    }
+
+    @Test
+    fun levelUsesTwoOutputPixels() {
         fun z(range: Double) = SurfaceRaster.chooseLevel(z9Levels, SurfaceFrame(36.0, 138.0, SurfaceRaster.radiusKm(range)))?.z
         // 表示範囲 15km の画像は 1 画素が約 50m。ズーム 9(約 124m)でも粗いので、最も細かい段を使う。
         assertEquals(9, z(15.0))
         assertEquals(9, z(2.0))
-        // 表示範囲 80km の画像は 1 画素が約 280m。ズーム 8(約 247m)で足りる。
-        assertEquals(8, z(80.0))
+        // 表示範囲 80 km では 2 画素分が約 560 m。ズーム 7（約 495 m）で足りる。
+        assertEquals(7, z(80.0))
         assertNull(SurfaceRaster.chooseLevel(emptyList(), SurfaceFrame(36.0, 138.0, 20.0)))
     }
 
@@ -689,6 +961,21 @@ class SurfaceRasterTest {
         val coarse = SurfaceFrame(fujiLat, fujiLon, 4000.0)
         assertEquals(1.0, SurfaceRaster.magnification(coarse, level, size))
         assertTrue(SurfaceRaster.magnification(frame, level, size) > 4.0)
+    }
+
+    @Test
+    fun viewportSharpensWaterOnlyWhenScreenEnlargesIt() = kotlinx.coroutines.runBlocking<Unit> {
+        // 中間画像では縮小される細い川を、画面では約 4 倍に拡大する。
+        val frame = SurfaceFrame(35.0, 139.0, 640.0)
+        val level = SurfaceLevel(11, 32)
+        assertEquals(1.0, SurfaceRaster.magnification(frame, level))
+        val river = SurfaceRaster.TileLayers(ByteArray(1024), null, ByteArray(1024) { if (it % 8 == 4) 100 else 0 })
+        suspend fun maxBlue(scale: Double): Int {
+            val view = SurfaceRaster.Viewport(128, 64, 64.0, 32.0, scale, 0.0)
+            return SurfaceRaster.renderViewport(frame, level, gray, null, view) { river }.maxOf { it and 0xFF }
+        }
+        assertTrue(maxBlue(1.0) <= 110)
+        assertTrue(maxBlue(8.0) >= 200)
     }
 
     @Test

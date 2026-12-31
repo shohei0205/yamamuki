@@ -15,6 +15,8 @@ public actor FileMountainCache: MountainCache {
     private let directory: URL
     /// 読み込んだタイルの内容。ファイルの無いタイルは nil を入れて、何度も探さないようにする。
     private var loaded: [Tile: TileFile?] = [:]
+    /// 全国一覧を作った直後の未取得区画の確認で、同じファイルを読み直さない。
+    private var fetchedDates: [Tile: Date] = [:]
 
     public init(directory: URL) {
         self.directory = directory
@@ -23,7 +25,11 @@ public actor FileMountainCache: MountainCache {
     public func fetchedAt(_ tiles: [Tile]) async throws -> [Tile: Date] {
         var result: [Tile: Date] = [:]
         for tile in tiles {
-            if let file = load(tile) { result[tile] = file.fetchedAt }
+            if let date = fetchedDates[tile] {
+                result[tile] = date
+            } else if let file = load(tile) {
+                result[tile] = file.fetchedAt
+            }
         }
         return result
     }
@@ -41,15 +47,18 @@ public actor FileMountainCache: MountainCache {
         for tile in tiles {
             let file = TileFile(fetchedAt: fetchedAt, mountains: byTile[tile] ?? [])
             try encoder.encode(file).write(to: url(of: tile), options: .atomic)
+            fetchedDates[tile] = fetchedAt
             loaded[tile] = file
         }
     }
 
-    /// 保存しているすべての山。山の検索で使う。読んだタイルは覚えておかない(全国分を持ち続けないため)。
+    /// 地図と検索で使う全国一覧。新しく読んだファイルは取得日だけを覚える。
     public func allMountains() -> [Mountain] {
-        tileFiles().compactMap { tileIndex(of: $0) }.flatMap { tile -> [Mountain] in
+        let decoder = JSONDecoder()
+        return tileFiles().compactMap { tileIndex(of: $0) }.flatMap { tile -> [Mountain] in
             if let cached = loaded[tile] { return cached?.mountains ?? [] }
-            let file = (try? Data(contentsOf: url(of: tile))).flatMap { try? JSONDecoder().decode(TileFile.self, from: $0) }
+            let file = (try? Data(contentsOf: url(of: tile))).flatMap { try? decoder.decode(TileFile.self, from: $0) }
+            fetchedDates[tile] = file?.fetchedAt
             return file?.mountains ?? []
         }
     }
@@ -62,6 +71,7 @@ public actor FileMountainCache: MountainCache {
     /// 山と取得済みタイルをすべて消す。
     public func clear() {
         for url in tileFiles() { try? FileManager.default.removeItem(at: url) }
+        fetchedDates = [:]
         loaded = [:]
     }
 
