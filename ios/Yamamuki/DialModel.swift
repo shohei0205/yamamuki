@@ -386,7 +386,7 @@ final class DialModel: ObservableObject {
         let target = PanGeometry.pan(origin, viewport: from, dx: dx, dy: dy,
             scale: chartHeight / rangeKm, heading: displayHeading)
         let (next, pull) = fling.mapPull.constrain(origin, from: from, target: target,
-            scale: chartHeight / rangeKm, heading: displayHeading, coverage: peakData?.coverage)
+            scale: chartHeight / rangeKm, heading: displayHeading, coverage: peakData?.effectiveCoverage)
         if pull != fling.mapPull { fling.mapPull = pull }
         guard next != MapCenter(here.latitude, here.longitude) else { return }
         beginExploring()
@@ -475,7 +475,7 @@ final class DialModel: ObservableObject {
             oldScale: chartHeight / rangeKm, newScale: chartHeight / range,
             oldHeading: oldHeading, newHeading: nextHeading)
         let (next, pull) = fling.mapPull.constrain(origin, from: from, target: target,
-            scale: chartHeight / range, heading: nextHeading, coverage: peakData?.coverage)
+            scale: chartHeight / range, heading: nextHeading, coverage: peakData?.effectiveCoverage)
         if pull != fling.mapPull { fling.mapPull = pull }
         location = GeoPoint(latitude: next.latitude, longitude: next.longitude, mslAltitudeM: nil)
         rangeKm = range
@@ -724,7 +724,7 @@ final class DialModel: ObservableObject {
     private func movedFromFetched(_ p: GeoPoint) -> Bool {
         guard let center = fetchedCenter else { return true }
         // 広域の先読み幅より短い移動でも、配信地域の境を越えたら警告を判定し直す。
-        if useNationwide, let coverage = peakData?.coverage,
+        if useNationwide, let coverage = peakData?.effectiveCoverage,
            coverage.contains(MapCenter(center.latitude, center.longitude)) !=
             coverage.contains(MapCenter(p.latitude, p.longitude)) { return true }
         let step = exploring && !panorama ? DialGeometry.panRefetchKm(rangeKm, loadedKm: fetchedRadiusKm) : 1
@@ -1004,11 +1004,9 @@ final class DialModel: ObservableObject {
     @MainActor private func loadPeaks(around here: GeoPoint, radiusKm radius: Double, reuseNationwide: Bool = false) async throws -> Bool {
         let source = dataset
         let nationwide = useNationwide
-        // 提供範囲のない旧版では、山のない区画を未取得と区別できない。
-        let installed = peakData != nil
-        let outside = peakData?.coverage?.contains(MapCenter(here.latitude, here.longitude)) == false
-        let ignoreMissing: @Sendable (Tile) -> Bool = peakData?.coverage?.ignoresMissing(
-            latitude: here.latitude, longitude: here.longitude) ?? { _ in installed }
+        let outside = peakData?.effectiveCoverage?.contains(MapCenter(here.latitude, here.longitude)) == false
+        let ignoreMissing: @Sendable (Tile) -> Bool = peakData?.effectiveCoverage?.ignoresMissing(
+            latitude: here.latitude, longitude: here.longitude) ?? { _ in false }
         let missing: Bool
         let nearby: [NearbyMountain]?
         let loaded: [Mountain]

@@ -17,19 +17,30 @@ final class MapPullTests: XCTestCase {
         XCTAssertEqual(from, sampleCoverage.bounded(MapCenter(50, 140), from))
     }
 
+    func testDiagonalPullUsesOneFifthOfShortSideInEitherOrientation() {
+        let origin = PlanOffset(x: 0, y: 0)
+        let pull = MapPull(3e9, 4e9)
+        let portrait = pull.shift(origin, width: 900, height: 1400)
+        XCTAssertEqual(portrait, pull.shift(origin, width: 1400, height: 900))
+        XCTAssertEqual(108, portrait.x, accuracy: 0.001)
+        XCTAssertEqual(144, portrait.y, accuracy: 0.001)
+        XCTAssertEqual(origin, pull.shift(origin, width: 0, height: 900))
+    }
+
     func testRotatedPullResistsAndReverses() {
-        let edge = MapCenter(46, 141)
+        let edge = sampleCoverage.bounded(MapCenter(35, 141), MapCenter(49, 141), scroll: true)
+        XCTAssertGreaterThan(edge.latitude, 46)
         let target = PanGeometry.pan(edge, viewport: edge, dx: 100, dy: 0, scale: 2, heading: 90)
         let (center, pull) = MapPull().constrain(edge, from: edge, target: target, scale: 2, heading: 90, coverage: sampleCoverage)
-        XCTAssertEqual(46, center.latitude)
+        XCTAssertEqual(edge.latitude, center.latitude, accuracy: 1e-8)
         XCTAssertEqual(100, pull.x, accuracy: 1e-6)
-        let shift = pull.shift(PlanOffset(x: 0, y: 0), limit: 80)
+        let shift = pull.shift(PlanOffset(x: 0, y: 0), width: 400, height: 800)
         XCTAssertTrue(shift.x > 0 && shift.x < 80)
         XCTAssertTrue((0..<pull.x).contains(pull.returning(0.1).x))
         XCTAssertEqual(MapPull(), pull.returning(EdgePull.returnS))
         let back = PanGeometry.pan(edge, viewport: center, dx: -120, dy: 0, scale: 2, heading: 90)
         let (inside, released) = pull.constrain(edge, from: center, target: back, scale: 2, heading: 90, coverage: sampleCoverage)
-        XCTAssertLessThan(inside.latitude, 46)
+        XCTAssertLessThan(inside.latitude, edge.latitude)
         XCTAssertEqual(MapPull(), released)
     }
 }

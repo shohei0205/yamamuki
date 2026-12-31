@@ -7,7 +7,8 @@ import kotlin.math.hypot
 
 /** 配信範囲を越えて引いた分。位置には反映せず、描画だけをずらす。単位は px。 */
 data class MapPull(val x: Double = 0.0, val y: Double = 0.0) {
-    fun shift(origin: PlanOffset, limit: Double): PlanOffset {
+    fun shift(origin: PlanOffset, width: Double, height: Double): PlanOffset {
+        val limit = minOf(width, height) * 0.2
         val length = hypot(x, y)
         if (length == 0.0) return origin
         val ratio = EdgePull(length).offset(limit) / length
@@ -24,7 +25,7 @@ data class MapPull(val x: Double = 0.0, val y: Double = 0.0) {
         if (coverage == null) return target to MapPull()
         // 逆向きに動かした分は、前回の伸びから先に差し引く。
         val point = PanGeometry.pan(observer, target, x, y, scale, heading)
-        val center = coverage.bounded(from, point)
+        val center = coverage.bounded(from, point, scroll = true)
         if (center == point) return center to MapPull()
         val wanted = PanGeometry.observerOffset(observer, point, heading)
         val actual = PanGeometry.observerOffset(observer, center, heading)

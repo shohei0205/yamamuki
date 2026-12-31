@@ -6,6 +6,57 @@ import Foundation
 /// 地点データ本体の提供範囲。重ならない多角形と穴を、辺を横切る回数の偶奇で扱う。
 public struct PointCoverage: Codable, Equatable, Sendable {
     private let rings: [[MapCenter]]
+    private let scrollRings: [[MapCenter]]
+
+    /// 地点 JSON に図形がないときだけ、地理院版の 2026 年 12 月 11 日の提供範囲を使う。
+    public static let fallback: PointCoverage = {
+        let url = Bundle.module.url(forResource: "gsi-coverage", withExtension: "geojson")!
+        return try! PointCoverage(JSONSerialization.jsonObject(with: Data(contentsOf: url)))
+    }()
+
+    // 全領域の凸包を作り、元の領域を削らずに角を丸めるため、外側に約 20 km の円を沿わせる。
+    private static func roundedHull(_ points: [MapCenter]) -> [MapCenter] {
+        let sorted = Set(points).sorted {
+            $0.longitude == $1.longitude ? $0.latitude < $1.latitude : $0.longitude < $1.longitude
+        }
+        func half(_ order: [MapCenter]) -> [MapCenter] {
+            var chain: [MapCenter] = []
+            for p in order {
+                while chain.count >= 2 {
+                    let a = chain[chain.count - 2], b = chain[chain.count - 1]
+                    if (b.longitude - a.longitude) * (p.latitude - a.latitude) >
+                        (b.latitude - a.latitude) * (p.longitude - a.longitude) { break }
+                    chain.removeLast()
+                }
+                chain.append(p)
+            }
+            return Array(chain.dropLast())
+        }
+        let hull = half(sorted) + half(Array(sorted.reversed()))
+        let latitudes = hull.map { $0.latitude }
+        let mid = (latitudes.min()! + latitudes.max()!) / 2
+        let scale = max(0.01, cos(mid * .pi / 180))
+        let radius = 20.0 / 111.2
+        func normal(_ a: MapCenter, _ b: MapCenter) -> Double {
+            atan2((a.longitude - b.longitude) * scale, b.latitude - a.latitude)
+        }
+        var ring: [MapCenter] = []
+        for i in hull.indices {
+            let p = hull[i]
+            let start = normal(hull[(i + hull.count - 1) % hull.count], p)
+            let end = normal(p, hull[(i + 1) % hull.count])
+            let turn = (end - start + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+            let steps = max(1, Int(ceil(turn * 180 / .pi)))
+            for j in 0...steps {
+                let angle = start + turn * Double(j) / Double(steps)
+                let vertex = MapCenter(p.latitude + radius * sin(angle), p.longitude + radius * cos(angle) / scale)
+                if ring.last != vertex { ring.append(vertex) }
+            }
+        }
+        ring.append(ring[0])
+        return ring
+    }
+
     public let tiles: Set<Tile>
 
     static func read(_ root: Any?) throws -> PointCoverage? {
@@ -44,6 +95,7 @@ public struct PointCoverage: Codable, Equatable, Sendable {
             return points
         }
         self.rings = rings
+        scrollRings = [Self.roundedHull(rings.flatMap { $0 })]
         tiles = Self.coveredTiles(rings)
     }
 
@@ -58,10 +110,10 @@ public struct PointCoverage: Codable, Equatable, Sendable {
         try container.encode(rings.map { ring in ring.map { [$0.longitude, $0.latitude] } })
     }
 
-    public func contains(_ point: MapCenter) -> Bool {
+    public func contains(_ point: MapCenter, scroll: Bool = false) -> Bool {
         var inside = false
         let x = point.longitude, y = point.latitude
-        for ring in rings {
+        for ring in (scroll ? scrollRings : rings) {
             for (a, b) in zip(ring, ring.dropFirst()) {
                 if y < min(a.latitude, b.latitude) - 1e-10 || y > max(a.latitude, b.latitude) + 1e-10 { continue }
                 let dx = b.longitude - a.longitude, dy = b.latitude - a.latitude
@@ -75,12 +127,12 @@ public struct PointCoverage: Codable, Equatable, Sendable {
     }
 
     /// 境界に沿って動けるように、緯度による東西の距離の違いを補正して最寄りの辺に下ろす。
-    public func bounded(_ from: MapCenter, _ point: MapCenter) -> MapCenter {
-        if contains(point) || !contains(from) { return point }
+    public func bounded(_ from: MapCenter, _ point: MapCenter, scroll: Bool = false) -> MapCenter {
+        if contains(point, scroll: scroll) || !contains(from, scroll: scroll) { return point }
         let scale = cos(point.latitude * .pi / 180)
         var best = Double.infinity
         var result = from
-        for ring in rings {
+        for ring in (scroll ? scrollRings : rings) {
             for (a, b) in zip(ring, ring.dropFirst()) {
                 let dx = (b.longitude - a.longitude) * scale, dy = b.latitude - a.latitude
                 let x = (point.longitude - a.longitude) * scale, y = point.latitude - a.latitude

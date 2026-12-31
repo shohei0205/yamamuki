@@ -21,6 +21,11 @@ final class PointCoverageTests: XCTestCase {
     [[[10,1],[10.1,1],[10,1.1],[10,1]]]
 ]}
 """.utf8)))
+        XCTAssertTrue(area.contains(MapCenter(2, 2), scroll: true))
+        XCTAssertTrue(area.contains(MapCenter(1, 8.5), scroll: true))
+        XCTAssertFalse(area.contains(MapCenter(1, 8.5)))
+        XCTAssertTrue(area.contains(MapCenter(-0.1, -0.1), scroll: true))
+        XCTAssertFalse(area.contains(MapCenter(-0.16, -0.16), scroll: true))
         XCTAssertFalse(area.contains(MapCenter(2, 2)))
         XCTAssertTrue(area.contains(MapCenter(2, 1)))
         XCTAssertTrue(area.contains(MapCenter(1.01, 10.01)))

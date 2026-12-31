@@ -18,19 +18,30 @@ class MapPullTest {
         assertEquals(from, sampleCoverage.bounded(MapCenter(50.0, 140.0), from))
     }
 
+    @Test fun diagonalPullUsesOneFifthOfShortSideInEitherOrientation() {
+        val origin = PlanOffset(0.0, 0.0)
+        val pull = MapPull(3e9, 4e9)
+        val portrait = pull.shift(origin, 900.0, 1400.0)
+        assertEquals(portrait, pull.shift(origin, 1400.0, 900.0))
+        assertEquals(108.0, portrait.x, 0.001)
+        assertEquals(144.0, portrait.y, 0.001)
+        assertEquals(origin, pull.shift(origin, 0.0, 900.0))
+    }
+
     @Test fun rotatedPullResistsAndReverses() {
-        val edge = MapCenter(46.0, 141.0)
+        val edge = sampleCoverage.bounded(MapCenter(35.0, 141.0), MapCenter(49.0, 141.0), scroll = true)
+        assertTrue(edge.latitude > 46.0)
         val target = PanGeometry.pan(edge, edge, 100.0, 0.0, 2.0, 90.0)
         val (center, pull) = MapPull().constrain(edge, edge, target, 2.0, 90.0, sampleCoverage)
-        assertEquals(46.0, center.latitude)
+        assertEquals(edge.latitude, center.latitude, 1e-8)
         assertEquals(100.0, pull.x, 1e-6)
-        val shift = pull.shift(PlanOffset(0.0, 0.0), 80.0)
+        val shift = pull.shift(PlanOffset(0.0, 0.0), 400.0, 800.0)
         assertTrue(shift.x > 0 && shift.x < 80)
         assertTrue(pull.returning(0.1).x in 0.0..<pull.x)
         assertEquals(MapPull(), pull.returning(EdgePull.RETURN_S))
         val back = PanGeometry.pan(edge, center, -120.0, 0.0, 2.0, 90.0)
         val (inside, released) = pull.constrain(edge, center, back, 2.0, 90.0, sampleCoverage)
-        assertTrue(inside.latitude < 46.0)
+        assertTrue(inside.latitude < edge.latitude)
         assertEquals(MapPull(), released)
     }
 }

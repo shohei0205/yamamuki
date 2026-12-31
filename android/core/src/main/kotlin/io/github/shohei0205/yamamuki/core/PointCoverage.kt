@@ -3,6 +3,10 @@
 
 package io.github.shohei0205.yamamuki.core
 
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.sin
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
@@ -11,7 +15,55 @@ import kotlin.math.floor
 class PointCoverage private constructor(private val polygons: List<List<List<MapCenter>>>) {
     private val rings = polygons.flatten()
 
+    private val scrollRings by lazy { listOf(roundedHull(rings.flatten())) }
+
     companion object {
+        /** 地点 JSON に図形がないときだけ、地理院版の 2026 年 12 月 11 日の提供範囲を使う。 */
+        val fallback: PointCoverage by lazy {
+            val stream = checkNotNull(PointCoverage::class.java.getResourceAsStream("/gsi-coverage.geojson"))
+            stream.bufferedReader().use { decode(it.readText()) }
+        }
+
+        // 全領域の凸包を作り、元の領域を削らずに角を丸めるため、外側に約 20 km の円を沿わせる。
+        private fun roundedHull(points: List<MapCenter>): List<MapCenter> {
+            val sorted = points.distinct().sortedWith(compareBy({ it.longitude }, { it.latitude }))
+            fun half(order: List<MapCenter>): List<MapCenter> {
+                val chain = mutableListOf<MapCenter>()
+                for (p in order) {
+                    while (chain.size >= 2) {
+                        val a = chain[chain.lastIndex - 1]
+                        val b = chain.last()
+                        if ((b.longitude - a.longitude) * (p.latitude - a.latitude) >
+                            (b.latitude - a.latitude) * (p.longitude - a.longitude)) break
+                        chain.removeAt(chain.lastIndex)
+                    }
+                    chain.add(p)
+                }
+                return chain.dropLast(1)
+            }
+            val hull = half(sorted) + half(sorted.asReversed())
+            val mid = (hull.minOf { it.latitude } + hull.maxOf { it.latitude }) / 2
+            val scale = cos(Math.toRadians(mid)).coerceAtLeast(0.01)
+            val radius = 20.0 / 111.2
+            fun normal(a: MapCenter, b: MapCenter) =
+                atan2((a.longitude - b.longitude) * scale, b.latitude - a.latitude)
+            val ring = mutableListOf<MapCenter>()
+            for (i in hull.indices) {
+                val p = hull[i]
+                val start = normal(hull[(i + hull.size - 1) % hull.size], p)
+                val end = normal(p, hull[(i + 1) % hull.size])
+                val turn = (end - start + 2 * PI) % (2 * PI)
+                val steps = ceil(Math.toDegrees(turn)).toInt().coerceAtLeast(1)
+                for (j in 0..steps) {
+                    val angle = start + turn * j / steps
+                    val vertex = MapCenter(p.latitude + radius * sin(angle), p.longitude + radius * cos(angle) / scale)
+                    if (ring.lastOrNull() != vertex) ring.add(vertex)
+                }
+            }
+            ring.add(ring.first())
+            return ring
+        }
+
         private fun invalid(): Nothing = throw PeakDataException("地点データの提供範囲が不正です")
 
         internal fun read(root: Any?): PointCoverage? {
@@ -63,15 +115,15 @@ class PointCoverage private constructor(private val polygons: List<List<List<Map
         }
     }
 
-    private inline fun edges(visit: (MapCenter, MapCenter) -> Unit) {
-        for (ring in rings) for (i in 1..ring.lastIndex) visit(ring[i - 1], ring[i])
+    private inline fun edges(paths: List<List<MapCenter>> = rings, visit: (MapCenter, MapCenter) -> Unit) {
+        for (ring in paths) for (i in 1..ring.lastIndex) visit(ring[i - 1], ring[i])
     }
 
-    fun contains(point: MapCenter): Boolean {
+    fun contains(point: MapCenter, scroll: Boolean = false): Boolean {
         var inside = false
         val x = point.longitude
         val y = point.latitude
-        edges { a, b ->
+        edges(if (scroll) scrollRings else rings) { a, b ->
             if (y < minOf(a.latitude, b.latitude) - 1e-10 || y > maxOf(a.latitude, b.latitude) + 1e-10) return@edges
             val dx = b.longitude - a.longitude
             val dy = b.latitude - a.latitude
@@ -84,12 +136,12 @@ class PointCoverage private constructor(private val polygons: List<List<List<Map
     }
 
     /** 境界に沿って動けるように、緯度による東西の距離の違いを補正して最寄りの辺に下ろす。 */
-    fun bounded(from: MapCenter, point: MapCenter): MapCenter {
-        if (contains(point) || !contains(from)) return point
+    fun bounded(from: MapCenter, point: MapCenter, scroll: Boolean = false): MapCenter {
+        if (contains(point, scroll) || !contains(from, scroll)) return point
         val scale = cos(Math.toRadians(point.latitude))
         var best = Double.POSITIVE_INFINITY
         var result = from
-        edges { a, b ->
+        edges(if (scroll) scrollRings else rings) { a, b ->
             val dx = (b.longitude - a.longitude) * scale
             val dy = b.latitude - a.latitude
             val x = (point.longitude - a.longitude) * scale

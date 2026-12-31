@@ -93,6 +93,8 @@ data class InstalledPeakData(
     /** 試験版のデータ([PeakManifest.experimental])。記録が無い古い版のアプリで取り込んだときは false。 */
     val experimental: Boolean = false,
 ) {
+    val effectiveCoverage: PointCoverage get() = coverage ?: PointCoverage.fallback
+
     /** データを作った日(UTC)。「2026/10/07」の形。[version] から読めなければ null。 */
     val releaseDate: String? get() = PeakData.releaseDate(version)
 }
@@ -285,7 +287,7 @@ object PeakData {
      * 保存データを作る読み込み処理の版。[parseMountains] で読む項目を増やしたり、保存の形を変えたりしたら上げる。
      * 上がると、端末に残した gz から保存データを作り直す([PeakDataUpdater.rebuild])。gz が無ければ、次の確認で取り直す。
      */
-    const val READER_VERSION = 3
+    const val READER_VERSION = 4
 
     /** これより大きいデータは受け取らない。今は約 0.45 MB で、yamamuki-data も 5 MB を超えたら公開を止める。 */
     const val MAX_SIZE_BYTES = 20_000_000L
@@ -456,7 +458,7 @@ object PeakData {
 
     /** 提供範囲と交わる区画と、実際に山が入っている区画。 */
     fun tilesOf(mountains: List<Mountain>, coverage: PointCoverage?): Set<Tile> =
-        mountains.mapTo(coverage?.tiles.orEmpty().toMutableSet()) { Tile.of(it.latitude, it.longitude) }
+        mountains.mapTo((coverage ?: PointCoverage.fallback).tiles.toMutableSet()) { Tile.of(it.latitude, it.longitude) }
 }
 
 /**

@@ -366,7 +366,9 @@ final class PeakDataTests: XCTestCase {
         let legacy = PeakDataUpdater(source: FakeSource(manifest: manifest(), data: gzip), cache: cache)
         guard case .updated(let old) = try await legacy.update(installed: nil) else { return XCTFail() }
         XCTAssertNil(old.coverage)
-        XCTAssertNil(cache.tiles[Tile.of(40, 141)])
+        XCTAssertEqual(old.effectiveCoverage, PointCoverage.fallback)
+        XCTAssertNotNil(cache.tiles[Tile.of(40, 141)])
+        XCTAssertNil(cache.tiles[Tile.of(20.1, 153.9)])
     }
 
     func testImportsIntoCacheAndSkipsWhenUnchanged() async throws {

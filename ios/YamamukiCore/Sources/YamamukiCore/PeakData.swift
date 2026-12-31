@@ -75,6 +75,7 @@ public struct InstalledPeakData: Codable, Equatable, Sendable {
     /// 試験版のデータ(`PeakManifest.experimental`)。記録が無い古い版のアプリで取り込んだときは false。
     public var experimental: Bool
     public var coverage: PointCoverage?
+    public var effectiveCoverage: PointCoverage { coverage ?? .fallback }
 
     /// データを作った日(UTC)。「2026/10/07」の形。`version` から読めなければ nil。
     public var releaseDate: String? { PeakData.releaseDate(version) }
@@ -270,7 +271,7 @@ public enum PeakData {
 
     /// 保存データを作る読み込み処理の版。`parseMountains` で読む項目を増やしたり、保存の形を変えたりしたら上げる。
     /// 上がると、端末に残した gz から保存データを作り直す(`PeakDataUpdater.rebuild`)。gz が無ければ、次の確認で取り直す。
-    public static let readerVersion = 3
+    public static let readerVersion = 4
 
     /// これより大きいデータは受け取らない。今は約 0.45 MB で、yamamuki-data も 5 MB を超えたら公開を止める。
     public static let maxSizeBytes = 20_000_000
@@ -517,7 +518,7 @@ public enum PeakData {
 
     /// 提供範囲と交わる区画と、実際に山が入っている区画。
     public static func tiles(of mountains: [Mountain], coverage: PointCoverage?) -> [Tile] {
-        var tiles = coverage?.tiles ?? []
+        var tiles = (coverage ?? .fallback).tiles
         for mountain in mountains { tiles.insert(Tile.of(mountain.latitude, mountain.longitude)) }
         return Array(tiles)
     }

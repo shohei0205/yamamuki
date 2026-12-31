@@ -135,6 +135,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
@@ -315,6 +316,7 @@ fun DialScreen(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val windowSize = LocalWindowInfo.current.containerSize
     var canvasHeight by remember { mutableStateOf(0.0) }
     var canvasWidth by remember { mutableStateOf(0.0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1018,7 +1020,9 @@ fun DialScreen(
             mountains = state.mountains,
             rangeKm = state.rangeKm,
             zoomScale = fling.zoomPull.scale,
-            mapShift = if (state.exploring) fling.mapPull.shift(fling.zoomPull.mapShift(), 80.0 * density.density) else PlanOffset(0.0, 0.0),
+            mapShift = if (state.exploring) fling.mapPull.shift(
+                fling.zoomPull.mapShift(), windowSize.width.toDouble(), windowSize.height.toDouble(),
+            ) else PlanOffset(0.0, 0.0),
             modifier = Modifier.fillMaxSize(),
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.mountain.id },
             onGroupTap = { peaks -> if (!fling.stoppedByTouch) openGroup = PeakGroupList(peaks) },

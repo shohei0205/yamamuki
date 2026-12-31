@@ -13,7 +13,8 @@ public struct MapPull: Equatable {
         self.y = y
     }
 
-    public func shift(_ origin: PlanOffset, limit: Double) -> PlanOffset {
+    public func shift(_ origin: PlanOffset, width: Double, height: Double) -> PlanOffset {
+        let limit = min(width, height) * 0.2
         let length = hypot(x, y)
         guard length > 0 else { return origin }
         let ratio = EdgePull(length).offset(limit: limit) / length
@@ -30,7 +31,7 @@ public struct MapPull: Equatable {
         guard let coverage else { return (target, MapPull()) }
         // 逆向きに動かした分は、前回の伸びから先に差し引く。
         let point = PanGeometry.pan(observer, viewport: target, dx: x, dy: y, scale: scale, heading: heading)
-        let center = coverage.bounded(from, point)
+        let center = coverage.bounded(from, point, scroll: true)
         if center == point { return (center, MapPull()) }
         let wanted = PanGeometry.observerOffset(observer, viewport: point, heading: heading)
         let actual = PanGeometry.observerOffset(observer, viewport: center, heading: heading)

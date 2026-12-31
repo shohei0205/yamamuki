@@ -17,6 +17,11 @@ class PointCoverageTest {
     [[[0,0],[8,0],[0,8],[0,0]],[[1,1],[3,1],[3,3],[1,3],[1,1]]],
     [[[10,1],[10.1,1],[10,1.1],[10,1]]]
 ]}""")
+        assertTrue(area.contains(MapCenter(2.0, 2.0), scroll = true))
+        assertTrue(area.contains(MapCenter(1.0, 8.5), scroll = true))
+        assertFalse(area.contains(MapCenter(1.0, 8.5)))
+        assertTrue(area.contains(MapCenter(-0.1, -0.1), scroll = true))
+        assertFalse(area.contains(MapCenter(-0.16, -0.16), scroll = true))
         assertFalse(area.contains(MapCenter(2.0, 2.0)))
         assertTrue(area.contains(MapCenter(2.0, 1.0)))
         assertTrue(area.contains(MapCenter(1.01, 10.01)))

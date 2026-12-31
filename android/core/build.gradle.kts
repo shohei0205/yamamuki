@@ -20,9 +20,10 @@ kotlin {
     }
 }
 
-// 画面内の配信対象外の陸地を判定する表は iOS 版と共有する。
+// 配信対象外の陸地を判定する表と、提供範囲のない地点データ用の図形は iOS 版と共有する。
 tasks.processResources {
     from("../../ios/YamamukiCore/Sources/YamamukiCore/Resources/peak-land.txt")
+    from("../../ios/YamamukiCore/Sources/YamamukiCore/Resources/gsi-coverage.geojson")
 }
 
 dependencies {

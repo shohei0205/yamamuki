@@ -309,7 +309,9 @@ class PeakDataTest {
         assertEquals(sampleCoverage.tiles, rebuilt?.coverage?.tiles)
         val legacy = PeakDataUpdater(FakeSource(manifest(), gzip), cache).update(null).installed
         assertNull(legacy.coverage)
-        assertFalse(Tile.of(40.0, 141.0) in cache.tiles)
+        assertEquals(PointCoverage.fallback.tiles, legacy.effectiveCoverage.tiles)
+        assertTrue(Tile.of(40.0, 141.0) in cache.tiles)
+        assertFalse(Tile.of(20.1, 153.9) in cache.tiles)
     }
 
     @Test
