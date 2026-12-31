@@ -623,7 +623,7 @@ public enum PeakLayout {
                 margin: margin, tagCount: { $0.mountain.tagCount },
                 nearbyOwners: mapLabels == nil ? PeakLayout.nearbyOwners(sorted) : nil,
                 mountain: { $0.mountain }, rotatable: rotatable, shape: shape,
-                priorityOwners: mapLabels?.nearby
+                priorityOwners: mapLabels?.nearby, prioritySorted: true
             )
             representativeIds = groups.map { $0.peak.mountain.id }
             representatives = Dictionary(groups.map { ($0.peak.mountain.id, $0.peak) }, uniquingKeysWith: { a, _ in a })
@@ -749,7 +749,7 @@ public enum PeakLayout {
         _ visible: [T], limit: Int, boxes: [ScreenBox], drawnBefore: (T) -> Bool,
         neighbors: (T, T) -> Bool, elevationM: (T) -> Double?, margin: Double,
         tagCount: (T) -> Int, nearbyOwners: [String: String]?, mountain: ((T) -> Mountain)?,
-        rotatable: Bool, shape: LabelShape?, priorityOwners: [Int]?
+        rotatable: Bool, shape: LabelShape?, priorityOwners: [Int]?, prioritySorted: Bool = false
     ) -> [PeakGroup<T>] {
         let drawn = visible.map(drawnBefore)
         let tags = priorityOwners == nil ? visible.map(tagCount) : []
@@ -781,10 +781,11 @@ public enum PeakLayout {
                                     neighbors: neighbors) { i, j in overlaps(i, j) }
         }
 
-        let free = visible.indices.filter { dominator[$0] < 0 }
         var placed: [Int] = []
-        // タグの数が同じなら前回描いた山を先に、それも同じなら優先順のまま。
-        let order = priorityOwners != nil ? free : free.sorted { a, b in
+        // 全国分は優先順なので、譲り先の採否が必ず先に決まる。
+        // 画面内だけで選ぶときは、譲り先の候補を先に処理する。
+        let order = prioritySorted ? Array(visible.indices) : visible.indices.sorted { a, b in
+            if (dominator[a] < 0) != (dominator[b] < 0) { return dominator[a] < 0 }
             if tags[a] != tags[b] { return tags[a] > tags[b] }
             if drawn[a] != drawn[b] { return drawn[a] }
             return a < b
@@ -822,8 +823,11 @@ public enum PeakLayout {
             }
             return best >= 0 ? best : nil
         }
+        var isPlaced = [Bool](repeating: false, count: visible.count)
         for i in order {
             if placed.count >= limit { break }
+            // 近隣の優先候補が別の山に隠れたら、この山も通常どおり配置を試す。
+            if dominator[i] >= 0 && isPlaced[dominator[i]] { continue }
             // 後から置く山の優先順位は必ず低いので、見つけた所属先をそのまま使える。
             if let owner = overlap(i) {
                 dominator[i] = owner
@@ -833,11 +837,10 @@ public enum PeakLayout {
                 rank[i] = placed.count
                 grid[cellOf(i), default: []].append(i)
             }
+            isPlaced[i] = true
             placed.append(i)
         }
 
-        var isPlaced = [Bool](repeating: false, count: visible.count)
-        for i in placed { isPlaced[i] = true }
         var members: [Int: [Int]] = [:]
         for i in visible.indices where !isPlaced[i] {
             let owner = dominator[i] >= 0 && isPlaced[dominator[i]] ? dominator[i] : overlap(i)

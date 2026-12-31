@@ -563,7 +563,7 @@ object PeakLayout {
             val groups = placeMeasured(
                 ordered, ordered.size, bounds, { false }, ::areNeighbors, { it.mountain.elevationM },
                 margin, { it.mountain.tagCount }, if (mapLabels == null) nearbyOwners(ordered) else null,
-                { it.mountain }, rotatable, shape, mapLabels?.nearby,
+                { it.mountain }, rotatable, shape, mapLabels?.nearby, prioritySorted = true,
             )
             representatives = groups.associate { it.peak.mountain.id to it.peak }
             members = groups.associate { it.peak.mountain.id to it.members }
@@ -679,7 +679,7 @@ object PeakLayout {
         visible: List<T>, limit: Int, boxes: List<Box>, drawnBefore: (T) -> Boolean,
         neighbors: (T, T) -> Boolean, elevationM: (T) -> Double?, margin: Float,
         tagCount: (T) -> Int, nearbyOwners: Map<String, String>?, mountain: ((T) -> Mountain)?,
-        rotatable: Boolean, shape: LabelShape?, priorityOwners: IntArray?,
+        rotatable: Boolean, shape: LabelShape?, priorityOwners: IntArray?, prioritySorted: Boolean = false,
     ): List<PeakGroup<T>> {
         val drawn = BooleanArray(visible.size) { drawnBefore(visible[it]) }
         val tags = if (priorityOwners == null) IntArray(visible.size) { tagCount(visible[it]) } else IntArray(0)
@@ -706,10 +706,16 @@ object PeakLayout {
             dominators(visible, tags, elevationM, mountain, neighbors, overlaps = ::overlaps)
         }
 
-        val free = visible.indices.filter { dominator[it] < 0 }
         val placed = mutableListOf<Int>()
-        val placementOrder = if (priorityOwners != null) free else free.sortedWith { a, b ->
-            if (tags[a] != tags[b]) tags[b].compareTo(tags[a]) else drawn[b].compareTo(drawn[a])
+        // 全国分は優先順なので、譲り先の採否が必ず先に決まる。
+        // 画面内だけで選ぶときは、譲り先の候補を先に処理する。
+        val placementOrder = if (prioritySorted) visible.indices else visible.indices.sortedWith { a, b ->
+            when {
+                dominator[a] < 0 && dominator[b] >= 0 -> -1
+                dominator[b] < 0 && dominator[a] >= 0 -> 1
+                tags[a] != tags[b] -> tags[b].compareTo(tags[a])
+                else -> drawn[b].compareTo(drawn[a])
+            }
         }
         // 全国分を配置するときは左上の位置を区画に分ける。最大幅・高さに余白を足せば、
         // 重なり得る相手は同じ区画か隣の 8 区画に限られる。区画をまたいでも優先順を保つ。
@@ -742,8 +748,11 @@ object PeakLayout {
             }
             return best.takeIf { it >= 0 }
         }
+        val isPlaced = BooleanArray(visible.size)
         for (i in placementOrder) {
             if (placed.size >= limit) break
+            // 近隣の優先候補が別の山に隠れたら、この山も通常どおり配置を試す。
+            if (dominator[i] >= 0 && isPlaced[dominator[i]]) continue
             // 後から置く山の優先順位は必ず低いので、見つけた所属先をそのまま使える。
             val owner = overlap(i)
             if (owner != null) {
@@ -756,11 +765,10 @@ object PeakLayout {
                 if (heads[key] < 0) heads[key] = i else next[tails[key]] = i
                 tails[key] = i
             }
+            isPlaced[i] = true
             placed += i
         }
 
-        val isPlaced = BooleanArray(visible.size)
-        for (i in placed) isPlaced[i] = true
         val members = HashMap<Int, MutableList<Int>>()
         for (i in visible.indices) {
             if (isPlaced[i]) continue

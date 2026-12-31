@@ -493,6 +493,27 @@ final class PeakLayoutTests: XCTestCase {
         XCTAssertEqual(groups.members, layout(Array(peaks.reversed())).members)
     }
 
+    func testDisplacedNeighborDoesNotHideTheNextPeak() {
+        // 0 が 1 を隠す。1 に譲っていた 2 は 0 と重ならず、低い 3 より先に置ける。
+        var peaks: [NearbyMountain] = []
+        for (i, km) in [0.0, 4.0, 6.0, 8.0].enumerated() {
+            let m = Mountain(id: String(i), name: String(i), latitude: 36, longitude: 137 + km / 90,
+                             elevationM: 3000 - Double(i))
+            peaks.append(NearbyMountain(mountain: m, distanceKm: km, bearingDeg: 90))
+        }
+        let labels = PeakLayout.MapLabels(peaks) { _ in ScreenBox(left: -25, top: -5, right: 25, bottom: 5) }
+        let shape = PeakLayout.LabelShape(radius: 3, iconHalfWidth: 4)
+        let reused = PeakLayout.WideGroups(labels, margin: 0, scale: 10, shape: shape)
+        let direct = PeakLayout.WideGroups(peaks, margin: 0, scale: 10, rotatable: true, shape: shape) {
+            let x = $0.distanceKm * 10
+            return ScreenBox(left: x - 25, top: -5, right: x + 25, bottom: 5)
+        }
+        for groups in [reused, direct] {
+            XCTAssertEqual(Set(groups.representatives.keys), ["0", "2"])
+            XCTAssertEqual(groups.owners, ["1": "0", "3": "2"])
+        }
+    }
+
     func testMapLabelsReuseMeasurementsWithoutChangingGroups() {
         var peaks: [NearbyMountain] = []
         for i in (0..<250).reversed() {
@@ -518,6 +539,7 @@ final class PeakLayoutTests: XCTestCase {
             XCTAssertEqual(direct.ordered, reused.ordered)
             XCTAssertEqual(direct.members, reused.members)
             XCTAssertEqual(direct.owners, reused.owners)
+            XCTAssertEqual(peaks.count, reused.representatives.count + reused.owners.count)
         }
         XCTAssertEqual(peaks.count, calls)
     }

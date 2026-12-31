@@ -594,6 +594,25 @@ class PeakLayoutTest {
     }
 
     @Test
+    fun displacedNeighborDoesNotHideTheNextPeak() {
+        // 0 が 1 を隠す。1 に譲っていた 2 は 0 と重ならず、低い 3 より先に置ける。
+        val peaks = listOf(0.0, 4.0, 6.0, 8.0).mapIndexed { i, km ->
+            NearbyMountain(Mountain("$i", "山$i", 36.0, 137.0 + km / 90, 3000.0 - i), km, 90.0)
+        }
+        val labels = PeakLayout.MapLabels(peaks) { Box(-25f, -5f, 25f, 5f) }
+        val shape = PeakLayout.LabelShape(3f, 4f)
+        val reused = PeakLayout.WideGroups(labels, 0f, 10.0, shape)
+        val direct = PeakLayout.WideGroups(peaks, 0f, 10.0, true, shape) {
+            val x = it.distanceKm.toFloat() * 10
+            Box(x - 25, -5f, x + 25, 5f)
+        }
+        for (groups in listOf(reused, direct)) {
+            assertEquals(setOf("0", "2"), groups.representatives.keys)
+            assertEquals(mapOf("1" to "0", "3" to "2"), groups.owners)
+        }
+    }
+
+    @Test
     fun mapLabelsReuseMeasurementsWithoutChangingGroups() {
         val peaks = (0 until 250).map { i ->
             val m = Mountain("$i", "山$i", 36.0 + i / 20 * 0.01, 137.0 + i % 20 * 0.01,
@@ -617,6 +636,7 @@ class PeakLayoutTest {
             assertEquals(direct.ordered, reused.ordered)
             assertEquals(direct.members, reused.members)
             assertEquals(direct.owners, reused.owners)
+            assertEquals(peaks.size, reused.representatives.size + reused.owners.size)
         }
         assertEquals(peaks.size, calls)
     }
