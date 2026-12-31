@@ -129,7 +129,7 @@ final class OnlineSurfaceTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [OnlineStubProtocol.self]
         let client = OnlineSurfaceClient(session: URLSession(configuration: config), userAgent: "test")
-        let japan = [6, 8].flatMap { SurfaceTiles.covering(PeakData.coverage, z: $0) }
+        let japan = [6, 8].flatMap { SurfaceTiles.covering(BoundingBox(south: 20, west: 122, north: 46, east: 154), z: $0) }
         XCTAssertEqual(japan.count, 601)
         _ = try await client.fetch(.gsiPale, tiles: japan)
         _ = try await client.fetch(.gsiPale, tiles: [SurfaceTile(z: 15, x: 0, y: 1)])

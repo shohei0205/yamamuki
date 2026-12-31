@@ -26,31 +26,14 @@ public struct MapPull: Equatable {
     }
 
     public func constrain(_ observer: MapCenter, from: MapCenter, target: MapCenter,
-                          scale: Double, heading: Double) -> (MapCenter, MapPull) {
+                          scale: Double, heading: Double, coverage: PointCoverage?) -> (MapCenter, MapPull) {
+        guard let coverage else { return (target, MapPull()) }
         // 逆向きに動かした分は、前回の伸びから先に差し引く。
         let point = PanGeometry.pan(observer, viewport: target, dx: x, dy: y, scale: scale, heading: heading)
-        let center = Self.bounded(from, point)
+        let center = coverage.bounded(from, point)
         if center == point { return (center, MapPull()) }
         let wanted = PanGeometry.observerOffset(observer, viewport: point, heading: heading)
         let actual = PanGeometry.observerOffset(observer, viewport: center, heading: heading)
         return (center, MapPull((wanted.x - actual.x) * scale, (actual.y - wanted.y) * scale))
-    }
-
-    // 経度、緯度の順に移動できる区間を求め、境界に沿う動きは残す。
-    static func bounded(_ from: MapCenter, _ point: MapCenter) -> MapCenter {
-        let area = PeakData.coverage
-        // 圏外の現在地から操作し始めたときは、配信範囲に入るまで位置を飛ばさない。
-        guard area.contains(from.latitude, from.longitude),
-              !PeakData.outsideCoverage(Tile.of(from.latitude, from.longitude)) else { return point }
-        var lon = min(area.east, max(area.west, point.longitude))
-        var lat = min(area.north, max(area.south, point.latitude))
-        // 除外タイルは西端と南端を含むので、その手前で止める。
-        for box in PeakData.foreignAreas where from.latitude >= box.south && from.latitude < box.north {
-            lon = from.longitude < box.west ? min(lon, box.west - 1e-9) : max(lon, box.east)
-        }
-        for box in PeakData.foreignAreas where lon >= box.west && lon < box.east {
-            lat = from.latitude < box.south ? min(lat, box.south - 1e-9) : max(lat, box.north)
-        }
-        return MapCenter(lat, lon)
     }
 }

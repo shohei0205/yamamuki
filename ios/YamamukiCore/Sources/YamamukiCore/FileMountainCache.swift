@@ -40,6 +40,18 @@ public actor FileMountainCache: MountainCache {
         }
     }
 
+    public func replaceAll(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws {
+        try await replaceTiles(tiles, mountains: mountains, fetchedAt: fetchedAt)
+        // 新しい区画をすべて書き終えてから、前の版だけにあった区画を消す。
+        let retained = Set(tiles)
+        for url in tileFiles() {
+            guard let tile = tileIndex(of: url), !retained.contains(tile) else { continue }
+            try FileManager.default.removeItem(at: url)
+            fetchedDates.removeValue(forKey: tile)
+            loaded.removeValue(forKey: tile)
+        }
+    }
+
     public func replaceTiles(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws {
         let byTile = Dictionary(grouping: mountains) { Tile.of($0.latitude, $0.longitude) }
         try createDirectory()

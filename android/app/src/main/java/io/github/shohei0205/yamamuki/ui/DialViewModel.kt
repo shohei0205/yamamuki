@@ -356,7 +356,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         val scale = chartHeightPx / state.value.rangeKm
         val heading = state.value.lockedHeading ?: headingDeg
         val target = PanGeometry.pan(base, from, dxPx.toDouble(), dyPx.toDouble(), scale, heading)
-        val (next, pull) = (fling?.mapPull ?: MapPull()).constrain(base, from, target, scale, heading)
+        val (next, pull) = (fling?.mapPull ?: MapPull()).constrain(base, from, target, scale, heading, state.value.peakData?.coverage)
         fling?.mapPull = pull
         if (next.latitude == here.latitude && next.longitude == here.longitude) return
         val point = GeoPoint(next.latitude, next.longitude)
@@ -647,7 +647,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         val from = MapCenter(viewport.latitude, viewport.longitude)
         val target = PanGeometry.transformViewport(base, from, previousMidpoint, midpoint,
             chartHeightPx / current.rangeKm, chartHeightPx / range, heading, nextHeading)
-        val (next, pull) = (fling?.mapPull ?: MapPull()).constrain(base, from, target, chartHeightPx / range, nextHeading)
+        val (next, pull) = (fling?.mapPull ?: MapPull()).constrain(base, from, target, chartHeightPx / range, nextHeading, current.peakData?.coverage)
         fling?.mapPull = pull
         val point = GeoPoint(next.latitude, next.longitude)
         _state.update { it.copy(location = point, rangeKm = range, lockedHeading = nextHeading) }
@@ -666,8 +666,9 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         val center = fetchedCenter ?: return true
         val s = _state.value
         // 広域の先読み幅より短い移動でも、配信地域の境を越えたら警告を判定し直す。
-        if (useNationwide && PeakData.outsideCoverage(Tile.of(center.latitude, center.longitude)) !=
-            PeakData.outsideCoverage(Tile.of(p.latitude, p.longitude))) return true
+        val coverage = s.peakData?.coverage
+        if (useNationwide && coverage != null && coverage.contains(MapCenter(center.latitude, center.longitude)) !=
+            coverage.contains(MapCenter(p.latitude, p.longitude))) return true
         val step = if (s.exploring && !s.panorama) DialGeometry.panRefetchKm(s.rangeKm, fetchedRadiusKm) else 1.0
         return GeoMath.distanceKm(center.latitude, center.longitude, p.latitude, p.longitude) > step
     }
@@ -963,12 +964,16 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         val before = _state.value
         val eye = before.observer ?: here
         val nationwide = useNationwide
-        val ignoreMissing = PeakData.ignoresMissing(here.latitude, here.longitude)
+        // 提供範囲のない旧版では、山のない区画を未取得と区別できない。
+        val area = before.peakData?.coverage
+        val outside = area?.contains(MapCenter(here.latitude, here.longitude)) == false
+        val ignoreMissing: (Tile) -> Boolean = area?.ignoresMissing(here.latitude, here.longitude)
+            ?: { before.peakData != null }
         val box = BoundingBox.around(here.latitude, here.longitude, radius)
         // 移動で変わるのは未取得区画の有無だけ。保存データの更新時は全国分も読み直す。
         if (nationwide && loadedNationwide && finishLoading) {
             val missing = withContext(Dispatchers.Default) { source.isIncomplete(box, ignoreMissing) }
-            _state.update { it.copy(incomplete = missing, loading = false, checkingCoverage = false) }
+            _state.update { it.copy(incomplete = outside || missing, loading = false, checkingCoverage = false) }
             return
         }
         val list = if (nationwide) nationwideMountains() else null
@@ -982,7 +987,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
             val all = if (result != null && eye.latitude == here.latitude && eye.longitude == here.longitude) result.mountains
                 else mountains.map { it.seenFrom(eye.latitude, eye.longitude) }
             val missing = result?.incomplete ?: checkNotNull(coverage).await()
-            mountains to before.withNearby(all).copy(incomplete = missing)
+            mountains to before.withNearby(all).copy(incomplete = outside || missing)
         }
         if (before.settings.peakDataset != dataset || nationwide != useNationwide || (nationwide && list !== nationwideList)) return
         peaks = loaded

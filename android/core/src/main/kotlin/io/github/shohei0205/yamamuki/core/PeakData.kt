@@ -89,6 +89,7 @@ data class InstalledPeakData(
     val dataSha256: String? = null,
     /** 取り込んだときの manifest の SHA-256。端末に残した manifest がこの版のものかを確かめる。 */
     val manifestSha256: String? = null,
+    val coverage: PointCoverage? = null,
     /** 試験版のデータ([PeakManifest.experimental])。記録が無い古い版のアプリで取り込んだときは false。 */
     val experimental: Boolean = false,
 ) {
@@ -284,7 +285,7 @@ object PeakData {
      * 保存データを作る読み込み処理の版。[parseMountains] で読む項目を増やしたり、保存の形を変えたりしたら上げる。
      * 上がると、端末に残した gz から保存データを作り直す([PeakDataUpdater.rebuild])。gz が無ければ、次の確認で取り直す。
      */
-    const val READER_VERSION = 2
+    const val READER_VERSION = 3
 
     /** これより大きいデータは受け取らない。今は約 0.45 MB で、yamamuki-data も 5 MB を超えたら公開を止める。 */
     const val MAX_SIZE_BYTES = 20_000_000L
@@ -372,7 +373,10 @@ object PeakData {
      * 読み仮名が配列(版 6)なら先頭を、別名が {name, nameReading} の配列(版 6)なら name を読む。
      * それ以外の知らない項目は読まない(端末に残した gz には残る)。
      */
-    fun parseMountains(gzip: ByteArray, dataset: PeakDataset = PeakDataset.OSM_PEAKS): List<Mountain> {
+    fun parseMountains(gzip: ByteArray, dataset: PeakDataset = PeakDataset.OSM_PEAKS): List<Mountain> =
+        parsePoints(gzip, dataset).first
+
+    internal fun parsePoints(gzip: ByteArray, dataset: PeakDataset): Pair<List<Mountain>, PointCoverage?> {
         val json = try {
             GZIPInputStream(ByteArrayInputStream(gzip)).use { it.readBytes() }.toString(Charsets.UTF_8)
         } catch (e: java.io.IOException) {
@@ -385,7 +389,7 @@ object PeakData {
         }
         val items = root as? List<*> ?: (root as? Map<*, *>)?.get("points") as? List<*>
             ?: throw PeakDataException("山データが配列でも、points の配列を持つ文書でもありません")
-        return items.mapNotNull { item ->
+        val mountains = items.mapNotNull { item ->
             val m = item as? Map<*, *> ?: return@mapNotNull null
             if ((m["type"] as? String ?: PEAK_TYPE) != PEAK_TYPE) return@mapNotNull null
             val name = (m["name"] as? String)?.trim()?.ifEmpty { null } ?: return@mapNotNull null
@@ -403,6 +407,7 @@ object PeakData {
                 graphic = graphic(m["graphic"]),
             )
         }.distinctBy { it.id }
+        return mountains to PointCoverage.read(root)
     }
 
     /**
@@ -449,63 +454,9 @@ object PeakData {
     /** 地点データ版 5 の、山頂の種別。 */
     private const val PEAK_TYPE = "peak"
 
-    /**
-     * 配信データが対象にする範囲。日本の端の島(沖ノ鳥島・南鳥島・与那国島・択捉島)まで入る矩形。
-     * この範囲のタイル([FOREIGN_AREAS] を除く)はすべて取り込んだデータで置き換えるので、新しい版で消えた山や、以前の版のアプリが取った山は残らない。
-     */
-    val COVERAGE = BoundingBox(south = 20.0, west = 122.0, north = 46.0, east = 154.0)
-
-    /**
-     * [COVERAGE] のうち日本の外の陸地(配信データに山が無い所)。ここのタイルは取得済みにしないので、
-     * 「データがありません」と知らせる。0.5° のタイルの境目にそろえ、日本の島(対馬・宗谷岬・択捉島など)のタイルは含めない。
-     */
-    val FOREIGN_AREAS = listOf(
-        BoundingBox(south = 34.0, west = 122.0, north = 43.0, east = 129.0), // 朝鮮半島・中国の遼東半島と山東半島
-        BoundingBox(south = 35.0, west = 129.0, north = 43.0, east = 130.0), // 朝鮮半島の東岸(釜山から北)
-        BoundingBox(south = 33.0, west = 125.0, north = 34.0, east = 127.0), // 済州島と朝鮮半島の南西の島
-        BoundingBox(south = 37.0, west = 130.5, north = 38.0, east = 131.0), // 鬱陵島
-        BoundingBox(south = 29.0, west = 122.0, north = 31.5, east = 123.0), // 中国の舟山群島
-        BoundingBox(south = 42.0, west = 129.0, north = 46.0, east = 139.0), // ロシアの沿海地方
-        BoundingBox(south = 45.5, west = 142.0, north = 46.0, east = 144.0), // サハリンの南端
-        BoundingBox(south = 45.5, west = 149.0, north = 46.0, east = 154.0), // 得撫島から北の千島列島
-        BoundingBox(south = 20.0, west = 144.5, north = 21.0, east = 146.0), // 北マリアナ諸島の北端
-    )
-
-    /**
-     * 取り込むタイル。[COVERAGE] と山のある範囲を合わせた矩形のタイルを、[FOREIGN_AREAS] を除いてすべて取得済みにする。
-     * 山が 0 件の海のタイルも含めないと、海に近い場所で「一部の山データがありません」と出てしまう。
-     * 山のあるタイルは、[FOREIGN_AREAS] の中でも含める。
-     */
-    fun tilesOf(mountains: List<Mountain>): List<Tile> {
-        if (mountains.isEmpty()) return emptyList()
-        val withMountains = mountains.mapTo(HashSet()) { Tile.of(it.latitude, it.longitude) }
-        return Tile.covering(
-            BoundingBox(
-                south = minOf(COVERAGE.south, mountains.minOf { it.latitude }),
-                west = minOf(COVERAGE.west, mountains.minOf { it.longitude }),
-                north = maxOf(COVERAGE.north, mountains.maxOf { it.latitude }),
-                east = maxOf(COVERAGE.east, mountains.maxOf { it.longitude }),
-            ),
-        ).filter { tile -> tile in withMountains || !isForeign(tile) }
-    }
-
-    /** [Tile.covering] と同じく、北端・東端の座標が属する区画も配信対象に含める。 */
-    fun outsideCoverage(tile: Tile): Boolean {
-        val b = tile.bounds
-        return !COVERAGE.contains(b.south, b.west) || isForeign(tile)
-    }
-
-    /** 中心が配信地域内なら、広域表示や先読みで範囲外にかかった区画は欠落に数えない。 */
-    fun ignoresMissing(latitude: Double, longitude: Double): (Tile) -> Boolean =
-        if (outsideCoverage(Tile.of(latitude, longitude))) { _ -> false } else ::outsideCoverage
-
-    /** タイルの中心が [FOREIGN_AREAS] に入るか。 */
-    fun isForeign(tile: Tile): Boolean {
-        val b = tile.bounds
-        val lat = (b.south + b.north) / 2
-        val lon = (b.west + b.east) / 2
-        return FOREIGN_AREAS.any { it.contains(lat, lon) }
-    }
+    /** 提供範囲と交わる区画と、実際に山が入っている区画。 */
+    fun tilesOf(mountains: List<Mountain>, coverage: PointCoverage?): Set<Tile> =
+        mountains.mapTo(coverage?.tiles.orEmpty().toMutableSet()) { Tile.of(it.latitude, it.longitude) }
 }
 
 /**
@@ -554,9 +505,9 @@ class PeakDataUpdater(
         val manifest = offer.manifest
         val data = source.fetchData(manifest.downloadUrl)
         PeakData.verify(data, manifest)
-        val mountains = PeakData.parseMountains(data, dataset)
+        val (mountains, coverage) = PeakData.parsePoints(data, dataset)
         if (mountains.isEmpty()) throw PeakDataException("山データが空です")
-        cache.replaceTiles(PeakData.tilesOf(mountains), mountains, clock())
+        cache.replaceAll(PeakData.tilesOf(mountains, coverage), mountains, clock())
         // 保存データを作り直せてから置き換える。途中で失敗したら、前の版の組が残る。
         val manifestBytes = offer.manifestBody.toByteArray(Charsets.UTF_8)
         archive?.write(manifestBytes, data)
@@ -570,6 +521,7 @@ class PeakDataUpdater(
             dataSha256 = manifest.sha256,
             manifestSha256 = PeakData.sha256Hex(manifestBytes),
             experimental = manifest.experimental,
+            coverage = coverage,
         )
     }
 
@@ -583,16 +535,16 @@ class PeakDataUpdater(
         val archived = archive?.read() ?: return null
         if (installed.manifestSha256 == null || PeakData.sha256Hex(archived.manifest) != installed.manifestSha256) return null
         if (installed.dataSha256 == null || PeakData.sha256Hex(archived.data) != installed.dataSha256) return null
-        val mountains = try {
+        val (mountains, coverage) = try {
             val manifest = PeakData.parseManifest(archived.manifest.toString(Charsets.UTF_8), dataset)
             PeakData.verify(archived.data, manifest)
-            PeakData.parseMountains(archived.data, dataset)
+            PeakData.parsePoints(archived.data, dataset)
         } catch (e: PeakDataException) {
             return null
         }
         if (mountains.isEmpty()) return null
-        cache.replaceTiles(PeakData.tilesOf(mountains), mountains, clock())
-        return installed.copy(mountainCount = mountains.size, readerVersion = PeakData.READER_VERSION)
+        cache.replaceAll(PeakData.tilesOf(mountains, coverage), mountains, clock())
+        return installed.copy(mountainCount = mountains.size, coverage = coverage, readerVersion = PeakData.READER_VERSION)
     }
 }
 

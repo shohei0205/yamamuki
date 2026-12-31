@@ -18,7 +18,7 @@ class MountainRepositoryTest {
 
     /** 全国の山データとして [mountains] を取り込んだ状態。 */
     private suspend fun installed(vararg mountains: Mountain): InMemoryMountainCache = InMemoryMountainCache().apply {
-        replaceTiles(PeakData.tilesOf(mountains.toList()), mountains.toList(), fetchedAtMillis = 1)
+        replaceTiles(PeakData.tilesOf(mountains.toList(), sampleCoverage), mountains.toList(), fetchedAtMillis = 1)
     }
 
     @Test
@@ -82,16 +82,16 @@ class MountainRepositoryTest {
         val range = DialGeometry.MAX_RANGE_KM
         val radius = DialGeometry.fetchRadiusKm(range) + DialGeometry.panMarginKm(range)
         val box = BoundingBox.around(37.5, 138.0, radius)
-        val ignore = PeakData.ignoresMissing(37.5, 138.0)
+        val ignore = sampleCoverage.ignoresMissing(37.5, 138.0)
         val repo = MountainRepository(installed(fuji))
         assertTrue(repo.isIncomplete(box) { false })
         assertFalse(repo.isIncomplete(box, ignore))
         assertFalse(ignore(Tile.of(46.0, 140.0)))
         assertTrue(ignore(Tile.of(46.5, 140.0)))
-        assertFalse(PeakData.ignoresMissing(47.0, 140.0)(Tile.of(47.0, 140.0)))
+        assertFalse(sampleCoverage.ignoresMissing(47.0, 140.0)(Tile.of(47.0, 140.0)))
 
         val partial = InMemoryMountainCache()
-        val tiles = PeakData.tilesOf(listOf(fuji)) - Tile.of(37.5, 138.0)
+        val tiles = PeakData.tilesOf(listOf(fuji), sampleCoverage) - Tile.of(37.5, 138.0)
         partial.replaceTiles(tiles, listOf(fuji), fetchedAtMillis = 1)
         assertTrue(MountainRepository(partial).isIncomplete(box, ignore))
     }
@@ -105,7 +105,7 @@ class MountainRepositoryTest {
         // 対馬から 50km の範囲には釜山の周りも入る。外国のタイルは欠けたものとして数えない。
         val fromTsushima = repo.mountainsAround(
             34.4, 129.3, 50.0,
-            ignoreMissing = PeakData.ignoresMissing(34.4, 129.3),
+            ignoreMissing = sampleCoverage.ignoresMissing(34.4, 129.3),
         )
         assertFalse(fromTsushima.incomplete)
         assertTrue(repo.mountainsAround(34.4, 129.3, 50.0).incomplete)
@@ -113,7 +113,7 @@ class MountainRepositoryTest {
         // 釜山にいるときは「データがありません」と知らせる。
         val fromBusan = repo.mountainsAround(
             35.1, 129.05, 20.0,
-            ignoreMissing = PeakData.ignoresMissing(35.1, 129.05),
+            ignoreMissing = sampleCoverage.ignoresMissing(35.1, 129.05),
         )
         assertTrue(fromBusan.incomplete)
     }

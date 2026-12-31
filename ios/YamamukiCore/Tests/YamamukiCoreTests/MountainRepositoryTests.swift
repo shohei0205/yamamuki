@@ -17,6 +17,12 @@ private final class InMemoryCache: MountainCache, @unchecked Sendable {
         mountains.values.filter { box.contains($0.latitude, $0.longitude) }
     }
 
+    func replaceAll(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws {
+        self.tiles.removeAll()
+        self.mountains.removeAll()
+        try await replaceTiles(tiles, mountains: mountains, fetchedAt: fetchedAt)
+    }
+
     func replaceTiles(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws {
         let targets = Set(tiles)
         self.mountains = self.mountains.filter { !targets.contains(Tile.of($0.value.latitude, $0.value.longitude)) }
@@ -34,7 +40,7 @@ final class MountainRepositoryTests: XCTestCase {
 
     /// 全国の山データとして `mountains` を取り込んだ状態にする。
     private func install(_ mountains: [Mountain], in cache: MountainCache) async throws {
-        try await cache.replaceTiles(PeakData.tiles(of: mountains), mountains: mountains, fetchedAt: Date(timeIntervalSince1970: 1_000))
+        try await cache.replaceTiles(PeakData.tiles(of: mountains, coverage: sampleCoverage), mountains: mountains, fetchedAt: Date(timeIntervalSince1970: 1_000))
     }
 
     private func temporaryDirectory() -> URL {
@@ -106,6 +112,19 @@ final class MountainRepositoryTests: XCTestCase {
         XCTAssertTrue(fetched.isEmpty, "ファイルからも消えている")
         let empty = try await reopened.mountains(in: BoundingBox.around(lat, lon, radiusKm: 50))
         XCTAssertTrue(empty.isEmpty)
+    }
+
+    func testShrunkCoverageDropsOldTiles() async throws {
+        let dir = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = FileMountainCache(directory: dir)
+        let old = Tile.of(near.latitude, near.longitude)
+        try await cache.replaceAll([old], mountains: [near], fetchedAt: Date())
+        try await cache.replaceAll([Tile.of(far.latitude, far.longitude)], mountains: [far], fetchedAt: Date())
+        let dates = try await cache.fetchedAt([old])
+        XCTAssertTrue(dates.isEmpty)
+        let remaining = await FileMountainCache(directory: dir).allMountains()
+        XCTAssertEqual(remaining, [far])
     }
 
     func testCoverageDatesAfterLoadingAllMountains() async throws {
@@ -187,7 +206,7 @@ final class MountainRepositoryTests: XCTestCase {
         let range = DialGeometry.maxRangeKm
         let radius = DialGeometry.fetchRadiusKm(range) + DialGeometry.panMarginKm(range)
         let box = BoundingBox.around(37.5, 138, radiusKm: radius)
-        let ignore = PeakData.ignoresMissing(latitude: 37.5, longitude: 138)
+        let ignore = sampleCoverage.ignoresMissing(latitude: 37.5, longitude: 138)
         let cache = InMemoryCache()
         try await install([fuji], in: cache)
         let repo = MountainRepository(cache: cache)
@@ -197,7 +216,7 @@ final class MountainRepositoryTests: XCTestCase {
         XCTAssertFalse(complete)
         XCTAssertFalse(ignore(Tile.of(46, 140)))
         XCTAssertTrue(ignore(Tile.of(46.5, 140)))
-        XCTAssertFalse(PeakData.ignoresMissing(latitude: 47, longitude: 140)(Tile.of(47, 140)))
+        XCTAssertFalse(sampleCoverage.ignoresMissing(latitude: 47, longitude: 140)(Tile.of(47, 140)))
 
         cache.tiles[Tile.of(37.5, 138)] = nil
         let partial = try await repo.isIncomplete(box, ignoreMissing: ignore)
@@ -214,7 +233,7 @@ final class MountainRepositoryTests: XCTestCase {
         // 対馬から 50km の範囲には釜山の周りも入る。外国のタイルは欠けたものとして数えない。
         let fromTsushima = try await repo.mountainsAround(
             latitude: 34.4, longitude: 129.3, radiusKm: 50,
-            ignoreMissing: PeakData.ignoresMissing(latitude: 34.4, longitude: 129.3)
+            ignoreMissing: sampleCoverage.ignoresMissing(latitude: 34.4, longitude: 129.3)
         )
         XCTAssertFalse(fromTsushima.incomplete)
         let counted = try await repo.mountainsAround(latitude: 34.4, longitude: 129.3, radiusKm: 50)
@@ -223,7 +242,7 @@ final class MountainRepositoryTests: XCTestCase {
         // 釜山にいるときは「データがありません」と知らせる。
         let fromBusan = try await repo.mountainsAround(
             latitude: 35.1, longitude: 129.05, radiusKm: 20,
-            ignoreMissing: PeakData.ignoresMissing(latitude: 35.1, longitude: 129.05)
+            ignoreMissing: sampleCoverage.ignoresMissing(latitude: 35.1, longitude: 129.05)
         )
         XCTAssertTrue(fromBusan.incomplete)
     }

@@ -10,6 +10,9 @@ public protocol MountainCache: Sendable {
 
     func mountains(in box: BoundingBox) async throws -> [Mountain]
 
+    /// この種類の山と取得済みの区画を、新しい配信内容に入れ替える。
+    func replaceAll(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws
+
     /// 指定タイルの内容を mountains で置き換え、取得時刻を記録する。
     func replaceTiles(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws
 }

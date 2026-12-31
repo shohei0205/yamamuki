@@ -297,9 +297,25 @@ class PeakDataTest {
     }
 
     @Test
+    fun importsAndRebuildsCoverageFromPoints() = runTest {
+        val data = gzip("""{"metadata":{"coverage":{"geometry":${sampleCoverage.encode()}}},"points":$json}""")
+        val cache = InMemoryMountainCache()
+        val updater = PeakDataUpdater(FakeSource(manifest(data = data), data), cache, InMemoryArchive())
+        val installed = updater.update(null).installed
+        assertEquals(sampleCoverage.tiles, installed.coverage?.tiles)
+        assertTrue(Tile.of(40.0, 141.0) in cache.tiles)
+        assertFalse(Tile.of(35.1, 129.05) in cache.tiles)
+        val rebuilt = updater.rebuild(installed.copy(readerVersion = 2, coverage = null))
+        assertEquals(sampleCoverage.tiles, rebuilt?.coverage?.tiles)
+        val legacy = PeakDataUpdater(FakeSource(manifest(), gzip), cache).update(null).installed
+        assertNull(legacy.coverage)
+        assertFalse(Tile.of(40.0, 141.0) in cache.tiles)
+    }
+
+    @Test
     fun tilesCoverSeaBetweenMountains() {
-        val tiles = PeakData.tilesOf(PeakData.parseMountains(gzip))
-        // 北緯 20〜46°・東経 122〜154° の矩形。山のない海のタイルも含む。
+        val tiles = PeakData.tilesOf(PeakData.parseMountains(gzip), sampleCoverage)
+        // 提供範囲に入る海のタイルも含む。
         assertTrue(Tile.of(40.0, 141.0) in tiles)
         assertTrue(Tile.of(20.1, 153.9) in tiles)
         // 日本の外の陸地は含めない(「データがありません」と知らせるため)。
@@ -315,9 +331,9 @@ class PeakDataTest {
         assertTrue(Tile.of(45.3, 148.5) in tiles, "択捉島")
         assertTrue(Tile.of(32.7, 128.8) in tiles, "五島列島")
         // 範囲の外にある山も、その山のタイルまで広げて取り込む。
-        assertTrue(Tile.of(50.2, 160.3) in PeakData.tilesOf(listOf(Mountain("osm:1", "外", 50.2, 160.3, null))))
+        assertTrue(Tile.of(50.2, 160.3) in PeakData.tilesOf(listOf(Mountain("osm:1", "外", 50.2, 160.3, null)), sampleCoverage))
         // 日本の外の陸地でも、山のあるタイルは含める。
-        assertTrue(Tile.of(35.1, 129.05) in PeakData.tilesOf(listOf(Mountain("osm:1", "外", 35.1, 129.05, null))))
+        assertTrue(Tile.of(35.1, 129.05) in PeakData.tilesOf(listOf(Mountain("osm:1", "外", 35.1, 129.05, null)), sampleCoverage))
     }
 
     private class FakeSource(var manifestBody: String, var data: ByteArray, var etag: String? = "\"e1\"") : PeakDataSource {
@@ -346,7 +362,7 @@ class PeakDataTest {
         assertEquals("v1", first.installed.version)
         assertEquals(2, first.installed.mountainCount)
         assertEquals(setOf("osm:3403990450", "osm:12"), cache.mountains.keys)
-        assertEquals(1_000L, cache.tiles[Tile.of(40.0, 141.0)])
+        assertEquals(1_000L, cache.tiles[Tile.of(43.5, 142.9)])
         assertNull(source.sentEtags.single(), "初回は ETag を送らない")
 
         // ETag が同じなら manifest もデータも取り直さない。
@@ -484,7 +500,7 @@ class PeakDataTest {
         val rebuilt = updater.rebuild(oldInstalled())
         assertEquals(oldInstalled().copy(mountainCount = 2, readerVersion = PeakData.READER_VERSION), rebuilt)
         assertEquals(setOf("osm:3403990450", "osm:12"), cache.mountains.keys)
-        assertEquals(2_000L, cache.tiles[Tile.of(40.0, 141.0)])
+        assertEquals(2_000L, cache.tiles[Tile.of(43.5, 142.9)])
         assertTrue(source.sentEtags.isEmpty() && source.dataCalls == 0, "通信しない")
 
         // 作り直したあとは、同じ版なら取り直さない。

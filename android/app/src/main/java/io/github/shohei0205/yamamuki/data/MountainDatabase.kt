@@ -123,6 +123,13 @@ interface MountainDao {
     }
 
     @Transaction
+    suspend fun replaceAll(dataset: String, tiles: List<FetchedTileEntity>, mountains: List<MountainEntity>) {
+        clearAll(dataset)
+        insertMountains(mountains)
+        insertTiles(tiles)
+    }
+
+    @Transaction
     suspend fun replaceTiles(dataset: String, tiles: List<FetchedTileEntity>, mountains: List<MountainEntity>) {
         tiles.forEach { deleteMountainsInTile(dataset, it.tileLat, it.tileLon) }
         insertMountains(mountains)
