@@ -24,7 +24,7 @@ struct SurfaceLayers {
     var wider: SurfaceLayerImage? = nil
     var screens: [ScreenSurface] = []
     var screenMap: SurfaceLayerImage? = nil
-    var water: SurfaceLayerImage? = nil
+    var underlay: SurfaceLayerImage? = nil
 }
 
 struct MapTile: Sendable {
@@ -94,8 +94,8 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
         await wide.make(frame, size: size)
     }
 
-    func water(_ frame: SurfaceFrame, size: Int) async -> CGImage? {
-        await wide.make(frame, size: size, waterOnly: true)?.image
+    func underlay(_ frame: SurfaceFrame, size: Int) async -> CGImage? {
+        await wide.make(frame, size: size, isMapUnderlay: true)?.image
     }
 
     func screen(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport) async -> CGImage? {
@@ -118,11 +118,11 @@ private actor SurfaceImageReader {
         self.decoded = decoded
     }
 
-    func make(_ frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = nil, waterOnly: Bool = false) -> RenderedSurface? {
+    func make(_ frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = nil, isMapUnderlay: Bool = false) -> RenderedSurface? {
         if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
         let preview = size != SurfaceRaster.size
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size, view: view) else { return nil }
-        let shade = hillshade ? source.shade : nil
+        let shade = hillshade && !isMapUnderlay ? source.shade : nil
         var missing = Set<SurfaceTile>()
         func load(_ tile: SurfaceTile) -> SurfaceRaster.TileLayers? {
             SurfaceRaster.tileWithParents(tile, level: level, levels: source.levels) { key, zoom in
@@ -139,11 +139,10 @@ private actor SurfaceImageReader {
             }
         }
         guard !Task.isCancelled, let pixels = try? SurfaceRaster.render(
-            frame, level: level, palette: waterOnly ? .mapUnderlay : .dial, shade: shade,
+            frame, level: level, palette: isMapUnderlay ? .mapUnderlay : .dial, shade: shade,
             size: size, sharpen: !preview, view: view,
             checkCancellation: { try Task.checkCancellation() },
-            // 圏外になったときにも使うので、キャッシュには全レイヤーを残す。
-            tile: { waterOnly ? load($0)?.waterOnly : load($0) }
+            tile: { load($0) }
         ), !Task.isCancelled, let image = makeImage(pixels, size: view?.width ?? size, height: view?.height) else { return nil }
         return RenderedSurface(image: image, complete: true)
     }
@@ -391,7 +390,7 @@ final class SurfaceLayerModel: ObservableObject {
     /// 貼る画像。地表を表示しないあいだと、最初の画像ができるまでは nil。
     @Published private var detail: SurfaceLayerImage?
     @Published private var moving: ScreenSurface?
-    @Published private var water: SurfaceLayerImage?
+    @Published private var underlay: SurfaceLayerImage?
     @Published private var backdrop: ScreenSurface?
     @Published private var screens: [ScreenSurface] = []
     @Published private var screenMap: SurfaceLayerImage?
@@ -400,13 +399,13 @@ final class SurfaceLayerModel: ObservableObject {
     private var widest: SurfaceLayerImage?
     var image: SurfaceLayers? {
         guard detail != nil || preview != nil else {
-            guard online, let water else { return nil }
-            return SurfaceLayers(detail: nil, preview: nil, water: water)
+            guard online, let underlay else { return nil }
+            return SurfaceLayers(detail: nil, preview: nil, underlay: underlay)
         }
         // 下地が一時的に移動先の地図に替わっても、同じズームの画面用タイルは残す。
         func mapLayers(_ base: SurfaceLayerImage) -> SurfaceLayers {
             let retained = screenMap?.frame.radiusKm == base.frame.radiusKm && screenMap?.zoom == base.zoom ? screenMap : nil
-            return SurfaceLayers(detail: base, preview: nil, screenMap: retained, water: water)
+            return SurfaceLayers(detail: base, preview: nil, screenMap: retained, underlay: underlay)
         }
         if let preview, preview.tiles != nil, let view = latest, let lat = view.centerLat, let lon = view.centerLon,
            detail?.complete != true || SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm),
@@ -429,7 +428,7 @@ final class SurfaceLayerModel: ObservableObject {
     private var pendingBackdrop: (SurfaceFrame, Double)?
     private var backdropTask: Task<Void, Never>?
 
-    private func prepareBackdrop(_ source: FileSurfaceRenderer, frame: SurfaceFrame, waterOnly: Bool = false) {
+    private func prepareBackdrop(_ source: FileSurfaceRenderer, frame: SurfaceFrame, isMapUnderlay: Bool = false) {
         guard let range = latest?.rangeKm else { return }
         pendingBackdrop = (frame, range)
         guard backdropTask == nil else { return }
@@ -438,19 +437,19 @@ final class SurfaceLayerModel: ObservableObject {
             defer { if !Task.isCancelled { self.backdropTask = nil } }
             while !Task.isCancelled, let (frame, range) = self.pendingBackdrop {
                 self.pendingBackdrop = nil
-                let old = waterOnly ? self.water?.frame : self.backdrop?.frame
+                let old = isMapUnderlay ? self.underlay?.frame : self.backdrop?.frame
                 if let next = SurfaceRaster.previewFrame(old, lat: frame.centerLat, lon: frame.centerLon, rangeKm: range) {
                     let size = SurfaceRaster.previewSizeForMove(old, next: next)
-                    if waterOnly {
-                        guard let image = await source.water(next, size: size), !Task.isCancelled else { continue }
-                        self.water = SurfaceLayerImage(image: Image(decorative: image, scale: 1), frame: next, complete: true)
+                    if isMapUnderlay {
+                        guard let image = await source.underlay(next, size: size), !Task.isCancelled else { continue }
+                        self.underlay = SurfaceLayerImage(image: Image(decorative: image, scale: 1), frame: next, complete: true)
                         continue
                     }
                     guard let image = await source.preview(next, size: size)?.image, !Task.isCancelled else { continue }
                     let view = SurfaceRaster.backdropViewport(next, size: size)
                     self.backdrop = ScreenSurface(frame: next, view: view, image: Image(decorative: image, scale: 1))
                 }
-                if waterOnly { continue }
+                if isMapUnderlay { continue }
                 if let next = SurfaceRaster.cpuDetailFrame(self.moving?.frame, frame.centerLat, frame.centerLon, range) {
                     let size = 1024
                     guard let image = await source.preview(next, size: size)?.image, !Task.isCancelled else { continue }
@@ -727,7 +726,7 @@ final class SurfaceLayerModel: ObservableObject {
         if key != rendererKey {
             // 地表の種類や地表データが変わったら、作り直す。地表を表示しなくなったら、画像も捨てる。
             rendererKey = key
-            water = nil
+            underlay = nil
             moving = nil
             backdrop = nil
             screens = []
@@ -784,7 +783,7 @@ final class SurfaceLayerModel: ObservableObject {
         }
         guard let frame = request.onlineFrame else { return }
         if !substituted, let local = substituteRenderer as? FileSurfaceRenderer {
-            prepareBackdrop(local, frame: frame, waterOnly: true)
+            prepareBackdrop(local, frame: frame, isMapUnderlay: true)
         }
         let zoom = frame.onlineLevel?.z
         while !Task.isCancelled {
@@ -820,7 +819,7 @@ final class SurfaceLayerModel: ObservableObject {
                     if !substitute {
                         requestPreview()
                         if let local = substituteRenderer as? FileSurfaceRenderer {
-                            prepareBackdrop(local, frame: frame, waterOnly: true)
+                            prepareBackdrop(local, frame: frame, isMapUnderlay: true)
                         }
                     }
                 }

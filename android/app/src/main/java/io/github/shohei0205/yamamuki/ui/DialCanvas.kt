@@ -656,9 +656,9 @@ private fun DrawScope.drawSurface(
             }
         }
     }
-    surface.water?.let { water ->
-        rotate(-water.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
-            paint(water, bounds(water))
+    surface.underlay?.let { underlay ->
+        rotate(-underlay.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            paint(underlay, bounds(underlay))
         }
     }
     val map = detail ?: surface.preview

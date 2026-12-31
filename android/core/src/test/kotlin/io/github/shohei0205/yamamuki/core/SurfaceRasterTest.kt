@@ -12,18 +12,16 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
-    fun mapUnderlayKeepsOnlyWater() {
-        val forest = ByteArray(256) { -1 }
-        assertNull(SurfaceRaster.TileLayers(forest, forest, null).waterOnly())
-        for (amount in listOf(0, 128, 255)) {
-            val tile = SurfaceRaster.TileLayers(forest, forest, ByteArray(256) { amount.toByte() })
-            val pixels = SurfaceRaster.render(SurfaceFrame(0.0, 0.0, 0.1), SurfaceLevel(12, 16),
-                SurfacePalette.MAP_UNDERLAY, null, 32, sharpen = false) { tile.waterOnly() }
-            assertTrue(pixels.all { it ushr 24 == amount })
-            if (amount == 255) assertEquals(0xBAC8D1, pixels.first() and 0xFFFFFF)
-            assertNull(tile.waterOnly()?.hillshade)
-            assertTrue(tile.forest === forest)
-        }
+    fun mapUnderlayUsesGrayForOpenLandAndForest() {
+        fun draw(forest: Int, water: Int?) = SurfaceRaster.render(
+            SurfaceFrame(0.0, 0.0, 0.1), SurfaceLevel(12, 16), SurfacePalette.MAP_UNDERLAY, null, 32, sharpen = false,
+        ) {
+            SurfaceRaster.TileLayers(ByteArray(256) { forest.toByte() }, null, water?.let { amount -> ByteArray(256) { amount.toByte() } })
+        }.first()
+        assertEquals(0xFFE8E8E8.toInt(), draw(0, null))
+        assertEquals(0xFFE8E8E8.toInt(), draw(255, 0))
+        assertEquals(0xFFBAC8D1.toInt(), draw(255, 255))
+        assertEquals(0xFFD1D8DC.toInt(), draw(255, 128))
     }
 
     @Test

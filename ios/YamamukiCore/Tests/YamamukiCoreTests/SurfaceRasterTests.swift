@@ -5,18 +5,19 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
-    func testMapUnderlayKeepsOnlyWater() throws {
-        let forest = [UInt8](repeating: 255, count: 256)
-        XCTAssertNil(SurfaceRaster.TileLayers(forest: forest, hillshade: forest, water: nil).waterOnly)
-        for amount: UInt8 in [0, 128, 255] {
-            let tile = SurfaceRaster.TileLayers(forest: forest, hillshade: forest, water: [UInt8](repeating: amount, count: 256))
+    func testMapUnderlayUsesGrayForOpenLandAndForest() throws {
+        func draw(_ forest: UInt8, _ water: UInt8?) throws -> UInt32 {
             let pixels = try SurfaceRaster.render(SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 0.1),
-                level: SurfaceLevel(z: 12, tilePixels: 16), palette: .mapUnderlay, shade: nil, size: 32, sharpen: false) { _ in tile.waterOnly }
-            XCTAssertTrue(pixels.allSatisfy { $0 >> 24 == UInt32(amount) })
-            if amount == 255 { XCTAssertEqual(pixels[0] & 0xFFFFFF, 0xBAC8D1) }
-            XCTAssertNil(tile.waterOnly?.hillshade)
-            XCTAssertEqual(tile.forest, forest)
+                level: SurfaceLevel(z: 12, tilePixels: 16), palette: .mapUnderlay, shade: nil, size: 32, sharpen: false) { _ in
+                SurfaceRaster.TileLayers(forest: [UInt8](repeating: forest, count: 256), hillshade: nil,
+                                         water: water.map { [UInt8](repeating: $0, count: 256) })
+            }
+            return pixels[0]
         }
+        XCTAssertEqual(try draw(0, nil), 0xFFE8E8E8)
+        XCTAssertEqual(try draw(255, 0), 0xFFE8E8E8)
+        XCTAssertEqual(try draw(255, 255), 0xFFBAC8D1)
+        XCTAssertEqual(try draw(255, 128), 0xFFD1D8DC)
     }
 
     func testZoomBackUsesWidePreviewUntilTheNewOneCoversTheCorners() throws {

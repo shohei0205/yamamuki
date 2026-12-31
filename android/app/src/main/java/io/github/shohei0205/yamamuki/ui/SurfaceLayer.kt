@@ -67,7 +67,7 @@ data class SurfaceLayers(
     val source: SurfaceRenderer? = null,
     val wider: SurfaceImage? = null,
     val connected: Boolean = false,
-    val water: SurfaceImage? = null,
+    val underlay: SurfaceImage? = null,
 ) {
     val substitute get() = detail?.substitute == true
 }
@@ -171,7 +171,7 @@ class FileSurfaceRenderer(file: File, datasetId: String, hillshade: Boolean) : S
     override suspend fun render(frame: SurfaceFrame) = detail.make(frame, SurfaceRaster.SIZE)
     override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int) = wide.make(frame, size)
 
-    internal suspend fun water(frame: SurfaceFrame, size: Int) = wide.make(frame, size, waterOnly = true)
+    internal suspend fun underlay(frame: SurfaceFrame, size: Int) = wide.make(frame, size, isMapUnderlay = true)
 
     internal var screens by mutableStateOf<List<ScreenSurface>>(emptyList())
         private set
@@ -228,15 +228,15 @@ private class SurfaceImageReader(
     private var source: SurfaceTileSource? = null
 
     suspend fun make(
-        frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = null, waterOnly: Boolean = false,
+        frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = null, isMapUnderlay: Boolean = false,
     ): SurfaceImage? = mutex.withLock {
         withContext(Dispatchers.Default) {
             val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
             val preview = size != SurfaceRaster.SIZE
             val level = SurfaceRaster.chooseLevel(source.levels, frame, size, view) ?: return@withContext null
-            val shade = source.shade.takeIf { hillshade }
+            val shade = source.shade.takeIf { hillshade && !isMapUnderlay }
             val missing = mutableSetOf<SurfaceTile>()
-            fun layers(tile: SurfaceTile) = SurfaceRaster.tileWithParents(tile, level, source.levels) { key, zoom ->
+            fun load(tile: SurfaceTile) = SurfaceRaster.tileWithParents(tile, level, source.levels) { key, zoom ->
                 coroutineContext.ensureActive()
                 val coarse = preview || zoom.z < level.z
                 if (key in missing) return@tileWithParents null
@@ -248,9 +248,7 @@ private class SurfaceImageReader(
                     null
                 }
             }
-            // 圏外になったときにも使うので、キャッシュには全レイヤーを残す。
-            fun load(tile: SurfaceTile) = if (waterOnly) layers(tile)?.waterOnly() else layers(tile)
-            val palette = if (waterOnly) SurfacePalette.MAP_UNDERLAY else SurfacePalette.DIAL
+            val palette = if (isMapUnderlay) SurfacePalette.MAP_UNDERLAY else SurfacePalette.DIAL
             val pixels = if (view != null) {
                 SurfaceRaster.renderViewport(frame, level, palette, shade, view, ::load)
             } else if (preview) {
@@ -565,20 +563,20 @@ fun rememberSurfaceImage(
         if (centerLat != null && centerLon != null) Viewport(centerLat, centerLon, rangeKm) else null,
     )
     val local = (renderer as? SubstitutingSurfaceRenderer)?.offline as? FileSurfaceRenderer
-    var water by remember(local) { mutableStateOf<SurfaceImage?>(null) }
+    var underlay by remember(local) { mutableStateOf<SurfaceImage?>(null) }
     if (local != null && image?.substitute != true) {
-        // 通信を待たずに広域の水域を作り、移動中も範囲内なら使い回す。
+        // 通信を待たずに広域の下地を作り、移動中も範囲内なら使い回す。
         LaunchedEffect(local) {
             snapshotFlow { view }.conflate().collect { v ->
                 if (v == null) return@collect
-                val old = water?.frame
+                val old = underlay?.frame
                 val next = SurfaceRaster.previewFrame(old, v.lat, v.lon, v.rangeKm) ?: return@collect
                 try {
-                    local.water(next, SurfaceRaster.previewSizeForMove(old, next))?.let { water = it }
+                    local.underlay(next, SurfaceRaster.previewSizeForMove(old, next))?.let { underlay = it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "地図の下に描く水域を読み込めませんでした", e)
+                    Log.w(TAG, "地図の下地を読み込めませんでした", e)
                 }
             }
         }
@@ -673,11 +671,11 @@ fun rememberSurfaceImage(
     if (background?.tiles != null && centerLat != null && centerLon != null &&
         (image?.complete != true || SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) &&
         !SurfaceRaster.needsRender(background.frame, centerLat, centerLon, rangeKm)
-    ) return SurfaceLayers(background, null, map, water = water, connected = connected && image?.tiles != null && background.zoom == onlineFrame?.onlineLevel?.z)
-    if (image?.tiles != null) return SurfaceLayers(image, null, map, water = water, connected = connected && image?.zoom == onlineFrame?.onlineLevel?.z)
+    ) return SurfaceLayers(background, null, map, underlay = underlay, connected = connected && image?.tiles != null && background.zoom == onlineFrame?.onlineLevel?.z)
+    if (image?.tiles != null) return SurfaceLayers(image, null, map, underlay = underlay, connected = connected && image?.zoom == onlineFrame?.onlineLevel?.z)
     val wider = widest?.takeIf { it !== background && it.substitute == (image?.substitute == true) }
-    return if (image == null && background == null && water == null) null
-    else SurfaceLayers(image, background, renderer, wider, water = water)
+    return if (image == null && background == null && underlay == null) null
+    else SurfaceLayers(image, background, renderer, wider, underlay = underlay)
 }
 
 @Composable

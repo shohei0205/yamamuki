@@ -521,10 +521,10 @@ struct DialCanvasView: View, Animatable {
                 }
             }
         }
-        if let water = surface.water, let image = water.image {
+        if let underlay = surface.underlay, let image = underlay.image {
             var background = ctx
-            background.rotate(by: .degrees(-imageHeading(water, location)))
-            background.draw(image, in: bounds(water))
+            background.rotate(by: .degrees(-imageHeading(underlay, location)))
+            background.draw(image, in: bounds(underlay))
         }
         if let layer = surface.detail ?? surface.preview, layer.tiles != nil {
             drawMap(layer, in: ctx, skip: Set(surface.screenMap?.drawTiles?.map { $0.mesh.tile } ?? []))
