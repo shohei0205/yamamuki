@@ -183,6 +183,7 @@ import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
 import android.view.accessibility.AccessibilityManager
 import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
+import io.github.shohei0205.yamamuki.core.PanoramaPeak
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.HeadingTurn
@@ -534,21 +535,15 @@ fun DialScreen(
     val panoramaPanning = panorama && (panoramaDragging || fling.panning)
     SideEffect { panoramaBuilder?.panning = panoramaPanning }
     val manualMode by remember { derivedStateOf { panoramaManualHeading != null } }
-    var bearingHint by remember { mutableStateOf<Pair<MapCenter, PanoramaAim>?>(null) }
-    val hintAim = bearingHint?.second?.takeUnless { panorama || state.panorama }
+    // 描画のたびに画面を作り直さず、2D に切り替えるときだけ最後の山頂の位置を調べる。
+    val lastView = remember(panorama, panoramaImage?.grid) { LastPanoramaView() }
+    var bearingHint by remember { mutableStateOf<PanoramaBearing?>(null) }
+    val hintAim = bearingHint?.aim?.takeUnless { panorama || state.panorama }
     val hintOpacity = remember(hintAim) { Animatable(1f) }
-    val touchOpacity = remember(hintAim) { Animatable(1f) }
-    var hintTouched by remember { mutableStateOf(false) }
-    LaunchedEffect(hintAim, hintTouched) {
-        if (hintAim != null && hintTouched) {
-            touchOpacity.animateTo(0f, tween(250, easing = LinearEasing))
-            bearingHint = null
-        }
-    }
     LaunchedEffect(hintAim) {
         if (hintAim != null) {
-            delay(1000)
-            hintOpacity.animateTo(0f, tween(2000, easing = LinearEasing))
+            delay(PanGeometry.FAN_HOLD_MS.toLong())
+            hintOpacity.animateTo(0f, tween(PanGeometry.FAN_FADE_MS, easing = LinearEasing))
             bearingHint = null
         }
     }
@@ -722,12 +717,6 @@ fun DialScreen(
                 if (showSearch) return@onSizeChanged
                 canvasHeight = it.height / density.density.toDouble()
                 canvasWidth = it.width / density.density.toDouble()
-            }
-            .pointerInput(panorama) {
-                if (!panorama) awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    if (bearingHint != null) hintTouched = true
-                }
             }
             .pointerInput(landscape, previewBar) {
                 // 触れたことだけを見て、動きは眺望の操作や山名の札・バーに任せる。
@@ -983,6 +972,7 @@ fun DialScreen(
             prepareDetail = { panoramaImage, target -> panoramaBuilder?.prefetch(panoramaImage, target) },
             renderDetail = { panoramaImage, view, previous -> panoramaBuilder?.renderDetail(panoramaImage, view, previous) },
             bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
+            onViewDrawn = lastView::record,
             chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),
             modifier = Modifier.fillMaxSize(),
         ) else if (dialReady) DialCanvas(
@@ -1017,7 +1007,7 @@ fun DialScreen(
             mapShown = mapShown,
             originBottom = originBottom,
             bearingHint = bearingHint?.takeIf { hintAim != null },
-            hintOpacity = { PanGeometry.fanOpacity(hintOpacity.value.toDouble(), touchOpacity.value.toDouble()).toFloat() },
+            hintOpacity = { hintOpacity.value },
         )
         // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す。広告を入れないビルドでは何も出さない(build.gradle.kts の ads)。
         // 横画面プレビューは、低い画面で眺望を広く見せるため、広告を出さない。
@@ -1223,8 +1213,10 @@ fun DialScreen(
                         // 眺望の作成後に移動していても、見ていた地点を使う。作成中なら視点を直接使う。
                         val origin = panoramaImage?.let { MapCenter(it.latitude, it.longitude) }
                             ?: state.observer?.let { MapCenter(it.latitude, it.longitude) }
-                        hintTouched = false
-                        bearingHint = origin?.let { it to PanoramaAim(manual, displayedFov()) }
+                        bearingHint = origin?.let {
+                            val distance = lastView.farthestKm() ?: panoramaDistanceKm.toDouble()
+                            PanoramaBearing(it, PanoramaAim(manual, displayedFov()), distance)
+                        }
                     }
                     surfaceViewModel.setPanorama(!panorama)
                 },
@@ -2310,4 +2302,18 @@ private fun PermissionRequest(onRequest: () -> Unit, modifier: Modifier = Modifi
         Text(stringResource(R.string.dial_permission_message_with_hint), textAlign = TextAlign.Center)
         Button(onClick = onRequest) { Text(stringResource(R.string.dial_permission_allow)) }
     }
+}
+
+private class LastPanoramaView {
+    private var screen: PanoramaScreen? = null
+    private var height = 0.0
+    private var peaks = emptyList<PanoramaPeak>()
+
+    fun record(screen: PanoramaScreen, height: Double, peaks: List<PanoramaPeak>) {
+        this.screen = screen
+        this.height = height
+        this.peaks = peaks
+    }
+
+    fun farthestKm() = screen?.let { PanGeometry.farthestPeakKm(it, height, peaks) }
 }

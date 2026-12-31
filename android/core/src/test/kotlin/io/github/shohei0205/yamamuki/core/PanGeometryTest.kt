@@ -6,6 +6,26 @@ package io.github.shohei0205.yamamuki.core
 import kotlin.test.*
 
 class PanGeometryTest {
+    @Test fun fanUsesFarthestSummitInsideScreen() {
+        val screen = PanoramaScreen(100.0, 355.0, 5.0, 40.0, 2.0)
+        fun peak(km: Double, bearing: Double, angle: Double) = PanoramaPeak(
+            NearbyMountain(Mountain("m", "山", 0.0, 0.0, 1000.0), km, bearing), angle, 1.0)
+        val outside = listOf(peak(90.0, 6.0, 0.0), peak(80.0, 344.0, 0.0),
+            peak(70.0, 355.0, 4.1), peak(60.0, 355.0, -6.1))
+        assertNull(PanGeometry.farthestPeakKm(screen, 100.0, outside))
+        val peaks = outside + listOf(peak(10.0, 350.0, 0.0), peak(42.75, 5.0, -6.0), peak(20.0, 355.0, 0.0))
+        assertEquals(42.75, PanGeometry.farthestPeakKm(screen, 100.0, peaks))
+        assertEquals(20.0, PanGeometry.farthestPeakKm(screen.copy(pxPerDeg = 10.0), 100.0, peaks.takeLast(3)))
+    }
+
+    @Test fun fanRadiusFollowsDistanceAndZoom() {
+        assertEquals(15.0, PanGeometry.fanRadius(30.0, 0.5))
+        assertEquals(25.0, PanGeometry.fanRadius(50.0, 0.5))
+        assertEquals(70.0, PanGeometry.fanRadius(140.0, 0.5))
+        assertEquals(100.0, PanGeometry.fanRadius(200.0, 0.5))
+        assertEquals(2000.0, PanGeometry.fanRadius(200.0, 10.0))
+    }
+
     @Test fun fanOnRotatedMapStartsAwayFromCenter() {
         val aim = PanoramaAim(90.0, 60.0)
         val offset = PlanOffset(40.0, 150.0)
@@ -27,11 +47,9 @@ class PanGeometryTest {
         assertEquals(-120.0, PanGeometry.fanStartDeg(PanoramaAim(90.0, 60.0), 90.0))
     }
 
-    @Test fun touchFadeNeverRestoresFadingFan() {
-        assertEquals(0.4, PanGeometry.fanOpacity(0.4, 1.0))
-        assertEquals(0.2, PanGeometry.fanOpacity(0.4, 0.5))
-        assertEquals(0.0, PanGeometry.fanOpacity(0.4, 0.0))
-        assertEquals(0.0, PanGeometry.fanOpacity(0.0, 0.5))
+    @Test fun fanFadesOnTheOriginalScheduleDuringMapOperations() {
+        assertEquals(1000, PanGeometry.FAN_HOLD_MS)
+        assertEquals(3000, PanGeometry.FAN_HOLD_MS + PanGeometry.FAN_FADE_MS)
     }
 
     @Test fun fanMatchesPanoramaAcrossNorthAndAfterZoom() {

@@ -5,6 +5,29 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanGeometryTests: XCTestCase {
+    func testFanUsesFarthestSummitInsideScreen() {
+        let screen = PanoramaScreen(widthPx: 100, headingDeg: 355, pxPerDeg: 5, horizonY: 40, verticalScale: 2)
+        func peak(_ km: Double, _ bearing: Double, _ angle: Double) -> PanoramaPeak {
+            let mountain = Mountain(id: "m", name: "山", latitude: 0, longitude: 0, elevationM: 1000)
+            let nearby = NearbyMountain(mountain: mountain, distanceKm: km, bearingDeg: bearing)
+            return PanoramaPeak(peak: nearby, angleDeg: angle, apparentDeg: 1)
+        }
+        let outside = [peak(90, 6, 0), peak(80, 344, 0), peak(70, 355, 4.1), peak(60, 355, -6.1)]
+        XCTAssertNil(PanGeometry.farthestPeakKm(screen: screen, height: 100, visible: outside))
+        let peaks = [peak(10, 350, 0), peak(42.75, 5, -6), peak(20, 355, 0)]
+        XCTAssertEqual(PanGeometry.farthestPeakKm(screen: screen, height: 100, visible: outside + peaks), 42.75)
+        let zoom = PanoramaScreen(widthPx: 100, headingDeg: 355, pxPerDeg: 10, horizonY: 40, verticalScale: 2)
+        XCTAssertEqual(PanGeometry.farthestPeakKm(screen: zoom, height: 100, visible: peaks), 20)
+    }
+
+    func testFanRadiusFollowsDistanceAndZoom() {
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 30, pxPerKm: 0.5), 15)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 50, pxPerKm: 0.5), 25)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 140, pxPerKm: 0.5), 70)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 200, pxPerKm: 0.5), 100)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 200, pxPerKm: 10), 2000)
+    }
+
     func testFanOnRotatedMapStartsAwayFromCenter() {
         let aim = PanoramaAim(headingDeg: 90, fovDeg: 60)
         let offset = PlanOffset(x: 40, y: 150)
@@ -29,11 +52,9 @@ final class PanGeometryTests: XCTestCase {
         XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60), mapHeading: 90), -120)
     }
 
-    func testTouchFadeNeverRestoresFadingFan() {
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 1), 0.4)
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 0.5), 0.2)
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 0), 0)
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0, touchOpacity: 0.5), 0)
+    func testFanFadesOnTheOriginalScheduleDuringMapOperations() {
+        XCTAssertEqual(PanGeometry.fanHoldMs, 1000)
+        XCTAssertEqual(PanGeometry.fanHoldMs + PanGeometry.fanFadeMs, 3000)
     }
 
     func testFanMatchesPanoramaAcrossNorthAndAfterZoom() {
