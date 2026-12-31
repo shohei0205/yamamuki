@@ -82,6 +82,8 @@ public actor OnlineSurfaceClient {
     private let session: URLSession
     private let userAgent: String
     private let maxCachedTiles: Int
+    private let maxCachedBytes: Int
+    private var cachedBytes = 0
     private let parallelism: Int
     private let allowed: @Sendable () -> Bool
     // タイルを使うたびに全件を探さずに済むよう、使用順の前後の URL を覚える。
@@ -95,14 +97,17 @@ public actor OnlineSurfaceClient {
     private var newest: URL?
 
     /// - Parameter session: ファイルに残さないよう、既定はディスクのキャッシュを持たない通信を使う。
+    /// - Parameter maxCachedBytes: 圧縮画像の合計バイト数の上限。画像のない 404 も枚数には数える。
     /// - Parameter maxCachedTiles: メモリに覚えておくタイルの枚数の上限。
     /// - Parameter allowed: 今、通信してよいか(Wi-Fi 接続時だけ取る設定)。1 枚ごとに確かめる。false のあいだは、覚えているタイルだけを
     ///   返し、ほかは取れなかったものとして数える。
     public init(session: URLSession = OnlineSurfaceClient.makeSession(), userAgent: String = "yamamuki-ios",
-                maxCachedTiles: Int = 4096, parallelism: Int = 6, allowed: @escaping @Sendable () -> Bool = { true }) {
+                maxCachedTiles: Int = 4096, parallelism: Int = 6, maxCachedBytes: Int = 64 * 1024 * 1024,
+                allowed: @escaping @Sendable () -> Bool = { true }) {
         self.session = session
         self.userAgent = userAgent
         self.maxCachedTiles = maxCachedTiles
+        self.maxCachedBytes = maxCachedBytes
         self.parallelism = parallelism
         self.allowed = allowed
     }
@@ -196,14 +201,17 @@ public actor OnlineSurfaceClient {
 
     private func store(_ url: URL, _ data: Data) {
         remove(url)
+        guard data.count <= maxCachedBytes, maxCachedTiles > 0 else { return }
+        cachedBytes += data.count
         if let newest { cache[newest]?.newer = url } else { oldest = url }
         cache[url] = Entry(data: data, older: newest, newer: nil)
         newest = url
-        if cache.count > maxCachedTiles, let oldest { remove(oldest) }
+        while cachedBytes > maxCachedBytes || cache.count > maxCachedTiles, let oldest { remove(oldest) }
     }
 
     private func remove(_ url: URL) {
         guard let entry = cache.removeValue(forKey: url) else { return }
+        cachedBytes -= entry.data.count
         if let older = entry.older { cache[older]?.newer = entry.newer } else { oldest = entry.newer }
         if let newer = entry.newer { cache[newer]?.older = entry.older } else { newest = entry.older }
     }

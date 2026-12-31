@@ -65,6 +65,7 @@ enum class OnlineSurface(val id: String, private val path: String, private val e
  * [OnlineSurface] のタイルを取る。取ったタイルは、アプリを開いているあいだだけメモリに覚えておき、拡縮や少しの移動で
  * 取り直さないようにする。ファイルには保存しない(オフライン用のキャッシュは持たない)。
  *
+ * @param maxCachedBytes 圧縮画像の合計バイト数の上限。画像のない 404 も枚数には数える。
  * @param maxCachedTiles メモリに覚えておくタイルの枚数の上限。古く使ったものから捨てる。
  * @param allowed 今、通信してよいか(Wi-Fi 接続時だけ取る設定)。1 枚ごとに確かめる。false のあいだは、覚えているタイルだけを返し、
  *   ほかは取れなかったものとして数える。
@@ -74,12 +75,26 @@ class OnlineSurfaceClient(
     private val userAgent: String,
     private val maxCachedTiles: Int = 4096,
     parallelism: Int = 6,
+    private val maxCachedBytes: Long = 64L * 1024 * 1024,
     private val allowed: () -> Boolean = { true },
 ) {
     /** 取ったタイルの画像。最後に使った順に並ぶ。タイルが無かった(404)ときは空の配列。 */
-    private val cache = object : LinkedHashMap<String, ByteArray>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > maxCachedTiles
+    private val cache = LinkedHashMap<String, ByteArray>()
+    private var cachedBytes = 0L
+
+    private fun store(url: String, bytes: ByteArray) = synchronized(cache) {
+        // 同じ URL の通信が重なっても、古い画像を二重に数えない。
+        cachedBytes -= cache.remove(url)?.size ?: 0
+        if (bytes.size > maxCachedBytes || maxCachedTiles <= 0) return@synchronized
+        cache[url] = bytes
+        cachedBytes += bytes.size
+        val entries = cache.values.iterator()
+        while (cachedBytes > maxCachedBytes || cache.size > maxCachedTiles) {
+            cachedBytes -= entries.next().size
+            entries.remove()
+        }
     }
+
     // 広域画像では使用順を変えずに必要な分だけ読む。通常の読み出しでは末尾に移す。
     private fun cached(url: String): ByteArray? = cache.remove(url)?.also { cache[url] = it }
 
@@ -142,7 +157,7 @@ class OnlineSurfaceClient(
             response.status == HttpStatusCode.NotFound -> ByteArray(0)
             else -> throw IllegalStateException("タイル $url の取得に失敗(HTTP ${response.status.value})")
         }
-        synchronized(cache) { cache[url] = bytes }
+        store(url, bytes)
         if (bytes.isNotEmpty()) onTile?.invoke()
         return bytes
     }

@@ -126,6 +126,23 @@ class OnlineSurfaceTest {
     }
 
     @Test
+    fun cacheBoundsCompressedBytesAndSkipsOversizedTiles() = runTest {
+        val client = OnlineSurfaceClient(HttpClient(MockEngine { request ->
+            respond(ByteArray(request.url.encodedPath.substringAfterLast('/').substringBefore('.').toInt()))
+        }), "test", maxCachedBytes = 6)
+        val map = OnlineSurface.GSI_PALE
+        val (a, b, c, large, oversized) = listOf(2, 2, 2, 5, 7).mapIndexed { x, size -> SurfaceTile(15, x, size) }
+        val tiles = listOf(a, b, c, large, oversized)
+        for (tile in listOf(a, b, c)) client.fetch(map, listOf(tile))
+        assertEquals(setOf(a, b, c), client.cachedTiles(map, tiles).keys)
+        client.fetch(map, listOf(large))
+        assertEquals(setOf(large), client.cachedTiles(map, tiles).keys)
+        val result = client.fetch(map, listOf(oversized))
+        assertEquals(7, result.tiles[oversized]?.size)
+        assertEquals(setOf(large), client.cachedTiles(map, tiles).keys)
+    }
+
+    @Test
     fun cacheEvictsByLastUseRegardlessOfZoom() = runTest {
         val client = OnlineSurfaceClient(HttpClient(MockEngine { respond(byteArrayOf(1)) }), "test", maxCachedTiles = 2)
         val map = OnlineSurface.GSI_PALE
