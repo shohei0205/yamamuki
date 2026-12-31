@@ -37,18 +37,6 @@ object PanGeometry {
     const val FAN_HOLD_MS = 1000
     const val FAN_FADE_MS = 2000
 
-    /** 眺望の視点から画面上の正面方向へ引いた線が地図の端に届くまでの移動量。下が正。 */
-    fun bearingTip(heading: Double, halfWidth: Double, halfHeight: Double,
-        fromCenter: PlanOffset = PlanOffset(0.0, 0.0)): PlanOffset {
-        val angle = Math.toRadians(heading)
-        val x = sin(angle)
-        val y = -cos(angle)
-        val width = halfWidth - sign(x) * fromCenter.x
-        val height = halfHeight - sign(y) * fromCenter.y
-        val scale = max(abs(x) / width.coerceAtLeast(1.0), abs(y) / height.coerceAtLeast(1.0))
-        return PlanOffset(x / scale, y / scale)
-    }
-
     /** 北が上とみなす角度の幅。 */
     const val NORTH_UP_TOLERANCE_DEG = 0.5
 

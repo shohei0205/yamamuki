@@ -28,19 +28,7 @@ final class PanGeometryTests: XCTestCase {
         XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 200, pxPerKm: 10), 2000)
     }
 
-    func testFanOnRotatedMapStartsAwayFromCenter() {
-        let aim = PanoramaAim(headingDeg: 90, fovDeg: 60)
-        let offset = PlanOffset(x: 40, y: 150)
-        XCTAssertEqual(PanGeometry.fanStartDeg(aim, mapHeading: 90), -120)
-        func tip(_ heading: Double) -> PlanOffset {
-            PanGeometry.bearingTip(aim.headingDeg - heading, halfWidth: 100, halfHeight: 200, fromCenter: offset)
-        }
-        XCTAssertEqual(tip(90).y, -350, accuracy: 1e-8)
-        XCTAssertEqual(tip(0).x, 60, accuracy: 1e-8)
-        XCTAssertEqual(tip(180).x, -140, accuracy: 1e-8)
-    }
-
-    func testFanFollowsMapWhileFading() {
+    func testFanFollowsMapPanAndRotation() {
         for origin in [tokyo, MapCenter(35.7, 139.8)] {
             let viewport = PanGeometry.centeredViewport(origin, heading: 0, rangeKm: range800, canvasHeight: 800)
             let moved = PanGeometry.pan(tokyo, viewport: viewport, dx: 73, dy: -42, scale: 10, heading: 0)
@@ -52,9 +40,9 @@ final class PanGeometryTests: XCTestCase {
         XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60), mapHeading: 90), -120)
     }
 
-    func testFanFadesOnTheOriginalScheduleDuringMapOperations() {
+    func testFanHoldAndFadeDurations() {
         XCTAssertEqual(PanGeometry.fanHoldMs, 1000)
-        XCTAssertEqual(PanGeometry.fanHoldMs + PanGeometry.fanFadeMs, 3000)
+        XCTAssertEqual(PanGeometry.fanFadeMs, 2000)
     }
 
     func testFanMatchesPanoramaAcrossNorthAndAfterZoom() {
@@ -63,14 +51,6 @@ final class PanGeometryTests: XCTestCase {
         aim.fovDeg = 15
         XCTAssertEqual(PanGeometry.fanStartDeg(aim), 252.5)
         XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60)), -30)
-    }
-
-    func testBearingTipKeepsDirectionWithinMap() {
-        let ne = PanGeometry.bearingTip(45, halfWidth: 100, halfHeight: 200)
-        XCTAssertEqual(ne.x, 100, accuracy: 1e-8)
-        XCTAssertEqual(ne.y, -100, accuracy: 1e-8)
-        XCTAssertEqual(PanGeometry.bearingTip(180, halfWidth: 100, halfHeight: 200).y, 200, accuracy: 1e-8)
-        XCTAssertEqual(PanGeometry.bearingTip(270, halfWidth: 100, halfHeight: 200).x, -100, accuracy: 1e-8)
     }
 
     private let tokyo = MapCenter(35.696, 139.814)
