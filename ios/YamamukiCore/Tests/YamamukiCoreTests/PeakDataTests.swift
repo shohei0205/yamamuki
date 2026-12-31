@@ -39,6 +39,12 @@ private final class MemoryCache: MountainCache, @unchecked Sendable {
         mountains.values.filter { box.contains($0.latitude, $0.longitude) }
     }
 
+    func replaceAll(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws {
+        self.tiles.removeAll()
+        self.mountains.removeAll()
+        try await replaceTiles(tiles, mountains: mountains, fetchedAt: fetchedAt)
+    }
+
     func replaceTiles(_ tiles: [Tile], mountains: [Mountain], fetchedAt: Date) async throws {
         let targets = Set(tiles)
         self.mountains = self.mountains.filter { !targets.contains(Tile.of($0.value.latitude, $0.value.longitude)) }
@@ -319,8 +325,8 @@ final class PeakDataTests: XCTestCase {
     }
 
     func testTilesCoverSeaBetweenMountains() throws {
-        let tiles = PeakData.tiles(of: try PeakData.parseMountains(gzip))
-        // 北緯 20〜46°・東経 122〜154° の矩形。山のない海のタイルも含む。
+        let tiles = PeakData.tiles(of: try PeakData.parseMountains(gzip), coverage: sampleCoverage)
+        // 提供範囲に入る海のタイルも含む。
         XCTAssertTrue(tiles.contains(Tile.of(40.0, 141.0)))
         XCTAssertTrue(tiles.contains(Tile.of(20.1, 153.9)))
         // 日本の外の陸地は含めない(「データがありません」と知らせるため)。
@@ -337,10 +343,32 @@ final class PeakDataTests: XCTestCase {
         XCTAssertTrue(tiles.contains(Tile.of(32.7, 128.8)), "五島列島")
         // 範囲の外にある山も、その山のタイルまで広げて取り込む。
         let outside = Mountain(id: "osm:1", name: "外", latitude: 50.2, longitude: 160.3, elevationM: nil)
-        XCTAssertTrue(PeakData.tiles(of: [outside]).contains(Tile.of(50.2, 160.3)))
+        XCTAssertTrue(PeakData.tiles(of: [outside], coverage: sampleCoverage).contains(Tile.of(50.2, 160.3)))
         // 日本の外の陸地でも、山のあるタイルは含める。
         let busan = Mountain(id: "osm:1", name: "外", latitude: 35.1, longitude: 129.05, elevationM: nil)
-        XCTAssertTrue(PeakData.tiles(of: [busan]).contains(Tile.of(35.1, 129.05)))
+        XCTAssertTrue(PeakData.tiles(of: [busan], coverage: sampleCoverage).contains(Tile.of(35.1, 129.05)))
+    }
+
+    func testImportsAndRebuildsCoverageFromPoints() async throws {
+        // sampleCoverage と山 1 件を含む地点 JSON。
+        let data = Data(base64Encoded: "H4sIAAAAAAACCl2QSwqDMBBA956izDoEE6NtvEF33YuLUIMImoimBZEcykP1Hp1Yoeqs3psfyczQaacq5RTkMzztWw+q1oFrbbE0TIHd1GMOHradamuAYKMdqsYop0fIiyK6YBSMc8LjkhQsFX8QWQCxh5SKFRmV8mxrUyIpX3Fb/HNGb2uR7TERVAbkkp4l2eSKw0fhmxwQXxyVpfeeQG8b48LPZrBjd68gZwSM6sIRPsuCB2iVa9yrwkSSoVlTb8pE7Ev/BW7WDTpXAQAA")!
+        let cache = MemoryCache()
+        let source = FakeSource(manifest: manifestV6(data: data), data: data)
+        let updater = PeakDataUpdater(source: source, cache: cache, archive: MemoryArchive())
+        guard case .updated(var installed) = try await updater.update(installed: nil) else { return XCTFail() }
+        XCTAssertEqual(sampleCoverage, installed.coverage)
+        XCTAssertNotNil(cache.tiles[Tile.of(40, 141)])
+        XCTAssertNil(cache.tiles[Tile.of(35.1, 129.05)])
+        installed.readerVersion = 2
+        installed.coverage = nil
+        let rebuilt = try await updater.rebuild(installed: installed)
+        XCTAssertEqual(sampleCoverage, rebuilt?.coverage)
+        let legacy = PeakDataUpdater(source: FakeSource(manifest: manifest(), data: gzip), cache: cache)
+        guard case .updated(let old) = try await legacy.update(installed: nil) else { return XCTFail() }
+        XCTAssertNil(old.coverage)
+        XCTAssertEqual(old.effectiveCoverage, PointCoverage.fallback)
+        XCTAssertNotNil(cache.tiles[Tile.of(40, 141)])
+        XCTAssertNil(cache.tiles[Tile.of(20.1, 153.9)])
     }
 
     func testImportsIntoCacheAndSkipsWhenUnchanged() async throws {
@@ -354,7 +382,7 @@ final class PeakDataTests: XCTestCase {
         XCTAssertEqual(installed.version, "v1")
         XCTAssertEqual(installed.mountainCount, 2)
         XCTAssertEqual(Set(cache.mountains.keys), ["osm:3403990450", "osm:12"])
-        XCTAssertEqual(cache.tiles[Tile.of(40.0, 141.0)], now)
+        XCTAssertEqual(cache.tiles[Tile.of(43.5, 142.9)], now)
         XCTAssertEqual(source.sentEtags, [nil], "初回は ETag を送らない")
 
         // ETag が同じなら manifest もデータも取り直さない。
@@ -492,7 +520,7 @@ final class PeakDataTests: XCTestCase {
         expected.readerVersion = PeakData.readerVersion
         XCTAssertEqual(rebuilt, expected)
         XCTAssertEqual(Set(cache.mountains.keys), ["osm:3403990450", "osm:12"])
-        XCTAssertEqual(cache.tiles[Tile.of(40.0, 141.0)], now)
+        XCTAssertEqual(cache.tiles[Tile.of(43.5, 142.9)], now)
         XCTAssertTrue(source.sentEtags.isEmpty && source.dataCalls == 0, "通信しない")
 
         // 作り直したあとは、同じ版なら取り直さない。

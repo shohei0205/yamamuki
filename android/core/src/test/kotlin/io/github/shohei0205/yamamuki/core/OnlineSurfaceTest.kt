@@ -115,7 +115,7 @@ class OnlineSurfaceTest {
         val engine = MockEngine { respond(byteArrayOf(1, 2, 3)) }
         val client = OnlineSurfaceClient(HttpClient(engine), userAgent = "test")
         val map = OnlineSurface.GSI_PALE
-        val japan = listOf(6, 8).flatMap { SurfaceTiles.covering(PeakData.COVERAGE, it) }
+        val japan = listOf(6, 8).flatMap { SurfaceTiles.covering(BoundingBox(20.0, 122.0, 46.0, 154.0), it) }
         assertEquals(601, japan.size)
         for (batch in japan.chunked(40)) client.fetch(map, batch)
         client.fetch(map, listOf(SurfaceTile(15, 0, 1)))

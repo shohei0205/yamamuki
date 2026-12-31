@@ -10,6 +10,9 @@ interface MountainCache {
 
     suspend fun mountainsIn(box: BoundingBox): List<Mountain>
 
+    /** この種類の山と取得済みの区画を、新しい配信内容に入れ替える。 */
+    suspend fun replaceAll(tiles: Collection<Tile>, mountains: List<Mountain>, fetchedAtMillis: Long)
+
     /** 指定タイルの内容を mountains で置き換え、取得時刻を記録する。 */
     suspend fun replaceTiles(tiles: Collection<Tile>, mountains: List<Mountain>, fetchedAtMillis: Long)
 }

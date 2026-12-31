@@ -6,8 +6,10 @@ package io.github.shohei0205.yamamuki.data
 import android.app.Application
 import androidx.room.Room
 import io.github.shohei0205.yamamuki.core.BoundingBox
+import io.github.shohei0205.yamamuki.core.InstalledPeakData
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.PeakDataset
+import io.github.shohei0205.yamamuki.core.PointCoverage
 import io.github.shohei0205.yamamuki.core.PointGraphic
 import io.github.shohei0205.yamamuki.core.Tile
 import kotlinx.coroutines.runBlocking
@@ -37,6 +39,32 @@ class RoomMountainCacheTest {
     @After
     fun tearDown() {
         database.close()
+    }
+
+    @Test
+    fun storesCoveragePerDatasetAndClearsItWithTheRecord() {
+        val area = PointCoverage.decode("""{"type":"Polygon","coordinates":[[[1,1],[2,1],[1,2],[1,1]]]}""")
+        val store = PeakDataStore(context, PeakDataset.OSM_PEAKS)
+        val record = InstalledPeakData("v", "", 1, null, 0, coverage = area)
+        store.save(record)
+        assertEquals(area.tiles, PeakDataStore(context, PeakDataset.OSM_PEAKS).load()?.coverage?.tiles)
+        assertEquals(null, PeakDataStore(context, PeakDataset.GSI_PEAKS).load()?.coverage)
+        store.save(record.copy(coverage = null))
+        assertEquals(null, store.load()?.coverage)
+        store.clear()
+    }
+
+    @Test
+    fun shrunkCoverageDropsOldTilesOnlyForThisDataset() = runBlocking {
+        val gsi = RoomMountainCache(database.mountainDao(), PeakDataset.GSI_PEAKS)
+        val old = Mountain("old", "山", 35.0, 140.0, null)
+        val tile = Tile.of(old.latitude, old.longitude)
+        for (target in listOf(cache, gsi)) target.replaceAll(listOf(tile), listOf(old), 1)
+        cache.replaceAll(listOf(Tile.of(36.0, 140.0)), emptyList(), 2)
+        assertEquals(0, cache.count())
+        assertEquals(emptyMap<Tile, Long>(), cache.fetchedAt(listOf(tile)))
+        assertEquals(listOf(old), gsi.allMountains())
+        assertEquals(mapOf(tile to 1L), gsi.fetchedAt(listOf(tile)))
     }
 
     @Test

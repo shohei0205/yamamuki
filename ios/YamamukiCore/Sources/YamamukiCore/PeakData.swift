@@ -74,12 +74,14 @@ public struct InstalledPeakData: Codable, Equatable, Sendable {
     public var manifestSha256: String?
     /// 試験版のデータ(`PeakManifest.experimental`)。記録が無い古い版のアプリで取り込んだときは false。
     public var experimental: Bool
+    public var coverage: PointCoverage?
+    public var effectiveCoverage: PointCoverage { coverage ?? .fallback }
 
     /// データを作った日(UTC)。「2026/10/07」の形。`version` から読めなければ nil。
     public var releaseDate: String? { PeakData.releaseDate(version) }
 
     public init(version: String, sourceTimestamp: String, mountainCount: Int, manifestEtag: String?, installedAt: Date,
-                readerVersion: Int = 0, dataSha256: String? = nil, manifestSha256: String? = nil, experimental: Bool = false) {
+                readerVersion: Int = 0, dataSha256: String? = nil, manifestSha256: String? = nil, experimental: Bool = false, coverage: PointCoverage? = nil) {
         self.version = version
         self.sourceTimestamp = sourceTimestamp
         self.mountainCount = mountainCount
@@ -89,11 +91,12 @@ public struct InstalledPeakData: Codable, Equatable, Sendable {
         self.dataSha256 = dataSha256
         self.manifestSha256 = manifestSha256
         self.experimental = experimental
+        self.coverage = coverage
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, sourceTimestamp, mountainCount, manifestEtag, installedAt, readerVersion, dataSha256, manifestSha256
-        case experimental
+        case experimental, coverage
     }
 
     /// 読み込み処理の版と SHA-256 を記録していない、古い版のアプリが保存した記録も読む。
@@ -107,6 +110,7 @@ public struct InstalledPeakData: Codable, Equatable, Sendable {
         readerVersion = try c.decodeIfPresent(Int.self, forKey: .readerVersion) ?? 0
         dataSha256 = try c.decodeIfPresent(String.self, forKey: .dataSha256)
         manifestSha256 = try c.decodeIfPresent(String.self, forKey: .manifestSha256)
+        coverage = try c.decodeIfPresent(PointCoverage.self, forKey: .coverage)
         experimental = try c.decodeIfPresent(Bool.self, forKey: .experimental) ?? false
     }
 }
@@ -267,28 +271,10 @@ public enum PeakData {
 
     /// 保存データを作る読み込み処理の版。`parseMountains` で読む項目を増やしたり、保存の形を変えたりしたら上げる。
     /// 上がると、端末に残した gz から保存データを作り直す(`PeakDataUpdater.rebuild`)。gz が無ければ、次の確認で取り直す。
-    public static let readerVersion = 2
+    public static let readerVersion = 4
 
     /// これより大きいデータは受け取らない。今は約 0.45 MB で、yamamuki-data も 5 MB を超えたら公開を止める。
     public static let maxSizeBytes = 20_000_000
-
-    /// 配信データが対象にする範囲。日本の端の島(沖ノ鳥島・南鳥島・与那国島・択捉島)まで入る矩形。
-    /// この範囲のタイル(`foreignAreas` を除く)はすべて取り込んだデータで置き換えるので、新しい版で消えた山や、以前の版のアプリが取った山は残らない。
-    public static let coverage = BoundingBox(south: 20.0, west: 122.0, north: 46.0, east: 154.0)
-
-    /// `coverage` のうち日本の外の陸地(配信データに山が無い所)。ここのタイルは取得済みにしないので、
-    /// 「データがありません」と知らせる。0.5° のタイルの境目にそろえ、日本の島(対馬・宗谷岬・択捉島など)のタイルは含めない。
-    public static let foreignAreas = [
-        BoundingBox(south: 34.0, west: 122.0, north: 43.0, east: 129.0), // 朝鮮半島・中国の遼東半島と山東半島
-        BoundingBox(south: 35.0, west: 129.0, north: 43.0, east: 130.0), // 朝鮮半島の東岸(釜山から北)
-        BoundingBox(south: 33.0, west: 125.0, north: 34.0, east: 127.0), // 済州島と朝鮮半島の南西の島
-        BoundingBox(south: 37.0, west: 130.5, north: 38.0, east: 131.0), // 鬱陵島
-        BoundingBox(south: 29.0, west: 122.0, north: 31.5, east: 123.0), // 中国の舟山群島
-        BoundingBox(south: 42.0, west: 129.0, north: 46.0, east: 139.0), // ロシアの沿海地方
-        BoundingBox(south: 45.5, west: 142.0, north: 46.0, east: 144.0), // サハリンの南端
-        BoundingBox(south: 45.5, west: 149.0, north: 46.0, east: 154.0), // 得撫島から北の千島列島
-        BoundingBox(south: 20.0, west: 144.5, north: 21.0, east: 146.0), // 北マリアナ諸島の北端
-    ]
 
     /// `dataset` の manifest を読む。
     public static func parseManifest(_ body: Data, dataset: PeakDataset = .osmPeaks) throws -> PeakManifest {
@@ -415,13 +401,17 @@ public enum PeakData {
     /// 読み仮名が配列(版 6)なら先頭を、別名が {name, nameReading} の配列(版 6)なら name を読む。
     /// それ以外の知らない項目は読まない(端末に残した gz には残る)。
     public static func parseMountains(_ gzip: Data, dataset: PeakDataset = .osmPeaks) throws -> [Mountain] {
+        try parsePoints(gzip, dataset: dataset).mountains
+    }
+
+    static func parsePoints(_ gzip: Data, dataset: PeakDataset) throws -> (mountains: [Mountain], coverage: PointCoverage?) {
         let json = try gunzip(gzip)
         let root = try? JSONSerialization.jsonObject(with: json)
         guard let items = root as? [Any] ?? (root as? [String: Any])?["points"] as? [Any] else {
             throw PeakDataError("山データを読めません")
         }
         var seen = Set<String>()
-        return items.compactMap { item -> Mountain? in
+        let mountains = items.compactMap { item -> Mountain? in
             guard let m = item as? [String: Any],
                   (m["type"] as? String ?? peakType) == peakType,
                   let id = pointId(of: m, dataset: dataset),
@@ -439,6 +429,7 @@ public enum PeakData {
                             tags: names(m["tags"]),
                             graphic: graphic(m["graphic"]))
         }
+        return (mountains, try PointCoverage.read(root))
     }
 
     /// 前後の空白を除いた文字列。文字列でないか空なら nil。
@@ -525,38 +516,11 @@ public enum PeakData {
         #endif
     }
 
-    /// 取り込むタイル。`coverage` と山のある範囲を合わせた矩形のタイルを、`foreignAreas` を除いてすべて取得済みにする。
-    /// 山が 0 件の海のタイルも含めないと、海に近い場所で「一部の山データがありません」と出てしまう。
-    /// 山のあるタイルは、`foreignAreas` の中でも含める。
-    public static func tiles(of mountains: [Mountain]) -> [Tile] {
-        guard !mountains.isEmpty else { return [] }
-        let withMountains = Set(mountains.map { Tile.of($0.latitude, $0.longitude) })
-        return Tile.covering(BoundingBox(
-            south: min(coverage.south, mountains.map(\.latitude).min()!),
-            west: min(coverage.west, mountains.map(\.longitude).min()!),
-            north: max(coverage.north, mountains.map(\.latitude).max()!),
-            east: max(coverage.east, mountains.map(\.longitude).max()!)
-        )).filter { withMountains.contains($0) || !isForeign($0) }
-    }
-
-    /// Tile.covering と同じく、北端・東端の座標が属する区画も配信対象に含める。
-    public static func outsideCoverage(_ tile: Tile) -> Bool {
-        let b = tile.bounds
-        return !coverage.contains(b.south, b.west) || isForeign(tile)
-    }
-
-    /// 中心が配信地域内なら、広域表示や先読みで範囲外にかかった区画は欠落に数えない。
-    public static func ignoresMissing(latitude: Double, longitude: Double) -> @Sendable (Tile) -> Bool {
-        if outsideCoverage(Tile.of(latitude, longitude)) { return { _ in false } }
-        return { PeakData.outsideCoverage($0) }
-    }
-
-    /// タイルの中心が `foreignAreas` に入るか。
-    public static func isForeign(_ tile: Tile) -> Bool {
-        let b = tile.bounds
-        let lat = (b.south + b.north) / 2
-        let lon = (b.west + b.east) / 2
-        return foreignAreas.contains { $0.contains(lat, lon) }
+    /// 提供範囲と交わる区画と、実際に山が入っている区画。
+    public static func tiles(of mountains: [Mountain], coverage: PointCoverage?) -> [Tile] {
+        var tiles = (coverage ?? .fallback).tiles
+        for mountain in mountains { tiles.insert(Tile.of(mountain.latitude, mountain.longitude)) }
+        return Array(tiles)
     }
 }
 
@@ -618,9 +582,9 @@ public struct PeakDataUpdater: Sendable {
         let manifest = offer.manifest
         let data = try await source.fetchData(manifest.downloadUrl)
         try PeakData.verify(data, against: manifest)
-        let mountains = try PeakData.parseMountains(data, dataset: dataset)
+        let (mountains, coverage) = try PeakData.parsePoints(data, dataset: dataset)
         guard !mountains.isEmpty else { throw PeakDataError("山データが空です") }
-        try await cache.replaceTiles(PeakData.tiles(of: mountains), mountains: mountains, fetchedAt: clock())
+        try await cache.replaceAll(PeakData.tiles(of: mountains, coverage: coverage), mountains: mountains, fetchedAt: clock())
         // 保存データを作り直せてから置き換える。途中で失敗したら、前の版の組が残る。
         await archive?.write(manifest: offer.manifestBody, data: data)
         return InstalledPeakData(
@@ -632,7 +596,8 @@ public struct PeakDataUpdater: Sendable {
             readerVersion: PeakData.readerVersion,
             dataSha256: manifest.sha256,
             manifestSha256: PeakData.sha256Hex(offer.manifestBody),
-            experimental: manifest.experimental
+            experimental: manifest.experimental,
+            coverage: coverage
         )
     }
 
@@ -646,8 +611,10 @@ public struct PeakDataUpdater: Sendable {
               let sha256 = installed.dataSha256, PeakData.sha256Hex(archived.data) == sha256,
               let manifest = try? PeakData.parseManifest(archived.manifest, dataset: dataset),
               (try? PeakData.verify(archived.data, against: manifest)) != nil,
-              let mountains = try? PeakData.parseMountains(archived.data, dataset: dataset), !mountains.isEmpty else { return nil }
-        try await cache.replaceTiles(PeakData.tiles(of: mountains), mountains: mountains, fetchedAt: clock())
+              let points = try? PeakData.parsePoints(archived.data, dataset: dataset), !points.mountains.isEmpty else { return nil }
+        let (mountains, coverage) = points
+        installed.coverage = coverage
+        try await cache.replaceAll(PeakData.tiles(of: mountains, coverage: coverage), mountains: mountains, fetchedAt: clock())
         installed.mountainCount = mountains.count
         installed.readerVersion = PeakData.readerVersion
         return installed

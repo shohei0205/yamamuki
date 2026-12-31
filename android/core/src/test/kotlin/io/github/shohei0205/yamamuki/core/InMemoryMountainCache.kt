@@ -13,6 +13,12 @@ class InMemoryMountainCache : MountainCache {
     override suspend fun mountainsIn(box: BoundingBox): List<Mountain> =
         mountains.values.filter { box.contains(it.latitude, it.longitude) }
 
+    override suspend fun replaceAll(tiles: Collection<Tile>, mountains: List<Mountain>, fetchedAtMillis: Long) {
+        this.tiles.clear()
+        this.mountains.clear()
+        replaceTiles(tiles, mountains, fetchedAtMillis)
+    }
+
     override suspend fun replaceTiles(tiles: Collection<Tile>, mountains: List<Mountain>, fetchedAtMillis: Long) {
         val set = tiles.toSet()
         this.mountains.values.removeAll { Tile.of(it.latitude, it.longitude) in set }

@@ -5,6 +5,7 @@ package io.github.shohei0205.yamamuki.ui
 
 import androidx.compose.runtime.BroadcastFrameClock
 import io.github.shohei0205.yamamuki.core.EdgePull
+import io.github.shohei0205.yamamuki.core.MapPull
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,29 @@ import org.junit.Test
 class FlingRunnerTest {
     private val clock = BroadcastFrameClock()
     private val runner = FlingRunner(CoroutineScope(Dispatchers.Unconfined + clock))
+
+    @Test
+    fun mapFlingStopsAtBoundaryAndResumesReturnAfterTouch() {
+        var steps = 0
+        runner.start(PlanOffset(1500.0, 0.0)) { dx, dy ->
+            steps++
+            runner.mapPull = MapPull(dx, dy)
+        }
+        clock.sendFrame(0)
+        clock.sendFrame(20_000_000)
+        clock.sendFrame(40_000_000)
+        clock.sendFrame(90_000_000)
+        runner.touchDown()
+        val paused = runner.mapPull
+        assertTrue(paused.x > 0)
+        clock.sendFrame(600_000_000)
+        assertEquals(paused, runner.mapPull)
+        runner.finishGesture()
+        clock.sendFrame(700_000_000)
+        clock.sendFrame(1_200_000_000)
+        assertEquals(MapPull(), runner.mapPull)
+        assertEquals(1, steps)
+    }
 
     @Test
     fun touchPausesZoomAndReleaseResumesIt() {

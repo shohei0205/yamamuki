@@ -163,6 +163,7 @@ struct DialView: View {
                         // 双眼鏡の位置。検索位置モードでは選んだ山頂。
                         observerLocation: model.observer,
                         viewportLocation: model.location,
+                        windowSize: fullSize(geometry),
                         compass: model,
                         headingUp: !model.exploring,
                         tapeHidden: manualChrome ? 1 : 0,

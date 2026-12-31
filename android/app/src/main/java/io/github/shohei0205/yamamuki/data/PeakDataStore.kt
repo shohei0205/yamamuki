@@ -8,6 +8,7 @@ import io.github.shohei0205.yamamuki.core.FilePeakDataArchive
 import io.github.shohei0205.yamamuki.core.InstalledPeakData
 import io.github.shohei0205.yamamuki.core.PeakDataArchive
 import io.github.shohei0205.yamamuki.core.PeakDataset
+import io.github.shohei0205.yamamuki.core.PointCoverage
 import java.io.File
 
 /**
@@ -33,6 +34,7 @@ class PeakDataStore(context: Context, val dataset: PeakDataset) {
             readerVersion = prefs.getInt(KEY_READER_VERSION, 0),
             dataSha256 = prefs.getString(KEY_DATA_SHA256, null),
             manifestSha256 = prefs.getString(KEY_MANIFEST_SHA256, null),
+            coverage = prefs.getString(KEY_COVERAGE, null)?.let { runCatching { PointCoverage.decode(it) }.getOrNull() },
             experimental = prefs.getBoolean(KEY_EXPERIMENTAL, false),
         )
     }
@@ -48,6 +50,7 @@ class PeakDataStore(context: Context, val dataset: PeakDataset) {
             .putString(KEY_DATA_SHA256, data.dataSha256)
             .putString(KEY_MANIFEST_SHA256, data.manifestSha256)
             .putBoolean(KEY_EXPERIMENTAL, data.experimental)
+            .putString(KEY_COVERAGE, data.coverage?.encode())
             .apply()
     }
 
@@ -79,12 +82,13 @@ class PeakDataStore(context: Context, val dataset: PeakDataset) {
         const val KEY_READER_VERSION = "reader_version"
         const val KEY_DATA_SHA256 = "data_sha256"
         const val KEY_MANIFEST_SHA256 = "manifest_sha256"
+        const val KEY_COVERAGE = "point_coverage"
         const val KEY_EXPERIMENTAL = "experimental"
         const val KEY_UPDATE_FOUND = "update_found"
 
         val RECORD_KEYS = listOf(
             KEY_VERSION, KEY_SOURCE_TIMESTAMP, KEY_MOUNTAIN_COUNT, KEY_ETAG, KEY_INSTALLED_AT, KEY_READER_VERSION,
-            KEY_DATA_SHA256, KEY_MANIFEST_SHA256, KEY_EXPERIMENTAL, KEY_UPDATE_FOUND,
+            KEY_DATA_SHA256, KEY_MANIFEST_SHA256, KEY_EXPERIMENTAL, KEY_UPDATE_FOUND, KEY_COVERAGE,
         )
 
         /** osm-peaks は 0.7.0 までの名前のまま。 */

@@ -43,6 +43,14 @@ class RoomMountainCache(private val dao: MountainDao, val dataset: PeakDataset) 
         return TagGroups.of(dao.tagColumns(id).map(converter::toList))
     }
 
+    override suspend fun replaceAll(tiles: Collection<Tile>, mountains: List<Mountain>, fetchedAtMillis: Long) {
+        dao.replaceAll(
+            dataset = id,
+            tiles = tiles.map { FetchedTileEntity(id, it.latIndex, it.lonIndex, fetchedAtMillis) },
+            mountains = mountains.map { it.toEntity(id) },
+        )
+    }
+
     override suspend fun replaceTiles(tiles: Collection<Tile>, mountains: List<Mountain>, fetchedAtMillis: Long) {
         dao.replaceTiles(
             dataset = id,

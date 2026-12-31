@@ -12,6 +12,7 @@ final class FlingRunner: NSObject, ObservableObject {
     private let panClock = FrameClock()
     var isRunning: Bool { zoomClock.isRunning || panClock.isRunning }
 
+    @Published var mapPull = MapPull()
     var mapRotation = MapRotation()
     @Published private(set) var zoomPull = EdgePull()
     @Published private(set) var tiltPull = EdgePull()
@@ -32,6 +33,7 @@ final class FlingRunner: NSObject, ObservableObject {
     }
 
     func start(velocity: PlanOffset, step: @escaping (Double, Double) -> Void) {
+        guard mapPull == MapPull() else { return }
         let fling = Fling(velocity: velocity)
         var last = PlanOffset(x: 0, y: 0)
         run(duration: fling?.durationS ?? 0, zoom: false) { time, returning in
@@ -67,6 +69,17 @@ final class FlingRunner: NSObject, ObservableObject {
     func finishGesture() {
         settleTilt()
         settleZoom()
+        settleMap()
+    }
+
+    private func settleMap() {
+        guard mapPull != MapPull(), !isRunning else { return }
+        let initial = mapPull
+        panClock.start { [weak self] time in
+            guard let self else { return }
+            self.mapPull = initial.returning(time)
+            if self.mapPull == MapPull() { self.panClock.stop() }
+        }
     }
 
     private func settleTilt() {
@@ -79,6 +92,7 @@ final class FlingRunner: NSObject, ObservableObject {
 
     func stop() {
         touchDown()
+        if mapPull != MapPull() { mapPull = MapPull() }
         if zoomPull.distance != 0 { zoomPull = EdgePull() }
         if tiltPull.distance != 0 { tiltPull = EdgePull() }
     }
@@ -94,6 +108,11 @@ final class FlingRunner: NSObject, ObservableObject {
             guard let self else { clock?.stop(); return }
             guard time > previous else { return }
             let (delta, other) = step(time, hit.isFinite)
+            if !zoom && self.mapPull != MapPull() {
+                clock?.stop()
+                self.settleMap()
+                return
+            }
             if previous == 0 && hit == 0 { speed = delta / time }
             let pull = zoom ? self.zoomPull : self.tiltPull
             if !hit.isFinite && pull.distance != 0 {
@@ -107,6 +126,7 @@ final class FlingRunner: NSObject, ObservableObject {
                 if zoom { self.zoomPull = next } else { self.tiltPull = next }
                 if next.distance == 0 && !other { clock?.stop() }
             } else if time >= duration { clock?.stop() }
+            if clock?.isRunning == false { self.settleMap() }
         }
     }
 }
