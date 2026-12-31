@@ -215,12 +215,15 @@ fun DialCanvas(
     originBottom: Dp = DialGeometry.ORIGIN_BOTTOM_DP.dp,
     bearingHint: Pair<MapCenter, PanoramaAim>? = null,
     hintOpacity: () -> Float = { 1f },
+    paused: Boolean = false,
 ) {
     val styles = remember(textScale) { DialTextStyles(textScale) }
     val texts = rememberDialTexts()
     val textMeasurer = rememberTextMeasurer(cacheSize = 512)
     val hitTargets = remember { HitTargets() }
     val peakSelection = remember { PeakSelection() }
+    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    if (paused) return
     // 山名をふわっと出し入れしている間だけ、毎フレーム描き直す。
     var frameTick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(peakSelection.fading) {
@@ -241,7 +244,6 @@ fun DialCanvas(
             }
         }
     }
-    var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val lat = viewportLatitude ?: latitude
     val lon = viewportLongitude ?: longitude
     val local = surface?.source as? FileSurfaceRenderer
