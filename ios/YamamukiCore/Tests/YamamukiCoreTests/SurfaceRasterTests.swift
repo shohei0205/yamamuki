@@ -5,6 +5,19 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testMapUnderlayKeepsOnlyWater() throws {
+        let forest = [UInt8](repeating: 255, count: 256)
+        XCTAssertNil(SurfaceRaster.TileLayers(forest: forest, hillshade: forest, water: nil).waterOnly)
+        for amount: UInt8 in [0, 128, 255] {
+            let tile = SurfaceRaster.TileLayers(forest: forest, hillshade: forest, water: [UInt8](repeating: amount, count: 256))
+            let pixels = try SurfaceRaster.render(SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 0.1),
+                level: SurfaceLevel(z: 12, tilePixels: 16), palette: .dial, shade: nil, size: 32, sharpen: false) { _ in tile.waterOnly }
+            XCTAssertTrue(pixels.allSatisfy { $0 >> 24 == UInt32(amount) })
+            XCTAssertNil(tile.waterOnly?.hillshade)
+            XCTAssertEqual(tile.forest, forest)
+        }
+    }
+
     func testZoomBackUsesWidePreviewUntilTheNewOneCoversTheCorners() throws {
         let wide = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 36, lon: 138, rangeKm: 320))
         let close = try XCTUnwrap(SurfaceRaster.previewFrame(wide, lat: 36, lon: 138, rangeKm: 2))

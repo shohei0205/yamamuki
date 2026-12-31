@@ -656,8 +656,14 @@ private fun DrawScope.drawSurface(
             }
         }
     }
+    surface.water?.let { water ->
+        rotate(-water.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            paint(water, bounds(water))
+        }
+    }
     val map = detail ?: surface.preview
-    if (map?.tiles != null) {
+    if (map == null) return
+    if (map.tiles != null) {
         drawMap(map, screenMap?.drawTiles?.mapTo(mutableSetOf()) { it.mesh.tile } ?: emptySet())
         // 移動で地図の中心が変わるため、画面用タイルは作成時の原点から投影する。
         if (screenMap != null) drawMap(screenMap)

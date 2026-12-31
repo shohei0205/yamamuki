@@ -521,6 +521,11 @@ struct DialCanvasView: View, Animatable {
                 }
             }
         }
+        if let water = surface.water, let image = water.image {
+            var background = ctx
+            background.rotate(by: .degrees(-imageHeading(water, location)))
+            background.draw(image, in: bounds(water))
+        }
         if let layer = surface.detail ?? surface.preview, layer.tiles != nil {
             drawMap(layer, in: ctx, skip: Set(surface.screenMap?.drawTiles?.map { $0.mesh.tile } ?? []))
             // 移動で地図の中心が変わるため、高精細タイルは作成時の原点から投影する。

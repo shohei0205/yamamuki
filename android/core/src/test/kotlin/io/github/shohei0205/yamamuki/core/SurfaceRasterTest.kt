@@ -12,6 +12,20 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun mapUnderlayKeepsOnlyWater() {
+        val forest = ByteArray(256) { -1 }
+        assertNull(SurfaceRaster.TileLayers(forest, forest, null).waterOnly())
+        for (amount in listOf(0, 128, 255)) {
+            val tile = SurfaceRaster.TileLayers(forest, forest, ByteArray(256) { amount.toByte() })
+            val pixels = SurfaceRaster.render(SurfaceFrame(0.0, 0.0, 0.1), SurfaceLevel(12, 16),
+                SurfacePalette.DIAL, null, 32, sharpen = false) { tile.waterOnly() }
+            assertTrue(pixels.all { it ushr 24 == amount })
+            assertNull(tile.waterOnly()?.hillshade)
+            assertTrue(tile.forest === forest)
+        }
+    }
+
+    @Test
     fun zoomBackUsesWidePreviewUntilTheNewOneCoversTheCorners() {
         val wide = requireNotNull(SurfaceRaster.previewFrame(null, 36.0, 138.0, 320.0))
         val close = requireNotNull(SurfaceRaster.previewFrame(wide, 36.0, 138.0, 2.0))

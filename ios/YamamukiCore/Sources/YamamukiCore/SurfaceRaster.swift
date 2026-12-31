@@ -266,6 +266,11 @@ public enum SurfaceRaster {
             self.hillshade = hillshade
             self.water = water
         }
+
+        // オンライン地図の下地では、陸地を透明にして水域の濃さだけを残す。
+        public var waterOnly: TileLayers? {
+            water.map { TileLayers(forest: nil, hillshade: nil, water: $0) }
+        }
     }
 
     // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。

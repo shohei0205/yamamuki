@@ -246,7 +246,10 @@ object SurfaceRaster {
     private const val GAIN_ONE = 256
 
     /** 1 枚のタイルの、森林・陰影・水域の濃さ(1 画素 1 バイト、0〜255)。無いレイヤーは null。 */
-    class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?)
+    class TileLayers(val forest: ByteArray?, val hillshade: ByteArray?, val water: ByteArray?) {
+        // オンライン地図の下地では、陸地を透明にして水域の濃さだけを残す。
+        fun waterOnly(): TileLayers? = water?.let { TileLayers(null, null, it) }
+    }
 
     // 水面の濃い場所では中州が埋まらないよう、周囲 3×3 の最高濃度の 55% を境にする。
     // 細い川では 34/255 まで下げる。境界を 128 にそろえてから画素間を補間する。
