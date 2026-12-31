@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import io.github.shohei0205.yamamuki.core.EdgePull
 import io.github.shohei0205.yamamuki.core.Fling
+import io.github.shohei0205.yamamuki.core.MapPull
 import io.github.shohei0205.yamamuki.core.MapRotation
 import io.github.shohei0205.yamamuki.core.PinchFling
 import io.github.shohei0205.yamamuki.core.PlanOffset
@@ -33,6 +34,7 @@ class FlingRunner(private val scope: CoroutineScope) {
         pause()
     }
 
+    var mapPull by mutableStateOf(MapPull())
     var mapRotation = MapRotation()
         private set
     var zoomPull by mutableStateOf(EdgePull())
@@ -68,6 +70,20 @@ class FlingRunner(private val scope: CoroutineScope) {
     fun finishGesture() {
         settleTilt()
         settleZoom()
+        settleMap()
+    }
+
+    private fun settleMap() {
+        if (mapPull == MapPull() || zoomJob?.isActive == true || panJob?.isActive == true) return
+        val initial = mapPull
+        val job = scope.launch {
+            val began = withFrameNanos { it }
+            do {
+                mapPull = initial.returning(withFrameNanos { (it - began) / 1e9 })
+            } while (mapPull != MapPull())
+        }
+        panJob = job
+        job.invokeOnCompletion { if (panJob === job) panJob = null }
     }
 
     private fun settleTilt() {
@@ -80,11 +96,13 @@ class FlingRunner(private val scope: CoroutineScope) {
 
     fun stop() {
         pause()
+        mapPull = MapPull()
         zoomPull = EdgePull()
         tiltPull = EdgePull()
     }
 
     fun start(velocity: PlanOffset, step: (Double, Double) -> Unit) {
+        if (mapPull != MapPull()) return
         val fling = Fling.of(velocity)
         var last = PlanOffset(0.0, 0.0)
         run(fling?.durationS ?: 0.0, false) { time, returning ->
@@ -127,6 +145,7 @@ class FlingRunner(private val scope: CoroutineScope) {
                 val time = withFrameNanos { (it - began) / 1e9 }
                 if (time <= previous) continue
                 val (delta, other) = frame(time, hit.isFinite())
+                if (!zoom && mapPull != MapPull()) break
                 if (previous == 0.0 && hit == 0.0) speed = delta / time
                 if (!hit.isFinite() && pull().distance != 0.0) {
                     initial = pull()
@@ -141,9 +160,10 @@ class FlingRunner(private val scope: CoroutineScope) {
                 } else if (time >= duration) break
             }
         }
-        if (zoom) zoomJob = job else {
-            panJob = job
-            job.invokeOnCompletion { if (panJob === job) panJob = null }
+        if (zoom) zoomJob = job else panJob = job
+        job.invokeOnCompletion { cause ->
+            if (panJob === job) panJob = null
+            if (cause == null) settleMap()
         }
     }
 }

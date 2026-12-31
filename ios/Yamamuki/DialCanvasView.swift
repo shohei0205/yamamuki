@@ -355,7 +355,7 @@ struct DialCanvasView: View, Animatable {
         let origin = CGPoint(x: size.width / 2, y: size.height - originBottom)
         // バネで描画だけを伸縮させ、輪と帯の刻みは元の表示範囲で決める。
         let pxPerKm = (origin.y - chartTop) / CGFloat(rangeKm) * CGFloat(fling.zoomPull.scale)
-        let shift = headingUp ? PlanOffset(x: 0, y: 0) : fling.zoomPull.mapShift()
+        let shift = headingUp ? PlanOffset(x: 0, y: 0) : fling.mapPull.shift(fling.zoomPull.mapShift(), limit: 80)
         let mapOrigin = CGPoint(x: origin.x + CGFloat(shift.x), y: origin.y + CGFloat(shift.y))
         var observer = mapOrigin
         if let here = observerLocation, let viewport = viewportLocation {

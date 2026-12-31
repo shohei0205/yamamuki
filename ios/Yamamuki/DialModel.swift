@@ -381,9 +381,13 @@ final class DialModel: ObservableObject {
         northUpTask?.cancel()
         guard let here = location else { return }
         let base = observer ?? here
-        let next = PanGeometry.pan(MapCenter(base.latitude, base.longitude),
-            viewport: MapCenter(here.latitude, here.longitude), dx: dx, dy: dy,
+        let origin = MapCenter(base.latitude, base.longitude)
+        let from = MapCenter(here.latitude, here.longitude)
+        let target = PanGeometry.pan(origin, viewport: from, dx: dx, dy: dy,
             scale: chartHeight / rangeKm, heading: displayHeading)
+        let (next, pull) = fling.mapPull.constrain(origin, from: from, target: target,
+            scale: chartHeight / rangeKm, heading: displayHeading)
+        if pull != fling.mapPull { fling.mapPull = pull }
         guard next != MapCenter(here.latitude, here.longitude) else { return }
         beginExploring()
         location = GeoPoint(latitude: next.latitude, longitude: next.longitude, mslAltitudeM: nil)
@@ -465,10 +469,13 @@ final class DialModel: ObservableObject {
               rotation.isFinite, chartHeight.isFinite, chartHeight > 0 else { return }
         let range = DialGeometry.zoomedRange(rangeKm, zoom: zoom)
         let nextHeading = Heading.normalize(oldHeading - rotation)
-        let next = PanGeometry.transformViewport(MapCenter(observer.latitude, observer.longitude),
-            viewport: MapCenter(viewport.latitude, viewport.longitude), previous: previous, midpoint: midpoint,
+        let origin = MapCenter(observer.latitude, observer.longitude)
+        let from = MapCenter(viewport.latitude, viewport.longitude)
+        let target = PanGeometry.transformViewport(origin, viewport: from, previous: previous, midpoint: midpoint,
             oldScale: chartHeight / rangeKm, newScale: chartHeight / range,
             oldHeading: oldHeading, newHeading: nextHeading)
+        let (next, pull) = fling.mapPull.constrain(origin, from: from, target: target, scale: chartHeight / range, heading: nextHeading)
+        if pull != fling.mapPull { fling.mapPull = pull }
         location = GeoPoint(latitude: next.latitude, longitude: next.longitude, mslAltitudeM: nil)
         rangeKm = range
         lockedHeading = nextHeading

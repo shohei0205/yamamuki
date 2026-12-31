@@ -853,9 +853,9 @@ fun DialScreen(
                     // バネが伸びている間は、拡縮の中心を動かさずにその周りで回す。
                     val anchor = fling.zoomPull.anchor
                     if (anchor != null && zoom == 1f && angle == 0f) return
-                    viewModel.onTransform(zoom, angle, anchor ?: from, anchor ?: to, chartHeight())
+                    viewModel.onTransform(zoom, angle, anchor ?: from, anchor ?: to, chartHeight(), fling)
                 }
-                fun pan(dx: Float, dy: Float) = viewModel.onPan(dx, dy, chartHeight(), currentHeading)
+                fun pan(dx: Float, dy: Float) = viewModel.onPan(dx, dy, chartHeight(), currentHeading, fling)
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     fling.touchDown()
@@ -1018,7 +1018,7 @@ fun DialScreen(
             mountains = state.mountains,
             rangeKm = state.rangeKm,
             zoomScale = fling.zoomPull.scale,
-            mapShift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0),
+            mapShift = if (state.exploring) fling.mapPull.shift(fling.zoomPull.mapShift(), 80.0 * density.density) else PlanOffset(0.0, 0.0),
             modifier = Modifier.fillMaxSize(),
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.mountain.id },
             onGroupTap = { peaks -> if (!fling.stoppedByTouch) openGroup = PeakGroupList(peaks) },

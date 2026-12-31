@@ -16,6 +16,7 @@ import io.github.shohei0205.yamamuki.core.GpsAltitude
 import io.github.shohei0205.yamamuki.core.Heading
 import io.github.shohei0205.yamamuki.core.HeadingTurn
 import io.github.shohei0205.yamamuki.core.InstalledPeakData
+import io.github.shohei0205.yamamuki.core.MapPull
 import io.github.shohei0205.yamamuki.core.MapCenter
 import io.github.shohei0205.yamamuki.core.PanGeometry
 import io.github.shohei0205.yamamuki.core.PlanOffset
@@ -345,14 +346,18 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 一本指のドラッグ。モードは右下のボタンだけで切り替えるので、ヘディングアップ中は何もしない。 */
-    fun onPan(dxPx: Float, dyPx: Float, chartHeightPx: Float, headingDeg: Double) {
+    fun onPan(dxPx: Float, dyPx: Float, chartHeightPx: Float, headingDeg: Double, fling: FlingRunner? = null) {
         if (!state.value.exploring || state.value.panorama) return
         northUpJob?.cancel()
         val here = state.value.location ?: return
         val observer = state.value.observer ?: here
-        val next = PanGeometry.pan(MapCenter(observer.latitude, observer.longitude),
-            MapCenter(here.latitude, here.longitude), dxPx.toDouble(), dyPx.toDouble(),
-            chartHeightPx / state.value.rangeKm, state.value.lockedHeading ?: headingDeg)
+        val base = MapCenter(observer.latitude, observer.longitude)
+        val from = MapCenter(here.latitude, here.longitude)
+        val scale = chartHeightPx / state.value.rangeKm
+        val heading = state.value.lockedHeading ?: headingDeg
+        val target = PanGeometry.pan(base, from, dxPx.toDouble(), dyPx.toDouble(), scale, heading)
+        val (next, pull) = (fling?.mapPull ?: MapPull()).constrain(base, from, target, scale, heading)
+        fling?.mapPull = pull
         if (next.latitude == here.latitude && next.longitude == here.longitude) return
         val point = GeoPoint(next.latitude, next.longitude)
         _state.update { it.copy(location = point, exploring = true, lockedHeading = it.lockedHeading ?: headingDeg) }
@@ -627,7 +632,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onTransform(zoom: Float, rotationDeg: Float, previousMidpoint: PlanOffset,
-        midpoint: PlanOffset, chartHeightPx: Float) {
+        midpoint: PlanOffset, chartHeightPx: Float, fling: FlingRunner? = null) {
         northUpJob?.cancel()
         val current = state.value
         if (current.panorama) return
@@ -638,9 +643,12 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         if (!rotationDeg.isFinite() || chartHeightPx <= 0) return
         val range = DialGeometry.zoomedRange(current.rangeKm, zoom)
         val nextHeading = Heading.normalize(heading - rotationDeg)
-        val next = PanGeometry.transformViewport(MapCenter(observer.latitude, observer.longitude),
-            MapCenter(viewport.latitude, viewport.longitude), previousMidpoint, midpoint,
+        val base = MapCenter(observer.latitude, observer.longitude)
+        val from = MapCenter(viewport.latitude, viewport.longitude)
+        val target = PanGeometry.transformViewport(base, from, previousMidpoint, midpoint,
             chartHeightPx / current.rangeKm, chartHeightPx / range, heading, nextHeading)
+        val (next, pull) = (fling?.mapPull ?: MapPull()).constrain(base, from, target, chartHeightPx / range, nextHeading)
+        fling?.mapPull = pull
         val point = GeoPoint(next.latitude, next.longitude)
         _state.update { it.copy(location = point, rangeKm = range, lockedHeading = nextHeading) }
         fetchForViewport()
