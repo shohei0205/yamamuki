@@ -22,7 +22,7 @@ private final class OnlineStubProtocol: URLProtocol {
         Self.requests.append(url)
         Self.lock.unlock()
         let (status, body): (Int, Data) = switch url.lastPathComponent {
-        case _ where url.path.hasPrefix("/xyz/pale/6/") || url.path.hasPrefix("/xyz/pale/8/"):
+        case _ where (6...8).contains(where: { url.path.hasPrefix("/xyz/pale/\($0)/") }):
             (200, Data([1, 2, 3]))
         case "1.png": (200, Data([1, 2, 3]))
         case "2.png": (404, Data())
@@ -154,8 +154,10 @@ final class OnlineSurfaceTests: XCTestCase {
             return SurfaceRaster.screenTiles(frame, view: view)
         }
         let known = keys(north, x: 600)
-        _ = try await client.fetch(.gsiPale, tiles: known)
-        _ = try await client.fetch(.gsiPale, tiles: keys(south, x: 600))
+        let first = try await client.fetch(.gsiPale, tiles: known)
+        let second = try await client.fetch(.gsiPale, tiles: keys(south, x: 600))
+        XCTAssertEqual(first.failed, 0)
+        XCTAssertEqual(second.failed, 0)
         let before = OnlineStubProtocol.requests.count
         let wanted = keys(north, x: -300)
         let missing = await client.cachedDetail(.gsiPale, tiles: wanted)
