@@ -250,15 +250,16 @@ private class SurfaceImageReader(
             }
             // 圏外になったときにも使うので、キャッシュには全レイヤーを残す。
             fun load(tile: SurfaceTile) = if (waterOnly) layers(tile)?.waterOnly() else layers(tile)
+            val palette = if (waterOnly) SurfacePalette.MAP_UNDERLAY else SurfacePalette.DIAL
             val pixels = if (view != null) {
-                SurfaceRaster.renderViewport(frame, level, SurfacePalette.DIAL, shade, view, ::load)
+                SurfaceRaster.renderViewport(frame, level, palette, shade, view, ::load)
             } else if (preview) {
                 SurfaceRaster.render(
-                    frame, level, SurfacePalette.DIAL, shade, size, sharpen = false,
+                    frame, level, palette, shade, size, sharpen = false,
                     checkCancellation = { coroutineContext.ensureActive() }, tile = ::load,
                 )
             } else {
-                SurfaceRaster.renderDetail(frame, level, SurfacePalette.DIAL, shade, size, ::load)
+                SurfaceRaster.renderDetail(frame, level, palette, shade, size, ::load)
             }
             coroutineContext.ensureActive()
             SurfaceImage(Bitmap.createBitmap(pixels, view?.width ?: size, view?.height ?: size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)

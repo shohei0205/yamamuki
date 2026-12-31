@@ -139,7 +139,8 @@ private actor SurfaceImageReader {
             }
         }
         guard !Task.isCancelled, let pixels = try? SurfaceRaster.render(
-            frame, level: level, palette: .dial, shade: shade, size: size, sharpen: !preview, view: view,
+            frame, level: level, palette: waterOnly ? .mapUnderlay : .dial, shade: shade,
+            size: size, sharpen: !preview, view: view,
             checkCancellation: { try Task.checkCancellation() },
             // 圏外になったときにも使うので、キャッシュには全レイヤーを残す。
             tile: { waterOnly ? load($0)?.waterOnly : load($0) }

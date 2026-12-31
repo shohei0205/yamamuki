@@ -18,8 +18,9 @@ class SurfaceRasterTest {
         for (amount in listOf(0, 128, 255)) {
             val tile = SurfaceRaster.TileLayers(forest, forest, ByteArray(256) { amount.toByte() })
             val pixels = SurfaceRaster.render(SurfaceFrame(0.0, 0.0, 0.1), SurfaceLevel(12, 16),
-                SurfacePalette.DIAL, null, 32, sharpen = false) { tile.waterOnly() }
+                SurfacePalette.MAP_UNDERLAY, null, 32, sharpen = false) { tile.waterOnly() }
             assertTrue(pixels.all { it ushr 24 == amount })
+            if (amount == 255) assertEquals(0xBAC8D1, pixels.first() and 0xFFFFFF)
             assertNull(tile.waterOnly()?.hillshade)
             assertTrue(tile.forest === forest)
         }

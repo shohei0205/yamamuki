@@ -44,6 +44,9 @@ data class SurfacePalette(
          * 埋もれないように淡くする。
          */
         val DIAL = SurfacePalette(ground = 0xFFF4D8, forest = 0xC5DDA8, water = 0xA8D4EE)
+
+        // 地図の読み込み中だけ、水域を青灰色にする。
+        val MAP_UNDERLAY = DIAL.copy(water = 0xBAC8D1)
     }
 }
 

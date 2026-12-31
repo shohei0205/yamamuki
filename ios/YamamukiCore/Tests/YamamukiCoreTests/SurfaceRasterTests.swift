@@ -11,8 +11,9 @@ final class SurfaceRasterTests: XCTestCase {
         for amount: UInt8 in [0, 128, 255] {
             let tile = SurfaceRaster.TileLayers(forest: forest, hillshade: forest, water: [UInt8](repeating: amount, count: 256))
             let pixels = try SurfaceRaster.render(SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 0.1),
-                level: SurfaceLevel(z: 12, tilePixels: 16), palette: .dial, shade: nil, size: 32, sharpen: false) { _ in tile.waterOnly }
+                level: SurfaceLevel(z: 12, tilePixels: 16), palette: .mapUnderlay, shade: nil, size: 32, sharpen: false) { _ in tile.waterOnly }
             XCTAssertTrue(pixels.allSatisfy { $0 >> 24 == UInt32(amount) })
+            if amount == 255 { XCTAssertEqual(pixels[0] & 0xFFFFFF, 0xBAC8D1) }
             XCTAssertNil(tile.waterOnly?.hillshade)
             XCTAssertEqual(tile.forest, forest)
         }
