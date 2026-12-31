@@ -12,6 +12,32 @@ import kotlin.test.assertTrue
 
 class SurfaceRasterTest {
     @Test
+    fun scrollKeepsNearbyTilesUntilNextPreviewArrives() {
+        val detail = SurfaceFrame(35.0, 139.0, SurfaceRaster.radiusKm(4.0))
+        val preview = detail.copy(centerLat = 35.15)
+        fun usePreview(lat: Double) = SurfaceRaster.useMapPreview(detail, true, preview, lat, 139.0, 4.0)
+
+        assertTrue(usePreview(35.17))
+        // 移動先の画像の端を越えても、画面中央のタイルはまだ残っている。
+        assertTrue(SurfaceRaster.needsRender(preview, 35.19, 139.0, 4.0))
+        assertTrue(usePreview(35.19))
+        assertFalse(usePreview(35.05))
+        assertFalse(usePreview(35.0))
+    }
+
+    @Test
+    fun waterOverlayLeavesDryPixelsTransparent() {
+        val pixels = SurfaceRaster.render(
+            SurfaceFrame(0.0, 0.0, 1.0), SurfaceLevel(12, 16), SurfacePalette.MAP_UNDERLAY, null, 32, sharpen = false,
+        ) { tile ->
+            SurfaceRaster.TileLayers(null, null, ByteArray(256) { if (tile.x < 2048) 0 else -1 })
+        }
+        assertEquals(0, pixels.first())
+        assertEquals(0xFFBAC8D1.toInt(), pixels.last())
+        assertTrue(pixels.any { it ushr 24 in 1..254 })
+    }
+
+    @Test
     fun mapUnderlayUsesGrayForOpenLandAndForest() {
         fun draw(forest: Int, water: Int?) = SurfaceRaster.render(
             SurfaceFrame(0.0, 0.0, 0.1), SurfaceLevel(12, 16), SurfacePalette.MAP_UNDERLAY, null, 32, sharpen = false,

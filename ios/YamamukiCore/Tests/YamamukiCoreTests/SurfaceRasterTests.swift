@@ -5,6 +5,31 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testScrollKeepsNearbyTilesUntilNextPreviewArrives() {
+        let detail = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: SurfaceRaster.radiusKm(4))
+        let preview = SurfaceFrame(centerLat: 35.15, centerLon: 139, radiusKm: detail.radiusKm)
+        func usePreview(_ lat: Double) -> Bool {
+            SurfaceRaster.useMapPreview(detail, complete: true, preview: preview, lat: lat, lon: 139, rangeKm: 4)
+        }
+
+        XCTAssertTrue(usePreview(35.17))
+        // 移動先の画像の端を越えても、画面中央のタイルはまだ残っている。
+        XCTAssertTrue(SurfaceRaster.needsRender(preview, centerLat: 35.19, centerLon: 139, rangeKm: 4))
+        XCTAssertTrue(usePreview(35.19))
+        XCTAssertFalse(usePreview(35.05))
+        XCTAssertFalse(usePreview(35))
+    }
+
+    func testWaterOverlayLeavesDryPixelsTransparent() throws {
+        let pixels = try SurfaceRaster.render(SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 1.0),
+            level: SurfaceLevel(z: 12, tilePixels: 16), palette: .mapUnderlay, shade: nil, size: 32, sharpen: false) { tile in
+            SurfaceRaster.TileLayers(forest: nil, hillshade: nil, water: [UInt8](repeating: tile.x < 2048 ? 0 : 255, count: 256))
+        }
+        XCTAssertEqual(pixels.first, 0)
+        XCTAssertEqual(pixels.last, 0xFFBAC8D1)
+        XCTAssertTrue(pixels.contains { (1...254).contains($0 >> 24) })
+    }
+
     func testMapUnderlayUsesGrayForOpenLandAndForest() throws {
         func draw(_ forest: UInt8, _ water: UInt8?) throws -> UInt32 {
             let pixels = try SurfaceRaster.render(SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 0.1),

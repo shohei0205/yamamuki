@@ -164,10 +164,12 @@ class FileSurfaceRenderer(
     private val file: File,
     private val datasetId: String,
     private val hillshade: Boolean,
-    private val palette: SurfacePalette = SurfacePalette.DIAL,
+    private val waterOnly: Boolean = false,
 ) : SurfaceRenderer {
+    private val palette = if (waterOnly) SurfacePalette.MAP_UNDERLAY else SurfacePalette.DIAL
+
     // 下地を描いている間も、圏外用の詳細画像は別の接続ですぐに作れるようにする。
-    internal fun mapUnderlay() = FileSurfaceRenderer(file, datasetId, false, SurfacePalette.MAP_UNDERLAY)
+    internal fun mapUnderlay() = FileSurfaceRenderer(file, datasetId, hillshade = false, waterOnly = true)
 
     private val mutex = Mutex()
     private var source: SurfaceTileSource? = null
@@ -181,7 +183,7 @@ class FileSurfaceRenderer(
 
     private suspend fun make(frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = null): SurfaceImage? = mutex.withLock {
         withContext(Dispatchers.Default) {
-            val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
+            val source = source ?: SurfaceTileSource(file, datasetId, waterOnly).also { source = it }
             val preview = size != SurfaceRaster.SIZE
             val level = SurfaceRaster.chooseLevel(source.levels, frame, size) ?: return@withContext null
             val shade = source.shade.takeIf { hillshade }
@@ -543,8 +545,7 @@ fun rememberSurfaceImage(
     val background = preview?.takeIf { it.substitute == (image?.substitute == true) }
     // 地図は同じ区画を重ねず、現在の表示範囲を覆うタイルを一組だけ描く。
     if (background?.tiles != null && centerLat != null && centerLon != null &&
-        (image?.complete != true || SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) &&
-        !SurfaceRaster.needsRender(background.frame, centerLat, centerLon, rangeKm)
+        SurfaceRaster.useMapPreview(image?.frame, image?.complete == true, background.frame, centerLat, centerLon, rangeKm)
     ) return SurfaceLayers(background, null, underlay = underlay)
     if (image?.tiles != null) return SurfaceLayers(image, null, underlay = underlay)
     if (image == null && background == null && underlay == null) return null

@@ -79,12 +79,12 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     private let file: URL
     private let datasetId: String
     private let hillshade: Bool
-    private let palette: SurfacePalette
+    private let waterOnly: Bool
     private var source: SurfaceTileSource?
     private let decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
 
-    init(file: URL, datasetId: String, hillshade: Bool, palette: SurfacePalette = .dial) {
-        self.palette = palette
+    init(file: URL, datasetId: String, hillshade: Bool, waterOnly: Bool = false) {
+        self.waterOnly = waterOnly
         self.file = file
         self.datasetId = datasetId
         self.hillshade = hillshade
@@ -103,7 +103,7 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
     }
 
     private func make(_ frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = nil) -> RenderedSurface? {
-        if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId) }
+        if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId, waterOnly: waterOnly) }
         let preview = size != SurfaceRaster.size
         guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size) else { return nil }
         let shade = hillshade ? source.shade : nil
@@ -123,7 +123,8 @@ private actor FileSurfaceRenderer: SurfaceRenderer {
             }
         }
         guard !Task.isCancelled, let pixels = try? SurfaceRaster.render(
-            frame, level: level, palette: palette, shade: shade, size: size, sharpen: !preview, view: view,
+            frame, level: level, palette: waterOnly ? .mapUnderlay : .dial, shade: shade,
+            size: size, sharpen: !preview, view: view,
             checkCancellation: { try Task.checkCancellation() },
             tile: { load($0) }
         ), !Task.isCancelled, let image = makeImage(pixels, size: view?.width ?? size, height: view?.height) else { return nil }
@@ -323,8 +324,8 @@ final class SurfaceLayerModel: ObservableObject {
         guard detail != nil || preview != nil || background != nil else { return nil }
         // 地図は同じ区画を重ねず、現在の表示範囲を覆うタイルを一組だけ描く。
         if let preview, preview.tiles != nil, let view = latest, let lat = view.centerLat, let lon = view.centerLon,
-           detail?.complete != true || SurfaceRaster.needsRender(detail?.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm),
-           !SurfaceRaster.needsRender(preview.frame, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) {
+           SurfaceRaster.useMapPreview(detail?.frame, complete: detail?.complete == true, preview: preview.frame,
+                                       lat: lat, lon: lon, rangeKm: view.rangeKm) {
             return SurfaceLayers(detail: preview, preview: nil, underlay: background)
         }
         return SurfaceLayers(detail: detail, preview: detail?.tiles != nil ? nil : preview, underlay: background)
@@ -519,7 +520,7 @@ final class SurfaceLayerModel: ObservableObject {
                 }
                 if !request.terrain, let file = request.file, let datasetId = request.datasetId {
                     // 下地を描いている間も、圏外用の詳細画像は別の接続ですぐに作れるようにする。
-                    underlayRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: false, palette: .mapUnderlay)
+                    underlayRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: false, waterOnly: true)
                     substituteRenderer = FileSurfaceRenderer(file: file, datasetId: datasetId, hillshade: request.hillshade)
                 }
             } else if request.terrain {
