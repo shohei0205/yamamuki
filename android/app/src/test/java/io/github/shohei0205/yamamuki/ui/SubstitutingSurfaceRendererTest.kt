@@ -48,6 +48,20 @@ class SubstitutingSurfaceRendererTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun failedMapRequestStopsRetryingWhenTheViewportChanges() = withMap(status = 503) { renderer, requests ->
+        val view = SurfaceRaster.Viewport(320, 480, 160.0, 300.0, 200.0, 45.0)
+        val target = SurfaceRaster.onlineFrame(OnlineSurface.GSI_PALE, 36.5, 137.6, 4.0, 800.0)
+        var waits = 0
+        assertNull(renderer.screenMap(target, view, true) {
+            waits++
+            false
+        })
+        assertEquals(1, waits)
+        assertEquals(SurfaceRaster.screenTiles(target, view).size, requests.get())
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun screenMapFetchesOnlyViewportTilesAndReusesThemOffline() = withMap { renderer, requests ->
         val map = OnlineSurface.GSI_PALE
         val view = SurfaceRaster.Viewport(320, 480, 160.0, 300.0, 200.0, 45.0)
@@ -129,7 +143,7 @@ class SubstitutingSurfaceRendererTest {
         assertEquals(requested.size + outside.size, requests.get())
     }
 
-    private fun withMap(test: suspend (OnlineSurfaceRenderer, AtomicInteger) -> Unit) = runBlocking<Unit> {
+    private fun withMap(status: Int = 200, test: suspend (OnlineSurfaceRenderer, AtomicInteger) -> Unit) = runBlocking<Unit> {
         val png = ByteArrayOutputStream().apply {
             Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, this)
         }.toByteArray()
@@ -138,7 +152,7 @@ class SubstitutingSurfaceRendererTest {
             engine {
                 addInterceptor { chain ->
                     requests.incrementAndGet()
-                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status)
                         .message("OK").body(png.toResponseBody()).build()
                 }
             }

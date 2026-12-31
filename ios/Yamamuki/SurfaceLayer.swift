@@ -264,7 +264,8 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
 
     // 移動中でも手元にある区画を先に戻す。余白の 1 枚が足りなくても通信を待たない。
     func screenMap(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport, connected: Bool,
-                   previous: [MapTile]? = nil, previousDrawTiles: [MapTile]? = nil) async -> RenderedSurface? {
+                   previous: [MapTile]? = nil, previousDrawTiles: [MapTile]? = nil,
+                   waitForRetry: (@MainActor @Sendable () async -> Bool)? = nil) async -> RenderedSurface? {
         let keys = SurfaceRaster.screenTiles(frame, view: view)
         guard !keys.isEmpty else { return nil }
         var fetched = await client.cachedDetail(surface, tiles: keys)
@@ -279,7 +280,9 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         }
         do {
             while fetched == nil || fetched?.failed != 0 {
-                if fetched != nil { try await Task.sleep(nanoseconds: 10_000_000_000) }
+                if fetched != nil {
+                    guard let waitForRetry, await waitForRetry() else { return nil }
+                }
                 try Task.checkCancellation()
                 fetched = try await client.fetch(surface, tiles: keys)
             }
@@ -485,6 +488,20 @@ final class SurfaceLayerModel: ObservableObject {
         }
     }
 
+    // 通信中は仕上げるが、再試行の待ち時間は移動先の取得を妨げない。
+    private var mapRetry: Task<Bool, Never>?
+
+    private func waitForMapRetry() async -> Bool {
+        guard pendingMap == nil, !Task.isCancelled else { return false }
+        let retry = Task {
+            do { try await Task.sleep(nanoseconds: UInt64(Self.retryDelay * 1_000_000_000)) }
+            catch { return false }
+            return true
+        }
+        mapRetry = retry
+        return await retry.value && pendingMap == nil
+    }
+
     private var mapTask: Task<Void, Never>?
     private var pendingMap: (SurfaceFrame, SurfaceRaster.Viewport, Bool)?
     private var readyMapArea: SurfaceRaster.Viewport?
@@ -507,6 +524,8 @@ final class SurfaceLayerModel: ObservableObject {
             mapFrame = frame
             mapConnected = connected
         }
+        mapRetry?.cancel()
+        mapRetry = nil
         pendingMap = (frame, view, connected)
         guard mapTask == nil else { return }
         mapTask = Task { [weak self] in
@@ -537,7 +556,10 @@ final class SurfaceLayerModel: ObservableObject {
                 }
                 if cached?.complete != true {
                     guard connected, detail?.tiles != nil else { return }
-                    guard !Task.isCancelled, let made = await source.screenMap(frame, view: view.visible, connected: true),
+                    guard !Task.isCancelled, let made = await source.screenMap(
+                        frame, view: view.visible, connected: true,
+                        waitForRetry: { [weak self] in await self?.waitForMapRetry() ?? false }
+                    ),
                           !Task.isCancelled, mapFrame == frame, renderer === source else { return }
                     screenMap = SurfaceLayerImage(image: nil, frame: frame, complete: true, tiles: made.tiles, drawTiles: made.drawTiles, zoom: made.zoom)
                 }
@@ -563,6 +585,8 @@ final class SurfaceLayerModel: ObservableObject {
     func stopPreview() {
         readyMapArea = nil
         previousMapView = nil
+        mapRetry?.cancel()
+        mapRetry = nil
         pendingMap = nil
         mapTask?.cancel()
         mapTask = nil

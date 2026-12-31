@@ -40,8 +40,10 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -392,7 +394,8 @@ class OnlineSurfaceRenderer(
     }
 
     internal suspend fun screenMap(
-        frame: SurfaceFrame, view: SurfaceRaster.Viewport, connected: Boolean, stillCurrent: () -> Boolean = { true },
+        frame: SurfaceFrame, view: SurfaceRaster.Viewport, connected: Boolean,
+        waitForRetry: suspend () -> Boolean = { delay(RETRY_DELAY_MS); true },
     ): SurfaceImage? =
         withContext(Dispatchers.Default) {
             val keys = SurfaceRaster.screenTiles(frame, view)
@@ -400,11 +403,7 @@ class OnlineSurfaceRenderer(
             var fetched = client.cachedDetail(surface, keys)
             while (fetched == null || fetched.failed > 0) {
                 if (!connected) return@withContext null
-                if (fetched != null) {
-                    if (!stillCurrent()) return@withContext null
-                    delay(RETRY_DELAY_MS)
-                    if (!stillCurrent()) return@withContext null
-                }
+                if (fetched != null && !waitForRetry()) return@withContext null
                 coroutineContext.ensureActive()
                 fetched = client.fetch(surface, keys)
             }
@@ -676,7 +675,12 @@ internal fun rememberScreenMap(
                     val cached = renderer.cachedScreenMap(base.frame, visible)
                     if (cached?.complete != true) {
                         if (!connected) return@collect
-                        renderer.screenMap(base.frame, visible, true) { latest == target } ?: return@collect
+                        renderer.screenMap(base.frame, visible, true) {
+                            // 通信中は仕上げるが、再試行の待ち時間は移動先の取得を妨げない。
+                            withTimeoutOrNull(RETRY_DELAY_MS) {
+                                snapshotFlow { latest }.first { it != target }
+                            } == null
+                        } ?: return@collect
                     }
                 }
                 if (renderer.prefetchMargin(base.frame, target.onlineMargin(), connected, area)) ready = area
