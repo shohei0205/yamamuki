@@ -49,6 +49,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
 import io.github.shohei0205.yamamuki.settings.PinchMode
 import io.github.shohei0205.yamamuki.core.MapCenter
+import io.github.shohei0205.yamamuki.core.MapCoverage
 import io.github.shohei0205.yamamuki.core.PanoramaAim
 import io.github.shohei0205.yamamuki.core.PanoramaFrame
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -117,6 +118,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Path
@@ -136,7 +138,9 @@ import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -203,7 +207,7 @@ import kotlinx.coroutines.Job
 /** これより小さい方位の変化は画面に反映しない。 */
 /**
  * 方位盤の左下・右下のボタンの、画面下端からの高さ。右下の出典が 2 行になっても、ボタンと重ならない高さにする。
- * 画面の幅が狭く出典がさらに折り返したときは、出典の高さに合わせて上げる。
+ * 端末の文字サイズを大きくしたときは、2 行分の高さに合わせて上げる。
  */
 private const val MAP_BUTTONS_BOTTOM_DP = 52
 
@@ -625,10 +629,10 @@ fun DialScreen(
         if (groupLost) groupIds = null
     }
 
-    // 出典の高さ。画面の幅が狭く出典が折り返したら、左下・下部中央・右下のボタンをそろって上へずらす(buttonsBottom)。
-    var attributionHeightPx by remember { mutableIntStateOf(0) }
+    // 2D と 3D の出典は共通の 2 行分を確保し、表示中の文言でボタンの位置を変えない。
     val buttonsBottom = with(LocalDensity.current) {
-        maxOf(MAP_BUTTONS_BOTTOM_DP.dp, attributionHeightPx.toDp() + ATTRIBUTION_MARGIN + ATTRIBUTION_GAP)
+        val twoLines = MaterialTheme.typography.labelSmall.lineHeight.toDp() * 2
+        maxOf(MAP_BUTTONS_BOTTOM_DP.dp, twoLines + ATTRIBUTION_MARGIN + ATTRIBUTION_GAP)
     }
     // 方位盤の双眼鏡(描画原点)の高さ。下部中央に 2D/3D の切り替えを出しているときはその上に載せ、出していなければ
     // 左右の下の段のボタンの少し上に置く。眺望の地点の印も同じ高さに来る。
@@ -971,6 +975,28 @@ fun DialScreen(
         )
         // 地図(地理院タイル)を背景に描いているあいだは、地図の上で読みにくい文字に半透明の白い下地を敷く。
         val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
+        val canShowUnderlay = !panorama && mapSettings.surfaceSelection.usesWaterUnderlay(surfaceInstalled != null)
+        val map = surfaceImage?.detail ?: surfaceImage?.preview
+        val center = state.location
+        val visible = if (mapShown && map?.coverage != null && center != null && location != null) {
+            val top = DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP
+            val y = canvasHeight - originBottomDp
+            val shift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0)
+            map.coverage.visible(
+                map.frame, MapCenter(location.latitude, location.longitude), MapCenter(center.latitude, center.longitude),
+                heading ?: 0.0, canvasWidth, canvasHeight - top + dialInsets.getBottom(density) / density.density,
+                canvasWidth / 2 + shift.x / density.density, y - top + shift.y / density.density,
+                (y - DialGeometry.CHART_TOP_DP) / state.rangeKm * fling.zoomPull.scale,
+            )
+        } else MapCoverage.Visible.NONE
+        val showingSurface = canShowUnderlay && (dialOnlineSurface == null || surfaceImage?.substitute == true ||
+            (surfaceImage?.underlay != null && visible != MapCoverage.Visible.FULL))
+        // 表示は即時。下地や圏外の地表が消えたときだけ、再表示に備えて 1 秒待つ。
+        var keepSurface by remember(canShowUnderlay) { mutableStateOf(false) }
+        LaunchedEffect(showingSurface, canShowUnderlay) {
+            if (!showingSurface && keepSurface) delay(1000)
+            keepSurface = showingSurface
+        }
         if (panorama) PanoramaScene(
             paused = mapPaused,
             image = panoramaImage,
@@ -1050,7 +1076,6 @@ fun DialScreen(
                     },
                 )
                 .padding(ATTRIBUTION_MARGIN)
-                .onSizeChanged { attributionHeightPx = it.height }
                 .then(
                     if ((panorama || mapShown) && !attributionOnScenery) {
                         Modifier
@@ -1070,18 +1095,21 @@ fun DialScreen(
                     shadow = Shadow(color = Color.Black.copy(alpha = 0.9f), blurRadius = blur),
                 )
             }
-            // 地表を表示しているあいだは、地表データの出典も添える。
-            if (panorama) {
-                // 地表データで地面を塗り分けているときは、ESA WorldCover の出典も出す(地表の出典に地理院タイルの加工も入っている)。
-                // 地面がすべて地図(地理院タイル)になったら、地表データの色は見えないので出さない。
-                val attribution = if (coverInstalled != null && panoramaImage?.mapOnly != true) R.string.surface_attribution else R.string.terrain_attribution
-                Text(stringResource(attribution), style = attributionStyle, textAlign = TextAlign.End)
-            } else if (dialOnlineSurface != null && surfaceImage?.substitute != true) {
-                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
-            } else if (surfaceInstalled != null) {
-                Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+            val attribution = when {
+                panorama -> if (coverInstalled != null && panoramaImage?.mapOnly != true) {
+                    R.string.surface_attribution
+                } else R.string.terrain_attribution
+                onlineSurface != null -> when (visible.sources(showingSurface || keepSurface)) {
+                    MapCoverage.Sources.NONE -> null
+                    MapCoverage.Sources.MAP -> R.string.online_surface_attribution
+                    MapCoverage.Sources.SURFACE -> R.string.surface_attribution
+                    MapCoverage.Sources.BOTH -> R.string.online_water_attribution
+                }
+                surfaceInstalled != null -> R.string.surface_attribution
+                else -> null
             }
-            Text(stringResource(state.settings.peakDataset.attribution), style = attributionStyle, textAlign = TextAlign.End)
+            if (attribution != null) AttributionLine(stringResource(attribution), attributionStyle)
+            AttributionLine(stringResource(state.settings.peakDataset.attribution), attributionStyle)
         }
 
         if (previewChrome != null) {
@@ -1470,6 +1498,30 @@ fun DialScreen(
         surfaceState.offer?.let { offer -> SurfaceOfferDialog(offer, surfaceViewModel::answerOffer) }
         surfaceState.errorMessage?.let { message -> SurfaceErrorDialog(message, surfaceViewModel::dismissError) }
     }
+}
+
+/** 端末の文字サイズで 1 行分を測り、幅が足りない行だけ行の高さを保って文字を縦横同じ比率で縮める。 */
+@Composable
+internal fun AttributionLine(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    Text(
+        text, style = style, maxLines = 1, softWrap = false,
+        modifier = modifier.layout { measurable, constraints ->
+            val line = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+            val width = line.width.coerceIn(constraints.minWidth, constraints.maxWidth)
+            layout(width, line.height) {
+                if (line.width <= width) {
+                    line.place(width - line.width, 0)
+                } else {
+                    line.placeWithLayer(0, 0) {
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        val ratio = width.toFloat() / line.width
+                        scaleX = ratio
+                        scaleY = ratio
+                    }
+                }
+            }
+        },
+    )
 }
 
 /**

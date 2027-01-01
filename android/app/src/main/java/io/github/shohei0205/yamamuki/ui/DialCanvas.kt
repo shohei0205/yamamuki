@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -279,6 +280,10 @@ fun DialCanvas(
         // 距離の帯と視野の扇は、画面下端の余白まで描く。
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
+                if (surface.underlay != null) {
+                    drawRect(Color(0xFF000000.toInt() or SurfacePalette.MAP_UNDERLAY.ground),
+                        size = Size(size.width, size.height + bottomBleed.toPx()))
+                }
                 drawSurface(surface, mapOrigin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
                     MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude), screen)
             }
@@ -383,6 +388,11 @@ private fun DrawScope.drawSurface(
     }
 
     val detail = surface.detail
+    surface.underlay?.let { underlay ->
+        rotate(-underlay.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            paint(underlay, bounds(underlay))
+        }
+    }
     val map = detail ?: surface.preview
     if (map?.tiles != null) {
         val frame = map.frame

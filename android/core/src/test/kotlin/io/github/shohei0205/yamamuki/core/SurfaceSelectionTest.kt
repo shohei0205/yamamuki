@@ -17,6 +17,16 @@ class SurfaceSelectionTest {
     private val standard = SurfaceSelection(offline = true, type = SurfaceType.STANDARD, dataset = z10, online = null)
 
     @Test
+    fun waterUnderlayDependsOnSelectedMapAndInstalledSurface() {
+        val map = standard.showOnline(OnlineSurface.GSI_STD, both)
+        assertEquals(true, map.usesWaterUnderlay(true))
+        assertEquals(false, map.usesWaterUnderlay(false))
+        assertEquals(false, map.copy(offline = false).usesWaterUnderlay(true))
+        assertEquals(false, map.copy(type = null, dataset = SurfaceDataset.GSI_TERRAIN_Z11).usesWaterUnderlay(true))
+        assertEquals(false, standard.usesWaterUnderlay(true))
+    }
+
+    @Test
     fun showsNothingAtFirst() {
         assertEquals(SurfaceDisplay.None, initial.display(none))
         assertNull(initial.showForestWater(none))

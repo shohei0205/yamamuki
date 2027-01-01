@@ -190,6 +190,9 @@ struct DialCanvasView: View, Animatable {
         let groundTop = headerHeight + tapeHeight
         groundContext.clip(to: Path(CGRect(x: 0, y: groundTop, width: size.width, height: max(0, size.height + bottomBleed - groundTop))))
         if pxPerKm > 0, let surface, let center = viewportLocation ?? observerLocation {
+            if surface.underlay != nil {
+                groundContext.fill(Path(groundContext.clipBoundingRect), with: .color(Color(hex: UInt32(SurfacePalette.mapUnderlay.ground))))
+            }
             drawSurface(groundContext, surface: surface, origin: mapOrigin, pxPerKm: pxPerKm, location: center)
         }
         if pxPerKm > 0, !surfaceShown {
@@ -300,6 +303,11 @@ struct DialCanvasView: View, Animatable {
 
         var ctx = ctx
         ctx.translateBy(x: origin.x, y: origin.y)
+        if let underlay = surface.underlay, let image = underlay.image {
+            var background = ctx
+            background.rotate(by: .degrees(-imageHeading(underlay, location)))
+            background.draw(image, in: bounds(underlay))
+        }
         if let layer = surface.detail ?? surface.preview, let tiles = layer.tiles {
             let rect = bounds(layer)
             ctx.rotate(by: .degrees(-imageHeading(layer, location)))

@@ -22,7 +22,7 @@ import java.io.File
  *
  * @param datasetId SQLite の中の、地表のデータセットの ID(manifest の datasets の id)。
  */
-class SurfaceTileSource(file: File, datasetId: String) : Closeable {
+class SurfaceTileSource(file: File, datasetId: String, waterOnly: Boolean = false) : Closeable {
     private val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY)
     private val datasetKey: Long
     private val layerKeys: Map<SurfaceLayerKind, Long>
@@ -30,7 +30,7 @@ class SurfaceTileSource(file: File, datasetId: String) : Closeable {
     /** 陰影のレイヤーの設定。無いか読めなければ null。 */
     val shade: SurfaceShade?
 
-    /** 収録されたズームの段。森林・陰影・水域のどのレイヤーにもある段だけ。 */
+    /** 収録されたズームの段。使用するレイヤーに共通する段だけ。 */
     val levels: List<SurfaceLevel>
 
     init {
@@ -42,6 +42,8 @@ class SurfaceTileSource(file: File, datasetId: String) : Closeable {
         db.rawQuery("SELECT layer_key, id, role, settings_json FROM surface_layers WHERE dataset_key = ?", arrayOf(datasetKey.toString())).use {
             while (it.moveToNext()) {
                 val kind = SurfaceLayerKind.of(it.getString(1), it.getString(2)) ?: continue
+                // 地図の下地では水域だけを登録し、森林と陰影のタイルを SQLite から読まない。
+                if (waterOnly && kind != SurfaceLayerKind.WATER) continue
                 keys[kind] = it.getLong(0)
                 if (kind == SurfaceLayerKind.HILLSHADE) shadeSettings = SurfaceShade.parse(it.getString(3).orEmpty())
             }

@@ -15,6 +15,16 @@ final class SurfaceSelectionTests: XCTestCase {
         SurfaceSelection(offline: offline, type: type, dataset: dataset, online: online)
     }
 
+    func testWaterUnderlayDependsOnSelectedMapAndInstalledSurface() {
+        let surface = selection(true, .standard, z10)
+        let map = surface.showOnline(.gsiStd, both)
+        XCTAssertTrue(map.usesWaterUnderlay(datasetInstalled: true))
+        XCTAssertFalse(map.usesWaterUnderlay(datasetInstalled: false))
+        XCTAssertFalse(selection(false, .standard, z10, .gsiStd).usesWaterUnderlay(datasetInstalled: true))
+        XCTAssertFalse(selection(true, nil, .gsiTerrainZ11, .gsiStd).usesWaterUnderlay(datasetInstalled: true))
+        XCTAssertFalse(surface.usesWaterUnderlay(datasetInstalled: true))
+    }
+
     func testShowsNothingAtFirst() {
         let initial = selection(false, nil, z9)
         XCTAssertEqual(initial.display(none), .none)

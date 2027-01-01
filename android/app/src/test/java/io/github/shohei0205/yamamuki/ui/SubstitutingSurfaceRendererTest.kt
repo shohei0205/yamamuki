@@ -3,13 +3,17 @@
 
 package io.github.shohei0205.yamamuki.ui
 
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import io.github.shohei0205.yamamuki.data.SurfaceTileSource
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
 import io.github.shohei0205.yamamuki.core.SurfaceTiles
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
+import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -34,6 +38,53 @@ class SubstitutingSurfaceRendererTest {
 
     private fun render(map: SurfaceImage?, offline: SurfaceImage?, connected: Boolean) =
         runBlocking { SubstitutingSurfaceRenderer(Fixed(map), Fixed(offline)) { connected }.render(frame) }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun underlayReadsOnlyWaterFromSurfaceDatabase() {
+        val file = File.createTempFile("surface", ".db")
+        try {
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+                db.execSQL("CREATE TABLE datasets(dataset_key INTEGER, id TEXT, kind TEXT)")
+                db.execSQL("INSERT INTO datasets VALUES(1, 'test', 'surface')")
+                db.execSQL("CREATE TABLE surface_layers(dataset_key INTEGER, layer_key INTEGER, id TEXT, role TEXT, settings_json TEXT)")
+                db.execSQL("CREATE TABLE surface_levels(dataset_key INTEGER, layer_key INTEGER, z INTEGER, tile_pixels INTEGER)")
+                db.execSQL("CREATE TABLE surface_tiles(dataset_key INTEGER, layer_key INTEGER, z INTEGER, x INTEGER, y INTEGER, payload BLOB)")
+                val bytes = ByteArrayOutputStream()
+                val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.WHITE)
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)
+                for ((key, name) in listOf("forest", "hillshade", "water").withIndex()) {
+                    val role = if (name == "hillshade") name else "mask"
+                    db.execSQL("INSERT INTO surface_layers VALUES(1, ?, ?, ?, NULL)", arrayOf<Any>(key, name, role))
+                    db.execSQL("INSERT INTO surface_levels VALUES(1, ?, 1, 2)", arrayOf(key))
+                    db.execSQL("INSERT INTO surface_tiles VALUES(1, ?, 1, 1, 0, ?)", arrayOf<Any>(key, bytes.toByteArray()))
+                }
+            }
+            fun read(waterOnly: Boolean) = SurfaceTileSource(file, "test", waterOnly).use { source ->
+                requireNotNull(source.tile(SurfaceTiles.tileAt(35.0, 139.0, 1), source.levels.single(), hillshade = true))
+            }
+            val underlay = read(true)
+            assertNull(underlay.forest)
+            assertNull(underlay.hillshade)
+            assertEquals(4, underlay.water?.size)
+            val offline = read(false)
+            assertEquals(4, offline.forest?.size)
+            assertEquals(4, offline.hillshade?.size)
+            assertEquals(4, offline.water?.size)
+        } finally {
+            SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun transparentMapTileHidesUnderlay() {
+        val transparent = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val tile = paddedTile(transparent, List(SurfaceRaster.tileBorders.size) { null })
+        assertEquals(0xFFFFF4D8.toInt(), tile.getPixel(128, 128))
+        assertEquals(0xFFFFF4D8.toInt(), tile.getPixel(0, 0))
+    }
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

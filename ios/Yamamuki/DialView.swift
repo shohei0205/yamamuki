@@ -421,11 +421,10 @@ struct DialView: View {
                         }
                         HStack {
                             Spacer(minLength: 0)
-                            // 出典が 1 行のときも 2 行分の高さをとる。画面の幅が狭く出典が折り返しても、ボタンの段の下に置くので、
-                            // 左下・下部中央・右下のボタンがそろって上へずれる(右下だけがずれない)。出典は画面の幅いっぱいまで使う。
+                            // 2D と 3D で共通の 2 行分を確保し、ボタンの位置をそろえる。
                             ZStack(alignment: .bottomTrailing) {
-                                attributionSpace
-                                attributionText
+                                Text("©\n©").font(.caption2).hidden()
+                                attributionText(geometry)
                             }
                         }
                         .padding(.top, 12)
@@ -441,6 +440,7 @@ struct DialView: View {
         }
         .onChange(of: originBottom) { model.originBottom = Double($0) }
         .onChange(of: model.panorama) { on in
+            keepSurface = false
             // 2D と 3D を切り替えたら、慣性の動きは続けない(Android と同じ)。
             model.fling.stop()
             guard !on else { return }
@@ -982,12 +982,45 @@ struct DialView: View {
             .id("\(image.latitude),\(image.longitude),\(viewpoint?.id ?? "")")
     }
 
-    /// 縦画面の右下の出典。
-    @ViewBuilder private var attributionText: some View {
+    private var canShowUnderlay: Bool {
+        let selection = model.settings.surfaceSelection
+        return selection.usesWaterUnderlay(datasetInstalled: model.surface.installed(selection.dataset))
+    }
+
+    private func visibleMap(_ geometry: GeometryProxy) -> MapCoverage.Visible {
+        let layers = surfaceLayer.image
+        guard surfaceLayer.online, let map = layers?.detail ?? layers?.preview, let coverage = map.coverage,
+              let location = model.location ?? model.observer else { return .none }
+        let center = MapCenter(location.latitude, location.longitude)
+        let observer = model.observer.map { MapCenter($0.latitude, $0.longitude) } ?? center
+        let top = Double(DialGeometry.headerHeight + DialGeometry.tapeHeight)
+        let y = Double(geometry.size.height - originBottom)
+        let shift = model.exploring ? model.fling.zoomPull.mapShift() : PlanOffset(x: 0, y: 0)
+        return coverage.visible(map.frame, observer: observer, center: center, heading: model.displayHeading,
+            width: Double(geometry.size.width), height: Double(geometry.size.height + geometry.safeAreaInsets.bottom) - top,
+            originX: Double(geometry.size.width) / 2 + shift.x, originY: y - top + shift.y,
+            pixelsPerKm: (y - Double(DialGeometry.chartTop)) / model.rangeKm * model.fling.zoomPull.scale)
+    }
+
+    @State private var keepSurface = false
+
+    /// 縦画面の右下の出典。下地や圏外の地表が消えたときだけ、再表示に備えて 1 秒待つ。
+    @ViewBuilder private func attributionText(_ geometry: GeometryProxy) -> some View {
         if model.panorama {
             panoramaAttribution(.caption2)
         } else {
-            plainAttribution(.caption2, panel: mapShown)
+            let visible = visibleMap(geometry)
+            // 3D から戻った直後は、眺望用の地形がまだ shown に残っていることがある。
+            let showingSurface = canShowUnderlay && !surfaceLayer.terrain && (surfaceLayer.online
+                ? surfaceLayer.image?.underlay != nil && visible != .full : surfaceLayer.shown)
+            let sources = visible.sources(includeSurface: showingSurface || (canShowUnderlay && keepSurface))
+            plainAttribution(.caption2, panel: mapShown, sources: sources)
+                .task(id: showingSurface) {
+                    if !showingSurface && keepSurface {
+                        do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                    }
+                    if !Task.isCancelled { keepSurface = showingSurface }
+                }
         }
     }
 
@@ -998,36 +1031,59 @@ struct DialView: View {
         if panorama.image?.map?.whitish == true {
             plainAttribution(font, panel: true)
         } else {
-            attributionLines
-                .font(font.weight(.medium))
-                .foregroundStyle(.white)
+            attributionLines(font.weight(.medium), color: .white)
                 .shadow(color: .black.opacity(0.8), radius: 1)
                 .shadow(color: .black.opacity(0.5), radius: 2)
         }
     }
 
     /// 黒い文字の出典。`panel` なら、地図の上でも読めるよう、白い下地を敷く。
-    private func plainAttribution(_ font: Font, panel: Bool) -> some View {
-        attributionLines
-            .font(font)
-            .foregroundStyle(.black)
+    private func plainAttribution(_ font: Font, panel: Bool, sources: MapCoverage.Sources = .none) -> some View {
+        attributionLines(font, color: .black, sources: sources)
             .padding(.horizontal, panel ? 4 : 0)
             .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(panel ? attributionPanelOpacity : 0)))
     }
 
-    private var attributionLines: some View {
+    private func attributionLines(_ font: Font, color: Color, sources: MapCoverage.Sources = .none) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
-            // 地表を表示しているあいだは、地表データの出典も添える。
-            if surfaceLayer.online {
-                Text(Strings.text("online_surface_attribution"))
-            } else if surfaceLayer.shown {
-                // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
-                // (地表の出典に地理院タイルの加工も入っている)。
-                Text(Strings.text(surfaceLayer.terrain && !panorama.withSurface ? "terrain_attribution" : "surface_attribution"))
+            if let source = surfaceAttribution(sources) {
+                attributionLine(source, font: font, color: color)
             }
-            Text(model.dataset.attribution)
+            attributionLine(model.dataset.attribution, font: font, color: color)
         }
-        .multilineTextAlignment(.trailing)
+    }
+
+    private func surfaceAttribution(_ sources: MapCoverage.Sources) -> String? {
+        if !model.panorama && model.settings.onlineSurface != nil {
+            switch sources {
+            case .none: return nil
+            case .map: return Strings.text("online_surface_attribution")
+            case .surface: return Strings.text("surface_attribution")
+            case .both: return Strings.text("online_water_attribution")
+            }
+        }
+        guard surfaceLayer.shown else { return nil }
+        return Strings.text(surfaceLayer.terrain && !panorama.withSurface ? "terrain_attribution" : "surface_attribution")
+    }
+
+    /// 端末の文字サイズで 1 行分を確保し、幅が足りない行だけ文字を縦横同じ比率で縮める。読み上げには全文を渡す。
+    private func attributionLine(_ value: String, font: Font, color: Color) -> some View {
+        let text = Text(verbatim: value).font(font)
+        return text.foregroundColor(.clear)
+            .lineLimit(1)
+            .overlay {
+                Canvas { context, size in
+                    let line = context.resolve(text.foregroundColor(color))
+                    let width = line.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)).width
+                    guard width > 0 else { return }
+                    context.translateBy(x: size.width, y: size.height / 2)
+                    let ratio = min(1, size.width / width)
+                    context.scaleBy(x: ratio, y: ratio)
+                    context.draw(line, at: .zero, anchor: .trailing)
+                }
+                .accessibilityHidden(true)
+            }
+            .accessibilityLabel(Text(verbatim: value))
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。
@@ -1042,11 +1098,6 @@ struct DialView: View {
         let labelShown = model.viewpoint != nil && manualChrome
         guard labelShown, viewpointLabelHeight > 0 else { return CGFloat(DialGeometry.chartTop) }
         return max(CGFloat(DialGeometry.chartTop), viewpointLabelTop + viewpointLabelHeight + 8)
-    }
-
-    /// 右下の出典 2 行分の高さ。出典が 1 行でも 2 行でもボタンの高さが変わらないようにする。
-    private var attributionSpace: some View {
-        Text("©\n©").font(.caption2).hidden()
     }
 
     /// 取り直しで一覧から消えたら選択も解く(シートが閉じる)。

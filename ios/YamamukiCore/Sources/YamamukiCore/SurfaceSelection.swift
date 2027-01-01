@@ -49,6 +49,11 @@ public struct SurfaceSelection: Equatable, Sendable {
         return offline && dataInstalled(installed) ? .forestWater : .none
     }
 
+    // オンライン地図で水域の下地を使えるか。
+    public func usesWaterUnderlay(datasetInstalled: Bool) -> Bool {
+        online != nil && offline && datasetInstalled && dataset.kind == .surface
+    }
+
     /// 「表示しない」を選ぶ。使うオフラインデータは覚えておく。
     public func showNone() -> SurfaceSelection {
         SurfaceSelection(offline: false, type: type, dataset: dataset, online: nil)
