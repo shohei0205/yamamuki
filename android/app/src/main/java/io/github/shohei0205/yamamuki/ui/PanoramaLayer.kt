@@ -206,15 +206,23 @@ fun PanoramaScene(
     prepareDetail: suspend (PanoramaImage, PanoramaView) -> Unit = { _, _ -> },
     onBackgroundTap: () -> Unit = {},
     bottomBleed: Dp = 0.dp,
+    onViewDrawn: (PanoramaScreen, Double, List<PanoramaPeak>) -> Unit = { _, _, _ -> },
     chrome: PanoramaChrome,
     modifier: Modifier = Modifier,
+    paused: Boolean = false,
 ) {
     // 歩いて距離が変わるたびに見え方を計算し直さないよう、山そのものの一覧が変わったときだけ計算する。
     val peaks = remember(mountains) { mountains.map { it.mountain } }
     // 同じ格子を使う下書きと本番では、山の見通し判定をやり直さない。
     val grid = image?.grid
     var visible by remember(grid) { mutableStateOf<List<PanoramaPeak>>(emptyList()) }
+    // 検索中も山の見通しと拡大画像は残し、計算と描画を止める。
+    var detail by remember(image) { mutableStateOf<PanoramaDetailImage?>(null) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var checked by remember(grid, peaks) { mutableStateOf(false) }
+    if (paused) return
     LaunchedEffect(grid, peaks) {
+        if (checked) return@LaunchedEffect
         val img = image ?: return@LaunchedEffect
         val heading = readHeading()
         val first = visible.isEmpty()
@@ -237,10 +245,8 @@ fun PanoramaScene(
             val others = checkPeaks(rest)
             (shown + others).sortedByDescending { it.priority }
         }
+        checked = true
     }
-    // 拡大しているときに重ねる、細かく描き直した画像。
-    var detail by remember(image) { mutableStateOf<PanoramaDetailImage?>(null) }
-    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     val bleedPx = with(LocalDensity.current) { bottomBleed.toPx() }
     // 方位が変わっても、細かく描く範囲が同じなら描画要求を出し直さない。
     val detailView = remember(image, readHeading, fovDeg, readTilt, verticalScale, chrome.skylineRatio, bleedPx) {
@@ -412,6 +418,7 @@ fun PanoramaScene(
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         val half = screen.fovDeg / 2 + max(5.0, LABEL_OUTSIDE.toPx() / pxPerDeg)
         val near = visible.filter { abs(Heading.delta(headingDeg, it.peak.bearingDeg)) < half }
+        onViewDrawn(screen, size.height.toDouble(), near)
         // 拡大中は、画面の中央に近い山ほど先にする。
         val shown = PanoramaFocus.order(near.map { p ->
             PanoramaFocus.Peak(

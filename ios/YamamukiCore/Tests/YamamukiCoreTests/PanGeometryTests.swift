@@ -5,19 +5,30 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanGeometryTests: XCTestCase {
-    func testFanOnRotatedMapStartsAwayFromCenter() {
-        let aim = PanoramaAim(headingDeg: 90, fovDeg: 60)
-        let offset = PlanOffset(x: 40, y: 150)
-        XCTAssertEqual(PanGeometry.fanStartDeg(aim, mapHeading: 90), -120)
-        func tip(_ heading: Double) -> PlanOffset {
-            PanGeometry.bearingTip(aim.headingDeg - heading, halfWidth: 100, halfHeight: 200, fromCenter: offset)
+    func testFanUsesFarthestSummitInsideScreen() {
+        let screen = PanoramaScreen(widthPx: 100, headingDeg: 355, pxPerDeg: 5, horizonY: 40, verticalScale: 2)
+        func peak(_ km: Double, _ bearing: Double, _ angle: Double) -> PanoramaPeak {
+            let mountain = Mountain(id: "m", name: "山", latitude: 0, longitude: 0, elevationM: 1000)
+            let nearby = NearbyMountain(mountain: mountain, distanceKm: km, bearingDeg: bearing)
+            return PanoramaPeak(peak: nearby, angleDeg: angle, apparentDeg: 1)
         }
-        XCTAssertEqual(tip(90).y, -350, accuracy: 1e-8)
-        XCTAssertEqual(tip(0).x, 60, accuracy: 1e-8)
-        XCTAssertEqual(tip(180).x, -140, accuracy: 1e-8)
+        let outside = [peak(90, 6, 0), peak(80, 344, 0), peak(70, 355, 4.1), peak(60, 355, -6.1)]
+        XCTAssertNil(PanGeometry.farthestPeakKm(screen: screen, height: 100, visible: outside))
+        let peaks = [peak(10, 350, 0), peak(42.75, 5, -6), peak(20, 355, 0)]
+        XCTAssertEqual(PanGeometry.farthestPeakKm(screen: screen, height: 100, visible: outside + peaks), 42.75)
+        let zoom = PanoramaScreen(widthPx: 100, headingDeg: 355, pxPerDeg: 10, horizonY: 40, verticalScale: 2)
+        XCTAssertEqual(PanGeometry.farthestPeakKm(screen: zoom, height: 100, visible: peaks), 20)
     }
 
-    func testFanFollowsMapWhileFading() {
+    func testFanRadiusFollowsDistanceAndZoom() {
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 30, pxPerKm: 0.5), 15)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 50, pxPerKm: 0.5), 25)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 140, pxPerKm: 0.5), 70)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 200, pxPerKm: 0.5), 100)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 200, pxPerKm: 10), 2000)
+    }
+
+    func testFanFollowsMapPanAndRotation() {
         for origin in [tokyo, MapCenter(35.7, 139.8)] {
             let viewport = PanGeometry.centeredViewport(origin, heading: 0, rangeKm: range800, canvasHeight: 800)
             let moved = PanGeometry.pan(tokyo, viewport: viewport, dx: 73, dy: -42, scale: 10, heading: 0)
@@ -29,11 +40,9 @@ final class PanGeometryTests: XCTestCase {
         XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60), mapHeading: 90), -120)
     }
 
-    func testTouchFadeNeverRestoresFadingFan() {
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 1), 0.4)
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 0.5), 0.2)
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0.4, touchOpacity: 0), 0)
-        XCTAssertEqual(PanGeometry.fanOpacity(autoOpacity: 0, touchOpacity: 0.5), 0)
+    func testFanHoldAndFadeDurations() {
+        XCTAssertEqual(PanGeometry.fanHoldMs, 1000)
+        XCTAssertEqual(PanGeometry.fanFadeMs, 2000)
     }
 
     func testFanMatchesPanoramaAcrossNorthAndAfterZoom() {
@@ -42,14 +51,6 @@ final class PanGeometryTests: XCTestCase {
         aim.fovDeg = 15
         XCTAssertEqual(PanGeometry.fanStartDeg(aim), 252.5)
         XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60)), -30)
-    }
-
-    func testBearingTipKeepsDirectionWithinMap() {
-        let ne = PanGeometry.bearingTip(45, halfWidth: 100, halfHeight: 200)
-        XCTAssertEqual(ne.x, 100, accuracy: 1e-8)
-        XCTAssertEqual(ne.y, -100, accuracy: 1e-8)
-        XCTAssertEqual(PanGeometry.bearingTip(180, halfWidth: 100, halfHeight: 200).y, 200, accuracy: 1e-8)
-        XCTAssertEqual(PanGeometry.bearingTip(270, halfWidth: 100, halfHeight: 200).x, -100, accuracy: 1e-8)
     }
 
     private let tokyo = MapCenter(35.696, 139.814)

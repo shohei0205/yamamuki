@@ -44,8 +44,7 @@ struct DialView: View {
     /// 眺望の手動モードで見ている向き。nil なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
     @State private var panoramaManualHeading: Double?
     @State private var hintOpacity = 1.0
-    @State private var hintTouched = false
-    @State private var bearingHint: (origin: MapCenter, aim: PanoramaAim)?
+    @State private var bearingHint: (origin: MapCenter, aim: PanoramaAim, distanceKm: Double)?
     /// 手動モードから方位モードへ戻す途中の向き。戻していなければ nil。
     @State private var panoramaReturnHeading: Double?
     @State private var panoramaReturnTask: Task<Void, Never>?
@@ -178,8 +177,6 @@ struct DialView: View {
                         separatesPinch: { model.exploring && model.settings.pinchMode == .separate },
                         bearingHint: bearingHint,
                         hintOpacity: hintOpacity,
-                        touchOpacity: hintTouched ? 0 : 1,
-                        onMapTouch: fadeBearingHint,
                         onPan: { model.onPan(dx: $0, dy: $1, chartHeight: $2) },
                         onTransform: {
                             let rangeKm = model.rangeKm
@@ -204,20 +201,12 @@ struct DialView: View {
                     )
                     .animation(modeAnimation, value: manualChrome)
                     .animation(modeAnimation, value: model.exploring)
-                    .task(id: hintTouched) {
-                        guard hintTouched else { return }
-                        do {
-                            try await Task.sleep(nanoseconds: 250_000_000)
-                            bearingHint = nil
-                        } catch { return }
-                    }
                     .task(id: bearingHint?.aim) {
                         guard bearingHint != nil else { return }
                         do {
-                            try await Task.sleep(nanoseconds: 1_000_000_000)
-                            guard !hintTouched else { return }
-                            withAnimation(.linear(duration: 2)) { hintOpacity = 0 }
-                            try await Task.sleep(nanoseconds: 2_000_000_000)
+                            try await Task.sleep(nanoseconds: UInt64(PanGeometry.fanHoldMs) * 1_000_000)
+                            withAnimation(.linear(duration: Double(PanGeometry.fanFadeMs) / 1000)) { hintOpacity = 0 }
+                            try await Task.sleep(nanoseconds: UInt64(PanGeometry.fanFadeMs) * 1_000_000)
                             bearingHint = nil
                         } catch { return }
                     }
@@ -325,7 +314,6 @@ struct DialView: View {
                                 let tapFacesDevice = model.heading != nil
                                     && PanGeometry.compassTapFacesDevice(heading: model.displayHeading)
                                 Button {
-                                    fadeBearingHint()
                                     let width = Double(geometry.size.width), height = Double(geometry.size.height)
                                     if tapFacesDevice {
                                         model.faceDevice(canvasWidth: width, canvasHeight: height)
@@ -405,7 +393,6 @@ struct DialView: View {
                                     panoramaActionButton
                                 } else {
                                     Button {
-                                        fadeBearingHint()
                                         // 検索位置モードは手動位置モードへ、手動位置モードはヘディングアップへ、ヘディングアップは手動位置モードへ。
                                         if model.viewpoint != nil {
                                             model.leaveViewpoint()
@@ -630,23 +617,18 @@ struct DialView: View {
     /// 左右の下のボタンの列(2 つずつ)の高さ。山名の札も、ここを避けて並べる。
     private static let mapButtonsHeight = mapButtonSize * 2 + mapButtonGap
 
-    private func fadeBearingHint() {
-        guard bearingHint != nil, !hintTouched else { return }
-        withAnimation(.linear(duration: 0.25)) { hintTouched = true }
-    }
-
     private func toggleViewMode(_ geometry: GeometryProxy) {
         // 眺望の作成後に移動していても、見ていた地点を使う。作成中なら視点を直接使う。
         bearingHint = nil
         hintOpacity = 1
-        hintTouched = false
         if model.panorama, panoramaManualHeading != nil {
             let origin = panorama.image.map { MapCenter($0.latitude, $0.longitude) }
                 ?? model.observer.map { MapCenter($0.latitude, $0.longitude) }
             if let origin {
                 var aim = panoramaAim(geometry)
                 aim.fovDeg /= fling.zoomPull.scale
-                bearingHint = (origin, aim)
+                let distance = panoramaLabels.farthestKm(in: panorama.image?.grid) ?? Double(model.settings.panoramaDistanceKm)
+                bearingHint = (origin, aim, distance)
             }
         }
         model.surface.setPanorama(!model.panorama)

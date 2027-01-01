@@ -214,14 +214,17 @@ fun DialCanvas(
     mapShown: Boolean = false,
     /** 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。 */
     originBottom: Dp = DialGeometry.ORIGIN_BOTTOM_DP.dp,
-    bearingHint: Pair<MapCenter, PanoramaAim>? = null,
+    bearingHint: PanoramaBearing? = null,
     hintOpacity: () -> Float = { 1f },
+    paused: Boolean = false,
 ) {
     val styles = remember(textScale) { DialTextStyles(textScale) }
     val texts = rememberDialTexts()
     val textMeasurer = rememberTextMeasurer(cacheSize = 512)
     val hitTargets = remember { HitTargets() }
     val peakSelection = remember { PeakSelection() }
+    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    if (paused) return
     // 山名をふわっと出し入れしている間だけ、毎フレーム描き直す。
     var frameTick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(peakSelection.fading) {
@@ -242,7 +245,6 @@ fun DialCanvas(
             }
         }
     }
-    var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val lat = viewportLatitude ?: latitude
     val lon = viewportLongitude ?: longitude
     val local = surface?.source as? FileSurfaceRenderer
@@ -307,11 +309,12 @@ fun DialCanvas(
                 if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, origin.y, textMeasurer, styles, texts)
                 if (bearingHint != null && latitude != null && longitude != null &&
                     viewportLatitude != null && viewportLongitude != null) {
-                    val (hintOrigin, aim) = bearingHint
+                    val (hintOrigin, aim, distanceKm) = bearingHint
                     val shift = PanGeometry.fanOffset(MapCenter(latitude, longitude),
                         MapCenter(viewportLatitude, viewportLongitude), hintOrigin, headingDeg, pxPerKm.toDouble())
                     val apex = mapOrigin + Offset(shift.x.toFloat(), shift.y.toFloat())
-                    drawPanoramaBearing(aim, apex, headingDeg, hintOpacity(), chartTop)
+                    val radius = PanGeometry.fanRadius(distanceKm, pxPerKm.toDouble()).toFloat()
+                    drawPanoramaBearing(aim, apex, headingDeg, hintOpacity(), radius)
                 }
                 drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, origin.y, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
                     shrinkingPastLimit = zoomScale < 1.0, othersPanel = mapShown)
@@ -1594,13 +1597,11 @@ private fun DialCanvasPreview() {
     )
 }
 
+data class PanoramaBearing(val origin: MapCenter, val aim: PanoramaAim, val distanceKm: Double)
+
 /** 眺望で見ていた方角を山名の下に扇形で示す。 */
-private fun DrawScope.drawPanoramaBearing(aim: PanoramaAim, apex: Offset, heading: Double, opacity: Float, top: Float) {
-    val halfHeight = (size.height - top) / 2.0
-    val tip = PanGeometry.bearingTip(aim.headingDeg - heading, center.x.toDouble(), halfHeight,
-        PlanOffset((apex.x - center.x).toDouble(), apex.y - top - halfHeight))
-    val radius = hypot(tip.x, tip.y).toFloat()
-    if (radius < 32.dp.toPx()) return
+private fun DrawScope.drawPanoramaBearing(aim: PanoramaAim, apex: Offset, heading: Double, opacity: Float, radius: Float) {
+    if (radius <= 0f) return
     val fan = Color(0xFFF28C00)
     val gradient = Brush.radialGradient(
         0f to fan.copy(alpha = 0.4f),

@@ -116,10 +116,8 @@ struct DialCanvasView: View, Animatable {
     let canFling: () -> Bool
     /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか。
     let separatesPinch: () -> Bool
-    let bearingHint: (origin: MapCenter, aim: PanoramaAim)?
+    let bearingHint: (origin: MapCenter, aim: PanoramaAim, distanceKm: Double)?
     var hintOpacity: Double
-    var touchOpacity: Double
-    let onMapTouch: () -> Void
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
     let onMountainTap: (NearbyMountain) -> Void
@@ -133,13 +131,12 @@ struct DialCanvasView: View, Animatable {
     @State private var animating = false
 
     /// モードを切り替えるときに、目盛りの出し入れと視野の扇の濃さを少しずつ変えて描き直す。
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>> {
-        get { AnimatablePair(AnimatablePair(tapeHidden, viewFanAlpha), AnimatablePair(hintOpacity, touchOpacity)) }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
+        get { AnimatablePair(AnimatablePair(tapeHidden, viewFanAlpha), hintOpacity) }
         set {
             tapeHidden = newValue.first.first
             viewFanAlpha = newValue.first.second
-            hintOpacity = newValue.second.first
-            touchOpacity = newValue.second.second
+            hintOpacity = newValue.second
         }
     }
 
@@ -157,8 +154,7 @@ struct DialCanvasView: View, Animatable {
         .padding(.bottom, -bottomBleed)
         .overlay {
             DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling,
-                             mapRangeKm: rangeKm, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform,
-                             onTouch: { if $0 { onMapTouch() } }) { point in
+                             mapRangeKm: rangeKm, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform) { point in
                 if hitTargets.hitsObserver(point, slop: 8) {
                     onObserverTap()
                 } else if let peak = hitTargets.find(point, slop: 8) {
@@ -225,7 +221,8 @@ struct DialCanvasView: View, Animatable {
                     viewport: MapCenter(viewport.latitude, viewport.longitude), origin: bearingHint.origin,
                     heading: headingDeg, scale: Double(pxPerKm))
                 let apex = CGPoint(x: mapOrigin.x + CGFloat(shift.x), y: mapOrigin.y + CGFloat(shift.y))
-                drawPanoramaBearing(ctx, size: size, aim: bearingHint.aim, apex: apex)
+                let radius = PanGeometry.fanRadius(distanceKm: bearingHint.distanceKm, pxPerKm: Double(pxPerKm))
+                drawPanoramaBearing(ctx, aim: bearingHint.aim, apex: apex, radius: CGFloat(radius))
             }
             hitTargets.peaks = drawPeaks(ctx, size: size, observer: observer, pxPerKm: pxPerKm, chartTop: chartTop, styles: styles)
         } else {
@@ -257,15 +254,10 @@ struct DialCanvasView: View, Animatable {
     }
 
     /// 眺望で見ていた方角を山名の下に扇形で示す。
-    private func drawPanoramaBearing(_ context: GraphicsContext, size: CGSize, aim: PanoramaAim, apex: CGPoint) {
+    private func drawPanoramaBearing(_ context: GraphicsContext, aim: PanoramaAim, apex: CGPoint, radius: CGFloat) {
+        guard radius > 0 else { return }
         var ctx = context
-        ctx.opacity = PanGeometry.fanOpacity(autoOpacity: hintOpacity, touchOpacity: touchOpacity)
-        let halfWidth = Double(size.width) / 2
-        let halfHeight = (Double(size.height) - DialGeometry.chartTop) / 2
-        let tip = PanGeometry.bearingTip(aim.headingDeg - headingDeg, halfWidth: halfWidth, halfHeight: halfHeight,
-            fromCenter: PlanOffset(x: Double(apex.x) - halfWidth, y: Double(apex.y) - DialGeometry.chartTop - halfHeight))
-        let radius = CGFloat(hypot(tip.x, tip.y))
-        guard radius >= 32 else { return }
+        ctx.opacity = hintOpacity
         var fan = Path()
         fan.move(to: apex)
         let start = PanGeometry.fanStartDeg(aim, mapHeading: headingDeg)
