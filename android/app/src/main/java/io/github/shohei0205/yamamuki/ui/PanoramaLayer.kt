@@ -206,6 +206,7 @@ fun PanoramaScene(
     prepareDetail: suspend (PanoramaImage, PanoramaView) -> Unit = { _, _ -> },
     onBackgroundTap: () -> Unit = {},
     bottomBleed: Dp = 0.dp,
+    onViewDrawn: (PanoramaScreen, Double, List<PanoramaPeak>) -> Unit = { _, _, _ -> },
     chrome: PanoramaChrome,
     modifier: Modifier = Modifier,
     paused: Boolean = false,
@@ -417,6 +418,7 @@ fun PanoramaScene(
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         val half = screen.fovDeg / 2 + max(5.0, LABEL_OUTSIDE.toPx() / pxPerDeg)
         val near = visible.filter { abs(Heading.delta(headingDeg, it.peak.bearingDeg)) < half }
+        onViewDrawn(screen, size.height.toDouble(), near)
         // 拡大中は、画面の中央に近い山ほど先にする。
         val shown = PanoramaFocus.order(near.map { p ->
             PanoramaFocus.Peak(

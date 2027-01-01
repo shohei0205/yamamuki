@@ -44,6 +44,14 @@ final class PanoramaLabelState {
     private static let touch = 12.0
 
     private(set) var tracker = PanoramaLabelTracker(showFirstImmediately: true)
+    // 札を間引く前の山を覚え、2D に切り替えるときだけ最遠の山を調べる。
+    fileprivate var lastView: (screen: PanoramaScreen, height: Double, peaks: [PanoramaPeak])?
+
+    func farthestKm(in current: PanoramaGrid?) -> Double? {
+        guard let current, grid === current, let lastView else { return nil }
+        return PanGeometry.farthestPeakKm(screen: lastView.screen, height: lastView.height, visible: lastView.peaks)
+    }
+
     private weak var grid: PanoramaGrid?
 
     fileprivate func prepare(_ next: PanoramaGrid?) {
@@ -215,6 +223,7 @@ struct PanoramaSceneView: View {
     private func layout(_ size: CGSize, nowMs: Double) -> [Label] {
         labelState.prepare(image?.grid)
         guard image != nil, size.width > 0 else {
+            labelState.lastView = nil
             labelState.hits = []
             return []
         }
@@ -222,6 +231,7 @@ struct PanoramaSceneView: View {
         // 画面の端から出た札が消えきるまでは、少し外の山も渡す。
         let half = screen.fovDeg / 2 + max(5, Self.labelOutside / screen.pxPerDeg)
         let near = visible.filter { abs(Heading.delta(headingDeg, $0.peak.bearingDeg)) < half }
+        labelState.lastView = (screen, Double(size.height), near)
         // 拡大中は、画面の中央に近い山ほど先にする。
         let halfWidth = Double(size.width) / 2
         let shown = PanoramaFocus.order(near.map { p in

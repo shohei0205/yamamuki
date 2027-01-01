@@ -21,27 +21,32 @@ public enum PanGeometry {
         return PlanOffset(x: (here.x - fromOrigin.x) * scale, y: (fromOrigin.y - here.y) * scale)
     }
 
+    /// 地形に隠れていない山のうち、山頂が最後の画面に入る最遠の山までの距離。
+    public static func farthestPeakKm(screen: PanoramaScreen, height: Double, visible: [PanoramaPeak]) -> Double? {
+        var farthest = 0.0
+        for p in visible {
+            let distance = p.peak.distanceKm
+            if distance > farthest, distance.isFinite, (0...screen.widthPx).contains(screen.x(p.peak.bearingDeg)),
+               (0...height).contains(screen.y(p.angleDeg)) {
+                farthest = distance
+            }
+        }
+        return farthest > 0 ? farthest : nil
+    }
+
+    /// 眺望の距離を、地図の縮尺に合わせて扇形の半径に換算する。
+    public static func fanRadius(distanceKm: Double, pxPerKm: Double) -> Double {
+        distanceKm * pxPerKm
+    }
+
     /// 地図上で眺望の左端を描く角度。画面の右が 0°、時計回りが正。
     public static func fanStartDeg(_ aim: PanoramaAim, mapHeading: Double = 0) -> Double {
         aim.headingDeg - mapHeading - 90 - aim.fovDeg / 2
     }
 
-    /// 自動で消え始めた扇も、地図に触れたときの濃さから薄くする。
-    public static func fanOpacity(autoOpacity: Double, touchOpacity: Double) -> Double {
-        autoOpacity * touchOpacity
-    }
-
-    /// 眺望の視点から画面上の正面方向へ引いた線が地図の端に届くまでの移動量。下が正。
-    public static func bearingTip(_ heading: Double, halfWidth: Double, halfHeight: Double,
-                                  fromCenter: PlanOffset = PlanOffset(x: 0, y: 0)) -> PlanOffset {
-        let angle = heading * .pi / 180
-        let x = sin(angle)
-        let y = -cos(angle)
-        let width = halfWidth - (x < 0 ? -fromCenter.x : fromCenter.x)
-        let height = halfHeight - (y < 0 ? -fromCenter.y : fromCenter.y)
-        let scale = max(abs(x) / max(1, width), abs(y) / max(1, height))
-        return PlanOffset(x: x / scale, y: y / scale)
-    }
+    // 地図の操作にかかわらず、2D に戻った時点から数える。
+    public static let fanHoldMs = 1000
+    public static let fanFadeMs = 2000
 
     /// 北が上とみなす角度の幅。
     public static let northUpToleranceDeg = 0.5

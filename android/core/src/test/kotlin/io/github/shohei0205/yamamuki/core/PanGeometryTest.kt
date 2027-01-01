@@ -6,16 +6,27 @@ package io.github.shohei0205.yamamuki.core
 import kotlin.test.*
 
 class PanGeometryTest {
-    @Test fun fanOnRotatedMapStartsAwayFromCenter() {
-        val aim = PanoramaAim(90.0, 60.0)
-        val offset = PlanOffset(40.0, 150.0)
-        assertEquals(-120.0, PanGeometry.fanStartDeg(aim, 90.0))
-        assertEquals(-350.0, PanGeometry.bearingTip(aim.headingDeg - 90.0, 100.0, 200.0, offset).y, 1e-8)
-        assertEquals(60.0, PanGeometry.bearingTip(aim.headingDeg, 100.0, 200.0, offset).x, 1e-8)
-        assertEquals(-140.0, PanGeometry.bearingTip(aim.headingDeg - 180.0, 100.0, 200.0, offset).x, 1e-8)
+    @Test fun fanUsesFarthestSummitInsideScreen() {
+        val screen = PanoramaScreen(100.0, 355.0, 5.0, 40.0, 2.0)
+        fun peak(km: Double, bearing: Double, angle: Double) = PanoramaPeak(
+            NearbyMountain(Mountain("m", "山", 0.0, 0.0, 1000.0), km, bearing), angle, 1.0)
+        val outside = listOf(peak(90.0, 6.0, 0.0), peak(80.0, 344.0, 0.0),
+            peak(70.0, 355.0, 4.1), peak(60.0, 355.0, -6.1))
+        assertNull(PanGeometry.farthestPeakKm(screen, 100.0, outside))
+        val peaks = outside + listOf(peak(10.0, 350.0, 0.0), peak(42.75, 5.0, -6.0), peak(20.0, 355.0, 0.0))
+        assertEquals(42.75, PanGeometry.farthestPeakKm(screen, 100.0, peaks))
+        assertEquals(20.0, PanGeometry.farthestPeakKm(screen.copy(pxPerDeg = 10.0), 100.0, peaks.takeLast(3)))
     }
 
-    @Test fun fanFollowsMapWhileFading() {
+    @Test fun fanRadiusFollowsDistanceAndZoom() {
+        assertEquals(15.0, PanGeometry.fanRadius(30.0, 0.5))
+        assertEquals(25.0, PanGeometry.fanRadius(50.0, 0.5))
+        assertEquals(70.0, PanGeometry.fanRadius(140.0, 0.5))
+        assertEquals(100.0, PanGeometry.fanRadius(200.0, 0.5))
+        assertEquals(2000.0, PanGeometry.fanRadius(200.0, 10.0))
+    }
+
+    @Test fun fanFollowsMapPanAndRotation() {
         for (origin in listOf(tokyo, MapCenter(35.7, 139.8))) {
             val viewport = PanGeometry.centeredViewport(origin, 0.0, range800, 800.0)
             val moved = PanGeometry.pan(tokyo, viewport, 73.0, -42.0, 10.0, 0.0)
@@ -27,11 +38,9 @@ class PanGeometryTest {
         assertEquals(-120.0, PanGeometry.fanStartDeg(PanoramaAim(90.0, 60.0), 90.0))
     }
 
-    @Test fun touchFadeNeverRestoresFadingFan() {
-        assertEquals(0.4, PanGeometry.fanOpacity(0.4, 1.0))
-        assertEquals(0.2, PanGeometry.fanOpacity(0.4, 0.5))
-        assertEquals(0.0, PanGeometry.fanOpacity(0.4, 0.0))
-        assertEquals(0.0, PanGeometry.fanOpacity(0.0, 0.5))
+    @Test fun fanHoldAndFadeDurations() {
+        assertEquals(1000, PanGeometry.FAN_HOLD_MS)
+        assertEquals(2000, PanGeometry.FAN_FADE_MS)
     }
 
     @Test fun fanMatchesPanoramaAcrossNorthAndAfterZoom() {
@@ -39,14 +48,6 @@ class PanGeometryTest {
         assertEquals(200.0, PanGeometry.fanStartDeg(wide))
         assertEquals(252.5, PanGeometry.fanStartDeg(wide.copy(fovDeg = 15.0)))
         assertEquals(-30.0, PanGeometry.fanStartDeg(PanoramaAim(90.0, 60.0)))
-    }
-
-    @Test fun bearingTipKeepsDirectionWithinMap() {
-        val ne = PanGeometry.bearingTip(45.0, 100.0, 200.0)
-        assertEquals(100.0, ne.x, 1e-8)
-        assertEquals(-100.0, ne.y, 1e-8)
-        assertEquals(200.0, PanGeometry.bearingTip(180.0, 100.0, 200.0).y, 1e-8)
-        assertEquals(-100.0, PanGeometry.bearingTip(270.0, 100.0, 200.0).x, 1e-8)
     }
 
     private val tokyo = MapCenter(35.696, 139.814)
