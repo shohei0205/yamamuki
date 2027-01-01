@@ -39,7 +39,7 @@ data class SurfaceSelection(
         else -> SurfaceDisplay.None
     }
 
-    // タイルの読み込みや圏外への切り替えでボタンが動かないよう、出典の高さを先に確保する。
+    // オンライン地図で水域の下地を使えるか。
     fun usesWaterUnderlay(datasetInstalled: Boolean): Boolean =
         online != null && offline && datasetInstalled && dataset.kind == SurfaceKind.SURFACE
 

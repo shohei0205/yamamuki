@@ -958,6 +958,17 @@
         }
       }
     },
+    "online_water_attribution": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地理院タイル・© ESA WorldCover project 2021・地理院標高タイルを加工"
+          }
+        }
+      }
+    },
     "osm_attribution": {
       "extractionState": "manual",
       "localizations": {

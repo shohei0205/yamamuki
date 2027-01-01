@@ -8,7 +8,18 @@ import kotlin.math.sin
 
 /** 先読みの範囲を除き、画面内で地図と下地のどちらが見えるかを判定する。 */
 class MapCoverage(tiles: Map<SurfaceTile, SurfaceRaster.TileMesh>) {
-    enum class Visible { NONE, PARTIAL, FULL }
+    enum class Sources { NONE, MAP, SURFACE, BOTH }
+
+    enum class Visible {
+        NONE, PARTIAL, FULL;
+
+        // 地表が隠れた直後も、出典を残す間は地図と同じ行にまとめる。
+        fun sources(includeSurface: Boolean): Sources = when {
+            this == NONE -> if (includeSurface) Sources.SURFACE else Sources.NONE
+            includeSurface -> Sources.BOTH
+            else -> Sources.MAP
+        }
+    }
 
     // タイルが届いたときだけ外周と穴の縁を拾う。隣り合うタイルの共通辺は数えない。
     private class Edge(val x: Double, val y: Double, val u: Double, val v: Double)

@@ -14,6 +14,16 @@ class MapCoverageTest {
         MapCoverage(tiles.associateWith { SurfaceRaster.TileMesh(frame, it) })
             .visible(frame, center, center, heading, 10.0, 10.0, x, 5.0, 1.0)
 
+    @Test fun sourcesShareOneLine() {
+        assertEquals(MapCoverage.Sources.NONE, MapCoverage.Visible.NONE.sources(false))
+        assertEquals(MapCoverage.Sources.SURFACE, MapCoverage.Visible.NONE.sources(true))
+        assertEquals(MapCoverage.Sources.MAP, MapCoverage.Visible.PARTIAL.sources(false))
+        assertEquals(MapCoverage.Sources.BOTH, MapCoverage.Visible.PARTIAL.sources(true))
+        // 地図が画面を覆った直後と、1 秒たった後。
+        assertEquals(MapCoverage.Sources.BOTH, MapCoverage.Visible.FULL.sources(true))
+        assertEquals(MapCoverage.Sources.MAP, MapCoverage.Visible.FULL.sources(false))
+    }
+
     @Test fun visibleArea() {
         val tiles = (1022..1025).flatMap { x -> (1022..1025).map { y -> SurfaceTile(11, x, y) } }
         assertEquals(MapCoverage.Visible.NONE, visible(emptyList(), 5.0))

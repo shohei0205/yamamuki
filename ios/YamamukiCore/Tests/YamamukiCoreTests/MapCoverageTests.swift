@@ -5,6 +5,16 @@ import XCTest
 @testable import YamamukiCore
 
 final class MapCoverageTests: XCTestCase {
+    func testSourcesShareOneLine() {
+        XCTAssertEqual(MapCoverage.Visible.none.sources(includeSurface: false), .none)
+        XCTAssertEqual(MapCoverage.Visible.none.sources(includeSurface: true), .surface)
+        XCTAssertEqual(MapCoverage.Visible.partial.sources(includeSurface: false), .map)
+        XCTAssertEqual(MapCoverage.Visible.partial.sources(includeSurface: true), .both)
+        // 地図が画面を覆った直後と、1 秒たった後。
+        XCTAssertEqual(MapCoverage.Visible.full.sources(includeSurface: true), .both)
+        XCTAssertEqual(MapCoverage.Visible.full.sources(includeSurface: false), .map)
+    }
+
     func testVisibleArea() {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 50)
         let center = MapCenter(0, 0)

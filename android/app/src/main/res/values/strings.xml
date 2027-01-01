@@ -287,5 +287,6 @@
     <string name="online_surface_wifi_only">Wi-Fi接続時のみ読み込む</string>
     <string name="online_surface_wifi_only_description">モバイル通信では地図を読み込みません。オフラインデータがあれば、森林と水域を表示します。</string>
     <string name="online_surface_attribution">地理院タイル</string>
+    <string name="online_water_attribution">地理院タイル・© ESA WorldCover project 2021・地理院標高タイルを加工</string>
     <string name="online_surface_credits_source">国土地理院</string>
 </resources>

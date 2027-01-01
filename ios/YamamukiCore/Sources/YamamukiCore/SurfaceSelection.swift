@@ -49,7 +49,7 @@ public struct SurfaceSelection: Equatable, Sendable {
         return offline && dataInstalled(installed) ? .forestWater : .none
     }
 
-    // タイルの読み込みや圏外への切り替えでボタンが動かないよう、出典の高さを先に確保する。
+    // オンライン地図で水域の下地を使えるか。
     public func usesWaterUnderlay(datasetInstalled: Bool) -> Bool {
         online != nil && offline && datasetInstalled && dataset.kind == .surface
     }

@@ -5,7 +5,17 @@ import Foundation
 
 /// 先読みの範囲を除き、画面内で地図と下地のどちらが見えるかを判定する。
 public struct MapCoverage: Sendable {
-    public enum Visible: Sendable { case none, partial, full }
+    public enum Sources: Sendable { case none, map, surface, both }
+
+    public enum Visible: Sendable {
+        case none, partial, full
+
+        // 地表が隠れた直後も、出典を残す間は地図と同じ行にまとめる。
+        public func sources(includeSurface: Bool) -> Sources {
+            if self == .none { return includeSurface ? .surface : .none }
+            return includeSurface ? .both : .map
+        }
+    }
 
     // タイルが届いたときだけ外周と穴の縁を拾う。隣り合うタイルの共通辺は数えない。
     private let edges: [(PlanOffset, PlanOffset)]
