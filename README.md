@@ -165,7 +165,7 @@ open Yamamuki.xcodeproj
 
 | ページ | 中身 |
 |---|---|
-| [Android 版と iOS 版の違い](docs/platform-differences.md) | 端末の機能による両 OS の違い（方位の求め方、キャッシュの保存先など） |
+| [Android 版と iOS 版の違い](docs/platform-differences.md) | 画面の表示や方位の求め方、キャッシュの保存先などの違い |
 | [方位盤の画面](docs/dial-screen.md) | 山のアイコンと山名の描き方、表示する山の選び方、ヘディングアップと手動位置モードの操作 |
 | [山の検索と検索位置モード](docs/search.md) | 山名の検索、選んだ山頂から見た方位盤 |
 | [山データの取得](docs/peak-data.md) | 山データのダウンロード、更新の確認、読める形式、山データの種類の選択 |

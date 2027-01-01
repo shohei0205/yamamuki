@@ -48,6 +48,7 @@ class PanoramaBuilderTest {
             val activity = controller.get()
             val root = ComposeView(activity)
             // 状態の通知を介さず、描画のたびに最新の方位と傾きを読むことを確かめる。
+            val paused = mutableStateOf(false)
             var direction = 359.0
             var lastRead: Double? = null
             var tilt = 0.0
@@ -58,6 +59,7 @@ class PanoramaBuilderTest {
                     30.0, { tilt.also { lastTilt = it } }, 1.0, 1.0, null,
                     emptyList(), 10, 1f, {}, { _, _, _ -> null },
                     chrome = PanoramaChrome.portrait(80.dp), modifier = Modifier.fillMaxSize(),
+                    paused = paused.value,
                 )
             }
             activity.setContentView(root)
@@ -71,6 +73,24 @@ class PanoramaBuilderTest {
             direction = 1.0
             tilt = -0.25
             root.draw(canvas)
+            assertEquals(1.0, lastRead)
+            assertEquals(-0.25, lastTilt)
+
+            // 検索中は描画時の方位と傾きを読まず、閉じた最初の描画から再開する。
+            fun drawPaused(value: Boolean) {
+                paused.value = value
+                Snapshot.sendApplyNotifications()
+                org.robolectric.Shadows.shadowOf(activity.mainLooper).idleFor(java.time.Duration.ofMillis(50))
+                root.measure(spec, spec)
+                root.layout(0, 0, 480, 480)
+                lastRead = null
+                lastTilt = null
+                root.draw(canvas)
+            }
+            drawPaused(true)
+            assertEquals(null, lastRead)
+            assertEquals(null, lastTilt)
+            drawPaused(false)
             assertEquals(1.0, lastRead)
             assertEquals(-0.25, lastTilt)
         } finally {
