@@ -39,6 +39,10 @@ data class SurfaceSelection(
         else -> SurfaceDisplay.None
     }
 
+    // タイルが届くたびに出典が出入りしないよう、下地を使えるかどうかで決める。
+    fun usesWaterUnderlay(datasetInstalled: Boolean): Boolean =
+        online != null && offline && datasetInstalled && dataset.kind == SurfaceKind.SURFACE
+
     /** 「表示しない」を選ぶ。使うオフラインデータは覚えておく。 */
     fun showNone(): SurfaceSelection = copy(offline = false, online = null)
 

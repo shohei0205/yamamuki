@@ -1067,6 +1067,9 @@ fun DialScreen(
                 Text(stringResource(attribution), style = attributionStyle, textAlign = TextAlign.End)
             } else if (dialOnlineSurface != null && surfaceImage?.substitute != true) {
                 Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+                if (state.settings.surfaceSelection.usesWaterUnderlay(surfaceInstalled != null)) {
+                    Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+                }
             } else if (surfaceInstalled != null) {
                 Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
             }

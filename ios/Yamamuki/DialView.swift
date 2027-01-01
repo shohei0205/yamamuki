@@ -1038,6 +1038,10 @@ struct DialView: View {
             // 地表を表示しているあいだは、地表データの出典も添える。
             if surfaceLayer.online {
                 Text(Strings.text("online_surface_attribution"))
+                let selection = model.settings.surfaceSelection
+                if selection.usesWaterUnderlay(datasetInstalled: model.surface.installed(selection.dataset)) {
+                    Text(Strings.text("surface_attribution"))
+                }
             } else if surfaceLayer.shown {
                 // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
                 // (地表の出典に地理院タイルの加工も入っている)。
