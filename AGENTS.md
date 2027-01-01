@@ -258,7 +258,7 @@ AI ツールが起こしやすい失敗を防ぐための指示。人の作業�
 
 - 生成物や手元の設定をコミットしない（`ios/Yamamuki.xcodeproj/`、`android/local.properties`、`build/` など。`.gitignore` を参照）。
 - 署名鍵（`*.jks`、`*.keystore`、`*-release.properties`）や API キーなどの秘密情報をコミットしない。
-- アプリの版（Android の `versionCode` / `versionName`、iOS の `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`）は、ユーザーの指示があるときだけ上げる。上げるときは両 OS をそろえる。
+- アプリの版（Android の `versionCode` / `versionName`、iOS の `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`）は、ユーザーの指示があるときだけ上げる。上げるときは両 OS をそろえる。年が変わっていたら、アプリの著作権表示（`settings_copyright`）の年も更新する（「著作権とライセンスの表示」を参照）。
 - 依存ライブラリの更新は、機能の変更と同じ PR に混ぜない。
 
 ## OpenStreetMap のデータ
