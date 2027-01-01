@@ -29,6 +29,7 @@ import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
 import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
+import io.github.shohei0205.yamamuki.core.MapCoverage
 import io.github.shohei0205.yamamuki.core.SurfaceTile
 import io.github.shohei0205.yamamuki.core.SurfaceTileCache
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
@@ -55,6 +56,7 @@ class SurfaceImage(
     val substitute: Boolean = false,
     val tiles: List<MapTile>? = null,
     val zoom: Int? = null,
+    val coverage: MapCoverage? = null,
 ) {
     // 方位盤を閉じても、同じ詳細画像を使う間は画面解像度の画像も残す。
     internal var screen by mutableStateOf<ScreenSurface?>(null)
@@ -315,7 +317,8 @@ class OnlineSurfaceRenderer(
             if (tiles.isEmpty() && fetched == null) return@withLock null
             placed = next
             lastFrame = frame
-            SurfaceImage(null, frame, complete = complete, tiles = tiles, zoom = keys.first().z)
+            SurfaceImage(null, frame, complete = complete, tiles = tiles, zoom = keys.first().z,
+                coverage = MapCoverage(next.mapValues { it.value.second.mesh }))
         }
     }
 

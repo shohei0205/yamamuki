@@ -13,6 +13,7 @@ struct SurfaceLayerImage {
     let complete: Bool
     var tiles: [MapTile]?
     var zoom: Int?
+    var coverage: MapCoverage?
     var screen: ScreenSurface?
 }
 
@@ -38,6 +39,7 @@ private struct RenderedSurface {
     let complete: Bool
     var tiles: [MapTile]?
     var zoom: Int?
+    var coverage: MapCoverage?
 }
 
 /// 方位盤に貼る地表の画像を作るもの。地表データ(`FileSurfaceRenderer`)と、通信して取る地図(`OnlineSurfaceRenderer`)がある。
@@ -242,7 +244,8 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
         if tiles.isEmpty && fetched == nil { return nil }
         placed = next
         lastFrame = frame
-        return RenderedSurface(image: nil, complete: complete, tiles: tiles, zoom: keys.first?.z)
+        return RenderedSurface(image: nil, complete: complete, tiles: tiles, zoom: keys.first?.z,
+                               coverage: MapCoverage(next.mapValues { $0.1.mesh }))
     }
 
     func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
@@ -439,7 +442,7 @@ final class SurfaceLayerModel: ObservableObject {
                 if let made = await source.preview(frame, size: size), !Task.isCancelled,
                    self.accepts(made.zoom, complete: false) {
                     self.preview = SurfaceLayerImage(image: made.image.map { Image(decorative: $0, scale: 1) },
-                                                     frame: frame, complete: made.complete, tiles: made.tiles, zoom: made.zoom)
+                                                     frame: frame, complete: made.complete, tiles: made.tiles, zoom: made.zoom, coverage: made.coverage)
                 }
                 try? await Task.sleep(nanoseconds: self.online ? 50_000_000 : 150_000_000)
             }
@@ -581,7 +584,7 @@ final class SurfaceLayerModel: ObservableObject {
             if let rendered, accepts(rendered.zoom, complete: rendered.complete) {
                 if rendered.zoom != nil && rendered.zoom != preview?.zoom { preview = nil }
                 detail = SurfaceLayerImage(image: rendered.image.map { Image(decorative: $0, scale: 1) },
-                                           frame: frame, complete: rendered.complete, tiles: rendered.tiles, zoom: rendered.zoom)
+                                           frame: frame, complete: rendered.complete, tiles: rendered.tiles, zoom: rendered.zoom, coverage: rendered.coverage)
                 if substituted != substitute {
                     stopPreview()
                     preview = nil

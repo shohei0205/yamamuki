@@ -49,7 +49,7 @@ public struct SurfaceSelection: Equatable, Sendable {
         return offline && dataInstalled(installed) ? .forestWater : .none
     }
 
-    // タイルが届くたびに出典が出入りしないよう、下地を使えるかどうかで決める。
+    // タイルの読み込みや圏外への切り替えでボタンが動かないよう、出典の高さを先に確保する。
     public func usesWaterUnderlay(datasetInstalled: Bool) -> Bool {
         online != nil && offline && datasetInstalled && dataset.kind == .surface
     }

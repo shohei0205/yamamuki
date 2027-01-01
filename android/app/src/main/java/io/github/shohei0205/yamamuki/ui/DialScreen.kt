@@ -49,6 +49,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
 import io.github.shohei0205.yamamuki.settings.PinchMode
 import io.github.shohei0205.yamamuki.core.MapCenter
+import io.github.shohei0205.yamamuki.core.MapCoverage
 import io.github.shohei0205.yamamuki.core.PanoramaAim
 import io.github.shohei0205.yamamuki.core.PanoramaFrame
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -136,6 +137,7 @@ import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -971,6 +973,28 @@ fun DialScreen(
         )
         // 地図(地理院タイル)を背景に描いているあいだは、地図の上で読みにくい文字に半透明の白い下地を敷く。
         val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
+        val reserveSurface = !panorama && mapSettings.surfaceSelection.usesWaterUnderlay(surfaceInstalled != null)
+        val map = surfaceImage?.detail ?: surfaceImage?.preview
+        val center = state.location
+        val visible = if (mapShown && map?.coverage != null && center != null && location != null) {
+            val top = DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP
+            val y = canvasHeight - originBottomDp
+            val shift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0)
+            map.coverage.visible(
+                map.frame, MapCenter(location.latitude, location.longitude), MapCenter(center.latitude, center.longitude),
+                heading ?: 0.0, canvasWidth, canvasHeight - top + dialInsets.getBottom(density) / density.density,
+                canvasWidth / 2 + shift.x / density.density, y - top + shift.y / density.density,
+                (y - DialGeometry.CHART_TOP_DP) / state.rangeKm * fling.zoomPull.scale,
+            )
+        } else MapCoverage.Visible.NONE
+        val showingSurface = reserveSurface && (dialOnlineSurface == null || surfaceImage?.substitute == true ||
+            (surfaceImage?.underlay != null && visible != MapCoverage.Visible.FULL))
+        // 表示は即時。下地や圏外の地表が消えたときだけ、再表示に備えて 1 秒待つ。
+        var keepSurface by remember(reserveSurface) { mutableStateOf(false) }
+        LaunchedEffect(showingSurface, reserveSurface) {
+            if (!showingSurface && keepSurface) delay(1000)
+            keepSurface = showingSurface
+        }
         if (panorama) PanoramaScene(
             paused = mapPaused,
             image = panoramaImage,
@@ -1038,6 +1062,16 @@ fun DialScreen(
         // 眺望では、景色を隠さないよう、出典に下地を敷かずに影付きの白い文字で出す。淡色地図・標準地図・陰影起伏図を貼っているあいだは、
         // 地面が明るく読みにくいので、2D の地図の上と同じ、白い下地と黒い文字にする。
         val attributionOnScenery = panorama && panoramaImage?.map?.whitish != true
+        // 折り返しも含めた最大の高さを測る。白い背景は実際に表示する行だけに付ける。
+        if (reserveSurface) {
+            Column(Modifier.align(Alignment.BottomEnd).padding(ATTRIBUTION_MARGIN)
+                .onSizeChanged { attributionHeightPx = it.height }
+                .padding(horizontal = 4.dp).alpha(0f).clearAndSetSemantics {}) {
+                Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(state.settings.peakDataset.attribution), style = MaterialTheme.typography.labelSmall)
+            }
+        }
         Column(
             Modifier
                 .align(Alignment.BottomEnd)
@@ -1050,7 +1084,7 @@ fun DialScreen(
                     },
                 )
                 .padding(ATTRIBUTION_MARGIN)
-                .onSizeChanged { attributionHeightPx = it.height }
+                .then(if (reserveSurface) Modifier else Modifier.onSizeChanged { attributionHeightPx = it.height })
                 .then(
                     if ((panorama || mapShown) && !attributionOnScenery) {
                         Modifier
@@ -1076,10 +1110,12 @@ fun DialScreen(
                 // 地面がすべて地図(地理院タイル)になったら、地表データの色は見えないので出さない。
                 val attribution = if (coverInstalled != null && panoramaImage?.mapOnly != true) R.string.surface_attribution else R.string.terrain_attribution
                 Text(stringResource(attribution), style = attributionStyle, textAlign = TextAlign.End)
-            } else if (dialOnlineSurface != null && surfaceImage?.substitute != true) {
-                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
-                if (state.settings.surfaceSelection.usesWaterUnderlay(surfaceInstalled != null)) {
-                    Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+            } else if (onlineSurface != null) {
+                if (showingSurface || keepSurface) {
+                    Text(stringResource(R.string.surface_attribution), style = attributionStyle, textAlign = TextAlign.End)
+                }
+                if (visible != MapCoverage.Visible.NONE) {
+                    Text(stringResource(R.string.online_surface_attribution), style = attributionStyle, textAlign = TextAlign.End)
                 }
             } else if (surfaceInstalled != null) {
                 Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
