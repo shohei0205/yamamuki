@@ -29,14 +29,14 @@ public enum DialGeometry {
 
     /// ピンチで変えられる表示範囲(現在地から画面上端までの距離)。
     public static let minRangeKm = 2.0
-    public static let maxRangeKm = 80.0
+    public static let maxRangeKm = 640.0
     public static let defaultRangeKm = 15.0
 
     /// 山データを取得する半径の段階。画面の角は上端より遠いので、表示範囲より広く取る。
-    private static let fetchRadiiKm = [20.0, 50.0, 120.0]
+    private static let fetchRadiiKm = [20.0, 50.0, 120.0, 180.0, 240.0, 340.0, 450.0, 680.0, 900.0]
     private static let fetchMargin = 1.4
 
-    private static let ringStepsKm = [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+    private static let ringStepsKm = [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0]
 
     /// 現在地から見た位置を画面上のオフセット(km 単位)に変換する。
     /// x は右が正、y は上(向いている方向)が正。
@@ -55,6 +55,24 @@ public enum DialGeometry {
     public static func fetchRadiusKm(_ rangeKm: Double) -> Double {
         let needed = rangeKm * fetchMargin
         return fetchRadiiKm.first { $0 >= needed } ?? fetchRadiiKm.last!
+    }
+
+    /// 広域では手動に切り替える前から、端末内の全国分で山の配置を準備する。
+    public static func prepareManualMap(_ rangeKm: Double) -> Bool { rangeKm >= 320 }
+
+    /// 山が多い広域では、配置と山データを更新する間隔を最大 2 倍にする。
+    public static func panLayoutStepDp(_ rangeKm: Double) -> Double {
+        48 * min(2, max(1, rangeKm / 320))
+    }
+
+    /// 手動で広域を移動するときは、次に読み直すまでの分も先に読む。
+    public static func panMarginKm(_ rangeKm: Double) -> Double {
+        rangeKm > 40 ? rangeKm / 10 * min(2, max(1, rangeKm / 320)) : 0
+    }
+
+    /// 拡大・縮小の途中でも、前に読んだ範囲の余裕を超えて移動しない。
+    public static func panRefetchKm(_ rangeKm: Double, loadedKm: Double) -> Double {
+        max(1, min(panMarginKm(rangeKm), loadedKm - rangeKm * fetchMargin))
     }
 
     /// 距離の同心円の間隔。表示範囲内に 2〜5 本入るきりのよい値。
@@ -111,6 +129,11 @@ public struct PlanOffset: Hashable, Sendable {
     public let x: Double
     public let y: Double
     public init(x: Double, y: Double) { self.x = x; self.y = y }
+
+    /// 北を上にした座標を、単位ベクトル forward の向きが上になるように回す。
+    public func rotatedTo(_ forward: PlanOffset) -> PlanOffset {
+        PlanOffset(x: x * forward.y - y * forward.x, y: x * forward.x + y * forward.y)
+    }
 }
 
 public struct TapeTick: Hashable, Sendable {

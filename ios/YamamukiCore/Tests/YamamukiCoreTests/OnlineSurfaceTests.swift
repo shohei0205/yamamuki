@@ -22,6 +22,10 @@ private final class OnlineStubProtocol: URLProtocol {
         Self.requests.append(url)
         Self.lock.unlock()
         let (status, body): (Int, Data) = switch url.lastPathComponent {
+        case _ where (6...8).contains(where: { url.path.hasPrefix("/xyz/pale/\($0)/") }):
+            (200, Data([1, 2, 3]))
+        case "5.png": (200, Data(repeating: 0, count: 5))
+        case "7.png": (200, Data(repeating: 0, count: 7))
         case "1.png": (200, Data([1, 2, 3]))
         case "2.png": (404, Data())
         default: (500, Data())
@@ -120,6 +124,93 @@ final class OnlineSurfaceTests: XCTestCase {
         let second = try await client.fetch(.gsiPale, tiles: tiles)
         XCTAssertEqual(Set(second.tiles.keys), Set(first.tiles.keys))
         XCTAssertEqual(OnlineStubProtocol.requests.dropFirst(3).map(\.path), ["/xyz/pale/15/0/3.png"])
+    }
+
+    func testCacheHoldsJapanWithoutFetchingTilesAgain() async throws {
+        OnlineStubProtocol.requests = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OnlineStubProtocol.self]
+        let client = OnlineSurfaceClient(session: URLSession(configuration: config), userAgent: "test")
+        let japan = [6, 8].flatMap { SurfaceTiles.covering(PeakData.coverage, z: $0) }
+        XCTAssertEqual(japan.count, 601)
+        _ = try await client.fetch(.gsiPale, tiles: japan)
+        _ = try await client.fetch(.gsiPale, tiles: [SurfaceTile(z: 15, x: 0, y: 1)])
+        let all = await client.cachedDetail(.gsiPale, tiles: japan)
+        let other = await client.cachedTiles(.gsiStd, tiles: japan)
+        XCTAssertEqual(all?.tiles.count, japan.count)
+        XCTAssertTrue(other.isEmpty)
+        _ = try await client.fetch(.gsiPale, tiles: japan)
+        XCTAssertEqual(OnlineStubProtocol.requests.count, japan.count + 1)
+    }
+
+    func testReturningFromKyushuFindsCachedHokkaidoTilesWithMissingEdges() async throws {
+        OnlineStubProtocol.requests = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OnlineStubProtocol.self]
+        let client = OnlineSurfaceClient(session: URLSession(configuration: config), userAgent: "test")
+        let north = SurfaceRaster.onlineFrame(.gsiPale, lat: 43.06, lon: 141.35, rangeKm: 640, chartPixels: 1800)
+        let south = SurfaceRaster.onlineFrame(.gsiPale, lat: 32.8, lon: 130.7, rangeKm: 640, chartPixels: 1800)
+        func keys(_ frame: SurfaceFrame, x: Double) -> [SurfaceTile] {
+            let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: x, originY: 2100,
+                                              pixelsPerKm: 1800.0 / 640, heading: 0)
+            return SurfaceRaster.screenTiles(frame, view: view)
+        }
+        let known = keys(north, x: 600)
+        let first = try await client.fetch(.gsiPale, tiles: known)
+        let second = try await client.fetch(.gsiPale, tiles: keys(south, x: 600))
+        XCTAssertEqual(first.failed, 0)
+        XCTAssertEqual(second.failed, 0)
+        let before = OnlineStubProtocol.requests.count
+        let wanted = keys(north, x: -300)
+        let missing = await client.cachedDetail(.gsiPale, tiles: wanted)
+        XCTAssertNil(missing)
+        let partial = await client.cachedTiles(.gsiPale, tiles: wanted)
+        XCTAssertFalse(partial.isEmpty)
+        XCTAssertEqual(Set(partial.keys), Set(known).intersection(wanted))
+        let restored = await client.cachedDetail(.gsiPale, tiles: known)
+        XCTAssertEqual(restored?.tiles.count, known.count)
+        XCTAssertEqual(OnlineStubProtocol.requests.count, before)
+    }
+
+    func testCacheBoundsCompressedBytesAndSkipsOversizedTiles() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OnlineStubProtocol.self]
+        let client = OnlineSurfaceClient(session: URLSession(configuration: config), maxCachedBytes: 6)
+        let a = SurfaceTile(z: 15, x: 0, y: 1)
+        let b = SurfaceTile(z: 15, x: 1, y: 1)
+        let large = SurfaceTile(z: 15, x: 2, y: 5)
+        let oversized = SurfaceTile(z: 15, x: 3, y: 7)
+        let tiles = [a, b, large, oversized]
+        _ = try await client.fetch(.gsiPale, tiles: [a, b])
+        let full = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertEqual(Set(full.keys), [a, b])
+        _ = try await client.fetch(.gsiPale, tiles: [large])
+        let reduced = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertEqual(Set(reduced.keys), [large])
+        let result = try await client.fetch(.gsiPale, tiles: [oversized])
+        XCTAssertEqual(result.tiles[oversized]?.count, 7)
+        let finalTiles = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertEqual(Set(finalTiles.keys), [large])
+    }
+
+    func testCacheEvictsByLastUseRegardlessOfZoom() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OnlineStubProtocol.self]
+        let client = OnlineSurfaceClient(session: URLSession(configuration: config), userAgent: "test", maxCachedTiles: 2)
+        let wide = SurfaceTiles.tileAt(36.3, 137.65, z: 8)
+        let close = SurfaceTile(z: 15, x: 0, y: 1)
+        let next = SurfaceTile(z: 15, x: 1, y: 1)
+        let tiles = [wide, close, next]
+        _ = try await client.fetch(.gsiPale, tiles: [close])
+        _ = try await client.fetch(.gsiPale, tiles: [wide])
+        _ = await client.cachedDetail(.gsiPale, tiles: [close])
+        _ = await client.cachedTiles(.gsiPale, tiles: [wide])
+        _ = try await client.fetch(.gsiPale, tiles: [next])
+        let first = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertEqual(Set(first.keys), [close, next])
+        _ = try await client.fetch(.gsiPale, tiles: [wide])
+        let second = await client.cachedTiles(.gsiPale, tiles: tiles)
+        XCTAssertEqual(Set(second.keys), [next, wide])
     }
 
     func testClientUsesOnlyKnownTilesWhileNotAllowed() async throws {

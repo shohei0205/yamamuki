@@ -43,10 +43,10 @@ public struct MapCoverage: Sendable {
                         width: Double, height: Double, originX: Double, originY: Double, pixelsPerKm: Double) -> Visible {
         guard width > 0, height > 0, pixelsPerKm > 0 else { return .none }
         let angle = PanGeometry.imageHeading(observer, viewport: center,
-            imageCenter: MapCenter(frame.centerLat, frame.centerLon), heading: heading)
+            imageCenter: frame.projectionCenter, heading: heading)
         let offset = DialGeometry.project(
-            distanceKm: GeoMath.distanceKm(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
-            bearingDeg: GeoMath.bearingDeg(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
+            distanceKm: GeoMath.distanceKm(frame.projectionCenter.latitude, frame.projectionCenter.longitude, center.latitude, center.longitude),
+            bearingDeg: GeoMath.bearingDeg(frame.projectionCenter.latitude, frame.projectionCenter.longitude, center.latitude, center.longitude),
             headingDeg: angle)
         let ox = originX - offset.x * pixelsPerKm
         let oy = originY + offset.y * pixelsPerKm

@@ -54,7 +54,7 @@ class PinchLockTest {
     @Test
     fun rotationNearEitherLimitIgnoresChangesInFingerSpacing() {
         for (separate in listOf(false, true)) {
-            for (range in listOf(2.0, 2.01, 79.9, 80.0)) {
+            for (range in listOf(2.0, 2.01, DialGeometry.MAX_RANGE_KM - 0.1, DialGeometry.MAX_RANGE_KM)) {
                 val lock = PinchLock()
                 val drift = if (range < 3) 1.01 else 0.99
                 assertEquals(none, lock.filter(drift, 0.5, 200.0, range, separate))

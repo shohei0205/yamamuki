@@ -12,19 +12,19 @@ struct SurfaceLayerImage {
     let frame: SurfaceFrame
     let complete: Bool
     var tiles: [MapTile]?
+    var drawTiles: [MapTile]?
     var zoom: Int?
     var coverage: MapCoverage?
-    var screen: ScreenSurface?
 }
 
-struct ScreenSurface {
-    let view: SurfaceRaster.Viewport
-    let image: Image
-}
+typealias ScreenSurface = SurfaceRaster.ScreenImage<Image>
 
 struct SurfaceLayers {
     let detail: SurfaceLayerImage?
     let preview: SurfaceLayerImage?
+    var wider: SurfaceLayerImage? = nil
+    var screens: [ScreenSurface] = []
+    var screenMap: SurfaceLayerImage? = nil
     var underlay: SurfaceLayerImage? = nil
 }
 
@@ -38,6 +38,7 @@ private struct RenderedSurface {
     let image: CGImage?
     let complete: Bool
     var tiles: [MapTile]?
+    var drawTiles: [MapTile]?
     var zoom: Int?
     var coverage: MapCoverage?
 }
@@ -76,38 +77,52 @@ private func makeImage(_ pixels: [UInt32], size: Int, height: Int? = nil) -> CGI
 }
 
 /// 地表データの SQLite から、方位盤に貼る画像を作る。SQLite は最初に画像を作るときに開く。
-/// 作るのは重い(タイルの復号と並べ直し)ので、画面を描くスレッドとは別のところで、1 つずつ順に行う。
+/// 詳細画像の完成を待たずに広域画像を作れるよう、読み取り専用の接続を分け、復号したタイルは共有する。
 private actor FileSurfaceRenderer: SurfaceRenderer {
+    private let wide: SurfaceImageReader
+    private let detail: SurfaceImageReader
+
+    init(file: URL, datasetId: String, hillshade: Bool, waterOnly: Bool = false) {
+        let decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
+        wide = SurfaceImageReader(file: file, datasetId: datasetId, hillshade: hillshade, decoded: decoded, waterOnly: waterOnly)
+        detail = SurfaceImageReader(file: file, datasetId: datasetId, hillshade: hillshade, decoded: decoded, waterOnly: waterOnly)
+    }
+
+    func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
+        await detail.make(frame, size: SurfaceRaster.size)
+    }
+
+    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
+        await wide.make(frame, size: size)
+    }
+
+    func screen(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport) async -> CGImage? {
+        let reader = view.margin == 0 ? detail : wide
+        return await reader.make(frame, size: SurfaceRaster.size, view: view)?.image
+    }
+}
+
+private actor SurfaceImageReader {
     private let file: URL
     private let datasetId: String
     private let hillshade: Bool
     private let waterOnly: Bool
     private var source: SurfaceTileSource?
-    private let decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
+    private let decoded: SurfaceTileCache<SurfaceRaster.TileLayers>
 
-    init(file: URL, datasetId: String, hillshade: Bool, waterOnly: Bool = false) {
+    init(file: URL, datasetId: String, hillshade: Bool, decoded: SurfaceTileCache<SurfaceRaster.TileLayers>,
+         waterOnly: Bool) {
         self.waterOnly = waterOnly
         self.file = file
         self.datasetId = datasetId
         self.hillshade = hillshade
+        self.decoded = decoded
     }
 
-    func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
-        make(frame, size: SurfaceRaster.size)
-    }
-
-    func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
-        make(frame, size: size)
-    }
-
-    func screen(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport) -> CGImage? {
-        make(frame, size: SurfaceRaster.size, view: view)?.image
-    }
-
-    private func make(_ frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = nil) -> RenderedSurface? {
+    func make(_ frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = nil) -> RenderedSurface? {
         if source == nil { source = SurfaceTileSource(file: file, datasetId: datasetId, waterOnly: waterOnly) }
         let preview = size != SurfaceRaster.size
-        guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size) else { return nil }
+        guard let source, let level = SurfaceRaster.chooseLevel(source.levels, frame: frame, size: size, view: view) else { return nil }
         let shade = hillshade ? source.shade : nil
         var missing = Set<SurfaceTile>()
         func load(_ tile: SurfaceTile) -> SurfaceRaster.TileLayers? {
@@ -142,7 +157,7 @@ private func paddedTile(_ center: CGImage, neighbors: [CGImage?]) -> CGImage? {
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
     context.interpolationQuality = .none
-    // 届いたタイルの透明部分から仮の地図が透けないようにする。
+    // 画面用タイルの透明な部分から、下の地図の文字や道路が透けないようにする。
     let rgb = SurfacePalette.dial.ground
     context.setFillColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
                          blue: CGFloat(rgb & 255) / 255, alpha: 1)
@@ -182,6 +197,7 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
     private let decoded = SurfaceTileCache<Decoded>()
     // 表示中のタイルは容量制限でキャッシュから押し出されても再復号しない。
     private var lastFrame: SurfaceFrame?
+    private var recent: [MapTile] = []
     private var placed: [SurfaceTile: (Decoded, MapTile)] = [:]
 
     private func decode(_ key: SurfaceTile, _ data: Data?) -> Decoded? {
@@ -242,14 +258,69 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
             tiles.append(tile)
         }
         if tiles.isEmpty && fetched == nil { return nil }
+        // 読み込み対象と分けて保持し、反対に動いたときは次の取得を待たずに描く。
+        let retained = Set(SurfaceRaster.offscreenTiles(recent.map { $0.mesh.tile }, requested: keys))
+        let extra = recent.filter { retained.contains($0.mesh.tile) }.map { old in
+            frame == lastFrame ? old : MapTile(image: old.image, mesh: SurfaceRaster.TileMesh(frame, tile: old.mesh.tile))
+        }
+        recent = tiles + extra
         placed = next
         lastFrame = frame
-        return RenderedSurface(image: nil, complete: complete, tiles: tiles, zoom: keys.first?.z,
-                               coverage: MapCoverage(next.mapValues { $0.1.mesh }))
+        return RenderedSurface(image: nil, complete: complete, tiles: tiles, drawTiles: recent, zoom: keys.first?.z,
+                               coverage: MapCoverage(Dictionary(uniqueKeysWithValues: recent.map { ($0.mesh.tile, $0.mesh) })))
+    }
+
+    // 移動中でも手元にある区画を先に戻す。余白の 1 枚が足りなくても通信を待たない。
+    func screenMap(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport, connected: Bool,
+                   previous: [MapTile]? = nil, previousDrawTiles: [MapTile]? = nil,
+                   waitForRetry: (@MainActor @Sendable () async -> Bool)? = nil) async -> RenderedSurface? {
+        let keys = SurfaceRaster.screenTiles(frame, view: view)
+        guard !keys.isEmpty else { return nil }
+        var fetched = await client.cachedDetail(surface, tiles: keys)
+        if !connected {
+            if let fetched {
+                if fetched.tiles.isEmpty { return nil }
+                if let previous, Set(previous.map { $0.mesh.tile }).isSuperset(of: fetched.tiles.keys) {
+                    return RenderedSurface(image: nil, complete: true, tiles: previous, drawTiles: previousDrawTiles, zoom: keys.first?.z)
+                }
+            }
+            return await prepare(frame, keys: keys, fetched: fetched)
+        }
+        do {
+            while fetched == nil || fetched?.failed != 0 {
+                if fetched != nil {
+                    guard let waitForRetry, await waitForRetry() else { return nil }
+                }
+                try Task.checkCancellation()
+                fetched = try await client.fetch(surface, tiles: keys)
+            }
+        } catch { return nil }
+        guard let fetched, !fetched.tiles.isEmpty, !Task.isCancelled,
+              let made = await prepare(frame, keys: keys, fetched: fetched), made.complete else { return nil }
+        return made
+    }
+
+    // 先に画面内を表示し、外周も取得後にすぐ描ける状態で残す。
+    func prefetchMargin(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport, connected: Bool,
+                        area: SurfaceRaster.Viewport, previous: [MapTile]?, previousDrawTiles: [MapTile]?) async -> RenderedSurface? {
+        guard view.margin > 0 else { return nil }
+        let visible = SurfaceRaster.screenTiles(frame, view: view.visible)
+        let shown = Set(visible)
+        let extra = SurfaceRaster.screenTiles(frame, view: area).filter { !shown.contains($0) }
+        guard !extra.isEmpty, !Task.isCancelled else { return nil }
+        if let previous, Set(previous.map { $0.mesh.tile }).isSuperset(of: visible + extra) {
+            return RenderedSurface(image: nil, complete: true, tiles: previous, drawTiles: previousDrawTiles, zoom: visible.first?.z)
+        }
+        if connected, await client.cachedDetail(surface, tiles: extra) == nil {
+            _ = try? await client.fetch(surface, tiles: extra)
+        }
+        let keys = visible + extra
+        guard !Task.isCancelled, let cached = await client.cachedDetail(surface, tiles: keys) else { return nil }
+        return await prepare(frame, keys: keys, fetched: cached)
     }
 
     func preview(_ frame: SurfaceFrame, size: Int) async -> RenderedSurface? {
-        guard let level = SurfaceRaster.chooseLevel(surface.levels, frame: frame) else { return nil }
+        guard let level = frame.onlineLevel else { return nil }
         return await prepare(frame, keys: SurfaceRaster.detailTiles(frame, level: level), fetched: nil)
     }
 
@@ -260,9 +331,9 @@ private actor OnlineSurfaceRenderer: SurfaceRenderer {
     }
 
     func render(_ frame: SurfaceFrame) async -> RenderedSurface? {
-        let size = SurfaceRaster.size
-        guard let level = SurfaceRaster.chooseLevel(surface.levels, frame: frame, size: size) else { return nil }
+        guard let level = frame.onlineLevel else { return nil }
         let keys = SurfaceRaster.detailTiles(frame, level: level)
+        guard !keys.isEmpty else { return nil }
         let fetched: OnlineSurfaceClient.Result
         // 手元にそろっていればすぐに描く。通信だけは操作が落ち着くまで待つ。
         if let cached = await client.cachedDetail(surface, tiles: keys) {
@@ -320,18 +391,30 @@ func decodeOnlineTile(_ data: Data) -> [UInt32]? {
 final class SurfaceLayerModel: ObservableObject {
     /// 貼る画像。地表を表示しないあいだと、最初の画像ができるまでは nil。
     @Published private var detail: SurfaceLayerImage?
+    @Published private var moving: ScreenSurface?
+    @Published private var backdrop: ScreenSurface?
+    @Published private var screens: [ScreenSurface] = []
+    @Published private var screenMap: SurfaceLayerImage?
     @Published private var preview: SurfaceLayerImage?
     @Published private var underlay: SurfaceLayerImage?
+    // 地表を切り替えるまで、最も広い下絵を 1 枚だけ残す。同じ広さなら新しい方を使う。
+    private var widest: SurfaceLayerImage?
     var image: SurfaceLayers? {
         let background = online ? underlay : nil
         guard detail != nil || preview != nil || background != nil else { return nil }
-        // 地図は同じ区画を重ねず、現在の表示範囲を覆うタイルを一組だけ描く。
+        // 下地が一時的に移動先の地図に替わっても、同じズームの画面用タイルは残す。
+        func mapLayers(_ base: SurfaceLayerImage) -> SurfaceLayers {
+            let retained = screenMap?.frame.radiusKm == base.frame.radiusKm && screenMap?.zoom == base.zoom ? screenMap : nil
+            return SurfaceLayers(detail: base, preview: nil, screenMap: retained, underlay: background)
+        }
         if let preview, preview.tiles != nil, let view = latest, let lat = view.centerLat, let lon = view.centerLon,
            SurfaceRaster.useMapPreview(detail?.frame, complete: detail?.complete == true, preview: preview.frame,
                                        lat: lat, lon: lon, rangeKm: view.rangeKm) {
-            return SurfaceLayers(detail: preview, preview: nil, underlay: background)
+            return mapLayers(preview)
         }
-        return SurfaceLayers(detail: detail, preview: detail?.tiles != nil ? nil : preview, underlay: background)
+        if let detail, detail.tiles != nil { return mapLayers(detail) }
+        let wider = online || widest?.frame == preview?.frame ? nil : widest
+        return SurfaceLayers(detail: detail, preview: preview, wider: wider, screens: screens + [moving, backdrop].compactMap { $0 }, underlay: background)
     }
 
     private func accepts(_ level: Int?, complete: Bool) -> Bool {
@@ -342,34 +425,167 @@ final class SurfaceLayerModel: ObservableObject {
     private var latest: Request?
     private var tileTask: Task<Void, Never>?
 
-    // 移動中も 1 枚ずつ仕上げる。描画中に届いた要求は最新の位置だけ残す。
-    private func prepareLocalDetail(_ source: FileSurfaceRenderer) {
-        guard tileTask == nil else { return }
-        tileTask = Task { [weak self] in
+    private var pendingBackdrop: (SurfaceFrame, Double)?
+    private var backdropTask: Task<Void, Never>?
+
+    private func prepareBackdrop(_ source: FileSurfaceRenderer, frame: SurfaceFrame) {
+        guard let range = latest?.rangeKm else { return }
+        pendingBackdrop = (frame, range)
+        guard backdropTask == nil else { return }
+        backdropTask = Task { [weak self] in
             guard let self else { return }
-            defer { if !Task.isCancelled { self.tileTask = nil } }
-            while !Task.isCancelled, let view = self.latest, let lat = view.centerLat, let lon = view.centerLon,
-                  let frame = SurfaceRaster.cpuDetailFrame(self.detail?.frame, lat, lon, view.rangeKm) {
-                guard let made = await source.render(frame), let image = made.image else {
-                    if Task.isCancelled { return }
-                    self.logger.warning("地表の詳細画像を作れませんでした")
-                    try? await Task.sleep(nanoseconds: UInt64(Self.retryDelay * 1_000_000_000))
-                    continue
+            defer { if !Task.isCancelled { self.backdropTask = nil } }
+            while !Task.isCancelled, let (frame, range) = self.pendingBackdrop {
+                self.pendingBackdrop = nil
+                let old = self.backdrop?.frame
+                if let next = SurfaceRaster.previewFrame(old, lat: frame.centerLat, lon: frame.centerLon, rangeKm: range) {
+                    let size = SurfaceRaster.previewSizeForMove(old, next: next)
+                    guard let image = await source.preview(next, size: size)?.image, !Task.isCancelled else { continue }
+                    let view = SurfaceRaster.backdropViewport(next, size: size)
+                    self.backdrop = ScreenSurface(frame: next, view: view, image: Image(decorative: image, scale: 1))
                 }
-                guard !Task.isCancelled else { return }
-                self.detail = SurfaceLayerImage(image: Image(decorative: image, scale: 1), frame: frame, complete: true)
+                if let next = SurfaceRaster.cpuDetailFrame(self.moving?.frame, frame.centerLat, frame.centerLon, range) {
+                    let size = 1024
+                    guard let image = await source.preview(next, size: size)?.image, !Task.isCancelled else { continue }
+                    let view = SurfaceRaster.backdropViewport(next, size: size)
+                    self.moving = ScreenSurface(frame: next, view: view, image: Image(decorative: image, scale: 1))
+                }
             }
         }
     }
 
-    // 移動が止まったら、同じ詳細タイルから表示範囲を画面の解像度で描く。
-    func updateDetail(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport) async {
-        guard let source = renderer as? FileSurfaceRenderer, detail?.frame == frame,
-              detail?.screen?.view != view else { return }
-        try? await Task.sleep(nanoseconds: UInt64(Self.localRenderDelay * 1_000_000_000))
-        guard !Task.isCancelled, let image = await source.screen(frame, view: view),
-              !Task.isCancelled, detail?.frame == frame, renderer === source else { return }
-        detail?.screen = ScreenSurface(view: view, image: Image(decorative: image, scale: 1))
+    private var pendingScreen: (SurfaceFrame, SurfaceRaster.Viewport)?
+    private var marginTask: Task<Void, Never>?
+
+    // 移動中も作りかけの 1 枚を仕上げ、次は最新の画面だけを描く。
+    private func prepareLocalDetail(_ source: FileSurfaceRenderer, frame: SurfaceFrame, view: SurfaceRaster.Viewport) {
+        marginTask?.cancel()
+        if !screens.isEmpty { prepareBackdrop(source, frame: frame) }
+        pendingScreen = (frame, view)
+        guard tileTask == nil else { return }
+        tileTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.tileTask = nil } }
+            while !Task.isCancelled, let (frame, view) = self.pendingScreen {
+                self.pendingScreen = nil
+                if let index = self.screens.firstIndex(where: { $0.frame == frame && $0.view == view }) {
+                    if index != 0 { self.screens = self.screens[index].addingTo(self.screens) }
+                    continue
+                }
+                let visible = view.visible
+                if let index = self.screens.firstIndex(where: { $0.frame == frame && $0.view == visible }) {
+                    if index != 0 { self.screens = self.screens[index].addingTo(self.screens) }
+                } else {
+                    // 初回はすぐに描く。移動中に古くなる大きな画像は作らず、下地で端を補う。
+                    if self.backdrop != nil && !self.screens.isEmpty {
+                        try? await Task.sleep(nanoseconds: 80_000_000)
+                        if Task.isCancelled || self.pendingScreen != nil { continue }
+                    }
+                    guard let image = await source.screen(frame, view: visible), !Task.isCancelled else { continue }
+                    self.screens = ScreenSurface(frame: frame, view: visible, image: Image(decorative: image, scale: 1))
+                        .addingTo(self.screens)
+                }
+                if self.backdrop == nil && self.backdropTask == nil { self.prepareBackdrop(source, frame: frame) }
+                guard self.pendingScreen == nil, view.margin > 0 else { continue }
+                self.marginTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(Self.localRenderDelay * 1_000_000_000))
+                    guard !Task.isCancelled, let image = await source.screen(frame, view: view),
+                          !Task.isCancelled, let self, (self.substituted ? self.substituteRenderer : self.renderer) === source else { return }
+                    self.screens = ScreenSurface(frame: frame, view: view, image: Image(decorative: image, scale: 1))
+                        .addingTo(self.screens)
+                }
+            }
+        }
+    }
+
+    // 通信中は仕上げるが、再試行の待ち時間は移動先の取得を妨げない。
+    private var mapRetry: Task<Bool, Never>?
+
+    private func waitForMapRetry() async -> Bool {
+        guard pendingMap == nil, !Task.isCancelled else { return false }
+        let retry = Task {
+            do { try await Task.sleep(nanoseconds: UInt64(Self.retryDelay * 1_000_000_000)) }
+            catch { return false }
+            return true
+        }
+        mapRetry = retry
+        return await retry.value && pendingMap == nil
+    }
+
+    private var mapTask: Task<Void, Never>?
+    private var pendingMap: (SurfaceFrame, SurfaceRaster.Viewport, Bool)?
+    private var readyMapArea: SurfaceRaster.Viewport?
+    var hasMapTiles: Bool { detail?.tiles != nil }
+    private var previousMapView: SurfaceRaster.Viewport?
+    private var mapFrame: SurfaceFrame?
+    private var mapConnected = false
+
+    func updateDetail(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport, connected: Bool) async {
+        guard !substituted, renderer is OnlineSurfaceRenderer else {
+            await drawDetail(frame, view: view, connected: connected)
+            return
+        }
+        // 同じ下地なら取得中の分を仕上げ、次は最新の位置だけを読み込む。
+        if mapFrame != frame || mapConnected != connected {
+            mapTask?.cancel()
+            mapTask = nil
+            readyMapArea = nil
+            previousMapView = nil
+            mapFrame = frame
+            mapConnected = connected
+        }
+        mapRetry?.cancel()
+        mapRetry = nil
+        pendingMap = (frame, view, connected)
+        guard mapTask == nil else { return }
+        mapTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.mapTask = nil } }
+            while !Task.isCancelled, let (frame, view, connected) = self.pendingMap {
+                self.pendingMap = nil
+                await self.drawDetail(frame, view: view, connected: connected)
+            }
+        }
+    }
+
+    private func drawDetail(_ frame: SurfaceFrame, view: SurfaceRaster.Viewport, connected: Bool) async {
+        if !substituted, let source = renderer as? OnlineSurfaceRenderer {
+            let last = previousMapView
+            previousMapView = view.visible
+            if screenMap != nil, readyMapArea?.coversOnline(view.visible) == true { return }
+            readyMapArea = nil
+            let area = view.visible.onlineAhead(last)
+            let covered = detail?.frame == frame && detail?.complete == true && SurfaceRaster.coversViewport(frame, view: view)
+            if !covered {
+                let previous = screenMap?.frame == frame && screenMap?.complete == true ? screenMap?.tiles : nil
+                let cached = await source.screenMap(frame, view: view.visible, connected: false, previous: previous, previousDrawTiles: screenMap?.drawTiles)
+                guard !Task.isCancelled, renderer === source else { return }
+                if let cached {
+                    screenMap = SurfaceLayerImage(image: nil, frame: frame, complete: cached.complete,
+                                                  tiles: cached.tiles, drawTiles: cached.drawTiles, zoom: cached.zoom, coverage: cached.coverage ?? screenMap?.coverage)
+                }
+                if cached?.complete != true {
+                    guard connected, detail?.tiles != nil else { return }
+                    guard !Task.isCancelled, let made = await source.screenMap(
+                        frame, view: view.visible, connected: true,
+                        waitForRetry: { [weak self] in await self?.waitForMapRetry() ?? false }
+                    ),
+                          !Task.isCancelled, mapFrame == frame, renderer === source else { return }
+                    screenMap = SurfaceLayerImage(image: nil, frame: frame, complete: true, tiles: made.tiles, drawTiles: made.drawTiles, zoom: made.zoom, coverage: made.coverage ?? screenMap?.coverage)
+                }
+            }
+            let previous = screenMap?.frame == frame && screenMap?.complete == true ? screenMap?.tiles : nil
+            if !Task.isCancelled, let ready = await source.prefetchMargin(frame, view: view.onlineMargin, connected: connected,
+                                                                        area: area, previous: previous, previousDrawTiles: screenMap?.drawTiles),
+               !Task.isCancelled, renderer === source {
+                if ready.complete { readyMapArea = area }
+                screenMap = SurfaceLayerImage(image: nil, frame: frame, complete: ready.complete,
+                                              tiles: ready.tiles, drawTiles: ready.drawTiles, zoom: ready.zoom, coverage: ready.coverage ?? screenMap?.coverage)
+            }
+            return
+        }
+        guard let source = (substituted ? substituteRenderer : renderer) as? FileSurfaceRenderer, detail?.frame == frame else { return }
+        prepareLocalDetail(source, frame: frame, view: view)
     }
 
     private var previewTask: Task<Void, Never>?
@@ -397,6 +613,19 @@ final class SurfaceLayerModel: ObservableObject {
     }
 
     func stopPreview() {
+        readyMapArea = nil
+        previousMapView = nil
+        mapRetry?.cancel()
+        mapRetry = nil
+        pendingMap = nil
+        mapTask?.cancel()
+        mapTask = nil
+        pendingBackdrop = nil
+        backdropTask?.cancel()
+        backdropTask = nil
+        pendingScreen = nil
+        marginTask?.cancel()
+        marginTask = nil
         underlayTask?.cancel()
         underlayTask = nil
         tileTask?.cancel()
@@ -426,13 +655,11 @@ final class SurfaceLayerModel: ObservableObject {
                 let previous = force ? nil : self.preview?.frame
                 let frame: SurfaceFrame
                 if self.online {
-                    let radius = SurfaceRaster.radiusKm(view.rangeKm)
-                    if previous?.radiusKm == radius,
-                       !SurfaceRaster.needsRender(previous, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) { return }
-                    frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: radius)
-                    guard let map = view.online,
-                          let level = SurfaceRaster.chooseLevel(map.levels, frame: frame),
+                    guard let target = view.onlineFrame, let level = target.onlineLevel,
                           self.accepts(level.z, complete: false) else { return }
+                    if previous?.radiusKm == target.radiusKm, previous?.onlineLevel == level,
+                       !SurfaceRaster.needsRender(previous, centerLat: lat, centerLon: lon, rangeKm: view.rangeKm) { return }
+                    frame = target
                 } else {
                     guard let wide = SurfaceRaster.previewFrame(previous, lat: lat, lon: lon, rangeKm: view.rangeKm) else { return }
                     frame = wide
@@ -442,7 +669,10 @@ final class SurfaceLayerModel: ObservableObject {
                 if let made = await source.preview(frame, size: size), !Task.isCancelled,
                    self.accepts(made.zoom, complete: false) {
                     self.preview = SurfaceLayerImage(image: made.image.map { Image(decorative: $0, scale: 1) },
-                                                     frame: frame, complete: made.complete, tiles: made.tiles, zoom: made.zoom, coverage: made.coverage)
+                                                     frame: frame, complete: made.complete, tiles: made.tiles, drawTiles: made.drawTiles, zoom: made.zoom, coverage: made.coverage)
+                    if !self.online, made.image != nil, made.complete, frame.radiusKm >= (self.widest?.frame.radiusKm ?? 0) {
+                        self.widest = self.preview
+                    }
                 }
                 try? await Task.sleep(nanoseconds: self.online ? 50_000_000 : 150_000_000)
             }
@@ -469,6 +699,13 @@ final class SurfaceLayerModel: ObservableObject {
         var centerLat: Double?
         var centerLon: Double?
         var rangeKm: Double
+        var onlineFrame: SurfaceFrame?
+        // 方位が変わるたびに下地の取得を中断せず、回転で見えた部分は画面用タイルで補う。
+        var baseKey: Request {
+            var key = self
+            key.onlineFrame?.onlineView = nil
+            return key
+        }
         /// 陰影も重ねる。
         var hillshade = false
         /// 表示するデータが地形データ(`SurfaceKind.terrain`)。
@@ -505,9 +742,14 @@ final class SurfaceLayerModel: ObservableObject {
         if key != rendererKey {
             // 地表の種類や地表データが変わったら、作り直す。地表を表示しなくなったら、画像も捨てる。
             rendererKey = key
+            moving = nil
+            backdrop = nil
+            screens = []
+            screenMap = nil
             stopPreview()
             detail = nil
             preview = nil
+            widest = nil
             substituted = false
             retryNeeded = false
             lastAttempt = nil
@@ -544,7 +786,7 @@ final class SurfaceLayerModel: ObservableObject {
             return
         }
         latest = request
-        requestPreview()
+        if !substituted, renderer is OnlineSurfaceRenderer { requestPreview() }
         connected = request.connected
         // 通信できないあいだに前の失敗の時刻を捨て、つながったらすぐ作り直す。
         if !connected { lastAttempt = nil }
@@ -553,13 +795,14 @@ final class SurfaceLayerModel: ObservableObject {
         shown = renderer != nil || terrain
         online = request.online != nil && renderer != nil && !substituted
         guard let renderer, let lat = request.centerLat, let lon = request.centerLon else { return }
-        if let local = renderer as? FileSurfaceRenderer {
-            prepareLocalDetail(local)
+        if renderer is FileSurfaceRenderer {
+            let frame = SurfaceRaster.detailFrame(lat, lon, request.rangeKm)
+            if detail?.frame != frame { detail = SurfaceLayerImage(image: nil, frame: frame, complete: true) }
             return
         }
-        let frame = SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: SurfaceRaster.radiusKm(request.rangeKm))
         if !substituted { requestUnderlay() }
-        let zoom = request.online.flatMap { SurfaceRaster.chooseLevel($0.levels, frame: frame)?.z }
+        guard let frame = request.onlineFrame else { return }
+        let zoom = frame.onlineLevel?.z
         while !Task.isCancelled {
             // 通信できないあいだは作り直しても同じなので、待たない。つながったら `connected` が変わり、また呼ばれる。
             let retry = retryNeeded && connected
@@ -575,8 +818,8 @@ final class SurfaceLayerModel: ObservableObject {
             // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
             var substitute = false
             // 途中で取り消されたときは、地図を描けないとは限らないので替えない。
-            if rendered?.complete != true, !connected, !Task.isCancelled, let made = await substituteRenderer?.render(frame) {
-                rendered = made
+            if rendered?.complete != true, !connected, !Task.isCancelled, substituteRenderer != nil {
+                rendered = RenderedSurface(image: nil, complete: true)
                 substitute = true
             }
             // 作っている間に地表の種類が変わっていたら、古い画像は使わない。
@@ -584,13 +827,16 @@ final class SurfaceLayerModel: ObservableObject {
             if let rendered, accepts(rendered.zoom, complete: rendered.complete) {
                 if rendered.zoom != nil && rendered.zoom != preview?.zoom { preview = nil }
                 detail = SurfaceLayerImage(image: rendered.image.map { Image(decorative: $0, scale: 1) },
-                                           frame: frame, complete: rendered.complete, tiles: rendered.tiles, zoom: rendered.zoom, coverage: rendered.coverage)
+                                           frame: frame, complete: rendered.complete, tiles: rendered.tiles, drawTiles: rendered.drawTiles, zoom: rendered.zoom, coverage: rendered.coverage)
                 if substituted != substitute {
                     stopPreview()
                     preview = nil
+                    widest = nil
                     latest = request
-                    requestPreview()
-                    if !substitute { requestUnderlay() }
+                    if !substitute {
+                        requestPreview()
+                        requestUnderlay()
+                    }
                 }
                 retryNeeded = !rendered.complete
                 substituted = substitute
@@ -619,23 +865,30 @@ struct SurfaceLayerDriver: View {
         let frame: SurfaceFrame
         let dataset: SurfaceLayerModel.Request
         let view: SurfaceRaster.Viewport
+        let canFetch: Bool
     }
 
-    private var detailRequest: DetailRequest? {
-        guard !model.panorama, let base = layer.image?.detail, base.image != nil, request.online == nil, let center = model.location, let observer = model.observer,
-              !SurfaceRaster.needsRender(base.frame, centerLat: center.latitude, centerLon: center.longitude, rangeKm: model.rangeKm)
-        else { return nil }
+    private func viewport(_ frame: SurfaceFrame) -> SurfaceRaster.Viewport? {
+        guard let center = model.location, let observer = model.observer else { return nil }
         let scale = Double(displayScale)
         let originY = Double(size.height - originBottom) * scale
         let angle = model.displayHeading
-        // 方位センサーの細かな揺れは描画済みの画像を回して追う。
-        guard let view = SurfaceRaster.screenViewport(base.frame,
+        let top = (DialGeometry.headerHeight + DialGeometry.tapeHeight) * scale
+        return SurfaceRaster.screenViewport(frame,
             observer: MapCenter(observer.latitude, observer.longitude), center: MapCenter(center.latitude, center.longitude),
             heading: model.exploring ? angle : (angle / 4).rounded() * 4,
-            width: Double(size.width) * scale, height: Double(size.height + bottomBleed) * scale,
-            originY: originY, pixelsPerKm: (originY - Double(DialGeometry.chartTop) * scale) / model.rangeKm)
-        else { return nil }
-        return DetailRequest(frame: base.frame, dataset: request, view: view)
+            width: Double(size.width) * scale, height: Double(size.height + bottomBleed) * scale - top,
+            originY: originY - top, pixelsPerKm: (originY - DialGeometry.chartTop * scale) / model.rangeKm)
+    }
+
+    private var detailRequest: DetailRequest? {
+        guard !model.panorama, let base = layer.image?.detail,
+              (request.online == nil || !layer.online || base.tiles != nil),
+              let center = model.location else { return nil }
+        let stale = SurfaceRaster.needsRender(base.frame, centerLat: center.latitude, centerLon: center.longitude, rangeKm: model.rangeKm)
+        if request.online == nil && stale { return nil }
+        guard let view = viewport(base.frame) else { return nil }
+        return DetailRequest(frame: base.frame, dataset: request, view: view, canFetch: layer.hasMapTiles && base.zoom == request.onlineFrame?.onlineLevel?.z && request.connected)
     }
 
     var body: some View {
@@ -643,8 +896,12 @@ struct SurfaceLayerDriver: View {
         Color.clear
             .allowsHitTesting(false)
             .onDisappear { layer.stopPreview() }
-            .task(id: request) { await layer.update(request, onlineClient: model.onlineSurfaceClient) }
-            .task(id: detail) { if let detail { await layer.updateDetail(detail.frame, view: detail.view) } }
+            .task(id: request.baseKey) { await layer.update(request, onlineClient: model.onlineSurfaceClient) }
+            .task(id: detail) {
+                if !Task.isCancelled, let detail {
+                    await layer.updateDetail(detail.frame, view: detail.view, connected: detail.canFetch)
+                }
+            }
     }
 
     private var request: SurfaceLayerModel.Request {
@@ -654,6 +911,17 @@ struct SurfaceLayerDriver: View {
         // 替える。地表データが無ければ地図のままにし、メモリに覚えているタイルだけで描く。
         let offline = model.settings.showSurface ? surface.installedData[dataset] : nil
         let online = model.mapBlocked && offline != nil ? nil : model.settings.onlineSurface
+        var onlineFrame: SurfaceFrame?
+        let pixels = (Double(size.height - originBottom) - DialGeometry.chartTop) * Double(displayScale)
+        if let online, !model.panorama, let center = model.location, pixels > 0 {
+            var frame = SurfaceRaster.onlineFrame(online, lat: center.latitude, lon: center.longitude,
+                                                  rangeKm: model.rangeKm, chartPixels: pixels)
+            frame.onlineOrigin = model.observer.map { MapCenter($0.latitude, $0.longitude) }
+            if let view = viewport(frame) {
+                frame.onlineView = view
+                onlineFrame = frame
+            }
+        }
         return SurfaceLayerModel.Request(
             file: offline.map { _ in surface.databaseFile(dataset) },
             datasetId: offline?.datasetId,
@@ -663,6 +931,7 @@ struct SurfaceLayerDriver: View {
             centerLat: model.location?.latitude,
             centerLon: model.location?.longitude,
             rangeKm: model.rangeKm,
+            onlineFrame: onlineFrame,
             hillshade: model.settings.showHillshade,
             // 眺望を出しているあいだは、方位盤の画像は作らず、地形データの出典を添える。
             terrain: dataset.kind == .terrain,

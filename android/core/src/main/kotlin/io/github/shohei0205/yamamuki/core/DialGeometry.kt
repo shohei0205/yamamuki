@@ -38,14 +38,14 @@ object DialGeometry {
 
     /** ピンチで変えられる表示範囲(現在地から画面上端までの距離)。 */
     const val MIN_RANGE_KM = 2.0
-    const val MAX_RANGE_KM = 80.0
+    const val MAX_RANGE_KM = 640.0
     const val DEFAULT_RANGE_KM = 15.0
 
     /** 山データを取得する半径の段階。画面の角は上端より遠いので、表示範囲より広く取る。 */
-    private val FETCH_RADII_KM = listOf(20.0, 50.0, 120.0)
+    private val FETCH_RADII_KM = listOf(20.0, 50.0, 120.0, 180.0, 240.0, 340.0, 450.0, 680.0, 900.0)
     private const val FETCH_MARGIN = 1.4
 
-    private val RING_STEPS_KM = listOf(0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0)
+    private val RING_STEPS_KM = listOf(0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0)
 
     /**
      * 現在地から見た位置を画面上のオフセット(km 単位)に変換する。
@@ -67,6 +67,19 @@ object DialGeometry {
         val needed = rangeKm * FETCH_MARGIN
         return FETCH_RADII_KM.firstOrNull { it >= needed } ?: FETCH_RADII_KM.last()
     }
+
+    /** 広域では手動に切り替える前から、端末内の全国分で山の配置を準備する。 */
+    fun prepareManualMap(rangeKm: Double) = rangeKm >= 320.0
+
+    /** 山が多い広域では、配置と山データを更新する間隔を最大 2 倍にする。 */
+    fun panLayoutStepDp(rangeKm: Double) = 48.0 * (rangeKm / 320.0).coerceIn(1.0, 2.0)
+
+    /** 手動で広域を移動するときは、次に読み直すまでの分も先に読む。 */
+    fun panMarginKm(rangeKm: Double): Double = if (rangeKm > 40.0) rangeKm / 10 * (rangeKm / 320.0).coerceIn(1.0, 2.0) else 0.0
+
+    /** 拡大・縮小の途中でも、前に読んだ範囲の余裕を超えて移動しない。 */
+    fun panRefetchKm(rangeKm: Double, loadedKm: Double): Double =
+        minOf(panMarginKm(rangeKm), loadedKm - rangeKm * FETCH_MARGIN).coerceAtLeast(1.0)
 
     /** 距離の同心円の間隔。表示範囲内に 2〜5 本入るきりのよい値。 */
     fun ringStepKm(rangeKm: Double): Double =
@@ -115,6 +128,9 @@ object DialGeometry {
     }
 }
 
-data class PlanOffset(val x: Double, val y: Double)
+data class PlanOffset(val x: Double, val y: Double) {
+    /** 北を上にした座標を、単位ベクトル [forward] の向きが上になるように回す。 */
+    fun rotatedTo(forward: PlanOffset) = PlanOffset(x * forward.y - y * forward.x, x * forward.x + y * forward.y)
+}
 
 data class TapeTick(val angleDeg: Int, val offsetDeg: Double)

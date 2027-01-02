@@ -24,6 +24,13 @@ class MapCoverageTest {
         assertEquals(MapCoverage.Sources.MAP, MapCoverage.Visible.FULL.sources(false))
     }
 
+    @Test fun onlineTilesFollowTheirProjectionCenter() {
+        val moved = frame.copy(centerLon = 2.0, onlineOrigin = center)
+        val tiles = (1022..1025).flatMap { x -> (1022..1025).map { y -> SurfaceTile(11, x, y) } }
+        val coverage = MapCoverage(tiles.associateWith { SurfaceRaster.TileMesh(moved, it) })
+        assertEquals(MapCoverage.Visible.FULL, coverage.visible(moved, center, center, 45.0, 10.0, 10.0, 5.0, 5.0, 1.0))
+    }
+
     @Test fun visibleArea() {
         val tiles = (1022..1025).flatMap { x -> (1022..1025).map { y -> SurfaceTile(11, x, y) } }
         assertEquals(MapCoverage.Visible.NONE, visible(emptyList(), 5.0))

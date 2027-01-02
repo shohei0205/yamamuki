@@ -48,7 +48,7 @@ final class PinchLockTests: XCTestCase {
 
     func testRotationNearEitherLimitIgnoresChangesInFingerSpacing() {
         for separate in [false, true] {
-            for range in [2.0, 2.01, 79.9, 80.0] {
+            for range in [2.0, 2.01, DialGeometry.maxRangeKm - 0.1, DialGeometry.maxRangeKm] {
                 var lock = PinchLock()
                 let drift = range < 3 ? 1.01 : 0.99
                 XCTAssertEqual(lock.filter(zoom: drift, rotationDeg: 0.5, span: 200, rangeKm: range, separate: separate), none)

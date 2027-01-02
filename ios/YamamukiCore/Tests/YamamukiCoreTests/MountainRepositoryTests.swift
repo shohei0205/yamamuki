@@ -41,6 +41,19 @@ final class MountainRepositoryTests: XCTestCase {
         FileManager.default.temporaryDirectory.appendingPathComponent("yamamuki-test-\(UUID().uuidString)")
     }
 
+    func testChecksMissingTilesSeparatelyFromTheMountainList() async throws {
+        let cache = InMemoryCache()
+        let repository = MountainRepository(cache: cache)
+        let box = BoundingBox.around(lat, lon, radiusKm: 50)
+        let missing = try await repository.isIncomplete(box) { _ in false }
+        let ignored = try await repository.isIncomplete(box) { _ in true }
+        XCTAssertTrue(missing)
+        XCTAssertFalse(ignored)
+        try await cache.replaceTiles(Tile.covering(box), mountains: [near], fetchedAt: Date(timeIntervalSince1970: 1_000))
+        let complete = try await repository.isIncomplete(box) { _ in false }
+        XCTAssertFalse(complete)
+    }
+
     func testReturnsMountainsInRangeNearestFirst() async throws {
         let cache = InMemoryCache()
         try await install([fuji, near, far], in: cache)
@@ -95,6 +108,26 @@ final class MountainRepositoryTests: XCTestCase {
         XCTAssertTrue(empty.isEmpty)
     }
 
+    func testCoverageDatesAfterLoadingAllMountains() async throws {
+        let dir = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tile = Tile.of(near.latitude, near.longitude)
+        let old = Date(timeIntervalSince1970: 1000)
+        let new = Date(timeIntervalSince1970: 2000)
+        try await FileMountainCache(directory: dir).replaceTiles([tile], mountains: [near], fetchedAt: old)
+        let cache = FileMountainCache(directory: dir)
+        let all = await cache.allMountains()
+        XCTAssertEqual(all, [near])
+        let first = try await cache.fetchedAt([tile])
+        XCTAssertEqual(first[tile], old)
+        try await cache.replaceTiles([tile], mountains: [], fetchedAt: new)
+        let updated = try await cache.fetchedAt([tile])
+        XCTAssertEqual(updated[tile], new)
+        await cache.clear()
+        let cleared = try await cache.fetchedAt([tile])
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
     func testFileCacheWithOnlyEmptyTilesHasNoMountains() async throws {
         let dir = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -132,6 +165,43 @@ final class MountainRepositoryTests: XCTestCase {
 
         let read = try await FileMountainCache(directory: dir).mountains(in: tile.bounds)
         XCTAssertEqual(read, [Mountain(id: "osm:1", name: "富士山", latitude: 35.3606, longitude: 138.7274, elevationM: 3776.0)])
+    }
+
+    func testForeignLandWarningsFollowTheVisibleMapNotTheFetchRadius() {
+        let tsushima = MapCenter(34.4, 129.3)
+        func visible(_ heading: Double, _ range: Double, _ width: Double = 360) -> Bool {
+            PeakCoverage.showsUnservedLand(observer: tsushima, viewport: tsushima, heading: heading,
+                rangeKm: range, width: width, height: 800, originBottom: 100)
+        }
+        XCTAssertTrue(visible(340, 120)) // 釜山が見える
+        XCTAssertFalse(visible(160, 120)) // 同じ位置から反対向き
+        XCTAssertFalse(visible(340, 30)) // 海峡だけが見える
+        XCTAssertFalse(visible(90, 100))
+        XCTAssertTrue(visible(90, 100, 1100)) // 横に広げると朝鮮半島が入る
+        let alps = MapCenter(36.3, 137.65)
+        XCTAssertFalse(PeakCoverage.showsUnservedLand(observer: alps, viewport: alps, heading: 0,
+            rangeKm: 160, width: 360, height: 800, originBottom: 100))
+    }
+
+    func testWidestMapChecksOnlyDistributedTilesWhenCenteredInJapan() async throws {
+        let range = DialGeometry.maxRangeKm
+        let radius = DialGeometry.fetchRadiusKm(range) + DialGeometry.panMarginKm(range)
+        let box = BoundingBox.around(37.5, 138, radiusKm: radius)
+        let ignore = PeakData.ignoresMissing(latitude: 37.5, longitude: 138)
+        let cache = InMemoryCache()
+        try await install([fuji], in: cache)
+        let repo = MountainRepository(cache: cache)
+        let unfiltered = try await repo.isIncomplete(box, ignoreMissing: { _ in false })
+        let complete = try await repo.isIncomplete(box, ignoreMissing: ignore)
+        XCTAssertTrue(unfiltered)
+        XCTAssertFalse(complete)
+        XCTAssertFalse(ignore(Tile.of(46, 140)))
+        XCTAssertTrue(ignore(Tile.of(46.5, 140)))
+        XCTAssertFalse(PeakData.ignoresMissing(latitude: 47, longitude: 140)(Tile.of(47, 140)))
+
+        cache.tiles[Tile.of(37.5, 138)] = nil
+        let partial = try await repo.isIncomplete(box, ignoreMissing: ignore)
+        XCTAssertTrue(partial)
     }
 
     func testForeignTilesAreNotMissingNearTheBorder() async throws {

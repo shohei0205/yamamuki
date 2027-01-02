@@ -58,6 +58,7 @@ class StringListConverter {
 
     @TypeConverter
     fun toList(value: String): List<String> {
+        if (value == "[]") return emptyList()
         val array = JSONArray(value)
         return List(array.length()) { array.getString(it) }
     }

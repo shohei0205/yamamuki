@@ -48,6 +48,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
 import io.github.shohei0205.yamamuki.settings.PinchMode
+import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import io.github.shohei0205.yamamuki.core.MapCenter
 import io.github.shohei0205.yamamuki.core.MapCoverage
 import io.github.shohei0205.yamamuki.core.PanoramaAim
@@ -55,6 +56,8 @@ import io.github.shohei0205.yamamuki.core.PanoramaFrame
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
 import io.github.shohei0205.yamamuki.core.displayTags
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -174,7 +177,9 @@ import io.github.shohei0205.yamamuki.core.SwipeVelocity
 import io.github.shohei0205.yamamuki.core.HeadingFilter
 import io.github.shohei0205.yamamuki.core.Mountain
 import io.github.shohei0205.yamamuki.core.NearbyMountain
+import io.github.shohei0205.yamamuki.core.PeakCoverage
 import io.github.shohei0205.yamamuki.core.PeakDataset
+import io.github.shohei0205.yamamuki.core.PeakGroupList
 import io.github.shohei0205.yamamuki.core.PeakManifest
 import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.core.degreeText
@@ -494,6 +499,7 @@ fun DialScreen(
         onlineSurface?.id,
     ).joinToString("|")
     val panoramaTone = PanoramaTone.of(mapSettings.panoramaTime.at(rememberCurrentTimeOfDay()))
+    val dialGroupCache = remember { DialGroupCache() }
     val panoramaCache = remember { PanoramaCache() }
     val panoramaBuilder = remember(
         panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
@@ -614,19 +620,18 @@ fun DialScreen(
     var showPanoramaOrigin by remember { mutableStateOf(false) }
     // 眺望の下部の、検索した山の札をタップしたときに開く、その山の詳細。
     var showViewpointDetail by remember { mutableStateOf(false) }
-    // 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
-    var groupIds by remember { mutableStateOf<List<String>?>(null) }
-    val group = groupIds?.mapNotNull { id -> state.mountains.firstOrNull { it.mountain.id == id } }?.takeIf { it.isNotEmpty() }
-    val selected = state.mountains.firstOrNull { it.mountain.id == selectedId }
-        ?: state.summit?.takeIf { it.mountain.id == selectedId }
+    var openGroup by remember { mutableStateOf<PeakGroupList?>(null) }
+    LaunchedEffect(state.mountains) {
+        openGroup?.let { openGroup = it.updated(state.mountains) }
+    }
+    val group = openGroup?.peaks
+    val selected = selectedId?.let { id ->
+        state.mountains.firstOrNull { it.mountain.id == id } ?: state.summit?.takeIf { it.mountain.id == id }
+    }
     // 取り直しで一覧から消えたら選択も解く。残しておくと、その山が一覧に戻ったときにダイアログが勝手に開く。
     val selectionLost = selectedId != null && selected == null
     LaunchedEffect(selectionLost) {
         if (selectionLost) selectedId = null
-    }
-    val groupLost = groupIds != null && group == null
-    LaunchedEffect(groupLost) {
-        if (groupLost) groupIds = null
     }
 
     // 2D と 3D の出典は共通の 2 行分を確保し、表示中の文言でボタンの位置を変えない。
@@ -638,6 +643,13 @@ fun DialScreen(
     // 左右の下の段のボタンの少し上に置く。眺望の地点の印も同じ高さに来る。
     val originBottom = buttonsBottom + if (viewModeBarShown) VIEW_MODE_HEIGHT + ORIGIN_ABOVE_VIEW_MODE else ORIGIN_ABOVE_BUTTONS
     val originBottomDp = originBottom.value.toDouble()
+    val viewport = state.location
+    val unservedLand = remember(dialReady, location, viewport, heading, state.rangeKm, canvasWidth, canvasHeight, originBottomDp) {
+        dialReady && location != null && viewport != null && heading != null && PeakCoverage.showsUnservedLand(
+            MapCenter(location.latitude, location.longitude), MapCenter(viewport.latitude, viewport.longitude),
+            heading, state.rangeKm, canvasWidth, canvasHeight, originBottomDp,
+        )
+    }
     SideEffect { viewModel.originBottomDp = originBottomDp }
     val currentOriginBottom by rememberUpdatedState(originBottom)
     // ピンチするまでの方位の幅。眺望の画像の下端を双眼鏡の高さに合わせる。起動直後は前回の位置で眺望を作ることがあるので、
@@ -963,10 +975,29 @@ fun DialScreen(
                 else -> offline
             }
         }
+        val bottomPixels = dialInsets.getBottom(density)
+        val mapTop = with(density) { (DialGeometry.HEADER_HEIGHT_DP.dp + DialGeometry.TAPE_HEIGHT_DP.dp).toPx() }
+        val mapOriginY = canvasHeight * density.density - with(density) { originBottom.toPx() }
+        val chartPixels = mapOriginY - with(density) { DialGeometry.CHART_TOP_DP.dp.toPx() }
+        val onlineFrame = if (dialReady && dialOnlineSurface != null && viewport != null && location != null &&
+            canvasWidth > 0 && chartPixels > 0
+        ) {
+            val frame = SurfaceRaster.onlineFrame(dialOnlineSurface, viewport.latitude, viewport.longitude, state.rangeKm, chartPixels)
+                .copy(onlineOrigin = MapCenter(location.latitude, location.longitude))
+            val angle = heading ?: 0.0
+            val view = SurfaceRaster.screenViewport(
+                frame, MapCenter(location.latitude, location.longitude), MapCenter(viewport.latitude, viewport.longitude),
+                if (state.exploring) angle else kotlin.math.round(angle / 4) * 4,
+                canvasWidth * density.density, canvasHeight * density.density + bottomPixels - mapTop,
+                mapOriginY - mapTop, chartPixels / state.rangeKm,
+            )
+            view?.let { frame.copy(onlineView = it) }
+        } else null
         val surfaceImage = rememberSurfaceImage(
             renderer = surfaceRenderer,
             paused = !dialReady || mapPaused,
             onlineSurface = dialOnlineSurface,
+            onlineFrame = onlineFrame,
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
             rangeKm = state.rangeKm,
@@ -982,12 +1013,17 @@ fun DialScreen(
             val top = DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP
             val y = canvasHeight - originBottomDp
             val shift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0)
-            map.coverage.visible(
-                map.frame, MapCenter(location.latitude, location.longitude), MapCenter(center.latitude, center.longitude),
+            // 画面用に追加取得した地図も、描画に使った原点で出典を判定する。
+            fun visiblePart(layer: SurfaceImage) = layer.coverage?.visible(
+                layer.frame, MapCenter(location.latitude, location.longitude), MapCenter(center.latitude, center.longitude),
                 heading ?: 0.0, canvasWidth, canvasHeight - top + dialInsets.getBottom(density) / density.density,
                 canvasWidth / 2 + shift.x / density.density, y - top + shift.y / density.density,
                 (y - DialGeometry.CHART_TOP_DP) / state.rangeKm * fling.zoomPull.scale,
-            )
+            ) ?: MapCoverage.Visible.NONE
+            val base = visiblePart(map)
+            val source = surfaceImage?.source as? OnlineSurfaceRenderer
+            if (base == MapCoverage.Visible.FULL) base
+            else maxOf(base, source?.retainedScreenMap(map.frame)?.let(::visiblePart) ?: MapCoverage.Visible.NONE)
         } else MapCoverage.Visible.NONE
         val showingSurface = canShowUnderlay && (dialOnlineSurface == null || surfaceImage?.substitute == true ||
             (surfaceImage?.underlay != null && visible != MapCoverage.Visible.FULL))
@@ -1021,9 +1057,11 @@ fun DialScreen(
             chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),
             modifier = Modifier.fillMaxSize(),
         ) else if (dialReady) DialCanvas(
+            loadingMountains = state.loading,
+            groupCache = dialGroupCache,
             paused = mapPaused,
             headingDeg = heading ?: 0.0,
-            compassHeadingDeg = compassHeading ?: heading ?: 0.0,
+            readCompassHeading = { currentCompassHeading },
             headingUp = !state.exploring,
             tapeHidden = tapeHidden,
             viewFanAlpha = viewFanAlpha,
@@ -1034,7 +1072,7 @@ fun DialScreen(
             mapShift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0),
             modifier = Modifier.fillMaxSize(),
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.mountain.id },
-            onGroupTap = { peaks -> if (!fling.stoppedByTouch) groupIds = peaks.map { it.mountain.id } },
+            onGroupTap = { peaks -> if (!fling.stoppedByTouch) openGroup = PeakGroupList(peaks) },
             onObserverTap = { if (!fling.stoppedByTouch) showObserver = true },
             summit = state.summit,
             searched = state.viewpoint != null,
@@ -1052,6 +1090,8 @@ fun DialScreen(
             surfaceShown = surfaceRenderer != null && (dialOnlineSurface == null || surfaceImage != null),
             mapShown = mapShown,
             originBottom = originBottom,
+            buttonsBottom = buttonsBottom,
+            modeHeight = if (viewModeBarShown) VIEW_MODE_HEIGHT else 0.dp,
             bearingHint = bearingHint?.takeIf { hintAim != null },
             hintOpacity = { hintOpacity.value },
         )
@@ -1183,7 +1223,7 @@ fun DialScreen(
                     StatusLine(message = stringResource(R.string.dial_location_approximate), labeled = true, mapShown = mapShown)
                     PeakDataLabel(stringResource(R.string.dial_location_precise_enable), icon = Icons.Filled.LocationOn, onClick = requestPreciseLocation)
                 }
-                StatusLine(message = statusMessage(state, headingAvailable = compassHeading != null), labeled = mapShown || panorama, mapShown = mapShown)
+                StatusLine(message = statusMessage(state, headingAvailable = compassHeading != null, unservedLand = unservedLand), labeled = mapShown || panorama, mapShown = mapShown)
                 if (panorama && messageProgress != null) {
                     ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = messageProgress)
                 } else if (panorama && panoramaFailed && panoramaProgress == null) {
@@ -1461,10 +1501,10 @@ fun DialScreen(
         PeakGroupDialog(
             group,
             onSelect = {
-                groupIds = null
+                openGroup = null
                 selectedId = it.mountain.id
             },
-            onDismiss = { groupIds = null },
+            onDismiss = { openGroup = null },
         )
     }
 
@@ -1642,8 +1682,8 @@ private fun PeakGroupDialog(peaks: List<NearbyMountain>, onSelect: (NearbyMounta
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
         title = { Text(stringResource(R.string.detail_group_title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                for (nearby in peaks) {
+            LazyColumn(Modifier.fillMaxWidth()) {
+                items(peaks, key = { it.mountain.id }) { nearby ->
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -2132,7 +2172,7 @@ private fun DetailRow(label: String, value: String) {
 }
 
 @Composable
-private fun statusMessage(state: DialUiState, headingAvailable: Boolean): String? {
+private fun statusMessage(state: DialUiState, headingAvailable: Boolean, unservedLand: Boolean): String? {
     // 取得半径(表示範囲より広い)の中に未取得の区画があると incomplete になる。欠けているのはたいてい取得半径の外縁なので、周辺に保存済みの山があれば「周辺の一部」と言う。
     val missing = stringResource(
         if (state.mountains.isEmpty() && state.summit == null) R.string.dial_status_no_data_here else R.string.dial_status_partial_data,
@@ -2143,7 +2183,7 @@ private fun statusMessage(state: DialUiState, headingAvailable: Boolean): String
         state.peakDataUpdating -> stringResource(R.string.dial_status_fetching)
         state.loading -> stringResource(R.string.dial_status_loading)
         // 山データを取り込んでいないときは、下のダウンロードのボタンと一緒に知らせるので、ここでは出さない。
-        state.incomplete && !state.peakDataMissing -> missing
+        (state.incomplete || unservedLand) && !state.peakDataMissing -> missing
         else -> null
     }
 }

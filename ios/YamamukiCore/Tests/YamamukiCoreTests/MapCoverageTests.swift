@@ -15,6 +15,16 @@ final class MapCoverageTests: XCTestCase {
         XCTAssertEqual(MapCoverage.Visible.full.sources(includeSurface: false), .map)
     }
 
+    func testOnlineTilesFollowTheirProjectionCenter() {
+        let center = MapCenter(0, 0)
+        var frame = SurfaceFrame(centerLat: 0, centerLon: 2, radiusKm: 50)
+        frame.onlineOrigin = center
+        let tiles = (1022...1025).flatMap { x in (1022...1025).map { SurfaceTile(z: 11, x: x, y: $0) } }
+        let meshes = Dictionary(uniqueKeysWithValues: tiles.map { ($0, SurfaceRaster.TileMesh(frame, tile: $0)) })
+        XCTAssertEqual(MapCoverage(meshes).visible(frame, observer: center, center: center, heading: 45,
+            width: 10, height: 10, originX: 5, originY: 5, pixelsPerKm: 1), .full)
+    }
+
     func testVisibleArea() {
         let frame = SurfaceFrame(centerLat: 0, centerLon: 0, radiusKm: 50)
         let center = MapCenter(0, 0)

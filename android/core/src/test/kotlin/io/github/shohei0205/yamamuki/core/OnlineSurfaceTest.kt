@@ -111,6 +111,56 @@ class OnlineSurfaceTest {
     }
 
     @Test
+    fun cacheHoldsJapanWithoutFetchingTilesAgain() = runTest {
+        val engine = MockEngine { respond(byteArrayOf(1, 2, 3)) }
+        val client = OnlineSurfaceClient(HttpClient(engine), userAgent = "test")
+        val map = OnlineSurface.GSI_PALE
+        val japan = listOf(6, 8).flatMap { SurfaceTiles.covering(PeakData.COVERAGE, it) }
+        assertEquals(601, japan.size)
+        for (batch in japan.chunked(40)) client.fetch(map, batch)
+        client.fetch(map, listOf(SurfaceTile(15, 0, 1)))
+        assertEquals(japan.size, client.cachedDetail(map, japan)?.tiles?.size)
+        assertTrue(client.cachedTiles(OnlineSurface.GSI_STD, japan).isEmpty())
+        client.fetch(map, japan)
+        assertEquals(japan.size + 1, engine.requestHistory.size)
+    }
+
+    @Test
+    fun cacheBoundsCompressedBytesAndSkipsOversizedTiles() = runTest {
+        val client = OnlineSurfaceClient(HttpClient(MockEngine { request ->
+            respond(ByteArray(request.url.encodedPath.substringAfterLast('/').substringBefore('.').toInt()))
+        }), "test", maxCachedBytes = 6)
+        val map = OnlineSurface.GSI_PALE
+        val (a, b, c, large, oversized) = listOf(2, 2, 2, 5, 7).mapIndexed { x, size -> SurfaceTile(15, x, size) }
+        val tiles = listOf(a, b, c, large, oversized)
+        for (tile in listOf(a, b, c)) client.fetch(map, listOf(tile))
+        assertEquals(setOf(a, b, c), client.cachedTiles(map, tiles).keys)
+        client.fetch(map, listOf(large))
+        assertEquals(setOf(large), client.cachedTiles(map, tiles).keys)
+        val result = client.fetch(map, listOf(oversized))
+        assertEquals(7, result.tiles[oversized]?.size)
+        assertEquals(setOf(large), client.cachedTiles(map, tiles).keys)
+    }
+
+    @Test
+    fun cacheEvictsByLastUseRegardlessOfZoom() = runTest {
+        val client = OnlineSurfaceClient(HttpClient(MockEngine { respond(byteArrayOf(1)) }), "test", maxCachedTiles = 2)
+        val map = OnlineSurface.GSI_PALE
+        val wide = SurfaceTiles.tileAt(36.3, 137.65, 8)
+        val close = SurfaceTile(15, 0, 1)
+        val next = SurfaceTile(15, 1, 1)
+        val tiles = listOf(wide, close, next)
+        client.fetch(map, listOf(close))
+        client.fetch(map, listOf(wide))
+        client.cachedDetail(map, listOf(close))
+        client.cachedTiles(map, listOf(wide))
+        client.fetch(map, listOf(next))
+        assertEquals(setOf(close, next), client.cachedTiles(map, tiles).keys)
+        client.fetch(map, listOf(wide))
+        assertEquals(setOf(next, wide), client.cachedTiles(map, tiles).keys)
+    }
+
+    @Test
     fun clientUsesOnlyKnownTilesWhileNotAllowed() = runTest {
         var allowed = true
         var requests = 0

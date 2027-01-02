@@ -31,12 +31,18 @@ class MountainRepository(private val cache: MountainCache) {
         ignoreMissing: (Tile) -> Boolean = { false },
     ): MountainQueryResult {
         val box = BoundingBox.around(latitude, longitude, radiusKm)
-        val tiles = Tile.covering(box)
-        val fetched = cache.fetchedAt(tiles)
+        val incomplete = isIncomplete(box, ignoreMissing)
         val nearby = cache.mountainsIn(box)
             .map { it.seenFrom(latitude, longitude) }
             .filter { it.distanceKm <= radiusKm }
             .sortedBy { it.distanceKm }
-        return MountainQueryResult(nearby, incomplete = tiles.any { it !in fetched && !ignoreMissing(it) })
+        return MountainQueryResult(nearby, incomplete)
+    }
+
+    /** 広域で山の一覧を固定している間も、移動先の未取得区画だけは確認する。 */
+    suspend fun isIncomplete(box: BoundingBox, ignoreMissing: (Tile) -> Boolean): Boolean {
+        val tiles = Tile.covering(box)
+        val fetched = cache.fetchedAt(tiles)
+        return tiles.any { it !in fetched && !ignoreMissing(it) }
     }
 }

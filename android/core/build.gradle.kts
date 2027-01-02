@@ -20,6 +20,11 @@ kotlin {
     }
 }
 
+// 画面内の配信対象外の陸地を判定する表は iOS 版と共有する。
+tasks.processResources {
+    from("../../ios/YamamukiCore/Sources/YamamukiCore/Resources/peak-land.txt")
+}
+
 dependencies {
     api(libs.kotlinx.coroutines.core)
     api(libs.ktor.client.core)

@@ -47,10 +47,10 @@ class MapCoverage(tiles: Map<SurfaceTile, SurfaceRaster.TileMesh>) {
         width: Double, height: Double, originX: Double, originY: Double, pixelsPerKm: Double,
     ): Visible {
         if (width <= 0 || height <= 0 || pixelsPerKm <= 0) return Visible.NONE
-        val angle = PanGeometry.imageHeading(observer, center, MapCenter(frame.centerLat, frame.centerLon), heading)
+        val angle = PanGeometry.imageHeading(observer, center, frame.projectionCenter, heading)
         val offset = DialGeometry.project(
-            GeoMath.distanceKm(frame.centerLat, frame.centerLon, center.latitude, center.longitude),
-            GeoMath.bearingDeg(frame.centerLat, frame.centerLon, center.latitude, center.longitude), angle,
+            GeoMath.distanceKm(frame.projectionCenter.latitude, frame.projectionCenter.longitude, center.latitude, center.longitude),
+            GeoMath.bearingDeg(frame.projectionCenter.latitude, frame.projectionCenter.longitude, center.latitude, center.longitude), angle,
         )
         val ox = originX - offset.x * pixelsPerKm
         val oy = originY + offset.y * pixelsPerKm

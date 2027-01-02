@@ -3,6 +3,7 @@
 
 import QuartzCore
 import SwiftUI
+import UIKit
 import YamamukiCore
 
 /// 方位盤の地面のクリーム色。
@@ -73,6 +74,7 @@ private let labelPadY: CGFloat = 2
 /// 検索位置モード([searched])では、[observerStyle] によらず、選んだ山頂を検索位置モード専用の山頂アイコンで描く。
 struct DialCanvasView: View, Animatable {
     let headingDeg: Double
+    let loadingMountains: Bool
     let mountains: [NearbyMountain]
     let rangeKm: Double
     /// 現在地がほぼ山頂のとき、その山。
@@ -94,7 +96,7 @@ struct DialCanvasView: View, Animatable {
     private var pointObserver: Bool { observerStyle == .point && !searched }
     let observerLocation: GeoPoint?
     let viewportLocation: GeoPoint?
-    let compassHeading: Double
+    let compass: DialModel
     let headingUp: Bool
     /// 上部の方位目盛りの引っ込み具合。0 で表示(ヘディングアップ)、1 でヘッダーの下端へ隠れる(手動位置モード)。
     var tapeHidden: Double
@@ -104,6 +106,8 @@ struct DialCanvasView: View, Animatable {
     var bottomBleed: CGFloat = 0
     /// 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。
     var originBottom: CGFloat = CGFloat(DialGeometry.originBottom)
+    var buttonsBottom: CGFloat = 52
+    var modeHeight: CGFloat = 0
     /// 背景に貼る地表(森林・水域・陰影)の画像。地表を表示しないときと、まだ画像が無いときは nil。
     var surface: SurfaceLayers?
     /// 地表を表示している。距離の帯の色分けを地表に重ねず、同心円の線だけにする。
@@ -127,31 +131,206 @@ struct DialCanvasView: View, Animatable {
 
     @State private var hitTargets = HitTargets()
     @State private var peakSelection = PeakSelection()
+    @StateObject private var headingWorker = HeadingWorker()
+    private var wideHeading: Bool { headingUp && rangeKm > 40 && mountains.count >= 300 }
+
+    private struct HeadingRequest: Equatable, Sendable {
+        let mountains: [NearbyMountain]
+        let size: CGSize
+        let bottom: Double
+        let fontSize: CGFloat
+        let heading: Double
+        let range: Double
+        let altitude: Double?
+        let limit: Int
+    }
+
+    // 進行中の計算は終わらせ、待っている方位は最新の一つに絞る。
+    @MainActor private final class HeadingWorker: ObservableObject {
+        @Published var layout: PeakLayout.HeadingLayout?
+        private var pending: HeadingRequest?
+        private var previousInput: HeadingRequest?
+        private var north: [PlanOffset] = []
+        private var bounds: [String: ScreenBox] = [:]
+        private var worker: Task<Void, Never>?
+
+        func update(_ request: HeadingRequest?) {
+            pending = request
+            guard request != nil else {
+                worker?.cancel()
+                worker = nil
+                layout = nil
+                previousInput = nil
+                north = []
+                bounds = [:]
+                return
+            }
+            guard worker == nil else { return }
+            worker = Task {
+                while let input = pending {
+                    pending = nil
+                    let previous = layout
+                    let reuse = previousInput?.mountains == input.mountains && previousInput?.fontSize == input.fontSize
+                    let result = await Task.detached(priority: .userInitiated) { [north = self.north, bounds = self.bounds] in
+                        let points = reuse ? north : input.mountains.map {
+                            DialGeometry.project(distanceKm: $0.distanceKm, bearingDeg: $0.bearingDeg, headingDeg: 0)
+                        }
+                        var boxes = reuse ? bounds : [:]
+                        let font = UIFont.boldSystemFont(ofSize: input.fontSize)
+                        let height = Double(2 + ceil(font.lineHeight) + labelPadY * 2)
+                        let next = PeakLayout.HeadingLayout(input.mountains, north: points, heading: input.heading,
+                            rangeKm: input.range, width: Double(input.size.width), height: Double(input.size.height),
+                            bottom: input.bottom, altitude: input.altitude, limit: input.limit, previous: previous,
+                            margin: newPeakMargin, icon: { m in
+                                let icon = PeakIcon.of(m.mountain.elevationClass)
+                                let half = Double(icon.halfWidth)
+                                return ScreenBox(left: -half, top: -Double(icon.height), right: half, bottom: 0)
+                            }, label: { m in
+                                if let b = boxes[m.mountain.id] { return b }
+                                let icon = PeakIcon.of(m.mountain.elevationClass)
+                                let width = (m.mountain.name as NSString).size(withAttributes: [.font: font]).width
+                                let half = Double(max(icon.halfWidth, width / 2 + labelPadX))
+                                let b = ScreenBox(left: -half, top: -Double(icon.height), right: half, bottom: height)
+                                boxes[m.mountain.id] = b
+                                return b
+                            })
+                        return (next, points, boxes)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    previousInput = input
+                    north = result.1
+                    bounds = result.2
+                    layout = result.0
+                }
+                worker = nil
+            }
+        }
+    }
+
+    struct GroupInput: Equatable, Sendable {
+        let mountains: [NearbyMountain]
+        let scale: Double
+        let thinIcons: Bool
+        let fontSize: CGFloat
+    }
+    let drawingCache: DialDrawingCache
+    @Binding var neighborhood: (input: GroupInput, groups: PeakLayout.WideGroups)?
+    private func groupSource(height: CGFloat) -> GroupInput? {
+        let scale = Double(height - originBottom - CGFloat(DialGeometry.chartTop)) / rangeKm
+        guard !headingUp || DialGeometry.prepareManualMap(rangeKm), !mountains.isEmpty, scale > 0 else { return nil }
+        return GroupInput(mountains: mountains, scale: PeakLayout.groupScale(scale, previous: neighborhood?.input.scale),
+            thinIcons: rangeKm > 40, fontSize: TextStyles(scale: textScale).label)
+    }
     /// 山名やアイコンの濃さを変えている途中か。途中の間は毎フレーム描き直す。
     @State private var animating = false
 
     /// モードを切り替えるときに、目盛りの出し入れと視野の扇の濃さを少しずつ変えて描き直す。
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
-        get { AnimatablePair(AnimatablePair(tapeHidden, viewFanAlpha), hintOpacity) }
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(tapeHidden, viewFanAlpha) }
         set {
-            tapeHidden = newValue.first.first
-            viewFanAlpha = newValue.first.second
-            hintOpacity = newValue.second
+            tapeHidden = newValue.first
+            viewFanAlpha = newValue.second
+        }
+    }
+
+    private enum Layer { case ground, compassLine, rings, bearing, peaks, observer, header }
+
+    // 端末の方位は、双眼鏡と青い破線を描くレイヤーで読む。
+    private struct CompassLayer: View {
+        @ObservedObject var model: DialModel
+        let dial: DialCanvasView
+        let layer: Layer
+
+        var body: some View {
+            let rotation = Heading.delta(dial.headingDeg, model.heading ?? dial.headingDeg)
+            Canvas { context, size in
+                dial.draw(context, size: CGSize(width: size.width, height: size.height - dial.bottomBleed),
+                          layer: layer, rotation: rotation)
+            }
+            .allowsHitTesting(false)
         }
     }
 
     var body: some View {
-        // 距離の帯と視野の扇だけを画面下端の余白まで描くので、Canvas を余白の分だけ下へ広げ、それ以外は元の範囲で描く。
-        TimelineView(.animation(minimumInterval: nil, paused: !animating)) { timeline in
+        // 眺望の扇は地図と山名の間に置き、濃さだけを独立して変える。
+        ZStack {
             Canvas { context, size in
-                // 時刻を読むことで、濃さを変えている間は TimelineView の刻みごとに描き直される。
-                peakSelection.frameDate = timeline.date
-                draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed))
-            } symbols: {
-                ForEach(PeakIconSymbol.all, id: \.id) { $0 }
+                draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed), layer: .ground)
+            }
+            if gridStyle == .bearingLines {
+                CompassLayer(model: compass, dial: self, layer: .compassLine)
+            }
+            if gridStyle != .off {
+                Canvas { context, size in
+                    draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed), layer: .rings)
+                }
+            }
+            if bearingHint != nil {
+                Canvas { context, size in
+                    draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed), layer: .bearing)
+                }
+                .opacity(hintOpacity)
+                .allowsHitTesting(false)
+                .transition(.identity)
+            }
+            TimelineView(.animation(minimumInterval: nil, paused: !animating)) { timeline in
+                Canvas { context, size in
+                    peakSelection.frameDate = timeline.date
+                    draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed), layer: .peaks)
+                } symbols: {
+                    ForEach(PeakIconSymbol.all, id: \.id) { $0 }
+                }
+            }
+            CompassLayer(model: compass, dial: self, layer: .observer)
+            Canvas { context, size in
+                draw(context, size: CGSize(width: size.width, height: size.height - bottomBleed), layer: .header)
             }
         }
         .padding(.bottom, -bottomBleed)
+        .background {
+            GeometryReader { geometry in
+                let bottom = Double(geometry.size.height - originBottom)
+                let request = wideHeading && bottom > DialGeometry.chartTop && geometry.size.width > 0
+                    ? HeadingRequest(mountains: mountains, size: geometry.size, bottom: bottom, fontSize: TextStyles(scale: textScale).label,
+                                     heading: headingDeg, range: rangeKm, altitude: altitudeM, limit: maxPeaks) : nil
+                Color.clear.onAppear { headingWorker.update(request) }
+                    .onChange(of: request) { headingWorker.update($0) }
+                    .onDisappear { headingWorker.update(nil) }
+                // 全国分に切り替わる直前の周辺一覧を重複して集計しない。
+                let pending = loadingMountains && rangeKm > 40 && mountains.count >= 300 && neighborhood == nil
+                let source = pending ? nil : groupSource(height: geometry.size.height)
+                Color.clear.task(id: source) {
+                    guard let input = source, neighborhood?.input != input else { return }
+                    let previous = neighborhood
+                    // 初回と山の切り替えは待たず、連続した拡縮だけまとめる。
+                    if let previous, previous.input.scale != input.scale {
+                        do { try await Task.sleep(nanoseconds: 40_000_000) } catch { return }
+                    }
+                    let groups = await Task.detached(priority: .userInitiated) {
+                        // 地図の移動量を足す前の座標で、画面外の山名も含めて配置する。
+                        let font = UIFont.boldSystemFont(ofSize: input.fontSize)
+                        let bottom = Double(2 + ceil(font.lineHeight) + labelPadY * 2)
+                        let shape = PeakLayout.LabelShape(radius: (bottom - 2) / 2, iconHalfWidth: Double(PeakIcon.maxHalfWidth))
+                        let cached = previous.flatMap { old -> PeakLayout.MapLabels? in
+                            guard old.input.fontSize == input.fontSize, old.input.mountains == input.mountains else { return nil }
+                            return old.groups.mapLabels
+                        }
+                        var widths: [String: CGFloat] = [:]
+                        let labels = cached ?? PeakLayout.MapLabels(input.mountains) { m in
+                            let icon = PeakIcon.of(m.mountain.elevationClass)
+                            let name = m.mountain.name
+                            let width = widths[name] ?? (name as NSString).size(withAttributes: [.font: font]).width
+                            widths[name] = width
+                            let half = Double(max(icon.halfWidth, width / 2 + labelPadX))
+                            return ScreenBox(left: -half, top: -Double(icon.height), right: half, bottom: bottom)
+                        }
+                        return PeakLayout.WideGroups(labels, margin: newPeakMargin, scale: input.scale, shape: shape,
+                                                     iconScale: input.thinIcons ? input.scale : nil)
+                    }.value
+                    if !Task.isCancelled { neighborhood = (input, groups) }
+                }
+            }
+        }
         .overlay {
             DialTouchSurface(originBottom: Double(originBottom), fling: fling, canFling: canFling,
                              mapRangeKm: rangeKm, separatesPinch: separatesPinch, onPan: onPan, onTransform: onTransform) { point in
@@ -168,7 +347,7 @@ struct DialCanvasView: View, Animatable {
         }
     }
 
-    private func draw(_ ctx: GraphicsContext, size: CGSize) {
+    private func draw(_ ctx: GraphicsContext, size: CGSize, layer: Layer, rotation: Double = 0) {
         let styles = TextStyles(scale: textScale)
         let headerHeight = CGFloat(DialGeometry.headerHeight)
         let tapeHeight = CGFloat(DialGeometry.tapeHeight)
@@ -185,38 +364,50 @@ struct DialCanvasView: View, Animatable {
             observer.x += CGFloat(offset.x) * pxPerKm
             observer.y -= CGFloat(offset.y) * pxPerKm
         }
-        // 距離の帯と視野の扇は、画面下端の余白まで描く。
-        var groundContext = ctx
         let groundTop = headerHeight + tapeHeight
-        groundContext.clip(to: Path(CGRect(x: 0, y: groundTop, width: size.width, height: max(0, size.height + bottomBleed - groundTop))))
-        if pxPerKm > 0, let surface, let center = viewportLocation ?? observerLocation {
-            if surface.underlay != nil {
-                groundContext.fill(Path(groundContext.clipBoundingRect), with: .color(Color(hex: UInt32(SurfacePalette.mapUnderlay.ground))))
+        if layer == .ground {
+            // 距離の帯と視野の扇は、画面下端の余白まで描く。
+            var groundContext = ctx
+            groundContext.clip(to: Path(CGRect(x: 0, y: groundTop, width: size.width, height: max(0, size.height + bottomBleed - groundTop))))
+            if pxPerKm > 0, let surface, let center = viewportLocation ?? observerLocation {
+                if surface.underlay != nil {
+                    groundContext.fill(Path(groundContext.clipBoundingRect), with: .color(Color(hex: UInt32(SurfacePalette.mapUnderlay.ground))))
+                }
+                drawSurface(groundContext, surface: surface, origin: mapOrigin, pxPerKm: pxPerKm, location: center)
             }
-            drawSurface(groundContext, surface: surface, origin: mapOrigin, pxPerKm: pxPerKm, location: center)
-        }
-        if pxPerKm > 0, !surfaceShown {
-            drawGroundBands(groundContext, observer: observer, pxPerKm: pxPerKm)
-        }
-        if viewFanAlpha > 0 {
-            // 扇は画面の真上に固定する。手動位置モードへ切り替えて消える間も、端末の向きにつられて回らない。
-            drawViewFan(groundContext, size: size, apex: observer)
+            if pxPerKm > 0, !surfaceShown {
+                drawGroundBands(groundContext, observer: observer, pxPerKm: pxPerKm)
+            }
+            if viewFanAlpha > 0 {
+                // 扇は画面の真上に固定する。手動位置モードへ切り替えて消える間も、端末の向きにつられて回らない。
+                drawViewFan(groundContext, size: size, apex: observer)
+            }
+            var ctx = ctx
+            ctx.clip(to: Path(CGRect(origin: .zero, size: size)))
+            if pxPerKm > 0, gridStyle == .bearingLines {
+                drawBearingLines(ctx, size: size, observer: observer, chartTop: chartTop)
+            }
+            return
         }
         var ctx = ctx
         ctx.clip(to: Path(CGRect(origin: .zero, size: size)))
-        if pxPerKm > 0 {
-            // 方位線は円と距離の数字の下に引き、距離の数字を線で隠さない。方位名の札は円の上に置く。
-            if gridStyle == .bearingLines {
-                drawBearingLines(ctx, size: size, observer: observer, chartTop: chartTop)
+        if layer == .compassLine {
+            if pxPerKm > 0 {
+                drawBearingLines(ctx, size: size, observer: observer, chartTop: chartTop, rotation: rotation)
             }
-            if gridStyle != .off {
-                drawRings(ctx, size: size, observer: observer, pxPerKm: pxPerKm, chartTop: chartTop, styles: styles,
-                    ticks: gridStyle == .ringTicks)
-            }
+            return
+        }
+        if layer == .rings {
+            guard pxPerKm > 0 else { return }
+            drawRings(ctx, size: size, observer: observer, pxPerKm: pxPerKm, chartTop: chartTop, styles: styles,
+                ticks: gridStyle == .ringTicks)
             if gridStyle == .bearingLines {
                 drawBearingLabels(ctx, size: size, observer: observer, chartTop: chartTop, styles: styles)
             }
-            if let bearingHint, let here = observerLocation, let viewport = viewportLocation {
+            return
+        }
+        if layer == .bearing {
+            if pxPerKm > 0, let bearingHint, let here = observerLocation, let viewport = viewportLocation {
                 let shift = PanGeometry.fanOffset(MapCenter(here.latitude, here.longitude),
                     viewport: MapCenter(viewport.latitude, viewport.longitude), origin: bearingHint.origin,
                     heading: headingDeg, scale: Double(pxPerKm))
@@ -224,20 +415,31 @@ struct DialCanvasView: View, Animatable {
                 let radius = PanGeometry.fanRadius(distanceKm: bearingHint.distanceKm, pxPerKm: Double(pxPerKm))
                 drawPanoramaBearing(ctx, aim: bearingHint.aim, apex: apex, radius: CGFloat(radius))
             }
-            hitTargets.peaks = drawPeaks(ctx, size: size, observer: observer, pxPerKm: pxPerKm, chartTop: chartTop, styles: styles)
-        } else {
-            hitTargets.peaks = []
+            return
         }
-        if let summit {
-            hitTargets.summit = drawSummit(ctx, center: observer, summit: summit, styles: styles, searched: searched)
-            hitTargets.observer = nil
-        } else {
-            hitTargets.observerCenter = observer
-            hitTargets.observerRotation = Heading.delta(headingDeg, compassHeading)
-            hitTargets.observer = pointObserver
-                ? drawObserverPoint(ctx, center: observer)
-                : drawBinoculars(rotatedObserver(ctx, center: observer), center: observer)
-            hitTargets.summit = nil
+        if layer == .peaks {
+            if pxPerKm > 0 {
+                var peakContext = ctx
+                peakContext.clip(to: Path(CGRect(x: 0, y: groundTop, width: size.width, height: max(0, size.height - groundTop))))
+                hitTargets.peaks = drawPeaks(peakContext, size: size, observer: observer, pxPerKm: pxPerKm, chartTop: chartTop, styles: styles)
+            } else {
+                hitTargets.peaks = []
+            }
+            return
+        }
+        if layer == .observer {
+            if let summit {
+                hitTargets.summit = drawSummit(ctx, center: observer, summit: summit, styles: styles, searched: searched, rotation: rotation)
+                hitTargets.observer = nil
+            } else {
+                hitTargets.observerCenter = observer
+                hitTargets.observerRotation = rotation
+                hitTargets.observer = pointObserver
+                    ? drawObserverPoint(ctx, center: observer, rotation: rotation)
+                    : drawBinoculars(rotatedObserver(ctx, center: observer, rotation: rotation), center: observer)
+                hitTargets.summit = nil
+            }
+            return
         }
         // 上部の青空と山並みは、地図の上に重ねる。手動位置モードで地図を動かしても、双眼鏡などがヘッダーに重ならない。
         drawHeaderScenery(ctx, width: size.width, ground: dialGround)
@@ -254,10 +456,8 @@ struct DialCanvasView: View, Animatable {
     }
 
     /// 眺望で見ていた方角を山名の下に扇形で示す。
-    private func drawPanoramaBearing(_ context: GraphicsContext, aim: PanoramaAim, apex: CGPoint, radius: CGFloat) {
+    private func drawPanoramaBearing(_ ctx: GraphicsContext, aim: PanoramaAim, apex: CGPoint, radius: CGFloat) {
         guard radius > 0 else { return }
-        var ctx = context
-        ctx.opacity = hintOpacity
         var fan = Path()
         fan.move(to: apex)
         let start = PanGeometry.fanStartDeg(aim, mapHeading: headingDeg)
@@ -273,10 +473,10 @@ struct DialCanvasView: View, Animatable {
         ctx.fill(fan, with: .radialGradient(gradient, center: apex, startRadius: 0, endRadius: radius))
     }
 
-    private func rotatedObserver(_ ctx: GraphicsContext, center: CGPoint) -> GraphicsContext {
+    private func rotatedObserver(_ ctx: GraphicsContext, center: CGPoint, rotation: Double) -> GraphicsContext {
         var rotated = ctx
         rotated.translateBy(x: center.x, y: center.y)
-        rotated.rotate(by: .degrees(Heading.delta(headingDeg, compassHeading)))
+        rotated.rotate(by: .degrees(rotation))
         rotated.translateBy(x: -center.x, y: -center.y)
         return rotated
     }
@@ -284,7 +484,7 @@ struct DialCanvasView: View, Animatable {
     private func imageHeading(_ layer: SurfaceLayerImage, _ location: GeoPoint) -> Double {
         let viewport = MapCenter(location.latitude, location.longitude)
         return PanGeometry.imageHeading(observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport,
-            viewport: viewport, imageCenter: MapCenter(layer.frame.centerLat, layer.frame.centerLon), heading: headingDeg)
+            viewport: viewport, imageCenter: layer.frame.projectionCenter, heading: headingDeg)
     }
 
     /// 地表の画像を地面に貼る。画像は北が上なので、表示の中心(`origin`。画面の基準の位置 `location`)が画像のどこにあたるかを、
@@ -294,8 +494,9 @@ struct DialCanvasView: View, Animatable {
     private func drawSurface(_ ctx: GraphicsContext, surface: SurfaceLayers, origin: CGPoint, pxPerKm: CGFloat, location: GeoPoint) {
         func bounds(_ layer: SurfaceLayerImage) -> CGRect {
             let frame = layer.frame
-            let distanceKm = GeoMath.distanceKm(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
-            let bearingDeg = GeoMath.bearingDeg(frame.centerLat, frame.centerLon, location.latitude, location.longitude)
+            let center = frame.projectionCenter
+            let distanceKm = GeoMath.distanceKm(center.latitude, center.longitude, location.latitude, location.longitude)
+            let bearingDeg = GeoMath.bearingDeg(center.latitude, center.longitude, location.latitude, location.longitude)
             let o = DialGeometry.project(distanceKm: distanceKm, bearingDeg: bearingDeg, headingDeg: 0)
             let half = CGFloat(frame.radiusKm) * pxPerKm
             return CGRect(x: -CGFloat(o.x) * pxPerKm - half, y: CGFloat(o.y) * pxPerKm - half, width: half * 2, height: half * 2)
@@ -308,7 +509,9 @@ struct DialCanvasView: View, Animatable {
             background.rotate(by: .degrees(-imageHeading(underlay, location)))
             background.draw(image, in: bounds(underlay))
         }
-        if let layer = surface.detail ?? surface.preview, let tiles = layer.tiles {
+        func drawMap(_ layer: SurfaceLayerImage, in ctx: GraphicsContext, skip: Set<SurfaceTile> = []) {
+            guard let tiles = layer.drawTiles ?? layer.tiles else { return }
+            var ctx = ctx
             let rect = bounds(layer)
             ctx.rotate(by: .degrees(-imageHeading(layer, location)))
             ctx.translateBy(x: rect.midX, y: rect.midY)
@@ -321,9 +524,42 @@ struct DialCanvasView: View, Animatable {
             ctx.withCGContext { canvas in
                 canvas.setShouldAntialias(false)
                 canvas.interpolationQuality = .low
-                for tile in tiles { drawTile(tile, step: step, on: canvas, visible: visible) }
+                for tile in tiles where !skip.contains(tile.mesh.tile) {
+                    drawTile(tile, step: step, on: canvas, visible: visible)
+                }
             }
+        }
+        if let layer = surface.detail ?? surface.preview, layer.tiles != nil {
+            drawMap(layer, in: ctx, skip: Set(surface.screenMap?.drawTiles?.map { $0.mesh.tile } ?? []))
+            // 移動で地図の中心が変わるため、高精細タイルは作成時の原点から投影する。
+            if let screenMap = surface.screenMap { drawMap(screenMap, in: ctx) }
             return
+        }
+        // 新しい画像から描き、描いた範囲は次の画像と下地から除いて半透明の色が重なるのを防ぐ。
+        let viewport = MapCenter(location.latitude, location.longitude)
+        let observer = observerLocation.map { MapCenter($0.latitude, $0.longitude) } ?? viewport
+        for screen in surface.screens {
+            guard let detail = surface.detail, detail.image == nil || screen.canDrawOver(detail.frame) else { continue }
+            let view = screen.view
+            let scale = pxPerKm / CGFloat(view.pixelsPerKm)
+            let pixel = screen.pixelAt(viewport)
+            let area = CGRect(x: -CGFloat(pixel.x) * scale, y: -CGFloat(pixel.y) * scale,
+                              width: CGFloat(view.width) * scale, height: CGFloat(view.height) * scale)
+            let angle = view.heading - PanGeometry.imageHeading(observer, viewport: viewport,
+                                                                 imageCenter: screen.origin, heading: headingDeg)
+            ctx.rotate(by: .degrees(angle))
+            ctx.draw(screen.image, in: area)
+            ctx.clip(to: Path(area), options: .inverse)
+            ctx.rotate(by: .degrees(-angle))
+        }
+        var backdrop = surface.preview
+        if let wider = surface.wider {
+            let clip = ctx.clipBoundingRect
+            let reach = hypot(max(abs(clip.minX), abs(clip.maxX)), max(abs(clip.minY), abs(clip.maxY))) / pxPerKm
+            if SurfaceRaster.useWiderPreview(backdrop?.frame, wider: wider.frame,
+                                           lat: location.latitude, lon: location.longitude, reachKm: Double(reach)) {
+                backdrop = wider
+            }
         }
         let angle = surface.detail.map { imageHeading($0, location) } ?? headingDeg
         ctx.rotate(by: .degrees(-angle))
@@ -333,25 +569,11 @@ struct DialCanvasView: View, Animatable {
         if let rect, surface.detail?.image != nil, surface.detail?.complete == true {
             background.clip(to: Path(rect), options: .inverse)
         }
-        if let preview = surface.preview, let image = preview.image {
+        if let preview = backdrop, let image = preview.image {
             background.rotate(by: .degrees(angle - imageHeading(preview, location)))
             background.draw(image, in: bounds(preview))
         }
         guard let detail = surface.detail, let rect else { return }
-        if let screen = detail.screen {
-            // 画面用の画像は詳細画像と同じ投影。詳細画像の外側には広域画像を残す。
-            let view = screen.view
-            let scale = pxPerKm / CGFloat(view.pixelsPerKm)
-            let area = CGRect(x: -CGFloat(view.originX) * scale, y: -CGFloat(view.originY) * scale,
-                width: CGFloat(view.width) * scale, height: CGFloat(view.height) * scale)
-            ctx.clip(to: Path(rect))
-            ctx.translateBy(x: rect.midX, y: rect.midY)
-            ctx.rotate(by: .degrees(view.heading))
-            ctx.draw(screen.image, in: area)
-            ctx.clip(to: Path(area), options: .inverse)
-            ctx.rotate(by: .degrees(-view.heading))
-            ctx.translateBy(x: -rect.midX, y: -rect.midY)
-        }
         if let image = detail.image { ctx.draw(image, in: rect) }
     }
 
@@ -503,7 +725,7 @@ struct DialCanvasView: View, Animatable {
 
     /// 方位線。現在地から 45° ごとに細い破線を引く。方位名は drawBearingLabels で円の上に添える。
     /// あわせて、端末を向けている方向へ青い破線を引く。手動位置モードで地図を回していても、双眼鏡と同じ向きを指す。
-    private func drawBearingLines(_ ctx: GraphicsContext, size: CGSize, observer: CGPoint, chartTop: CGFloat) {
+    private func drawBearingLines(_ ctx: GraphicsContext, size: CGSize, observer: CGPoint, chartTop: CGFloat, rotation: Double? = nil) {
         var ctx = ctx
         let bottom = size.height - originBottom
         ctx.clip(to: Path(CGRect(x: 0, y: chartTop, width: size.width, height: max(0, bottom - chartTop))))
@@ -515,11 +737,14 @@ struct DialCanvasView: View, Animatable {
             return line(CGPoint(x: observer.x + dx * start, y: observer.y + dy * start),
                 CGPoint(x: observer.x + dx * reach, y: observer.y + dy * reach))
         }
-        for bearing in bearingLineDegs {
-            ctx.stroke(ray(screenAngle(bearing)), with: .color(bearingLine), style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+        if let rotation {
+            let forward = rotation * .pi / 180 - .pi / 2
+            ctx.stroke(ray(forward), with: .color(headingLine), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [9, 6]))
+        } else {
+            for bearing in bearingLineDegs {
+                ctx.stroke(ray(screenAngle(bearing)), with: .color(bearingLine), style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+            }
         }
-        let forward = Heading.delta(headingDeg, compassHeading) * .pi / 180 - .pi / 2
-        ctx.stroke(ray(forward), with: .color(headingLine), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [9, 6]))
     }
 
     /// 方位線の方位名。線が画面の縁に届くところに白い札で添える(北だけ赤)。
@@ -554,17 +779,25 @@ struct DialCanvasView: View, Animatable {
     ///
     /// どちらのモードでも:
     /// - 前回描いた山は少し優先する([PeakLayout.keptBonusDeg])。
-    /// - 画面に入る山を優先度の高い順に置き、山名を [maxPeaks] 件まで出す。重なる山は山名を省き、代表の山の「ほか 3 山」にまとめる。
+    /// - 手動位置モードでは画面内の代表をすべて出し、それ以外では山名を [maxPeaks] 件まで出す。重なる山は山名を省き、代表の山の「ほか 3 山」にまとめる。
     ///   すぐそばの山どうし([PeakLayout.neighborKm] 以内)は、優先度によらず標高の高い山を代表にする。
-    /// - 山名を出さない山のアイコンは、優先度が低いほど薄くする。山名や「ほか 3 山」にかかるアイコンは一番薄くする。
+    /// - 山名を出さない山のアイコンは、優先度が低いほど薄くする。山名にかかるアイコンは一番薄くする。
     /// - 山名とアイコンの濃さは時間をかけて変え、向きを変えたときに急に出たり消えたりしないようにする。
     private func drawPeaks(_ ctx: GraphicsContext, size: CGSize, observer: CGPoint, pxPerKm: CGFloat, chartTop: CGFloat, styles: TextStyles) -> [PlacedPeak] {
         let gap: CGFloat = 2
         let chartBottom = size.height - originBottom
 
         // 山は、画面より一回り大きい、画面の周りの円から集める。地図を少し動かしたり向きを少し変えたりしただけでは集め直さない。
-        let halfDiagonal = hypot(size.width, chartBottom - chartTop) / 2
-        let reach = halfDiagonal + reachStep
+        // 縮尺の基準線より先も地図は見えている。手動位置モードでは双眼鏡の下も含める。
+        let mapTop = CGFloat(DialGeometry.headerHeight + DialGeometry.tapeHeight)
+        let mapBottom = headingUp ? chartBottom : size.height
+        let view = ScreenBox(left: 0, top: Double(mapTop), right: Double(size.width), bottom: Double(mapBottom))
+        func visibleIcon(_ m: NearbyMountain, _ p: CGPoint) -> Bool {
+            let icon = PeakIcon.of(m.mountain.elevationClass)
+            return PeakLayout.iconIntersects(view, x: Double(p.x), y: Double(p.y),
+                halfWidth: Double(icon.halfWidth), height: Double(icon.height))
+        }
+        let panStep = DialGeometry.panLayoutStepDp(rangeKm)
         // 画面の中央の位置(現在地からの距離と方角)。画面の中央を軸に回しても変わらない。
         let center = CGPoint(x: size.width / 2 - observer.x, y: (chartTop + chartBottom) / 2 - observer.y)
         let centerKm = Double(hypot(center.x, center.y) / pxPerKm)
@@ -578,92 +811,234 @@ struct DialCanvasView: View, Animatable {
             m.displayScore(observerAltitudeM: altitudeM)
                 + (headingUpRangeKm.map { PeakLayout.heightBonus(elevationM: m.mountain.elevationM, rangeKm: $0) } ?? 0)
         }
+        func scoreAlpha(_ m: NearbyMountain, _ overlap: PeakLayout.IconOverlap = .none) -> Double {
+            PeakLayout.iconAlpha(score(m), overlap)
+        }
 
+        // 拡縮中も次の配置ができるまでは前の全範囲の配置を保つ。
+        let source = groupSource(height: size.height)
+        let wideGroups: PeakLayout.WideGroups?
+        if !headingUp, let source, let neighborhood,
+           source.fontSize == neighborhood.input.fontSize,
+           peakSelection.groups != nil || source == neighborhood.input {
+            wideGroups = neighborhood.groups
+        } else {
+            wideGroups = nil
+        }
+        // 手動に切り替えた直後は、全範囲の配置が届くまで直前の山だけを回す。
+        if headingUp || wideGroups != nil || self.mountains.isEmpty {
+            peakSelection.lastHeading = wideHeading ? headingWorker.layout : nil
+        }
+        let headingLayout = peakSelection.lastHeading
+        if !headingUp && wideGroups == nil && headingLayout == nil { return [] }
+        if wideHeading && headingLayout == nil { return [] }
+        let labelsById = headingLayout?.representatives ?? wideGroups?.representatives
+        if let headingLayout { peakSelection.selectedIcons = headingLayout.icons }
+        let margin = wideGroups == nil ? 0 : CGFloat(panStep)
+        let labels = wideGroups?.mapLabels
+        let countSize = labels == nil ? CGSize.zero : measuredText(ctx, othersText(self.mountains.count), size: styles.others, color: tapeSubtle).size
+        let halfWidth = max(labels?.maxLabelHalfWidth ?? 0, Double(countSize.width / 2 + 4))
+        let labelHeight = (labels?.maxLabelBottom ?? 0) + Double(countSize.height)
+        let labelView = PeakLayout.labelBounds(view, halfWidth: halfWidth, height: labelHeight)
+        let preparedView = PeakLayout.panBounds(ScreenBox(left: labelView.left, top: labelView.top,
+            right: labelView.right, bottom: view.bottom + Double(PeakIcon.maxHeight)), step: Double(margin))
+        func visibleLabel(_ m: NearbyMountain, _ p: CGPoint, _ bounds: ScreenBox) -> Bool {
+            guard let wideGroups, Double(p.x) > bounds.left, Double(p.x) < bounds.right,
+                  Double(p.y) > bounds.top, Double(p.y) < bounds.bottom else { return false }
+            return wideGroups.representatives[m.mountain.id] != nil
+        }
+        let extra = max(chartTop - CGFloat(labelView.top), mapBottom - chartBottom + PeakIcon.maxHeight)
+        let halfDiagonal = hypot(size.width / 2 + max(CGFloat(halfWidth), PeakIcon.maxHalfWidth), (chartBottom - chartTop) / 2 + extra)
+        let mountains = headingLayout?.ordered ?? wideGroups?.drawing ?? self.mountains
+        let labelLimit = headingUp ? maxPeaks : Int.max
         let key = PeakSelection.Key(mountains: mountains, pxPerKm: pxPerKm, observerAltitudeM: altitudeM,
-            textScale: textScale, maxPeaks: maxPeaks, width: size.width, chartHeight: chartBottom - chartTop, headingUp: headingUp)
+            textScale: textScale, maxPeaks: labelLimit, width: size.width, chartHeight: chartBottom - chartTop,
+            headingUp: headingUp, groupScale: wideGroups == nil ? nil : neighborhood?.input.scale)
         let selection = peakSelection
-        // 集めたあとは、向きを変えたり地図を動かしたりして、画面の角が円からはみ出すまで集め直さない。
-        let outOfCircle = PeakLayout.planeDistanceKm(centerKm, centerBearingDeg, selection.centerKm, selection.centerBearingDeg)
-            + Double(halfDiagonal / pxPerKm) > selection.radiusKm
-        if selection.key != key || outOfCircle {
+        let changed = selection.key != key
+        let newMountains = selection.key?.mountains != mountains
+        let moved = PeakLayout.planeDistanceKm(centerKm, centerBearingDeg, selection.centerKm, selection.centerBearingDeg)
+        if let radius = PeakLayout.searchRadius(required: Double((halfDiagonal + margin) / pxPerKm),
+            padding: Double(reachStep / pxPerKm), previous: newMountains ? 0 : selection.radiusKm, moved: moved) {
+            let narrow = !newMountains && moved + radius <= selection.radiusKm
             selection.centerKm = centerKm
             selection.centerBearingDeg = centerBearingDeg
-            selection.radiusKm = Double(reach / pxPerKm)
-            selection.around = mountains.filter {
-                PeakLayout.planeDistanceKm($0.distanceKm, $0.bearingDeg, centerKm, centerBearingDeg) <= selection.radiusKm
+            selection.radiusKm = radius
+            if newMountains {
+                selection.north = wideGroups?.drawingNorth ?? mountains.map {
+                    DialGeometry.project(distanceKm: $0.distanceKm, bearingDeg: $0.bearingDeg, headingDeg: 0)
+                }
             }
-            if selection.labelTextScale != textScale {
-                selection.labels.removeAll()
-                selection.labelTextScale = textScale
+            let origin = DialGeometry.project(distanceKm: centerKm, bearingDeg: centerBearingDeg, headingDeg: 0)
+            let radiusSquared = radius * radius
+            let north = selection.north
+            func inside(_ i: Int) -> Bool {
+                let dx = north[i].x - origin.x
+                let dy = north[i].y - origin.y
+                return dx * dx + dy * dy <= radiusSquared
             }
-            selection.key = key
-        }
-
-        // 画面に入る山すべてを、優先順に並べて山名の候補にする。山名の数は [maxPeaks] までにする。
-        // 上端では、描いている山(アイコンだけの山を含む)は山の位置が上端を越えるまで残し、新しく出す山はアイコン全体が入ってから出す。
-        // 正面の少し先の山は、向きをわずかに変えるだけで上端を出入りするため(正面に向けたときが最も上に来る)。
-        var positions: [String: CGPoint] = [:]
-        var onScreen: [NearbyMountain] = []
-        for m in selection.around {
-            let o = DialGeometry.project(distanceKm: m.distanceKm, bearingDeg: m.bearingDeg, headingDeg: headingDeg)
-            let p = CGPoint(x: observer.x + CGFloat(o.x) * pxPerKm, y: observer.y - CGFloat(o.y) * pxPerKm)
-            let top = selection.shownIds.contains(m.mountain.id) ? chartTop : chartTop + PeakIcon.maxHeight
-            guard p.x >= 0, p.x <= size.width, p.y >= top, p.y < chartBottom else { continue }
-            positions[m.mountain.id] = p
-            onScreen.append(m)
-        }
-        let visible: [PlacedPeak] = PeakLayout.priorityOrder(onScreen, observerAltitudeM: altitudeM, keptIds: selection.drawnIds,
-            headingDeg: forwardHeading, rangeKm: headingUpRangeKm).map { m in
-            let id = m.mountain.id
-            let p = positions[id] ?? .zero
-            // 山名の大きさは山ごとに一度だけ測る(画面に入る山が多いと、毎回測ると重い)。
-            let measured: (text: MeasuredText, box: ScreenBox)
-            if let cached = selection.labels[id] {
-                measured = cached
+            // 拡大後の円が前の円に収まれば、前の候補だけを調べればよい。
+            if narrow {
+                selection.around.removeAll { !inside($0) }
             } else {
-                let icon = PeakIcon.of(m.mountain.elevationClass)
-                let label = measuredText(ctx, m.mountain.name, size: styles.label, color: tapeInk)
-                let labelHalf = label.size.width / 2 + labelPadX
-                measured = (label, ScreenBox(
-                    left: Double(min(-icon.halfWidth, -labelHalf)),
-                    top: Double(-icon.height),
-                    right: Double(max(icon.halfWidth, labelHalf)),
-                    bottom: Double(gap + label.size.height + labelPadY * 2)
-                ))
-                selection.labels[id] = measured
+                selection.around.removeAll(keepingCapacity: true)
+                for i in north.indices where inside(i) { selection.around.append(i) }
             }
-            let rel = measured.box
-            return PlacedPeak(mountain: m, position: p, box: ScreenBox(
-                left: Double(p.x) + rel.left, top: Double(p.y) + rel.top,
-                right: Double(p.x) + rel.right, bottom: Double(p.y) + rel.bottom), label: measured.text)
+        }
+        drawingCache.prepare(size: styles.label, environment: ctx.environment)
+        selection.key = key
+
+        // 全範囲の配置を計算中でも、手動位置モードでは山名の件数で切らない。
+        let now = CACurrentMediaTime()
+        let preview = wideGroups?.shrinking(source?.scale ?? 0) == true
+        let canPan = !headingUp && fling.zoomPull.scale == 1 && !preview
+        let shift = selection.pan.shift(PlanOffset(x: Double(observer.x), y: Double(observer.y)), time: now, limit: panStep,
+            canReuse: canPan && !changed && selection.hasPanPeaks && selection.groups != nil, heading: headingDeg, view: labelView)
+        var screenCount = 0
+        var prepared: [PlacedPeak] = []
+        let forward = DialGeometry.project(distanceKm: 1, bearingDeg: headingDeg, headingDeg: 0)
+        let visible: [PlacedPeak]
+        if let shift {
+            // 山名を描いた山と、半透明のアイコンを描いた山だけを動かす。タップの範囲も一緒に移す。
+            visible = selection.panPeaks.compactMap { peak in
+                let shift = selection.pan.displacement(shift, x: Double(peak.position.x), y: Double(peak.position.y))
+                let p = CGPoint(x: peak.position.x + CGFloat(shift.x), y: peak.position.y + CGFloat(shift.y))
+                guard visibleIcon(peak.mountain, p) || visibleLabel(peak.mountain, p, labelView) else { return nil }
+                let b = peak.box
+                let box = ScreenBox(left: b.left + shift.x, top: b.top + shift.y, right: b.right + shift.x, bottom: b.bottom + shift.y)
+                return PlacedPeak(mountain: peak.mountain, position: p, box: box, label: peak.label)
+            }
+        } else {
+            let spacing = wideGroups == nil ? nil : PeakIconSpacing(rangeKm: rangeKm, width: Double(size.width),
+                height: Double(size.height), forward: forward)
+            var representatives: [NearbyMountain] = []
+            var coordinates: [CGPoint] = []
+            var positions: [String: CGPoint] = [:]
+            var onScreen: [NearbyMountain] = []
+            var entering: [NearbyMountain] = []
+            for i in selection.around {
+                let m = mountains[i]
+                let o = selection.north[i].rotatedTo(forward)
+                let p = CGPoint(x: observer.x + CGFloat(o.x) * pxPerKm, y: observer.y - CGFloat(o.y) * pxPerKm)
+                guard visibleIcon(m, p) || visibleLabel(m, p, labelView) else {
+                    if canPan, visibleLabel(m, p, preparedView) {
+                        entering.append(m)
+                        positions[m.mountain.id] = p
+                    }
+                    continue
+                }
+                if spacing != nil { coordinates.append(p) }
+                onScreen.append(m)
+                if spacing == nil || wideGroups?.representatives[m.mountain.id] != nil {
+                    positions[m.mountain.id] = p
+                    if spacing != nil { representatives.append(m) }
+                }
+            }
+            screenCount = onScreen.count
+            let candidates: [NearbyMountain]
+            if headingLayout != nil {
+                candidates = onScreen
+            } else if let wideGroups, let spacing {
+                // 縮小中の重なり判定は代表だけで行う。省いた代表をアイコンとして復活させない。
+                let kept = wideGroups.duringZoom(representatives, current: source?.scale ?? 0)
+                screenCount -= representatives.count - kept.count
+                let labels = Set(kept.map { $0.mountain.id })
+                for m in kept {
+                    guard let p = positions[m.mountain.id] else { continue }
+                    spacing.reserve(x: Double(p.x), y: Double(p.y))
+                }
+                for (i, m) in onScreen.enumerated() {
+                    let id = m.mountain.id
+                    guard m.mountain.elevationM != nil, positions[id] == nil, selection.labelAlpha[id] == nil else { continue }
+                    let p = coordinates[i]
+                    spacing.offer(id: id, x: Double(p.x), y: Double(p.y))
+                }
+                selection.selectedIcons = spacing.select(limit: PeakIconSpacing.iconLimit(rangeKm), previous: selection.selectedIcons)
+                candidates = onScreen.enumerated().compactMap { i, m in
+                    let id = m.mountain.id
+                    if positions[id] != nil { return labels.contains(id) ? m : nil }
+                    guard selection.selectedIcons.contains(id) || selection.labelAlpha[id] != nil || selection.iconAlpha[id] != nil
+                        else { return nil }
+                    positions[id] = coordinates[i]
+                    return m
+                }
+            } else if let wideGroups, let source {
+                candidates = wideGroups.duringZoom(onScreen, current: source.scale)
+            } else {
+                candidates = PeakLayout.priorityOrder(onScreen, observerAltitudeM: altitudeM, keptIds: selection.drawnIds,
+                    headingDeg: forwardHeading, rangeKm: headingUpRangeKm)
+            }
+            func place(_ m: NearbyMountain) -> PlacedPeak {
+                let id = m.mountain.id
+                let p = positions[id] ?? .zero
+                // 代表以外のアイコンは山名の計測を省く。
+                if let labelsById, labelsById[id] == nil, headingLayout == nil || selection.labelAlpha[id] == nil {
+                    let box = ScreenBox(left: Double(p.x), top: Double(p.y), right: Double(p.x), bottom: Double(p.y))
+                    return PlacedPeak(mountain: m, position: p, box: box)
+                }
+                // 山名の大きさは山ごとに一度だけ測る(画面に入る山が多いと、毎回測ると重い)。
+                let measured: (text: MeasuredText, box: ScreenBox)
+                let icon = PeakIcon.of(m.mountain.elevationClass)
+                let name = m.mountain.name as NSString
+                if let cached = drawingCache.labels.object(forKey: name), cached.icon == icon {
+                    measured = cached.measured
+                } else {
+                    let label = measuredText(ctx, m.mountain.name, size: styles.label, color: tapeInk)
+                    let labelHalf = label.size.width / 2 + labelPadX
+                    measured = (label, ScreenBox(
+                        left: Double(min(-icon.halfWidth, -labelHalf)),
+                        top: Double(-icon.height),
+                        right: Double(max(icon.halfWidth, labelHalf)),
+                        bottom: Double(gap + label.size.height + labelPadY * 2)
+                    ))
+                    drawingCache.labels.setObject(DialDrawingCache.Label(icon: icon, measured: measured), forKey: name)
+                }
+                let rel = measured.box
+                return PlacedPeak(mountain: m, position: p, box: ScreenBox(
+                    left: Double(p.x) + rel.left, top: Double(p.y) + rel.top,
+                    right: Double(p.x) + rel.right, bottom: Double(p.y) + rel.bottom), label: measured.text)
+            }
+            if canPan && screenCount >= 300 { prepared = entering.map(place) }
+            visible = candidates.map(place)
         }
         let visibleById = Dictionary(visible.map { ($0.mountain.mountain.id, $0) }, uniquingKeysWith: { a, _ in a })
         let previous = fling.zoomPull.scale < 1 ? selection.groups : nil
         let groups: [PeakGroup<PlacedPeak>]
-        if let previous {
+        if let labelsById {
+            // 平行移動中も、枠外に準備した代表が入ったフレームから山名を出す。
+            groups = visible.compactMap { peak in
+                guard labelsById[peak.mountain.mountain.id] != nil else { return nil }
+                return PeakGroup(peak: peak, members: [])
+            }
+            selection.drawnIds = Set(groups.map { $0.peak.mountain.mountain.id })
+            selection.groups = groups
+        } else if let shiftGroups = selection.groups, shift != nil {
+            groups = shiftGroups.compactMap { group in
+                guard let peak = visibleById[group.peak.mountain.mountain.id] else { return nil }
+                return PeakGroup(peak: peak, members: group.members)
+            }
+        } else if let previous {
             groups = PeakLayout.followGroups(previous, current: visibleById) { $0.mountain.mountain.id }
         } else {
             groups = PeakLayout.placeVisible(
                 visible,
-                limit: maxPeaks,
+                limit: labelLimit,
                 box: { $0.box },
                 drawnBefore: { selection.drawnIds.contains($0.mountain.mountain.id) },
                 neighbors: { PeakLayout.areNeighbors($0.mountain, $1.mountain) },
                 elevationM: { $0.mountain.mountain.elevationM },
                 margin: newPeakMargin,
-                tagCount: { $0.mountain.mountain.tagCount }
+                tagCount: { $0.mountain.mountain.tagCount },
+                mountain: { $0.mountain.mountain }
             )
             selection.drawnIds = Set(groups.map { $0.peak.mountain.mountain.id })
-            selection.shownIds = selection.drawnIds.union(groups.flatMap { $0.members.map(\.mountain.mountain.id) })
             selection.groups = groups
-            selection.othersIds.removeAll(keepingCapacity: true)
         }
 
         // 山名は、出すときも外すときも [labelFadeSeconds] かけて濃さを変える。外した山名は、薄くなりきるまでその場に描く。
-        let now = CACurrentMediaTime()
         let dt = (!selection.fading || selection.lastTime == 0) ? 1.0 / 60 : min(max(now - selection.lastTime, 0), 0.1)
         selection.lastTime = now
-        let fadeStep = dt / labelFadeSeconds
+        let fadeStep = wideGroups == nil ? dt / labelFadeSeconds : 1
         for id in selection.drawnIds { selection.labelAlpha[id] = min(1, (selection.labelAlpha[id] ?? 0) + fadeStep) }
         var fadingOut: [(peak: PlacedPeak, alpha: Double)] = []
         for (id, value) in selection.labelAlpha where !selection.drawnIds.contains(id) {
@@ -678,7 +1053,6 @@ struct DialCanvasView: View, Animatable {
         let fadingOutIds = Set(fadingOut.map { $0.peak.mountain.mountain.id })
 
         // 代表の山の山名と「ほか 3 山」の場所を先に決め、アイコンだけの山はそこを避けて描く。
-        let placedBoxes = groups.map(\.peak.box)
         func labelBox(_ peak: PlacedPeak) -> ScreenBox {
             let p = peak.position
             let size = peak.label?.size ?? .zero
@@ -689,35 +1063,63 @@ struct DialCanvasView: View, Animatable {
         let labelBoxes = groups.map { labelBox($0.peak) }
         let othersLabels: [(text: MeasuredText, box: ScreenBox)?] = groups.indices.map { i -> (text: MeasuredText, box: ScreenBox)? in
             let group = groups[i]
-            guard !group.members.isEmpty else { return nil }
-            // 「ほか 3 山」は山名の下に添える。ほかの山の山名と重なるときは添えない(タップすれば一覧は出る)。
+            let count = headingLayout?.members[group.peak.mountain.mountain.id]?.count
+                ?? wideGroups?.otherCount(group.peak.mountain.mountain.id) ?? group.members.count
+            guard count > 0 else { return nil }
             let peak = group.peak
-            let others = measuredText(ctx, othersText(group.members.count), size: styles.others, color: tapeSubtle)
+            let others = measuredText(ctx, othersText(count), size: styles.others, color: tapeSubtle)
             let top = labelBoxes[i].bottom
             let half = Double(others.size.width / 2)
             let x = Double(peak.position.x)
             let below = ScreenBox(left: min(peak.box.left, x - half), top: top, right: max(peak.box.right, x + half), bottom: top + Double(others.size.height))
-            let id = peak.mountain.mountain.id
-            if previous == nil && !placedBoxes.contains(where: { $0 != peak.box && $0.intersects(below) }) {
-                selection.othersIds.insert(id)
-            }
-            guard selection.othersIds.contains(id) else { return nil }
             return (text: others, box: below)
         }
-        let textBoxes = labelBoxes + othersLabels.compactMap { $0?.box }
+        let countBoxes = othersLabels.compactMap { $0?.box }
 
         // 山名を出さない山のアイコンを描く。描くのは次の 2 つ。標高が不明な山は描かない(一覧には残る)。
         // - まとめた山(「ほか 3 山」に数えた山)。押すと、まとめた山の一覧を開く。
         // - 視界の正面(手動位置モードでは画面の中央)の山。山の多い方角から少ない方角へ向けたときに、
         //   山が急に現れたように見えないようにする。範囲の縁では、外へ行くほど薄くする。
-        // 濃さは優先度のスコアが低いほど薄くし、山名や「ほか 3 山」にかかる山は一番薄くして、押しても反応しない(山名を押しやすくする)。
+        // 山名と重なるアイコンだけを一番薄くする。山名と件数のどちらに重なっても、タップは代表の山を優先する。
         // 濃さは [iconFadeSeconds] かけて変え、まとめた山でなくなった山や範囲を出た山も、急に消さずにだんだん薄くする。
         let focusCenter = CGPoint(x: size.width / 2, y: (chartTop + chartBottom) / 2)
         let focusRadius = size.width * focusRadiusRatio
-        var owners: [String: PeakGroup<PlacedPeak>] = [:]
-        for group in groups { for member in group.members { owners[member.mountain.mountain.id] = group } }
+        if shift == nil && labelsById == nil {
+            selection.members.removeAll(keepingCapacity: true)
+            selection.owners.removeAll(keepingCapacity: true)
+            for group in groups {
+                let id = group.peak.mountain.mountain.id
+                selection.members[id] = group.members.map {
+                    selection.owners[$0.mountain.mountain.id] = id
+                    return $0.mountain
+                }
+            }
+        }
+        let owners = headingLayout?.owners ?? wideGroups?.owners ?? selection.owners
+        let members = headingLayout?.members ?? wideGroups?.members ?? selection.members
+        // 手動で広域を見ているときは中央の円の外も候補にする。平行移動中は配置を保つ。
+        let wide = rangeKm > 40
+        let limit = PeakIconSpacing.iconLimit(rangeKm)
+        if shift == nil, labelsById == nil, let spacing = PeakIconSpacing(rangeKm: rangeKm, width: Double(size.width), height: Double(size.height)) {
+            for group in groups {
+                let p = group.peak.position
+                spacing.reserve(x: Double(p.x), y: Double(p.y))
+            }
+            for peak in visible {
+                let m = peak.mountain
+                let id = m.mountain.id
+                let p = peak.position
+                if m.mountain.elevationM == nil || selection.drawnIds.contains(id) || fadingOutIds.contains(id) { continue }
+                if headingUp && owners[id] == nil && abs(Heading.delta(headingDeg, m.bearingDeg)) >= tapeSpanDeg / 2 { continue }
+                spacing.offer(id: id, x: Double(p.x), y: Double(p.y))
+            }
+            selection.selectedIcons = spacing.select(limit: limit, previous: selection.selectedIcons)
+        } else if !wide {
+            selection.selectedIcons = []
+        }
         let iconStep = dt / iconFadeSeconds
         var iconTargets: [PlacedPeak] = []
+        var fadeSlots = limit - selection.selectedIcons.count
         var iconFading = false
         for peak in visible {
             let m = peak.mountain
@@ -725,25 +1127,35 @@ struct DialCanvasView: View, Animatable {
             if m.mountain.elevationM == nil { continue }
             if selection.drawnIds.contains(id) || fadingOutIds.contains(id) {
                 // 山名を出している間は山名と一緒に描く。山名を外し終えたら、アイコンだけの濃さから続ける。
-                selection.iconAlpha[id] = scoreAlpha(score(m))
+                selection.iconAlpha[id] = scoreAlpha(m)
+                continue
+            }
+            let selected = !wide || selection.selectedIcons.contains(id)
+            if !selected && (fadeSlots <= 0 || selection.iconAlpha[id] == nil) {
+                selection.iconAlpha[id] = nil
                 continue
             }
             let p = peak.position
-            let icon = PeakIcon.of(m.mountain.elevationClass)
-            let iconBox = ScreenBox(left: Double(p.x - icon.halfWidth), top: Double(p.y - icon.height),
-                right: Double(p.x + icon.halfWidth), bottom: Double(p.y))
-            let owner = owners[id]
+            // 代表が枠外にあるときも、半透明の山を押すと同じ一覧を開く。
+            let owner = owners[id].flatMap { labelsById?[$0] ?? visibleById[$0]?.mountain }
+                ?? labelsById?[id]
             let focus: Double
-            if headingUp {
+            if owner != nil || (wide && !headingUp) {
+                focus = 1
+            } else if headingUp {
                 focus = (tapeSpanDeg / 2 - abs(Heading.delta(headingDeg, m.bearingDeg))) / fanEdgeFadeDeg
             } else {
                 focus = Double((focusRadius - hypot(p.x - focusCenter.x, p.y - focusCenter.y)) / (focusRadius * focusEdgeFadeRatio))
             }
-            let weight = owner != nil ? 1 : min(max(focus, 0), 1)
-            let underText = textBoxes.contains(where: { $0.intersects(iconBox) })
-            let target = (weight <= 0 || p.y < chartTop + PeakIcon.maxHeight) ? 0
-                : (underText ? minIconAlpha : scoreAlpha(score(m))) * weight
+            let weight = min(max(focus, 0), 1)
+            let show = selected && weight > 0
             let current = selection.iconAlpha[id] ?? 0
+            if !show && current == 0 { continue }
+            let icon = PeakIcon.of(m.mountain.elevationClass)
+            let iconBox = ScreenBox(left: Double(p.x - icon.halfWidth), top: Double(p.y - icon.height),
+                right: Double(p.x + icon.halfWidth), bottom: Double(p.y))
+            let overlap = show ? PeakLayout.iconOverlap(iconBox, names: labelBoxes, counts: countBoxes) : .none
+            let target = show ? scoreAlpha(m, overlap) * weight : 0
             let alpha = current < target ? min(target, current + iconStep) : max(target, current - iconStep)
             if alpha != target { iconFading = true }
             if alpha <= 0 {
@@ -751,51 +1163,75 @@ struct DialCanvasView: View, Animatable {
                 continue
             }
             selection.iconAlpha[id] = alpha
+            if !selected { fadeSlots -= 1 }
             var faded = ctx
             faded.opacity = alpha
             drawPeakIcon(faded, at: p, icon: icon, shadow: false)
-            if underText || target <= 0 { continue }
+            if overlap != .none || target <= 0 { continue }
             if let owner {
-                iconTargets.append(PlacedPeak(mountain: owner.peak.mountain, position: p, box: iconBox, members: owner.members.map(\.mountain)))
+                iconTargets.append(PlacedPeak(mountain: owner, position: p, box: iconBox, members: members[owner.mountain.id] ?? []))
             } else {
                 iconTargets.append(PlacedPeak(mountain: m, position: p, box: iconBox))
             }
         }
         // 画面の外へ出た山は忘れる。
         selection.iconAlpha = selection.iconAlpha.filter { visibleById[$0.key] != nil }
-        let fading = selection.labelAlpha.values.contains { $0 < 1 } || iconFading
+        if shift == nil {
+            selection.hasPanPeaks = canPan && screenCount >= 300
+            selection.panPeaks = !selection.hasPanPeaks ? [] : visible.filter {
+                let id = $0.mountain.mountain.id
+                return selection.iconAlpha[id] != nil || selection.labelAlpha[id] != nil
+            } + prepared
+        }
+        let fading = selection.pan.moving || selection.labelAlpha.values.contains { $0 < 1 } || iconFading
         if fading != selection.fading {
             selection.fading = fading
             // 濃さを変えている間だけ、毎フレーム描き直す(描画の途中では状態を変えられないので、描き終えてから切り替える)。
             DispatchQueue.main.async { animating = fading }
         }
 
+        let sideWidth = Double(DialView.mapButtonMargin + DialView.mapButtonSize)
+        let sideTop = Double(size.height - buttonsBottom - DialView.mapButtonSize * 2 - 12)
+        let centerTop = Double(size.height - buttonsBottom - modeHeight)
+        func bottomAlpha(_ bounds: ScreenBox) -> Double {
+            if headingUp { return 1 }
+            return PeakLayout.bottomAlpha(left: bounds.left, right: Double(size.width) - bounds.right,
+                sideWidth: sideWidth,
+                aboveSide: sideTop - bounds.bottom, aboveCenter: centerTop - bounds.bottom)
+        }
+
         // 山名を外した山は、アイコンをアイコンだけの濃さへ、山名を透明へ近づけながら描く。
-        for (peak, alpha) in fadingOut {
+        for (peak, fade) in fadingOut {
+            let alpha = fade * bottomAlpha(peak.box)
             guard let label = peak.label else { continue }
             let icon = PeakIcon.of(peak.mountain.mountain.elevationClass)
             var faded = ctx
-            faded.opacity = labeledIconAlpha(scoreAlpha(score(peak.mountain)), alpha)
+            faded.opacity = labeledIconAlpha(scoreAlpha(peak.mountain), alpha)
             drawPeakIcon(faded, at: peak.position, icon: icon, shadow: false)
             var chip = ctx
             chip.opacity = alpha
             drawNameChip(chip, label: label, at: peak.position, box: labelBox(peak), edge: icon.color)
         }
-        let reps = groups.indices.map { i -> PlacedPeak in
+        let reps = groups.indices.compactMap { i -> PlacedPeak? in
             let group = groups[i]
             let peak = group.peak
             let p = peak.position
             let icon = PeakIcon.of(peak.mountain.mountain.elevationClass)
-            let alpha = selection.labelAlpha[peak.mountain.mountain.id] ?? 1
+            let edge = bottomAlpha(othersLabels[i]?.box ?? peak.box)
+            let alpha = (selection.labelAlpha[peak.mountain.mountain.id] ?? 1) * edge
             var faded = ctx
-            faded.opacity = labeledIconAlpha(scoreAlpha(score(peak.mountain)), alpha)
+            faded.opacity = labeledIconAlpha(scoreAlpha(peak.mountain), alpha)
             drawPeakIcon(faded, at: p, icon: icon, shadow: alpha >= 1)
+            // 下端で山名が消えたら、残る半透明のアイコンにもタップ範囲を付けない。
+            let box = othersLabels[i].map {
+                ScreenBox(left: $0.box.left, top: peak.box.top, right: $0.box.right, bottom: $0.box.bottom)
+            } ?? peak.box
+            guard PeakLayout.labelTarget(view, box: box, alpha: alpha) else { return nil }
             var chip = ctx
             chip.opacity = alpha
             if let label = peak.label {
                 drawNameChip(chip, label: label, at: p, box: labelBoxes[i], edge: icon.color)
             }
-            var box = peak.box
             if let others = othersLabels[i] {
                 if mapShown {
                     // 下地は文字の幅より少し広げ、山名の札に重ならないよう高さは文字のままにする。
@@ -804,10 +1240,8 @@ struct DialCanvasView: View, Animatable {
                     chip.fill(Path(roundedRect: panel, cornerRadius: panel.height / 2), with: .color(.white.opacity(mapPanelOpacity)))
                 }
                 chip.draw(others.text.text, at: CGPoint(x: p.x - others.text.size.width / 2, y: CGFloat(others.box.top)), anchor: .topLeading)
-                box = ScreenBox(left: min(box.left, others.box.left), top: box.top,
-                    right: max(box.right, others.box.right), bottom: others.box.bottom)
             }
-            return PlacedPeak(mountain: peak.mountain, position: p, box: box, members: group.members.map(\.mountain))
+            return PlacedPeak(mountain: peak.mountain, position: p, box: box, members: members[peak.mountain.mountain.id] ?? [])
         }
         return reps + iconTargets
     }
@@ -815,7 +1249,7 @@ struct DialCanvasView: View, Animatable {
     /// 山アイコンを [p](底辺の中点)に描く。標高の区分と影の有無ごとに一度だけ描いた図([PeakIconSymbol])を貼る。
     /// 1 画面に数百のアイコンを描くことがあるので、毎回形を作って描くより軽くする。濃さは [ctx] の不透明度で変える。
     private func drawPeakIcon(_ ctx: GraphicsContext, at p: CGPoint, icon: PeakIcon, shadow: Bool = true) {
-        let symbol = PeakIconSymbol(icon: icon, shadow: shadow)
+        let symbol = PeakIconSymbol.all[icon.rawValue * 2 + (shadow ? 1 : 0)]
         guard let resolved = ctx.resolveSymbol(id: symbol.id) else { return }
         ctx.draw(resolved, at: p, anchor: symbol.anchor)
     }
@@ -836,11 +1270,11 @@ struct DialCanvasView: View, Animatable {
     /// 山名は右側に白い下地付きで置く(下は画面の端、上は方位盤のため)。タップの当たり判定用の範囲を返す。
     /// [searched](検索位置モード)のときは、白い丸の代わりに左上の札と同じ木の色の丸([drawSearchedDisc])に描き、
     /// 山名は札にあるので出さない。現在地の山頂と見分けられ、札の山だと分かる。
-    private func drawSummit(_ ctx: GraphicsContext, center: CGPoint, summit: NearbyMountain, styles: TextStyles, searched: Bool) -> PlacedPeak {
+    private func drawSummit(_ ctx: GraphicsContext, center: CGPoint, summit: NearbyMountain, styles: TextStyles, searched: Bool, rotation: Double) -> PlacedPeak {
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: center.x + x, y: center.y + y) }
         let showLabel = !searched
         if pointObserver {
-            let dot = drawObserverPoint(ctx, center: center)
+            let dot = drawObserverPoint(ctx, center: center, rotation: rotation)
             let icon = ScreenBox(left: Double(dot.minX), top: Double(dot.minY), right: Double(dot.maxX), bottom: Double(dot.maxY))
             // 山名の白い下地とポイントの白い丸がつながって見えないよう、間に地面の色が 4dp ほど見える位置に置く。
             return placeSummitLabel(ctx, center: center, summit: summit, styles: styles, icon: icon,
@@ -852,7 +1286,7 @@ struct DialCanvasView: View, Animatable {
         let flag = polygon([at(1, -19), at(10, -15.5), at(1, -12)])
         let pole = line(at(1, -19), at(1, -7))
 
-        drawViewCone(rotatedObserver(ctx, center: center), apex: CGPoint(x: center.x, y: center.y - 10))
+        drawViewCone(rotatedObserver(ctx, center: center, rotation: rotation), apex: CGPoint(x: center.x, y: center.y - 10))
         if searched {
             drawSearchedDisc(ctx, center: center)
         } else {
@@ -973,9 +1407,9 @@ struct DialCanvasView: View, Animatable {
     /// 現在地を表す小さなポイント。アプリアイコンの現在地と同じく、影付きの白い丸に濃い点を描く。
     /// 双眼鏡より小さく、近くの山の山名を隠しにくい。向いている方位は、双眼鏡と同じ視野の扇で示す。
     /// タップの当たり判定用に、白い丸より少し広い範囲を返す(小さくて押しにくいため)。
-    private func drawObserverPoint(_ ctx: GraphicsContext, center: CGPoint) -> CGRect {
+    private func drawObserverPoint(_ ctx: GraphicsContext, center: CGPoint, rotation: Double) -> CGRect {
         // 視野の扇だけを端末を向けている方向へ回す。影は回さず、いつも下に落とす。
-        drawViewCone(rotatedObserver(ctx, center: center), apex: center)
+        drawViewCone(rotatedObserver(ctx, center: center, rotation: rotation), apex: center)
         let r = observerPointRadius
         let disc = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
         ctx.fill(Path(ellipseIn: disc.offsetBy(dx: 0, dy: 1.5)), with: .color(shadowColor))
@@ -1131,7 +1565,38 @@ private struct TextStyles {
     }
 }
 
-private struct MeasuredText {
+/// 3D 表示中も残す山名の計測結果。位置とタップ範囲は 2D に戻ったときに求め直す。
+final class DialDrawingCache {
+    fileprivate final class Label {
+        let icon: PeakIcon
+        let measured: (text: MeasuredText, box: ScreenBox)
+
+        init(icon: PeakIcon, measured: (text: MeasuredText, box: ScreenBox)) {
+            self.icon = icon
+            self.measured = measured
+        }
+    }
+
+    fileprivate let labels = NSCache<NSString, Label>()
+    private var size: CGFloat = 0
+    private var scale: CGFloat = 0
+    private var direction: LayoutDirection?
+    private var locale: Locale?
+
+    init() { labels.countLimit = 1024 }
+
+    fileprivate func prepare(size: CGFloat, environment: EnvironmentValues) {
+        guard self.size != size || scale != environment.displayScale ||
+                direction != environment.layoutDirection || locale != environment.locale else { return }
+        labels.removeAllObjects()
+        self.size = size
+        scale = environment.displayScale
+        direction = environment.layoutDirection
+        locale = environment.locale
+    }
+}
+
+fileprivate struct MeasuredText {
     let text: GraphicsContext.ResolvedText
     let size: CGSize
 }
@@ -1149,13 +1614,6 @@ private let reachStep: CGFloat = 64
 /// 新しく画面に出す山に求める、ほかの山との余白(pt)。境目で出たり消えたりしないようにする。
 private let newPeakMargin = 4.0
 
-/// アイコンだけで描く山(まとめた山と、視界の正面の山名を出さない山)の濃さの範囲。山名を出す山と見分けられるように薄くする。
-private let minIconAlpha = 0.15
-private let maxIconAlpha = 0.6
-
-/// アイコンを最も濃く描く仰角(°)。
-private let scoreAlphaFullDeg = 3.0
-
 /// 手動位置モードで、山名を出さない山もアイコンで描く画面の中央の円の半径(画面の幅に対する比)。
 private let focusRadiusRatio: CGFloat = 0.5
 
@@ -1170,12 +1628,6 @@ private let fanEdgeFadeDeg = 8.0
 
 /// 手動位置モードで、画面の中央の円の縁から半径のこの割合の内側まで、アイコンをだんだん薄くする。
 private let focusEdgeFadeRatio: CGFloat = 0.2
-
-/// アイコンだけで描く山の濃さ。優先度のスコア(仰角、°)が低いほど薄くする。
-/// [scoreAlphaFullDeg] 以上で [maxIconAlpha]、0° 以下で [minIconAlpha]。
-private func scoreAlpha(_ scoreDeg: Double) -> Double {
-    minIconAlpha + (maxIconAlpha - minIconAlpha) * min(max(scoreDeg / scoreAlphaFullDeg, 0), 1)
-}
 
 /// 山名を出す山のアイコンの濃さ。山名の濃さ([labelAlpha])に合わせて、アイコンだけの濃さ([base])から 1 へ近づける。
 private func labeledIconAlpha(_ base: Double, _ labelAlpha: Double) -> Double {
@@ -1195,26 +1647,31 @@ private final class PeakSelection {
         let width: CGFloat
         let chartHeight: CGFloat
         let headingUp: Bool
+        let groupScale: Double?
     }
 
+    var lastHeading: PeakLayout.HeadingLayout?
     var key: Key?
     var groups: [PeakGroup<PlacedPeak>]?
-    var othersIds: Set<String> = []
+    let pan = PeakPan()
+    var hasPanPeaks = false
+    var panPeaks: [PlacedPeak] = []
+    // 代表が画面を出ると添字が変わるため、一覧と所属先を山の ID で引く。
+    var members: [String: [NearbyMountain]] = [:]
+    var owners: [String: String] = [:]
     var drawnIds: Set<String> = []
-    /// 前回描いた山と、そこにまとめてアイコンだけを描いた山。
-    var shownIds: Set<String> = []
     /// 山を集めた円の中心(現在地からの距離と方角)と半径(km)。
     var centerKm = 0.0
     var centerBearingDeg = 0.0
     var radiusKm = 0.0
     /// 円の中にある、すべての山。
-    var around: [NearbyMountain] = []
-    /// 山ごとの山名と、山の位置を原点にしたアイコンと山名の範囲。文字の大きさが変わったら測り直す。
-    var labels: [String: (text: MeasuredText, box: ScreenBox)] = [:]
-    var labelTextScale: Double?
+    var around: [Int] = []
+    // 山の一覧が変わるまで、北を上にした位置を使い回す。
+    var north: [PlanOffset] = []
     /// 山名の濃さ(0〜1)。山名を出す山は 1 へ、山名を外した山は 0 へ近づける。0 になったら除く。
     var labelAlpha: [String: Double] = [:]
     /// 山名を出さない山のアイコンの濃さ。画面の外へ出た山は除く。
+    var selectedIcons = Set<String>()
     var iconAlpha: [String: Double] = [:]
     /// 前回描いた時刻(秒)。山名とアイコンの濃さを時間に合わせて変える。
     var lastTime: CFTimeInterval = 0
@@ -1276,7 +1733,7 @@ private final class HitTargets {
 
 /// 標高の区分ごとの山アイコン。形は同じ丸みのある山で、色と大きさを変え、2000m 以上には頂に雪を載せる。
 /// 色だけに頼らず、高さと雪の有無でも区別できるようにする。底辺の中点が山の位置に来る。
-private enum PeakIcon: CaseIterable {
+fileprivate enum PeakIcon: Int, CaseIterable {
     /// 1000m 未満(標高不明を含む): 緑の低い山。
     case low
     /// 1000m 以上 2000m 未満: 橙の山。
@@ -1320,6 +1777,7 @@ private enum PeakIcon: CaseIterable {
     var snow: Bool { self == .high }
 
     static let maxHeight: CGFloat = 25
+    static let maxHalfWidth: CGFloat = 15
 
     static func of(_ cls: ElevationClass) -> PeakIcon {
         switch cls {
@@ -1347,7 +1805,7 @@ private func line(_ from: CGPoint, _ to: CGPoint) -> Path {
 
 /// 山アイコンの形を描く。白い縁と影で地面の色から浮かせ、右の斜面を少し暗くして立体に見せる。
 /// 形の点は、底辺の中点を原点に、横は半幅、縦は高さを 1 とした割合で決める(Android と同じ)。
-private func drawPeakIconShape(_ ctx: GraphicsContext, at p: CGPoint, icon: PeakIcon, shadow: Bool) {
+private func peakIconPaths(at p: CGPoint, icon: PeakIcon) -> (body: Path, slope: Path, snow: Path?) {
     let w = icon.halfWidth
     let h = icon.height
     func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: p.x + x * w, y: p.y - y * h) }
@@ -1357,17 +1815,11 @@ private func drawPeakIconShape(_ ctx: GraphicsContext, at p: CGPoint, icon: Peak
     body.addQuadCurve(to: pt(0.154, 0.93), control: pt(0, 1.07))
     body.addQuadCurve(to: pt(1, 0), control: pt(0.615, 0.419))
     body.closeSubpath()
-    if shadow {
-        ctx.fill(body.offsetBy(dx: 0, dy: 1.5), with: .color(shadowColor))
-    }
-    ctx.stroke(body, with: .color(.white), style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
-    ctx.fill(body, with: .color(icon.color))
     var slope = Path()
     slope.move(to: pt(0.077, 0.884))
     slope.addQuadCurve(to: pt(0.769, 0.093), control: pt(0.462, 0.465))
     slope.addLine(to: pt(0.231, 0.093))
     slope.closeSubpath()
-    ctx.fill(slope, with: .color(icon.shade.opacity(0.35)))
     if icon.snow {
         var snow = Path()
         snow.move(to: pt(-0.423, 0.605))
@@ -1377,8 +1829,9 @@ private func drawPeakIconShape(_ ctx: GraphicsContext, at p: CGPoint, icon: Peak
         snow.addLine(to: pt(0, 0.628))
         snow.addLine(to: pt(-0.192, 0.512))
         snow.closeSubpath()
-        ctx.fill(snow, with: .color(.white))
+        return (body, slope, snow)
     }
+    return (body, slope, nil)
 }
 
 /// 山アイコンを一度だけ描いておく図。方位盤の [Canvas] に symbols として渡し、描くときは貼るだけにする。
@@ -1391,9 +1844,14 @@ private struct PeakIconSymbol: View {
     private static let pad: CGFloat = 3
     private static let shadowOffset: CGFloat = 1.5
 
-    static let all = PeakIcon.allCases.flatMap { icon in [true, false].map { PeakIconSymbol(icon: icon, shadow: $0) } }
+    // 描画先に依存するシンボルは Canvas ごとに解決し、輪郭・斜面・雪の形は 3D を挟んでも使い回す。
+    private static let paths = PeakIcon.allCases.map { icon in
+        peakIconPaths(at: CGPoint(x: pad + icon.halfWidth, y: pad + icon.height * 1.1), icon: icon)
+    }
 
-    var id: Int { (PeakIcon.allCases.firstIndex(of: icon) ?? 0) * 2 + (shadow ? 1 : 0) }
+    static let all = PeakIcon.allCases.flatMap { icon in [false, true].map { PeakIconSymbol(icon: icon, shadow: $0) } }
+
+    var id: Int { icon.rawValue * 2 + (shadow ? 1 : 0) }
     private var bottom: CGFloat { Self.pad + icon.height * 1.1 }
     private var size: CGSize { CGSize(width: (Self.pad + icon.halfWidth) * 2, height: bottom + Self.pad + Self.shadowOffset) }
     /// 図の中で、山の位置(底辺の中点)に当たる点。
@@ -1401,7 +1859,14 @@ private struct PeakIconSymbol: View {
 
     var body: some View {
         Canvas { ctx, _ in
-            drawPeakIconShape(ctx, at: CGPoint(x: size.width / 2, y: bottom), icon: icon, shadow: shadow)
+            let paths = Self.paths[icon.rawValue]
+            if shadow {
+                ctx.fill(paths.body.offsetBy(dx: 0, dy: Self.shadowOffset), with: .color(shadowColor))
+            }
+            ctx.stroke(paths.body, with: .color(.white), style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
+            ctx.fill(paths.body, with: .color(icon.color))
+            ctx.fill(paths.slope, with: .color(icon.shade.opacity(0.35)))
+            if let snow = paths.snow { ctx.fill(snow, with: .color(.white)) }
         }
         .frame(width: size.width, height: size.height)
         .tag(id)

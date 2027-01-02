@@ -489,13 +489,15 @@ object PeakData {
         ).filter { tile -> tile in withMountains || !isForeign(tile) }
     }
 
-    /**
-     * 方位盤で、取得していなくても欠けたものとして数えないタイル。現在地が日本側なら、[FOREIGN_AREAS] のタイルは
-     * 配信データに無いのが当たり前なので数えない(国境の近くで「一部の山データがありません」が出続けないように)。
-     * 現在地が [FOREIGN_AREAS] の中なら、どのタイルも数えて「データがありません」と知らせる。
-     */
+    /** [Tile.covering] と同じく、北端・東端の座標が属する区画も配信対象に含める。 */
+    fun outsideCoverage(tile: Tile): Boolean {
+        val b = tile.bounds
+        return !COVERAGE.contains(b.south, b.west) || isForeign(tile)
+    }
+
+    /** 中心が配信地域内なら、広域表示や先読みで範囲外にかかった区画は欠落に数えない。 */
     fun ignoresMissing(latitude: Double, longitude: Double): (Tile) -> Boolean =
-        if (isForeign(Tile.of(latitude, longitude))) { _ -> false } else ::isForeign
+        if (outsideCoverage(Tile.of(latitude, longitude))) { _ -> false } else ::outsideCoverage
 
     /** タイルの中心が [FOREIGN_AREAS] に入るか。 */
     fun isForeign(tile: Tile): Boolean {

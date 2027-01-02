@@ -6,6 +6,7 @@ package io.github.shohei0205.yamamuki.ui
 import android.os.Looper
 import io.github.shohei0205.yamamuki.YamamukiApp
 import io.github.shohei0205.yamamuki.core.Mountain
+import io.github.shohei0205.yamamuki.core.PeakDataset
 import io.github.shohei0205.yamamuki.core.Tile
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -205,6 +206,115 @@ class DialViewModelTest {
             dial.closeSettings()
         }
         waitUntil { "富士山" in names() }
+    }
+
+    @Test
+    fun reopensSearchImmediatelyAndRebuildsWhenFilterChanges() {
+        val app = RuntimeEnvironment.getApplication() as YamamukiApp
+        app.settings.update { it.copy(peakDataAsked = true, autoCheckPeakData = false, peakGroups = emptySet()) }
+        val high = Mountain("test:high", "北山", 36.0, 137.0, 2200.0, tags = listOf("百名山"))
+        val low = Mountain("test:low", "南山", 36.01, 137.01, 10.0)
+        runBlocking {
+            app.mountainCache(app.settings.settings.value.peakDataset)
+                .replaceTiles(listOf(Tile.of(36.0, 137.0)), listOf(high, low), fetchedAtMillis = 1)
+        }
+        val dial = DialViewModel(app)
+        dial.openSearch()
+        dial.onSearchQuery("山")
+        waitUntil { dial.state.value.search?.loading == false }
+        assertEquals(listOf(high, low), dial.state.value.search?.results?.all)
+        dial.closeSearch()
+        dial.openSearch()
+        assertFalse(dial.state.value.search!!.loading)
+        assertTrue(dial.state.value.search!!.results.isEmpty())
+        dial.closeSearch()
+        app.settings.update { it.copy(peakGroups = setOf("百名山")) }
+        waitUntil { dial.state.value.settings.peakGroups == setOf("百名山") }
+        dial.openSearch()
+        dial.onSearchQuery("山")
+        waitUntil { dial.state.value.search?.loading == false }
+        assertEquals(listOf(high), dial.state.value.search?.results?.all)
+        dial.closeSearch()
+        val other = PeakDataset.entries.first { it != dial.state.value.settings.peakDataset }
+        dial.updateSettings { it.copy(peakDataset = other) }
+        dial.openSearch()
+        waitUntil { dial.state.value.search?.loading == false }
+        assertTrue(dial.state.value.search!!.noData)
+    }
+
+    @Test
+    fun manualPanKeepsNationalListAcrossFetchBoundaryAtAllScales() {
+        val app = RuntimeEnvironment.getApplication() as YamamukiApp
+        app.settings.update { it.copy(peakDataAsked = true, autoCheckPeakData = false, minElevationM = 0) }
+        val mountains = listOf(
+            Mountain("test:near", "奥穂高岳", 36.2892, 137.648, 3190.0),
+            Mountain("test:far", "羊蹄山", 42.826, 140.811, 1898.0),
+        )
+        runBlocking {
+            app.mountainCache(app.settings.settings.value.peakDataset)
+                .replaceTiles(mountains.map { Tile.of(it.latitude, it.longitude) }, mountains, fetchedAtMillis = 1)
+        }
+        val dial = DialViewModel(app)
+        dial.onLocation(GeoPoint(36.0, 137.65))
+        dial.onZoom((dial.state.value.rangeKm / 160).toFloat())
+        waitUntil { !dial.state.value.loading && dial.state.value.mountains.isNotEmpty() }
+        assertFalse(dial.state.value.mountains.any { it.mountain.id == "test:far" })
+        dial.enterManual(0.0)
+        waitUntil { !dial.state.value.loading && dial.state.value.mountains.any { it.mountain.id == "test:far" } }
+        val original = dial.state.value.mountains
+        for (dx in listOf(160f, -160f)) {
+            dial.onPan(dx, 0f, 640f, 0.0)
+            waitUntil { dial.state.value.checkingCoverage }
+            assertFalse(dial.state.value.loading)
+            waitUntil { !dial.state.value.checkingCoverage }
+            assertTrue(original === dial.state.value.mountains)
+        }
+        // 以前は 40 km 以下にすると周辺だけを読み直していた。
+        for (range in listOf(40.0, 20.0, 2.0, 640.0, 40.0)) {
+            dial.onZoom((dial.state.value.rangeKm / range).toFloat())
+            waitUntil { !dial.state.value.loading && !dial.state.value.checkingCoverage }
+            assertEquals(range, dial.state.value.rangeKm, 0.001)
+            assertTrue(original === dial.state.value.mountains)
+        }
+        // 眺望は引き続き周辺だけを使う。
+        dial.setPanorama(true, 600.0)
+        waitUntil { !dial.state.value.loading && dial.state.value.mountains.none { it.mountain.id == "test:far" } }
+        // 復帰直後から全国分を使い、区画の確認が終わっても一覧を差し替えない。
+        dial.setPanorama(false, 600.0)
+        assertTrue(original === dial.state.value.mountains)
+        assertFalse(dial.state.value.loading)
+        waitUntil { !dial.state.value.checkingCoverage }
+        assertTrue(original === dial.state.value.mountains)
+    }
+
+    @Test
+    fun widePanReusesLoadedMountainsAndKeepsObserver() {
+        val app = RuntimeEnvironment.getApplication() as YamamukiApp
+        app.settings.update { it.copy(peakDataAsked = true, autoCheckPeakData = false, minElevationM = 0) }
+        val peak = Mountain("test:alps", "奥穂高岳", 36.2892, 137.648, 3190.0)
+        runBlocking {
+            app.mountainCache(app.settings.settings.value.peakDataset)
+                .replaceTiles(listOf(Tile.of(peak.latitude, peak.longitude)), listOf(peak), fetchedAtMillis = 1)
+        }
+        val dial = DialViewModel(app)
+        val eye = GeoPoint(35.0, 137.65)
+        dial.onLocation(eye)
+        dial.enterManual(0.0)
+        dial.onZoom(0.01f)
+        fun target() = dial.state.value.mountains.firstOrNull { it.mountain.id == peak.id }
+        waitUntil { !dial.state.value.loading && !dial.state.value.checkingCoverage && target() != null }
+        val original = target()
+        // 640 px で 640 km。80 km の移動では読み直さず、計 160 km で読み直す。
+        dial.onPan(80f, 0f, 640f, 0.0)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+        assertFalse(dial.state.value.loading)
+        assertFalse(dial.state.value.checkingCoverage)
+        dial.onPan(80f, 0f, 640f, 0.0)
+        waitUntil { dial.state.value.checkingCoverage }
+        assertFalse(dial.state.value.loading)
+        waitUntil { !dial.state.value.checkingCoverage }
+        assertTrue(dial.state.value.observer == eye)
+        assertTrue(target() == original)
     }
 
     /** DB は別のスレッドで読むので、画面のスレッドの処理を進めながら待つ。 */

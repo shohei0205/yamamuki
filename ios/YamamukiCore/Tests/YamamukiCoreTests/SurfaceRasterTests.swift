@@ -5,6 +5,50 @@ import XCTest
 @testable import YamamukiCore
 
 final class SurfaceRasterTests: XCTestCase {
+    func testZoomBackUsesWidePreviewUntilTheNewOneCoversTheCorners() throws {
+        let wide = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 36, lon: 138, rangeKm: 320))
+        let close = try XCTUnwrap(SurfaceRaster.previewFrame(wide, lat: 36, lon: 138, rangeKm: 2))
+        let reach = 320 * SurfaceRaster.reach
+        XCTAssertFalse(SurfaceRaster.useWiderPreview(close, wider: wide, lat: 36, lon: 138, reachKm: 2.4))
+        XCTAssertTrue(SurfaceRaster.useWiderPreview(close, wider: wide, lat: 36, lon: 138, reachKm: reach))
+        XCTAssertTrue(SurfaceRaster.useWiderPreview(close, wider: wide, lat: 37, lon: 139, reachKm: reach * 1.3))
+        XCTAssertFalse(SurfaceRaster.useWiderPreview(close, wider: wide, lat: 16, lon: 138, reachKm: reach))
+        let next = try XCTUnwrap(SurfaceRaster.previewFrame(close, lat: 36, lon: 138, rangeKm: 160))
+        XCTAssertFalse(SurfaceRaster.useWiderPreview(next, wider: wide, lat: 36, lon: 138, reachKm: reach))
+    }
+
+    func testWidePreviewStartsEarlyAndFollowsFastScroll() throws {
+        let old = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 35, lon: 139, rangeKm: 320))
+        let radius = old.radiusKm / 2
+        let (lat, lon) = GeoMath.destination(35, 139, distanceKm: radius * 0.8, bearingDeg: 0)
+        XCTAssertNil(SurfaceRaster.previewFrame(old, lat: lat, lon: lon, rangeKm: 320, online: true))
+        let next = try XCTUnwrap(SurfaceRaster.previewFrame(old, lat: lat, lon: lon, rangeKm: 320))
+        XCTAssertGreaterThan(next.centerLat, lat)
+        XCTAssertNil(SurfaceRaster.previewFrame(next, lat: lat, lon: lon, rangeKm: 320))
+        let back = try XCTUnwrap(SurfaceRaster.previewFrame(next, lat: 35, lon: 139, rangeKm: 320))
+        XCTAssertLessThan(back.centerLat, 35)
+        XCTAssertNil(SurfaceRaster.previewFrame(back, lat: 35, lon: 139, rangeKm: 320))
+        let smaller = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 35, lon: 139, rangeKm: 160))
+        XCTAssertEqual(old, SurfaceRaster.previewFrame(smaller, lat: 35, lon: 139, rangeKm: 320))
+        XCTAssertFalse(SurfaceRaster.fastPreview(80))
+        XCTAssertTrue(SurfaceRaster.fastPreview(160))
+    }
+
+    func testFastScrollReusesMovingSurfaceAcrossFrames() {
+        var image: SurfaceFrame?
+        var builds = 0
+        for i in 0...180 {
+            let lat = 43.06 + (32.8 - 43.06) * Double(i) / 180
+            let lon = 141.35 + (130.7 - 141.35) * Double(i) / 180
+            if let next = SurfaceRaster.cpuDetailFrame(image, lat, lon, 640) {
+                image = next
+                builds += 1
+            }
+            XCTAssertFalse(SurfaceRaster.needsRender(image, centerLat: lat, centerLon: lon, rangeKm: 640))
+        }
+        XCTAssertTrue((2...8).contains(builds))
+    }
+
     func testScrollKeepsNearbyTilesUntilNextPreviewArrives() {
         let detail = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: SurfaceRaster.radiusKm(4))
         let preview = SurfaceFrame(centerLat: 35.15, centerLon: 139, radiusKm: detail.radiusKm)
@@ -206,6 +250,15 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertEqual(expected, second)
     }
 
+    func testPreviewChoosesLevelByResolution() throws {
+        let levels = (5...9).map { SurfaceLevel(z: $0, tilePixels: 512) }
+        let frame = SurfaceFrame(centerLat: 36, centerLon: 138, radiusKm: 64)
+        XCTAssertEqual(SurfaceRaster.chooseLevel(levels, frame: frame, size: 320)?.z, 7)
+        XCTAssertEqual(SurfaceRaster.chooseLevel(levels, frame: frame, size: 640)?.z, 8)
+        let wide = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 36, lon: 138, rangeKm: 320))
+        XCTAssertEqual(SurfaceRaster.chooseLevel(levels, frame: wide, size: 640)?.z, 5)
+    }
+
     func testDetailCannotEvictCoarseTilesAndZoomReusesPixels() {
         let cache = SurfaceTileCache<String>(wideBytes: 4, detailBytes: 3)
         let a = SurfaceTile(z: 5, x: 0, y: 0)
@@ -342,6 +395,132 @@ final class SurfaceRasterTests: XCTestCase {
         seen.removeAll()
         XCTAssertEqual(expected, try draw(SurfaceLevel(z: 4, tilePixels: 16)))
         XCTAssertEqual(seen.count, 4)
+    }
+
+    func testZoomKeepsScreenUntilDetailIsFiner() {
+        func frame(_ radius: Double) -> SurfaceFrame {
+            SurfaceFrame(centerLat: 36.3, centerLon: 137.65, radiusKm: radius)
+        }
+        let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600, originY: 2100,
+                                          pixelsPerKm: 4, heading: 0)
+        let screen = SurfaceRaster.ScreenImage(frame: frame(640), view: view, image: ())
+        // 画面用画像は 250 m/画素。詳細画像が 500 m/画素になっても前の画像を使う。
+        XCTAssertTrue(screen.canDrawOver(frame(640)))
+        XCTAssertTrue(screen.canDrawOver(frame(320)))
+        XCTAssertTrue(screen.canDrawOver(frame(160)))
+        XCTAssertFalse(screen.canDrawOver(frame(80)))
+        XCTAssertFalse(screen.canDrawOver(frame(1280)))
+    }
+
+    func testOffscreenTilesKeepRecentKeysAtCurrentZoomOnly() {
+        let keys = (0...40).map { SurfaceTile(z: 8, x: $0, y: 100) }
+        let visible = [keys[1], keys[4]]
+        let older = [SurfaceTile(z: 7, x: 0, y: 50)] + keys
+        XCTAssertEqual(SurfaceRaster.offscreenTiles(older, requested: visible),
+                       Array(keys.filter { !visible.contains($0) }.prefix(24)))
+        XCTAssertTrue(SurfaceRaster.offscreenTiles(keys, requested: []).isEmpty)
+    }
+
+    func testOnlineTilesStayAlignedWhenTheBaseMovesNorth() throws {
+        let observer = MapCenter(32.8, 130.7)
+        let center = MapCenter(43.06, 141.35)
+        var before = SurfaceRaster.onlineFrame(.gsiPale, lat: 35.3, lon: 136, rangeKm: 640, chartPixels: 1800)
+        before.onlineOrigin = observer
+        var after = SurfaceFrame(centerLat: center.latitude, centerLon: center.longitude,
+                                 radiusKm: before.radiusKm, onlineLevel: before.onlineLevel)
+        after.onlineOrigin = observer
+        func view(_ frame: SurfaceFrame) throws -> SurfaceRaster.Viewport {
+            try XCTUnwrap(SurfaceRaster.screenViewport(frame, observer: observer, center: center, heading: 37,
+                                                       width: 1200, height: 2000, originY: 1700, pixelsPerKm: 3))
+        }
+        let visible = try view(before)
+        XCTAssertEqual(visible, try view(after))
+        let keys = SurfaceRaster.screenTiles(before, view: visible)
+        XCTAssertEqual(keys, SurfaceRaster.screenTiles(after, view: visible))
+        let tile = try XCTUnwrap(keys.first)
+        XCTAssertEqual(SurfaceRaster.TileMesh(before, tile: tile).vertices, SurfaceRaster.TileMesh(after, tile: tile).vertices)
+    }
+
+    func testOnlineAheadKeepsZoomAndFollowsPan() {
+        func viewport(_ x: Double, _ y: Double, scale: Double = 4, heading: Double = 45) -> SurfaceRaster.Viewport {
+            SurfaceRaster.Viewport(width: 1200, height: 2400, originX: x, originY: y, pixelsPerKm: scale, heading: heading)
+        }
+        let view = viewport(600, 2100)
+        let area = view.onlineAhead(viewport(500, 2200))
+        XCTAssertEqual(area.width, 2400)
+        XCTAssertEqual(area.height, 3600)
+        XCTAssertEqual(area.originX, 1500)
+        XCTAssertEqual(area.originY, 2400)
+        XCTAssertTrue(area.coversOnline(viewport(1200, 1500)))
+        XCTAssertFalse(area.coversOnline(viewport(300, 2100)))
+        XCTAssertFalse(area.coversOnline(viewport(600, 2100, heading: 90)))
+        XCTAssertFalse(area.coversOnline(viewport(600, 2100, scale: 8)))
+        XCTAssertEqual(view.onlineMargin, view.onlineAhead(viewport(600, 2100, scale: 8)))
+        let frame = SurfaceRaster.onlineFrame(.gsiPale, lat: 36.3, lon: 137.65, rangeKm: 640, chartPixels: 1800)
+        let keys = SurfaceRaster.screenTiles(frame, view: area)
+        XCTAssertFalse(keys.isEmpty)
+        XCTAssertTrue(keys.allSatisfy { $0.z == frame.onlineLevel?.z })
+        XCTAssertTrue(Set(keys).isSuperset(of: SurfaceRaster.screenTiles(frame, view: view)))
+    }
+
+    func testMotionBackdropAddsSpaceWithoutMovingTheCenter() throws {
+        let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600, originY: 2100,
+                                          pixelsPerKm: 4, heading: 45)
+        XCTAssertEqual(view, view.onlineMargin.visible)
+        XCTAssertEqual(view.onlineMargin.margin, 300)
+        let frame = try XCTUnwrap(SurfaceRaster.previewFrame(nil, lat: 43.06, lon: 141.35, rangeKm: 640))
+        let small = SurfaceRaster.backdropViewport(frame, size: SurfaceRaster.previewSize)
+        XCTAssertEqual(small.originX / small.pixelsPerKm, frame.radiusKm, accuracy: 1e-6)
+        XCTAssertEqual(small.originY / small.pixelsPerKm, frame.radiusKm, accuracy: 1e-6)
+        let image = SurfaceRaster.ScreenImage(frame: frame, view: small, image: 1)
+        let end = image.pixelAt(MapCenter(32.8, 130.7))
+        XCTAssertTrue((0...Double(small.width)).contains(end.x) && (0...Double(small.height)).contains(end.y))
+    }
+
+    func testSmallPansKeepAnImageBehindTheMovingEdge() {
+        let frame = SurfaceRaster.detailFrame(36.3, 137.65, 350)
+        var history = [SurfaceRaster.ScreenImage<Int>]()
+        for x in 0...120 {
+            let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600 + Double(x),
+                                              originY: 2100, pixelsPerKm: 4, heading: 0)
+            history = SurfaceRaster.ScreenImage(frame: frame, view: view, image: x).addingTo(history)
+        }
+        XCTAssertEqual(history.map { $0.image }, [120, 0])
+        let padded = SurfaceRaster.Viewport(width: 1400, height: 2600, originX: 820, originY: 2200,
+                                            pixelsPerKm: 4, heading: 0, margin: 100)
+        let ready = SurfaceRaster.ScreenImage(frame: frame, view: padded, image: 121).addingTo(history)
+        XCTAssertEqual(ready.map { $0.image }, [121, 0])
+    }
+
+    func testZoomingInKeepsWidestScreen() {
+        var screens = [SurfaceRaster.ScreenImage<Int>]()
+        for range in [640, 80, 10, 1] {
+            let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600, originY: 2100,
+                                              pixelsPerKm: 1800 / Double(range), heading: 0)
+            let frame = SurfaceRaster.detailFrame(36.3, 137.65, Double(range))
+            screens = SurfaceRaster.ScreenImage(frame: frame, view: view, image: range).addingTo(screens)
+        }
+        XCTAssertEqual(screens.map { $0.image }, [1, 10, 640])
+    }
+
+    func testSurfaceScreensKeepDistantRegionsAndPreviousView() throws {
+        let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600, originY: 2100,
+                                          pixelsPerKm: 3, heading: 90)
+        func screen(_ lat: Double, _ lon: Double) -> SurfaceRaster.ScreenImage<Double> {
+            SurfaceRaster.ScreenImage(frame: SurfaceRaster.detailFrame(lat, lon, 640), view: view, image: lat)
+        }
+        let north = screen(43.06, 141.35)
+        let south = screen(32.8, 130.7)
+        let moved = screen(32.81, 130.7)
+        let history = moved.addingTo(south.addingTo([north]))
+        XCTAssertEqual(history.map { $0.image }, [moved.image, south.image, north.image])
+        let point = GeoMath.destination(43.06, 141.35, distanceKm: 50, bearingDeg: 90)
+        let pixel = try XCTUnwrap(history.last).pixelAt(MapCenter(point.lat, point.lon))
+        XCTAssertEqual(pixel.x, 600, accuracy: 0.001)
+        XCTAssertEqual(pixel.y, 1950, accuracy: 0.001)
+        let tokyo = screen(35.68, 139.76)
+        let osaka = screen(34.69, 135.5)
+        XCTAssertEqual(osaka.addingTo(tokyo.addingTo(history)).map { $0.image }, [osaka.image, tokyo.image, moved.image])
     }
 
     func testScreenViewportKeepsMapOriginAndLimitsLargeImages() throws {
@@ -570,15 +749,121 @@ final class SurfaceRasterTests: XCTestCase {
         XCTAssertTrue(needs(fujiLat, fujiLon, 3))
     }
 
-    func testLevelIsTheCoarsestOneFinerThanTheImage() {
+    func testOnlineScreenTilesFollowRotatedViewportAndRespectZoomLimit() throws {
+        let map = OnlineSurface.gsiPale
+        let frame = SurfaceRaster.onlineFrame(map, lat: 36.3, lon: 137.65, rangeKm: 640, chartPixels: 1800)
+        let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600, originY: 1200,
+                                          pixelsPerKm: 1800.0 / 640, heading: 45)
+        let tiles = SurfaceRaster.screenTiles(frame, view: view)
+        XCTAssertEqual(SurfaceRaster.chooseLevel(map.levels, frame: frame, view: view)?.z, 8)
+        let level = try XCTUnwrap(map.levels.first { $0.z == 7 })
+        let bounds = SurfaceRaster.imageTiles(frame, level: level, view: view)
+        XCTAssertEqual(tiles.first, SurfaceTiles.tileAt(36.3, 137.65, z: 7))
+        XCTAssertEqual(tiles.count, Set(tiles).count)
+        XCTAssertTrue(tiles.count < bounds.count && Set(tiles).isSubset(of: Set(bounds)))
+        XCTAssertLessThanOrEqual(tiles.count, 256)
+        let close = SurfaceRaster.onlineFrame(map, lat: 36.3, lon: 137.65, rangeKm: 0.09, chartPixels: 1800)
+        let zoomed = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600, originY: 1200,
+                                            pixelsPerKm: 20000, heading: 45)
+        XCTAssertEqual(SurfaceRaster.screenTiles(close, view: zoomed).first?.z, 18)
+    }
+
+    func testOnlineBaseUsesOnlyRotatedScreenAndMargin() throws {
+        let center = MapCenter(36.3, 137.65)
+        for range in [10.0, 350.0, 640.0] {
+            let frame = SurfaceRaster.onlineFrame(.gsiPale, lat: 36.3, lon: 137.65, rangeKm: range, chartPixels: 2000)
+            let level = try XCTUnwrap(frame.onlineLevel)
+            let square = SurfaceRaster.imageTiles(frame, level: level)
+            for angle in [0.0, 45.0, 90.0] {
+                let view = try XCTUnwrap(SurfaceRaster.screenViewport(frame, observer: center, center: center,
+                    heading: angle, width: 1600, height: 2560, originY: 2240, pixelsPerKm: 2000 / range))
+                var request = frame
+                request.onlineView = view
+                let tiles = SurfaceRaster.detailTiles(request, level: level)
+                XCTAssertEqual(tiles, SurfaceRaster.screenTiles(frame, view: view.visible))
+                XCTAssertLessThan(view.visible.width, view.width)
+                XCTAssertEqual(view.pixelsPerKm, view.visible.pixelsPerKm)
+                XCTAssertFalse(tiles.isEmpty)
+                XCTAssertLessThan(tiles.count, square.count)
+                XCTAssertTrue(SurfaceRaster.coversViewport(request, view: view))
+                let rotated = SurfaceRaster.Viewport(width: view.width, height: view.height, originX: view.originX,
+                    originY: view.originY, pixelsPerKm: view.pixelsPerKm, heading: angle + 45)
+                XCTAssertFalse(SurfaceRaster.coversViewport(request, view: rotated))
+            }
+        }
+    }
+
+    func testLocalSurfaceReadsVisibleTilesBeforeMargin() throws {
+        let center = MapCenter(36.3, 137.65)
+        let frame = SurfaceRaster.detailFrame(36.3, 137.65, 350)
+        let padded = try XCTUnwrap(SurfaceRaster.screenViewport(frame, observer: center, center: center,
+            heading: 45, width: 1600, height: 2560, originY: 2240, pixelsPerKm: 2000.0 / 350))
+        let level = try XCTUnwrap(SurfaceRaster.chooseLevel(z9Levels, frame: frame, view: padded))
+        func read(_ view: SurfaceRaster.Viewport) throws -> Set<SurfaceTile> {
+            var keys = Set<SurfaceTile>()
+            _ = try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil, view: view) { key in
+                keys.insert(key)
+                return nil
+            }
+            return keys
+        }
+        let visible = try read(padded.visible)
+        let all = try read(padded)
+        XCTAssertLessThan(all.count, SurfaceRaster.imageTiles(frame, level: level, view: padded).count)
+        XCTAssertLessThan(visible.count, all.count)
+        XCTAssertFalse(visible.isEmpty)
+        XCTAssertTrue(visible.isSubset(of: all))
+        XCTAssertLessThan(visible.count, SurfaceRaster.imageTiles(frame, level: level).count)
+        XCTAssertEqual(Double(padded.margin), padded.originY - padded.visible.originY, accuracy: 1e-6)
+    }
+
+    func testOnlineMapKeepsDisplayZoomWhenViewportIsDownscaled() throws {
+        let frame = SurfaceRaster.onlineFrame(.gsiPale, lat: 36.3, lon: 137.65, rangeKm: 640, chartPixels: 3600)
+        let level = try XCTUnwrap(frame.onlineLevel)
+        XCTAssertEqual(level.z, 8)
+        let view = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: 600, originY: 1200,
+                                          pixelsPerKm: 1800.0 / 640, heading: 45)
+        XCTAssertTrue(SurfaceRaster.coversViewport(frame, view: view))
+        let shifted = SurfaceRaster.Viewport(width: 1200, height: 2400, originX: -4000, originY: 1200,
+                                             pixelsPerKm: 1800.0 / 640, heading: 45)
+        XCTAssertFalse(SurfaceRaster.coversViewport(frame, view: shifted))
+        XCTAssertEqual(Set(SurfaceRaster.detailTiles(frame, level: level).map { $0.z }), [level.z])
+        XCTAssertEqual(Set(SurfaceRaster.screenTiles(frame, view: view).map { $0.z }), [level.z])
+    }
+
+    func testViewportChoosesLevelByScreenScaleWithinAvailableLevels() {
+        let levels = (5...12).map { SurfaceLevel(z: $0, tilePixels: $0 <= 9 ? 512 : 384) }
+        for i in 0...4 {
+            let range = 640.0 / Double(1 << i)
+            let frame = SurfaceFrame(centerLat: 36.3, centerLon: 137.65, radiusKm: SurfaceRaster.radiusKm(range))
+            let view = SurfaceRaster.Viewport(width: 1080, height: 2404, originX: 540, originY: 2100,
+                                              pixelsPerKm: 1800.0 / range, heading: 0)
+            XCTAssertEqual(SurfaceRaster.chooseLevel(levels, frame: frame)?.z, max(5, 4 + i))
+            XCTAssertEqual(SurfaceRaster.chooseLevel(levels, frame: frame, view: view)?.z, 7 + i)
+            XCTAssertEqual(SurfaceRaster.chooseLevel(z9Levels, frame: frame, view: view)?.z, min(9, 7 + i))
+            XCTAssertNil(SurfaceRaster.chooseLevel([], frame: frame, view: view))
+        }
+    }
+
+    func testTwoPixelThresholdIncludesExactMatch() {
+        let meters = SurfaceTiles.metersPerPixel(SurfaceLevel(z: 7, tilePixels: 512), lat: 36)
+        func level(_ factor: Double) -> Int? {
+            let frame = SurfaceFrame(centerLat: 36, centerLon: 138, radiusKm: meters * factor)
+            return SurfaceRaster.chooseLevel(z9Levels, frame: frame, size: 4000)?.z
+        }
+        XCTAssertEqual(level(1), 7)
+        XCTAssertEqual(level(0.999), 8)
+    }
+
+    func testLevelUsesTwoOutputPixels() {
         func z(_ range: Double) -> Int? {
             SurfaceRaster.chooseLevel(z9Levels, frame: SurfaceFrame(centerLat: 36, centerLon: 138, radiusKm: SurfaceRaster.radiusKm(range)))?.z
         }
         // 表示範囲 15km の画像は 1 画素が約 50m。ズーム 9(約 124m)でも粗いので、最も細かい段を使う。
         XCTAssertEqual(z(15), 9)
         XCTAssertEqual(z(2), 9)
-        // 表示範囲 80km の画像は 1 画素が約 280m。ズーム 8(約 247m)で足りる。
-        XCTAssertEqual(z(80), 8)
+        // 表示範囲 80 km では 2 画素分が約 560 m。ズーム 7（約 495 m）で足りる。
+        XCTAssertEqual(z(80), 7)
         XCTAssertNil(SurfaceRaster.chooseLevel([], frame: SurfaceFrame(centerLat: 36, centerLon: 138, radiusKm: 20)))
     }
 
@@ -716,6 +1001,22 @@ final class SurfaceRasterTests: XCTestCase {
         let coarse = SurfaceFrame(centerLat: fujiLat, centerLon: fujiLon, radiusKm: 4000)
         XCTAssertEqual(SurfaceRaster.magnification(coarse, level: level, size: size), 1.0)
         XCTAssertGreaterThan(SurfaceRaster.magnification(frame, level: level, size: size), 4.0)
+    }
+
+    func testViewportSharpensWaterOnlyWhenScreenEnlargesIt() throws {
+        // 中間画像では縮小される細い川を、画面では約 4 倍に拡大する。
+        let frame = SurfaceFrame(centerLat: 35, centerLon: 139, radiusKm: 640)
+        let level = SurfaceLevel(z: 11, tilePixels: 32)
+        XCTAssertEqual(SurfaceRaster.magnification(frame, level: level), 1)
+        let water: [UInt8] = (0..<1024).map { $0 % 8 == 4 ? 100 : 0 }
+        let river = SurfaceRaster.TileLayers(forest: [UInt8](repeating: 0, count: 1024), hillshade: nil, water: water)
+        func maxBlue(_ scale: Double) throws -> UInt32 {
+            let view = SurfaceRaster.Viewport(width: 128, height: 64, originX: 64, originY: 32, pixelsPerKm: scale, heading: 0)
+            let image = try SurfaceRaster.render(frame, level: level, palette: gray, shade: nil, view: view) { _ in river }
+            return image.map { $0 & 0xFF }.max() ?? 0
+        }
+        XCTAssertLessThanOrEqual(try maxBlue(1), 110)
+        XCTAssertGreaterThanOrEqual(try maxBlue(8), 200)
     }
 
     func testSharpeningKeepsAThinWater() throws {

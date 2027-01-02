@@ -29,6 +29,9 @@ struct DialView: View {
     /// 拡大中に景色を上下にずらした角度(`PanoramaAim.tiltDeg`)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
     @State private var panoramaTilt = 0.0
     /// 眺望の山名の札の、出し入れの途中の状態。
+    // 3D の表示中も、最後まで計算できた 2D の配置を一つだけ残す。
+    @State private var drawingCache = DialDrawingCache()
+    @State private var neighborhood: (input: DialCanvasView.GroupInput, groups: PeakLayout.WideGroups)?
     @State private var panoramaLabels = PanoramaLabelState()
     /// 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     @State private var landscapeRequested = false
@@ -57,8 +60,7 @@ struct DialView: View {
     @State private var showPanoramaOrigin = false
     /// 眺望の下部の、検索した山の札をタップしたときに開く、その山の詳細。
     @State private var showViewpointDetail = false
-    /// 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
-    @State private var groupIds: [String]?
+    @State private var openGroup: PeakGroupList?
     /// 検索ボタンや山を押したときの方位盤の高さ。検索や山の詳細から山頂へ移るときに、山頂を中央に置くのに使う
     /// (検索画面のキーボードやシートの影響を受けないよう、開く前に覚える)。
     @State private var viewpointCanvasHeight = 0.0
@@ -147,6 +149,7 @@ struct DialView: View {
                 } else {
                     DialCanvasView(
                         headingDeg: model.displayHeading,
+                        loadingMountains: model.loading,
                         mountains: model.mountains,
                         rangeKm: model.rangeKm,
                         summit: model.summit,
@@ -160,13 +163,14 @@ struct DialView: View {
                         // 双眼鏡の位置。検索位置モードでは選んだ山頂。
                         observerLocation: model.observer,
                         viewportLocation: model.location,
-                        compassHeading: model.heading ?? model.displayHeading,
+                        compass: model,
                         headingUp: !model.exploring,
                         tapeHidden: manualChrome ? 1 : 0,
                         // 視野の扇は、現在地に戻り終えてから出す。
                         viewFanAlpha: model.exploring ? 0 : 1,
                         bottomBleed: geometry.safeAreaInsets.bottom,
                         originBottom: originBottom,
+                        buttonsBottom: buttonsBottomInset, modeHeight: viewModeHeight,
                         surface: surfaceLayer.image,
                         // 通信して取る地図は、取れるまで(圏外など)距離の帯を残す。
                         surfaceShown: surfaceLayer.shown && (!surfaceLayer.online || surfaceLayer.image != nil),
@@ -194,10 +198,12 @@ struct DialView: View {
                         },
                         onGroupTap: {
                             viewpointCanvasHeight = Double(geometry.size.height)
-                            groupIds = $0.map(\.mountain.id)
+                            openGroup = PeakGroupList($0)
                         },
                         // 現在地を取れる前は出す値がないので開かない。
-                        onObserverTap: { if model.gpsLocation != nil { showObserver = true } }
+                        onObserverTap: { if model.gpsLocation != nil { showObserver = true } },
+                        drawingCache: drawingCache,
+                        neighborhood: $neighborhood
                     )
                     .animation(modeAnimation, value: manualChrome)
                     .animation(modeAnimation, value: model.exploring)
@@ -258,7 +264,7 @@ struct DialView: View {
                                     }
                                 }
                             }
-                            StatusLine(message: statusMessage, labeled: mapShown || model.panorama, mapShown: mapShown)
+                            StatusLine(message: statusMessage(geometry.size), labeled: mapShown || model.panorama, mapShown: mapShown)
                             // 下書きが出たらメッセージと停止ボタンを消す。
                             if model.panorama, let progress = panorama.stopProgress, panorama.image == nil {
                                 ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
@@ -506,9 +512,12 @@ struct DialView: View {
             })
             .peakDataAlerts(model)
         }
+        .onReceive(model.$mountains.dropFirst()) { mountains in
+            if let group = openGroup { openGroup = group.updated(mountains) }
+        }
         .sheet(isPresented: showGroup) {
-            PeakGroupView(peaks: group, viewpoint: model.viewpoint, current: model.gpsLocation) {
-                groupIds = nil
+            PeakGroupView(peaks: openGroup?.peaks ?? [], viewpoint: model.viewpoint, current: model.gpsLocation) {
+                openGroup = nil
                 goToSummit($0)
             }
             .peakDataAlerts(model)
@@ -989,17 +998,24 @@ struct DialView: View {
 
     private func visibleMap(_ geometry: GeometryProxy) -> MapCoverage.Visible {
         let layers = surfaceLayer.image
-        guard surfaceLayer.online, let map = layers?.detail ?? layers?.preview, let coverage = map.coverage,
+        guard surfaceLayer.online, let map = layers?.detail ?? layers?.preview,
               let location = model.location ?? model.observer else { return .none }
         let center = MapCenter(location.latitude, location.longitude)
         let observer = model.observer.map { MapCenter($0.latitude, $0.longitude) } ?? center
         let top = Double(DialGeometry.headerHeight + DialGeometry.tapeHeight)
         let y = Double(geometry.size.height - originBottom)
         let shift = model.exploring ? model.fling.zoomPull.mapShift() : PlanOffset(x: 0, y: 0)
-        return coverage.visible(map.frame, observer: observer, center: center, heading: model.displayHeading,
-            width: Double(geometry.size.width), height: Double(geometry.size.height + geometry.safeAreaInsets.bottom) - top,
-            originX: Double(geometry.size.width) / 2 + shift.x, originY: y - top + shift.y,
-            pixelsPerKm: (y - Double(DialGeometry.chartTop)) / model.rangeKm * model.fling.zoomPull.scale)
+        // 画面用に追加取得した地図も、描画に使った原点で出典を判定する。
+        func visiblePart(_ layer: SurfaceLayerImage) -> MapCoverage.Visible {
+            layer.coverage?.visible(layer.frame, observer: observer, center: center, heading: model.displayHeading,
+                width: Double(geometry.size.width), height: Double(geometry.size.height + geometry.safeAreaInsets.bottom) - top,
+                originX: Double(geometry.size.width) / 2 + shift.x, originY: y - top + shift.y,
+                pixelsPerKm: (y - Double(DialGeometry.chartTop)) / model.rangeKm * model.fling.zoomPull.scale) ?? .none
+        }
+        let base = visiblePart(map)
+        guard base != .full, let screen = layers?.screenMap else { return base }
+        let extra = visiblePart(screen)
+        return extra == .none ? base : extra
     }
 
     @State private var keepSurface = false
@@ -1112,20 +1128,15 @@ struct DialView: View {
         )
     }
 
-    /// まとめた山のうち、今の一覧にある山。取り直しで消えた山は除く。
-    private var group: [NearbyMountain] {
-        (groupIds ?? []).compactMap { id in model.mountains.first { $0.mountain.id == id } }
-    }
-
     /// 取り直しで一覧の山がすべて消えたら、一覧のシートを閉じる。
     private var showGroup: Binding<Bool> {
         Binding(
-            get: { groupIds != nil && !group.isEmpty },
-            set: { if !$0 { groupIds = nil } }
+            get: { openGroup != nil },
+            set: { if !$0 { openGroup = nil } }
         )
     }
 
-    private var statusMessage: String? {
+    private func statusMessage(_ size: CGSize) -> String? {
         if model.location == nil { return Strings.text("dial_status_locating") }
         if model.heading == nil { return Strings.text("dial_status_waiting_heading") }
         if model.peakDataUpdating { return Strings.text("dial_status_fetching") }
@@ -1133,7 +1144,15 @@ struct DialView: View {
         // 取得半径(表示範囲より広い)の中に未取得の区画があると incomplete になる。欠けているのはたいてい取得半径の外縁なので、周辺に保存済みの山があれば「周辺の一部」と言う。
         let missing = Strings.text(model.mountains.isEmpty && model.summit == nil ? "dial_status_no_data_here" : "dial_status_partial_data")
         // 山データを取り込んでいないときは、下のダウンロードのボタンと一緒に知らせるので、ここでは出さない。
-        if model.incomplete { return model.peakDataMissing ? nil : missing }
+        if model.peakDataMissing { return nil }
+        if model.incomplete { return missing }
+        if !model.panorama, let observer = model.observer, let viewport = model.location,
+           PeakCoverage.showsUnservedLand(
+               observer: MapCenter(observer.latitude, observer.longitude),
+               viewport: MapCenter(viewport.latitude, viewport.longitude),
+               heading: model.displayHeading, rangeKm: model.rangeKm,
+               width: Double(size.width), height: Double(size.height), originBottom: Double(originBottom)
+           ) { return missing }
         return nil
     }
 }

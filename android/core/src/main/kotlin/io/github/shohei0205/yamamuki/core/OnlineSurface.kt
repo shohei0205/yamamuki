@@ -65,6 +65,7 @@ enum class OnlineSurface(val id: String, private val path: String, private val e
  * [OnlineSurface] のタイルを取る。取ったタイルは、アプリを開いているあいだだけメモリに覚えておき、拡縮や少しの移動で
  * 取り直さないようにする。ファイルには保存しない(オフライン用のキャッシュは持たない)。
  *
+ * @param maxCachedBytes 圧縮画像の合計バイト数の上限。画像のない 404 も枚数には数える。
  * @param maxCachedTiles メモリに覚えておくタイルの枚数の上限。古く使ったものから捨てる。
  * @param allowed 今、通信してよいか(Wi-Fi 接続時だけ取る設定)。1 枚ごとに確かめる。false のあいだは、覚えているタイルだけを返し、
  *   ほかは取れなかったものとして数える。
@@ -72,14 +73,31 @@ enum class OnlineSurface(val id: String, private val path: String, private val e
 class OnlineSurfaceClient(
     private val http: HttpClient,
     private val userAgent: String,
-    private val maxCachedTiles: Int = 256,
+    private val maxCachedTiles: Int = 4096,
     parallelism: Int = 6,
+    private val maxCachedBytes: Long = 64L * 1024 * 1024,
     private val allowed: () -> Boolean = { true },
 ) {
     /** 取ったタイルの画像。最後に使った順に並ぶ。タイルが無かった(404)ときは空の配列。 */
-    private val cache = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > maxCachedTiles
+    private val cache = LinkedHashMap<String, ByteArray>()
+    private var cachedBytes = 0L
+
+    private fun store(url: String, bytes: ByteArray) = synchronized(cache) {
+        // 同じ URL の通信が重なっても、古い画像を二重に数えない。
+        cachedBytes -= cache.remove(url)?.size ?: 0
+        if (bytes.size > maxCachedBytes || maxCachedTiles <= 0) return@synchronized
+        cache[url] = bytes
+        cachedBytes += bytes.size
+        val entries = cache.values.iterator()
+        while (cachedBytes > maxCachedBytes || cache.size > maxCachedTiles) {
+            cachedBytes -= entries.next().size
+            entries.remove()
+        }
     }
+
+    // 広域画像では使用順を変えずに必要な分だけ読む。通常の読み出しでは末尾に移す。
+    private fun cached(url: String): ByteArray? = cache.remove(url)?.also { cache[url] = it }
+
     private val semaphore = Semaphore(parallelism)
 
     /** 取った結果。[tiles] はタイルごとの画像(タイルが無い場所は入らない)、[failed] は通信に失敗して取れなかった枚数。 */
@@ -89,7 +107,7 @@ class OnlineSurfaceClient(
     fun cachedDetail(surface: OnlineSurface, tiles: List<SurfaceTile>): Result? = synchronized(cache) {
         val found = mutableMapOf<SurfaceTile, ByteArray>()
         for (tile in tiles) {
-            val bytes = cache[surface.url(tile)] ?: return@synchronized null
+            val bytes = cached(surface.url(tile)) ?: return@synchronized null
             if (bytes.isNotEmpty()) found[tile] = bytes
         }
         Result(found, 0)
@@ -97,10 +115,11 @@ class OnlineSurfaceClient(
 
     /** 広域画像用に手元のタイルだけを返す。通信もキャッシュの使用順の変更もしない。 */
     fun cachedTiles(surface: OnlineSurface, tiles: List<SurfaceTile>): Map<SurfaceTile, ByteArray> {
-        val snapshot = synchronized(cache) { cache.toMap() }
-        return tiles.mapNotNull { tile ->
-            snapshot[surface.url(tile)]?.takeIf { it.isNotEmpty() }?.let { tile to it }
-        }.toMap()
+        return synchronized(cache) {
+            tiles.mapNotNull { tile ->
+                cache[surface.url(tile)]?.takeIf { it.isNotEmpty() }?.let { tile to it }
+            }.toMap()
+        }
     }
 
     /**
@@ -130,7 +149,7 @@ class OnlineSurfaceClient(
     /** 1 枚を取る。タイルが無い(404)ときは空の配列。通信に失敗したら例外。 */
     private suspend fun fetchOne(surface: OnlineSurface, tile: SurfaceTile, onTile: (() -> Unit)?): ByteArray {
         val url = surface.url(tile)
-        synchronized(cache) { cache[url] }?.let { return it }
+        synchronized(cache) { cached(url) }?.let { return it }
         if (!allowed()) throw IllegalStateException("今の回線では地図を取らない設定です")
         val response = http.get(url) { header(HttpHeaders.UserAgent, userAgent) }
         val bytes = when {
@@ -138,7 +157,7 @@ class OnlineSurfaceClient(
             response.status == HttpStatusCode.NotFound -> ByteArray(0)
             else -> throw IllegalStateException("タイル $url の取得に失敗(HTTP ${response.status.value})")
         }
-        synchronized(cache) { cache[url] = bytes }
+        store(url, bytes)
         if (bytes.isNotEmpty()) onTile?.invoke()
         return bytes
     }
