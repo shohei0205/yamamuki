@@ -5,8 +5,6 @@ package io.github.shohei0205.yamamuki.core
 
 import java.time.Instant
 import java.time.ZoneOffset
-import kotlin.math.PI
-import kotlin.math.asin
 import kotlin.math.roundToInt
 
 /** 眺望の見た目を変える時間帯。設定画面ではこの順に並べる。 */
@@ -62,7 +60,7 @@ private enum class DaypartStarts(val morning: Int, val day: Int, val evening: In
  * 時間帯ごとの眺望の見た目。空は仰角(°)と 0xRRGGBB の組 [skyStops](低い順)のあいだをなだらかにつなぎ、
  * 地面は、昼の色で描いた画像に [groundTint] を [groundTintAlpha] の濃さで重ねる。眺望の画像は作り直さない。
  * 縦画面の最上部の帯(ステータスバーの裏を含む)は [bandTop] から空の色へつなぐ。
- * [dark] なら空が暗いので、星([PanoramaStars])を描き、文字を明るくする。
+ * [dark] なら空が暗いので、文字を明るくする。
  */
 class PanoramaTone private constructor(
     val skyStops: List<Pair<Double, Int>>,
@@ -121,34 +119,6 @@ class PanoramaTone private constructor(
             TimeOfDay.DAY -> DAY
             TimeOfDay.EVENING -> EVENING
             TimeOfDay.NIGHT -> NIGHT
-        }
-    }
-}
-
-/** 夜の空に描く星 1 つ。[bearingDeg] は方位(0〜360°)、[elevationDeg] は仰角、[radius] は画面での半径(dp)、[alpha] は濃さ。 */
-data class PanoramaStar(val bearingDeg: Double, val elevationDeg: Double, val radius: Double, val alpha: Double)
-
-/** 夜空らしく見せるための飾りの星。実際の星の位置ではなく、決まった種の乱数で散らす。両 OS で同じ並びになる。 */
-object PanoramaStars {
-    private const val COUNT = 3000
-
-    val ALL: List<PanoramaStar> by lazy {
-        var state = 20_260_101u
-        // 32 ビットの xorshift。両 OS で同じ値になるよう、標準の乱数は使わない。
-        fun next(): Double {
-            state = state xor (state shl 13)
-            state = state xor (state shr 17)
-            state = state xor (state shl 5)
-            return (state shr 8).toInt() / 16_777_216.0
-        }
-        List(COUNT) {
-            val bearing = next() * 360
-            // 空の広さあたりの数をそろえる。
-            val elevation = asin(next()) * 180 / PI
-            // 明るい星ほど少なくする。
-            val u = next()
-            val brightness = u * u * u * u
-            PanoramaStar(bearing, elevation, radius = 0.5 + 0.9 * brightness, alpha = 0.35 + 0.6 * brightness)
         }
     }
 }

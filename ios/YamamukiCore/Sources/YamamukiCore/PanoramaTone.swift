@@ -58,7 +58,7 @@ private struct DaypartStarts {
 /// 時間帯ごとの眺望の見た目。空は仰角(°)と 0xRRGGBB の組 `skyStops`(低い順)のあいだをなだらかにつなぎ、
 /// 地面は、昼の色で描いた画像に `groundTint` を `groundTintAlpha` の濃さで重ねる。眺望の画像は作り直さない。
 /// 縦画面の最上部の帯(ステータスバーの裏を含む)は `bandTop` から空の色へつなぐ。
-/// `dark` なら空が暗いので、星(`PanoramaStars`)を描き、文字を明るくする。Android の PanoramaTone と同じ。
+/// `dark` なら空が暗いので、文字を明るくする。Android の PanoramaTone と同じ。
 public struct PanoramaTone: Sendable {
     public let skyStops: [(elevationDeg: Double, rgb: UInt32)]
     public let bandTop: UInt32
@@ -115,37 +115,4 @@ public struct PanoramaTone: Sendable {
         case .night: return night
         }
     }
-}
-
-/// 夜の空に描く星 1 つ。`bearingDeg` は方位(0〜360°)、`elevationDeg` は仰角、`radius` は画面での半径(pt)、`alpha` は濃さ。
-public struct PanoramaStar: Equatable, Sendable {
-    public let bearingDeg: Double
-    public let elevationDeg: Double
-    public let radius: Double
-    public let alpha: Double
-}
-
-/// 夜空らしく見せるための飾りの星。実際の星の位置ではなく、決まった種の乱数で散らす。両 OS で同じ並びになる。
-public enum PanoramaStars {
-    private static let count = 3000
-
-    public static let all: [PanoramaStar] = {
-        var state: UInt32 = 20_260_101
-        // 32 ビットの xorshift。両 OS で同じ値になるよう、標準の乱数は使わない。
-        func next() -> Double {
-            state ^= state << 13
-            state ^= state >> 17
-            state ^= state << 5
-            return Double(state >> 8) / 16_777_216
-        }
-        return (0..<count).map { _ in
-            let bearing = next() * 360
-            // 空の広さあたりの数をそろえる。
-            let elevation = asin(next()) * 180 / .pi
-            // 明るい星ほど少なくする。
-            let u = next()
-            let brightness = u * u * u * u
-            return PanoramaStar(bearingDeg: bearing, elevationDeg: elevation, radius: 0.5 + 0.9 * brightness, alpha: 0.35 + 0.6 * brightness)
-        }
-    }()
 }

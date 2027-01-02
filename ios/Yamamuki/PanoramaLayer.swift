@@ -383,7 +383,7 @@ struct PanoramaSceneView: View {
         }
     }
 
-    /// 画像の後ろの空を描く。夜は星も散らす。Android の drawSky と同じ。
+    /// 画像の後ろの空を描く。Android の drawSky と同じ。
     private func drawSky(_ context: GraphicsContext, size: CGSize) {
         let screen = screen(size)
         guard let low = tone.skyStops.first, let high = tone.skyStops.last else { return }
@@ -393,15 +393,6 @@ struct PanoramaSceneView: View {
         }
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
             Gradient(stops: stops), startPoint: CGPoint(x: 0, y: screen.y(high.elevationDeg)), endPoint: CGPoint(x: 0, y: screen.y(low.elevationDeg))))
-        guard tone.dark else { return }
-        for star in PanoramaStars.all {
-            let y = screen.y(star.elevationDeg)
-            guard y >= 0, y <= Double(size.height) else { continue }
-            let x = screen.x(star.bearingDeg)
-            guard x >= 0, x <= Double(size.width) else { continue }
-            context.fill(Path(ellipseIn: CGRect(x: x - star.radius, y: y - star.radius, width: star.radius * 2, height: star.radius * 2)),
-                         with: .color(.white.opacity(star.alpha)))
-        }
     }
 
     /// 縦画面の最上部、方位盤のヘッダーと同じ高さに敷く、空の色だけの不透明な帯。配布版ではこの上に広告を出し、眺望は帯の下から見せる。
