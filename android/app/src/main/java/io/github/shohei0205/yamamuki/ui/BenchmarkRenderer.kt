@@ -33,6 +33,7 @@ class BenchmarkScene(image: PanoramaImage, headingDeg: Double, val tone: Panoram
     /** 地面に貼る地図 1 枚。透明度を掛けた色。 */
     class Map(val pixels: Buffer, val size: Int, val halfM: Float)
 
+    val terrain: DroneTerrain
     val flight: BenchmarkFlight
     val levels: List<Level>
     val maps: List<Map>
@@ -42,7 +43,7 @@ class BenchmarkScene(image: PanoramaImage, headingDeg: Double, val tone: Panoram
     val ridgeShade: Float
 
     init {
-        val terrain = DroneTerrain(image.grid)
+        terrain = DroneTerrain(image.grid)
         val cover: PanoramaCover? = image.cover
         val texture: PanoramaTexture? = image.texture
         flight = BenchmarkFlight(headingDeg, terrain::groundM)
@@ -94,13 +95,20 @@ class BenchmarkRenderer(
     private val onSnapshot: (Snapshot) -> Unit,
     private val onFailure: () -> Unit,
 ) : GLSurfaceView.Renderer {
-    /** 1 秒ごとの計測と、描いている大きさ(画素)、始めてからの時間(秒)、飛行の何周目か。 */
-    data class Snapshot(val meter: FrameMeter.Snapshot, val width: Int, val height: Int, val seconds: Double, val lap: Int)
+    /** 1 秒ごとの計測と、描いている大きさ(画素)、始めてからの時間(秒)、飛行の何周目か、出している山名の数と、その計算にかかった 1 コマの時間(ミリ秒)。 */
+    data class Snapshot(val meter: FrameMeter.Snapshot, val width: Int, val height: Int, val seconds: Double, val lap: Int, val labels: Int, val labelMs: Double)
 
     private class Mesh(val vao: Int, val level: BenchmarkScene.Level)
 
     /** スワイプとタップの操作。描画のスレッドから呼ぶ。 */
     val pilot = BenchmarkPilot()
+
+    /** 重ねる山名。用意ができるまでは null。 */
+    @Volatile
+    var labels: BenchmarkLabels? = null
+    private var labelNanos = 0L
+    private var labelFrames = 0
+    private var labelCount = 0
 
     private val meter = FrameMeter()
     private var failed = false
@@ -109,6 +117,7 @@ class BenchmarkRenderer(
     private var terrain = Program(0)
     private var sky = Program(0)
     private var finish = Program(0)
+    private var sprite = Program(0)
     private var meshes = emptyList<Mesh>()
     private var lut = 0
     private var maps = IntArray(0)
@@ -134,6 +143,8 @@ class BenchmarkRenderer(
         terrain = program(TERRAIN_VERTEX, TERRAIN_FRAGMENT)
         sky = program(SCREEN_VERTEX, SKY_FRAGMENT)
         finish = program(SCREEN_VERTEX, FINISH_FRAGMENT)
+        sprite = program(SPRITE_VERTEX, SPRITE_FRAGMENT)
+        labels?.reset()
         meshes = scene.levels.map(::mesh)
         empty = IntArray(1).also { GLES30.glGenVertexArrays(1, it, 0) }[0]
         lut = texture(DroneTerrain.Look.LUT_SIZE, 3, scene.colors, mips = false, anisotropic = false)
@@ -186,7 +197,9 @@ class BenchmarkRenderer(
         // 結果の届いていない問い合わせは使い回さない。
         val measured = asked - answered < queries.size
         if (measured) GLES30.glBeginQuery(TIME_ELAPSED, queries[asked % queries.size])
-        draw(scene.flight.camera(pilot.time, width.toDouble() / height, pilot.turnDeg))
+        val camera = scene.flight.camera(pilot.time, width.toDouble() / height, pilot.turnDeg)
+        draw(camera)
+        drawLabels(camera)
         if (measured) {
             GLES30.glEndQuery(TIME_ELAPSED)
             asked++
@@ -195,7 +208,12 @@ class BenchmarkRenderer(
         if (seconds - reportedAt >= 1) {
             reportedAt = seconds
             check("draw")
-            meter.take()?.let { onSnapshot(Snapshot(it, width, height, seconds, (pilot.time / BenchmarkFlight.SECONDS).toInt() + 1)) }
+            meter.take()?.let {
+                onSnapshot(Snapshot(it, width, height, seconds, (pilot.time / BenchmarkFlight.SECONDS).toInt() + 1,
+                    labelCount, labelNanos / 1e6 / max(1, labelFrames)))
+                labelNanos = 0
+                labelFrames = 0
+            }
         }
     }
 
@@ -275,6 +293,28 @@ class BenchmarkRenderer(
         GLES30.glUniform1f(finish.at("uRidgeShade"), scene.ridgeShade)
         GLES30.glUniform1i(finish.at("uLine"), max(1, (min(width, height) / 600f).toInt()))
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+    }
+
+    /** 山名の札を、仕上げた画面に重ねる。 */
+    private fun drawLabels(camera: DroneCamera) {
+        val labels = labels ?: return
+        val began = Debug.threadCpuTimeNanos()
+        val sprites = labels.sprites(camera, width, height, seconds)
+        labelNanos += Debug.threadCpuTimeNanos() - began
+        labelFrames++
+        labelCount = sprites.size / 3
+        if (sprites.isEmpty()) return
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glUseProgram(sprite.id)
+        GLES30.glBindVertexArray(empty)
+        for (s in sprites) {
+            bind(0, s.texture, sprite.at("uImage"))
+            GLES30.glUniform4f(sprite.at("uRect"), s.left / width * 2 - 1, 1 - s.top / height * 2, s.right / width * 2 - 1, 1 - s.bottom / height * 2)
+            GLES30.glUniform4fv(sprite.at("uTint"), 1, s.color, 0)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        }
+        GLES30.glDisable(GLES30.GL_BLEND)
     }
 
     private fun Program.vector(name: String, v: DoubleArray, scale: Double = 1.0) =
@@ -376,6 +416,23 @@ class BenchmarkRenderer(
                 at = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
                 gl_Position = vec4(at, 0.0, 1.0);
             }"""
+
+        // 札の絵。uRect は左・上・右・下。
+        const val SPRITE_VERTEX = """#version 300 es
+            uniform vec4 uRect;
+            out vec2 at;
+            void main() {
+                at = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+                gl_Position = vec4(mix(uRect.xy, uRect.zw, at), 0.0, 1.0);
+            }"""
+
+        const val SPRITE_FRAGMENT = """#version 300 es
+            precision mediump float;
+            in vec2 at;
+            uniform sampler2D uImage;
+            uniform vec4 uTint;
+            out vec4 color;
+            void main() { color = texture(uImage, at) * uTint; }"""
 
         // 空。地平線より下は、いちばん低い所の色にする。
         const val SKY_FRAGMENT = """#version 300 es

@@ -571,7 +571,9 @@ struct DialView: View {
                     Spacer()
                     Button {
                         model.fling.stop()
-                        benchmark = FlightBenchmark(image: image, headingDeg: panoramaHeading, tone: panoramaTone)
+                        benchmark = FlightBenchmark(image: image, headingDeg: panoramaHeading, tone: panoramaTone,
+                                                    mountains: ([model.summit].compactMap { $0 } + model.mountains).map(\.mountain), maxPeaks: model.settings.maxPeaks,
+                                                    textScale: model.settings.textScale)
                     } label: {
                         BenchmarkButtonLabel(systemImage: "play.fill", color: modeButtonIconColor)
                     }

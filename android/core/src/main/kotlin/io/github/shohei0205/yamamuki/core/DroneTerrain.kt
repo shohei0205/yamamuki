@@ -3,9 +3,13 @@
 
 package io.github.shohei0205.yamamuki.core
 
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * 飛行ベンチマーク([BenchmarkFlight])で描く地形。眺望の格子([PanoramaGrid])を、GPU で立体として描けるように、
@@ -105,6 +109,50 @@ class DroneTerrain(rings: List<PanoramaRing>, heights: List<FloatArray>) {
 
     /** 地面の標高(m)。 */
     fun groundM(east: Double, north: Double): Double = TerrainPanorama.surfaceM(grid.heightAt(east / 1000, north / 1000))
+
+    /** 中心から東・北へ何 m かと、標高(m)。 */
+    data class Spot(val east: Double, val north: Double, val altitudeM: Double)
+
+    /** 山の札を付ける地点。山データの位置と標高は、地形の山頂と少しずれるので、まわりのいちばん高い所にする。 */
+    fun summit(east: Double, north: Double): Spot {
+        var best = Spot(east, north, groundM(east, north))
+        val step = grid.stepAt(east / 1000, north / 1000) * 1000
+        // 遠くの粗い段では、隣の山まで移らないよう 1 点の間隔まで。
+        val reach = max(80.0, min(step, 250.0))
+        for (i in -4..4) {
+            for (j in -4..4) {
+                val e = east + i / 4.0 * reach
+                val n = north + j / 4.0 * reach
+                val z = groundM(e, n)
+                if (z > best.altitudeM) best = Spot(e, n, z)
+            }
+        }
+        return best
+    }
+
+    /** 山頂 [summit] が、まわり 1.5km の地面の平均より何 m 高いか。山名を出す順に使う。 */
+    fun reliefM(summit: Spot): Double {
+        val around = (0 until 16).sumOf { i -> groundM(summit.east + 1500 * sin(i * PI / 8), summit.north + 1500 * cos(i * PI / 8)) }
+        return max(0.0, summit.altitudeM - around / 16)
+    }
+
+    /** [camera] から [target] が、手前の地形に隠れずに見えるか。[slack] は、隠れても見えていることにする角度(ラジアン)。 */
+    fun isVisible(target: Spot, camera: DroneCamera, slack: Double = 0.0015): Boolean {
+        val dx = target.east - camera.east
+        val dy = target.north - camera.north
+        val flat = hypot(dx, dy)
+        if (flat < 1) return true
+        val slope = (target.altitudeM - camera.altitudeM - flat * flat * DroneCamera.DROP_PER_M2) / flat
+        // 山頂のまわりの格子の粗さで隠れたことにならないよう、手前で調べるのをやめる。
+        val end = flat - max(60.0, grid.stepAt(target.east / 1000, target.north / 1000) * 1500)
+        var d = 20.0
+        while (d < end) {
+            val ground = groundM(camera.east + dx * d / flat, camera.north + dy * d / flat)
+            if ((ground - camera.altitudeM - d * d * DroneCamera.DROP_PER_M2) / d > slope + slack) return false
+            d += max(20.0, d * 0.01)
+        }
+        return true
+    }
 
     /** 描くのに使う色と光。眺望([TerrainPanorama.render])と同じ見た目にするため、同じ値から作る。 */
     object Look {

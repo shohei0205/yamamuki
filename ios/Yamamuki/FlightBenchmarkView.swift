@@ -19,6 +19,9 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
         let width, height, triangles: Int
         let seconds: Double
         let lap: Int
+        /// 出している山名の数と、その計算にかかった 1 コマの時間(ミリ秒)。
+        let labels: Int
+        let labelMs: Double
     }
 
     /// 計測の集計。GPU の完了は別のスレッドで届く。
@@ -34,8 +37,11 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
 
     private struct Prepared: @unchecked Sendable {
         let renderer: DroneRenderer
+        let terrain: DroneTerrain
         let flight: BenchmarkFlight
     }
+
+    private struct FoundPeaks: @unchecked Sendable { let peaks: DronePeaks }
 
     @Published private(set) var snapshot: Snapshot?
     @Published private(set) var failed = false
@@ -45,6 +51,13 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
     private let image: PanoramaImage
     private let headingDeg: Double
     private let tone: PanoramaTone
+    private let mountains: [Mountain]
+    private let maxPeaks: Int
+    private let textScale: Double
+    private var labels: BenchmarkLabels?
+    /// 札を重ねない、計測欄・閉じるボタン・出典の、画面での位置。
+    private var covered: [String: PanoramaLabels.Area] = [:]
+    private var labelSeconds = 0.0, labelFrames = 0, labelCount = 0
     private var prepared: Prepared?
     private let meter = Meter()
     private let system = SystemMeter()
@@ -55,7 +68,11 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
     private var dragX: Double?
     private var reportedAt = 0.0
 
-    init(image: PanoramaImage, headingDeg: Double, tone: PanoramaTone) {
+    /// 山名を `mountains` から `maxPeaks` 件まで、文字の大きさ `textScale` で出す。
+    init(image: PanoramaImage, headingDeg: Double, tone: PanoramaTone, mountains: [Mountain], maxPeaks: Int, textScale: Double) {
+        self.mountains = mountains
+        self.maxPeaks = maxPeaks
+        self.textScale = textScale
         self.image = image
         self.headingDeg = headingDeg
         self.tone = tone
@@ -73,10 +90,16 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
                 }
                 return Prepared(
                     renderer: try DroneRenderer(terrain: terrain, cover: cover, texture: texture, tone: tone, oversample: 1),
-                    flight: BenchmarkFlight(headingDeg: heading) { terrain.groundM(east: $0, north: $1) })
+                    terrain: terrain, flight: BenchmarkFlight(headingDeg: heading) { terrain.groundM(east: $0, north: $1) })
             }.value
             prepared = made
             device = made.renderer.device
+            // 山頂を調べるのに時間がかかるので、飛行を始めてから山名を足す。
+            let mountains = mountains, latitude = image.latitude, longitude = image.longitude
+            let found = await Task.detached(priority: .userInitiated) {
+                FoundPeaks(peaks: DronePeaks(mountains, terrain: made.terrain, latitude: latitude, longitude: longitude))
+            }.value
+            labels = BenchmarkLabels(peaks: found.peaks, dark: tone.dark, textScale: textScale, maxCount: maxPeaks)
         } catch {
             fail(error)
         }
@@ -104,6 +127,11 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
 
     func toggle() { pilot.toggle() }
 
+    /// `key` の部品の画面での位置を覚え、山名の札を重ねないようにする。
+    func cover(_ key: String, _ frame: CGRect) {
+        covered[key] = PanoramaLabels.Area(left: frame.minX, top: frame.minY, right: frame.maxX, bottom: frame.maxY)
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
@@ -124,11 +152,20 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
             let camera = prepared.flight.camera(at: pilot.time, aspect: size.width / size.height, turnDeg: pilot.turnDeg)
             let commands = try renderer.makeCommands()
             try renderer.drawScene(camera, commands)
+            var sprites: [DroneRenderer.Sprite] = []
+            if let labels {
+                let started = CACurrentMediaTime()
+                sprites = try labels.sprites(camera, size: view.bounds.size, scale: size.width / view.bounds.width, time: seconds,
+                                             avoid: Array(covered.values), renderer: renderer)
+                labelSeconds += CACurrentMediaTime() - started
+                labelFrames += 1
+                labelCount = sprites.count / 3
+            }
             // 画面が空くのを待つ時間は、CPU の仕事に数えない。
             let waiting = CACurrentMediaTime()
             guard let drawable = view.currentDrawable else { return }
             let waited = CACurrentMediaTime() - waiting
-            try renderer.finish(camera, commands, to: drawable.texture)
+            try renderer.finish(camera, commands, to: drawable.texture, sprites: sprites)
             commands.present(drawable)
             commands.addCompletedHandler { [meter] in
                 let ms = ($0.gpuEndTime - $0.gpuStartTime) * 1000
@@ -146,7 +183,9 @@ private let logger = Logger(subsystem: "io.github.shohei0205.yamamuki", category
             if let value = meter.update({ $0.take() }) {
                 snapshot = Snapshot(meter: value, system: system.read(), width: renderer.width, height: renderer.height,
                                     triangles: renderer.triangles, seconds: seconds,
-                                    lap: Int(pilot.time / BenchmarkFlight.seconds) + 1)
+                                    lap: Int(pilot.time / BenchmarkFlight.seconds) + 1,
+                                    labels: labelCount, labelMs: labelSeconds * 1000 / Double(max(1, labelFrames)))
+                (labelSeconds, labelFrames) = (0, 0)
             }
         }
     }
@@ -232,23 +271,33 @@ struct FlightBenchmarkView: View {
             }
             VStack {
                 HStack(alignment: .top) {
-                    if let snapshot = benchmark.snapshot, !benchmark.failed { panel(snapshot) }
+                    if let snapshot = benchmark.snapshot, !benchmark.failed { panel(snapshot).background(cover("panel")) }
                     Spacer(minLength: 8)
                     Button(action: onClose) { BenchmarkButtonLabel(systemImage: "xmark", color: Color(white: 0.37)) }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Strings.text("common_close"))
                         .accessibilityIdentifier("benchmarkClose")
+                        .background(cover("close"))
                 }
                 Spacer()
                 HStack {
                     Spacer()
                     Text(attribution).font(.caption2.weight(.medium)).foregroundStyle(.white).shadow(color: .black, radius: 2)
                         .multilineTextAlignment(.trailing)
+                        .background(cover("credit"))
                 }
             }
             .padding(8)
         }
         .task { await benchmark.prepare() }
+    }
+
+    /// 部品の位置を `benchmark` に伝える、見えない背景。
+    private func cover(_ key: String) -> some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .global)
+            Color.clear.onAppear { benchmark.cover(key, frame) }.onChange(of: frame) { benchmark.cover(key, $0) }
+        }
     }
 
     private func panel(_ s: FlightBenchmark.Snapshot) -> some View {
@@ -259,6 +308,7 @@ struct FlightBenchmarkView: View {
             (Strings.text("benchmark_frame"), Strings.format("benchmark_frame_value", m.frameMs, m.worstMs)),
             (Strings.text("benchmark_gpu"), gpu ?? Strings.text("benchmark_unmeasured")),
             (Strings.text("benchmark_cpu"), Strings.format("benchmark_load_value", m.cpuMs, s.system.cpuPercent)),
+            (Strings.text("benchmark_labels"), Strings.format("benchmark_labels_value", s.labels, s.labelMs)),
             (Strings.text("benchmark_memory"), Strings.format("benchmark_memory_value", s.system.memoryMB)),
             (Strings.text("benchmark_thermal"), s.system.thermal),
             (Strings.text("benchmark_size"), Strings.format("benchmark_size_value", s.width, s.height, s.triangles / 10_000)),

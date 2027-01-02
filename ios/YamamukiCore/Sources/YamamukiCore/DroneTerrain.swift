@@ -78,6 +78,50 @@ public final class DroneTerrain: @unchecked Sendable {
     /// 地面の標高(m)。
     public func groundM(east: Double, north: Double) -> Double { TerrainPanorama.surfaceM(grid.heightAt(east / 1000, north / 1000)) }
 
+    /// 山の札を付ける地点。山データの位置と標高は、地形の山頂と少しずれるので、まわりのいちばん高い所にする。
+    public func summit(east: Double, north: Double) -> SIMD3<Double> {
+        var best = SIMD3(east, north, groundM(east: east, north: north))
+        let step = grid.stepAt(east / 1000, north / 1000) * 1000
+        // 遠くの粗い段では、隣の山まで移らないよう 1 点の間隔まで。
+        let reach = max(80, min(step, 250))
+        for i in -4...4 {
+            for j in -4...4 {
+                let e = east + Double(i) / 4 * reach, n = north + Double(j) / 4 * reach
+                let z = groundM(east: e, north: n)
+                if z > best.z { best = SIMD3(e, n, z) }
+            }
+        }
+        return best
+    }
+
+    /// 山頂 `summit` が、まわり 1.5km の地面の平均より何 m 高いか。山名を出す順に使う。
+    public func reliefM(_ summit: SIMD3<Double>) -> Double {
+        var sum = 0.0
+        for i in 0..<16 {
+            let angle = Double(i) * .pi / 8
+            sum += groundM(east: summit.x + 1500 * sin(angle), north: summit.y + 1500 * cos(angle))
+        }
+        return max(0, summit.z - sum / 16)
+    }
+
+    /// カメラから `target` が、手前の地形に隠れずに見えるか。
+    /// `slack` は、隠れても見えていることにする角度(ラジアン)。
+    public func isVisible(_ target: SIMD3<Double>, from camera: DroneCamera, slack: Double = 0.0015) -> Bool {
+        let dx = target.x - camera.east, dy = target.y - camera.north
+        let flat = hypot(dx, dy)
+        if flat < 1 { return true }
+        let slope = (target.z - camera.altitudeM - flat * flat * DroneCamera.dropPerM2) / flat
+        // 山頂のまわりの格子の粗さで隠れたことにならないよう、手前で調べるのをやめる。
+        let end = flat - max(60, grid.stepAt(target.x / 1000, target.y / 1000) * 1500)
+        var d = 20.0
+        while d < end {
+            let ground = groundM(east: camera.east + dx * d / flat, north: camera.north + dy * d / flat)
+            if (ground - camera.altitudeM - d * d * DroneCamera.dropPerM2) / d > slope + slack { return false }
+            d += max(20, d * 0.01)
+        }
+        return true
+    }
+
     /// 描くのに使う色と光。眺望(`TerrainPanorama.render`)と同じ見た目にするため、同じ値から作る。
     public struct Look: Sendable {
         /// 標高 `lutStepM` ごとの地面の色(0xAARRGGBB)。地表データが無いとき・森林でない所・森林の順に `lutSize` 個ずつ。
@@ -128,50 +172,6 @@ extension DroneTerrain {
                 if let last = rings.last, last.stepKm >= next.stepKm - 1e-9 { rings.removeLast() }
                 rings.append(next)
             }
-    }
-
-    /// 山の札を付ける地点。山データの位置と標高は、地形の山頂と少しずれるので、まわりのいちばん高い所にする。
-    public func summit(east: Double, north: Double) -> SIMD3<Double> {
-        var best = SIMD3(east, north, groundM(east: east, north: north))
-        let step = grid.stepAt(east / 1000, north / 1000) * 1000
-        // 遠くの粗い段では、隣の山まで移らないよう 1 点の間隔まで。
-        let reach = max(80, min(step, 250))
-        for i in -4...4 {
-            for j in -4...4 {
-                let e = east + Double(i) / 4 * reach, n = north + Double(j) / 4 * reach
-                let z = groundM(east: e, north: n)
-                if z > best.z { best = SIMD3(e, n, z) }
-            }
-        }
-        return best
-    }
-
-    /// 山頂 `summit` が、まわり 1.5km の地面の平均より何 m 高いか。山名を出す順に使う。
-    public func reliefM(_ summit: SIMD3<Double>) -> Double {
-        var sum = 0.0
-        for i in 0..<16 {
-            let angle = Double(i) * .pi / 8
-            sum += groundM(east: summit.x + 1500 * sin(angle), north: summit.y + 1500 * cos(angle))
-        }
-        return max(0, summit.z - sum / 16)
-    }
-
-    /// カメラから `target` が、手前の地形に隠れずに見えるか。
-    /// `slack` は、隠れても見えていることにする角度(ラジアン)。
-    public func isVisible(_ target: SIMD3<Double>, from camera: DroneCamera, slack: Double = 0.0015) -> Bool {
-        let dx = target.x - camera.east, dy = target.y - camera.north
-        let flat = hypot(dx, dy)
-        if flat < 1 { return true }
-        let slope = (target.z - camera.altitudeM - flat * flat * DroneCamera.dropPerM2) / flat
-        // 山頂のまわりの格子の粗さで隠れたことにならないよう、手前で調べるのをやめる。
-        let end = flat - max(60, grid.stepAt(target.x / 1000, target.y / 1000) * 1500)
-        var d = 20.0
-        while d < end {
-            let ground = groundM(east: camera.east + dx * d / flat, north: camera.north + dy * d / flat)
-            if (ground - camera.altitudeM - d * d * DroneCamera.dropPerM2) / d > slope + slack { return false }
-            d += max(20, d * 0.01)
-        }
-        return true
     }
 }
 #endif

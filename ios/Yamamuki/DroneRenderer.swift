@@ -20,6 +20,13 @@ final class DroneRenderer {
     /// 描く三角形の数。
     var triangles: Int { levels.reduce(0) { $0 + $1.count } / 3 }
 
+    /// 仕上げた画面に重ねる絵。`rect` の単位は画素。`tint` は絵に掛ける、透明度を掛けた色。
+    struct Sprite {
+        let texture: MTLTexture
+        let rect: CGRect
+        let tint: SIMD4<Float>
+    }
+
     private struct Level {
         let heights: MTLBuffer
         let covers: MTLBuffer
@@ -32,7 +39,7 @@ final class DroneRenderer {
 
     let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let terrainPipeline, skyPipeline, finishPipeline: MTLRenderPipelineState
+    private let terrainPipeline, skyPipeline, finishPipeline, spritePipeline: MTLRenderPipelineState
     private let depthWrite: MTLDepthStencilState
     private let levels: [Level]
     private let lut: MTLTexture
@@ -82,18 +89,24 @@ final class DroneRenderer {
         self.device = device
         queue = try need(device.makeCommandQueue(), "queue")
         let library = try device.makeLibrary(source: Self.shaders, options: nil)
-        func pipeline(_ vertex: String, _ fragment: String, targets: [MTLPixelFormat], depth: Bool) throws -> MTLRenderPipelineState {
+        func pipeline(_ vertex: String, _ fragment: String, targets: [MTLPixelFormat], depth: Bool, blend: Bool = false) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
             d.fragmentFunction = library.makeFunction(name: fragment)
             for (i, format) in targets.enumerated() { d.colorAttachments[i].pixelFormat = format }
             if depth { d.depthAttachmentPixelFormat = .depth32Float }
+            if blend {
+                d.colorAttachments[0].isBlendingEnabled = true
+                d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                d.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
             return try device.makeRenderPipelineState(descriptor: d)
         }
         let scene: [MTLPixelFormat] = [.bgra8Unorm, .r32Float]
         terrainPipeline = try pipeline("terrainVertex", "terrainFragment", targets: scene, depth: true)
         skyPipeline = try pipeline("screenVertex", "skyFragment", targets: scene, depth: true)
         finishPipeline = try pipeline("screenVertex", oversample == 1 ? "liveFragment" : "finishFragment", targets: [.bgra8Unorm], depth: false)
+        spritePipeline = try pipeline("spriteVertex", "spriteFragment", targets: [.bgra8Unorm], depth: false, blend: true)
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .greater
         d.isDepthWriteEnabled = true
@@ -149,6 +162,19 @@ final class DroneRenderer {
         d.usage = usage
         d.storageMode = shared ? .shared : .private
         return device.makeTexture(descriptor: d)
+    }
+
+    /// `draw` で描いた、幅 `width`・高さ `height` 画素の絵。座標は左上が原点。
+    func image(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let cg = try Self.need(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info), "sprite")
+        cg.translateBy(x: 0, y: CGFloat(height))
+        cg.scaleBy(x: 1, y: -1)
+        draw(cg)
+        let out = try Self.need(Self.texture(device, width, height, .bgra8Unorm, usage: .shaderRead, shared: true), "sprite")
+        out.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: try Self.need(cg.data, "sprite"), bytesPerRow: width * 4)
+        return out
     }
 
     /// 出す大きさを変える。描く前に 1 度は呼ぶ。
@@ -259,8 +285,8 @@ final class DroneRenderer {
         scene.endEncoding()
     }
 
-    /// 描いた地形に稜線の線を引き、`output` に写す。
-    func finish(_ camera: DroneCamera, _ commands: MTLCommandBuffer, to output: MTLTexture) throws {
+    /// 描いた地形に稜線の線を引いて `output` に写し、`sprites` を順に重ねる。
+    func finish(_ camera: DroneCamera, _ commands: MTLCommandBuffer, to output: MTLTexture, sprites: [Sprite] = []) throws {
         var u = uniforms(camera)
         let size = MemoryLayout<Uniforms>.stride
         let pass = MTLRenderPassDescriptor()
@@ -276,6 +302,15 @@ final class DroneRenderer {
         last.setFragmentTexture(color, index: 0)
         last.setFragmentTexture(distance, index: 1)
         last.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        if !sprites.isEmpty { last.setRenderPipelineState(spritePipeline) }
+        for s in sprites {
+            let w = Double(width), h = Double(height)
+            var values = [SIMD4<Float>(Float(s.rect.minX / w * 2 - 1), Float(1 - s.rect.minY / h * 2),
+                                       Float(s.rect.maxX / w * 2 - 1), Float(1 - s.rect.maxY / h * 2)), s.tint]
+            last.setVertexBytes(&values, length: 32, index: 0)
+            last.setFragmentTexture(s.texture, index: 0)
+            last.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
         last.endEncoding()
     }
 
@@ -315,6 +350,23 @@ final class DroneRenderer {
             c = mix(c, u.sky[i].rgb, saturate((angle - u.sky[i - 1].w) / (u.sky[i].w - u.sky[i - 1].w)));
         }
         return { float4(c, 1), 1e9 };
+    }
+
+    struct Sprite {
+        float4 position [[position]];
+        float2 at;
+        float4 tint;
+    };
+
+    // 重ねる絵。values は、左・上・右・下と、掛ける色。
+    vertex Sprite spriteVertex(uint id [[vertex_id]], constant float4 *values [[buffer(0)]]) {
+        float2 at = float2(id & 1, id >> 1);
+        return { float4(mix(values[0].xy, values[0].zw, at), 0, 1), at, values[1] };
+    }
+
+    fragment float4 spriteFragment(Sprite in [[stage_in]], texture2d<float> image [[texture(0)]]) {
+        constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+        return image.sample(smooth, in.at) * in.tint;
     }
 
     struct Ground {

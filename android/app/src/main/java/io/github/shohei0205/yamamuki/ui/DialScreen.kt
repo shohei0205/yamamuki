@@ -1307,7 +1307,9 @@ fun DialScreen(
             RoundMapButton(
                 onClick = {
                     stopMapMotion()
-                    benchmark = BenchmarkStart(panoramaImage, panoramaHeading(), panoramaTone)
+                    benchmark = BenchmarkStart(
+                        panoramaImage, panoramaHeading(), panoramaTone, (listOfNotNull(state.summit) + state.mountains).map { it.mountain }, state.settings.maxPeaks, state.settings.textScale,
+                    )
                 },
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = DialGeometry.CHART_TOP_DP.dp + 8.dp, end = 8.dp).size(44.dp),
                 iconColor = MODE_BUTTON_ICON_COLOR,

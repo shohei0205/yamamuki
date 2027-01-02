@@ -135,9 +135,7 @@ public struct DroneFlight: Sendable {
 
     /// 地点 `from` から見た、東・北への距離(m)。`TerrainPanorama.ringPoints` の逆の計算。
     public static func local(_ latitude: Double, _ longitude: Double, from: (lat: Double, lon: Double)) -> SIMD2<Double> {
-        let d = GeoMath.distanceKm(from.lat, from.lon, latitude, longitude) * 1000
-        let b = radians(GeoMath.bearingDeg(from.lat, from.lon, latitude, longitude))
-        return SIMD2(d * sin(b), d * cos(b))
+        GeoMath.localM(latitude, longitude, from: from)
     }
 
     /// `time` 秒のカメラ。範囲の外の時刻では、始めと終わりのカメラを返す。

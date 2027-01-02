@@ -1190,6 +1190,28 @@
         }
       }
     },
+    "benchmark_labels": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "山名"
+          }
+        }
+      }
+    },
+    "benchmark_labels_value": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$ld件・%2$.1fms"
+          }
+        }
+      }
+    },
     "benchmark_load_value": {
       "extractionState": "manual",
       "localizations": {

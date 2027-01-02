@@ -38,15 +38,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -61,6 +65,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.core.BenchmarkFlight
 import io.github.shohei0205.yamamuki.core.BenchmarkPilot
+import io.github.shohei0205.yamamuki.core.DronePeaks
+import io.github.shohei0205.yamamuki.core.Mountain
+import io.github.shohei0205.yamamuki.core.PanoramaLabels
 import io.github.shohei0205.yamamuki.core.PanoramaTone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -68,8 +75,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
-/** 飛行ベンチマークを始めたときの眺望と、見ていた方位(°)・空の色。 */
-class BenchmarkStart(val image: PanoramaImage, val headingDeg: Double, val tone: PanoramaTone)
+/** 飛行ベンチマークを始めたときの眺望と、見ていた方位(°)・空の色。山名を [mountains] から [maxPeaks] 件まで、文字の大きさ [textScale] で出す。 */
+class BenchmarkStart(
+    val image: PanoramaImage,
+    val headingDeg: Double,
+    val tone: PanoramaTone,
+    val mountains: List<Mountain>,
+    val maxPeaks: Int,
+    val textScale: Float,
+)
 
 /**
  * 飛行ベンチマークの画面。眺望の地点のまわりを回り込む飛行([BenchmarkFlight])を、閉じるまで繰り返し描き、性能を重ねて出す。
@@ -94,12 +108,32 @@ fun BenchmarkScreen(start: BenchmarkStart, attributions: List<String>, insets: W
             system = withContext(Dispatchers.Default) { meter.read() }
         }
     }
+    val density = LocalDensity.current
+    // 札を重ねない、計測欄と閉じるボタンと出典。
+    val covered = remember(start) { mutableStateMapOf<String, PanoramaLabels.Area>() }
+    fun Modifier.covers(key: String) = onGloballyPositioned {
+        val b = it.boundsInRoot()
+        val d = density.density.toDouble()
+        covered[key] = PanoramaLabels.Area(b.left / d, b.top / d, b.right / d, b.bottom / d)
+    }
     // 下の画面の操作に触れないよう、タップを受け止める。
     Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } }) {
         val ready = scene
         if (ready != null && !failed) {
-            val view = remember(ready) {
-                BenchmarkView(context, BenchmarkRenderer(ready, { s -> snapshot = s }, { failed = true }))
+            val renderer = remember(ready) { BenchmarkRenderer(ready, { s -> snapshot = s }, { failed = true }) }
+            val view = remember(ready) { BenchmarkView(context, renderer) }
+            // 山頂を調べるのに時間がかかるので、飛行を始めてから山名を足す。
+            LaunchedEffect(ready) {
+                val labels = withContext(Dispatchers.Default) {
+                    val peaks = DronePeaks(start.mountains, ready.terrain, start.image.latitude, start.image.longitude)
+                    with(density) {
+                        BenchmarkLabels(peaks, start.tone.dark, this.density, (13 * start.textScale).sp.toPx(), (14 * start.textScale).sp.toPx(), start.maxPeaks)
+                    }
+                }
+                snapshotFlow { covered.values.toList() }.collect {
+                    labels.avoid = it
+                    renderer.labels = labels
+                }
             }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             DisposableEffect(view, lifecycle) {
@@ -141,12 +175,12 @@ fun BenchmarkScreen(start: BenchmarkStart, attributions: List<String>, insets: W
                 Text(stringResource(message), color = Color.White, modifier = Modifier.align(Alignment.Center).panel())
             }
             snapshot?.takeUnless { failed }?.let {
-                BenchmarkPanel(it, system, ready?.triangles ?: 0, Modifier.align(Alignment.TopStart).padding(8.dp))
+                BenchmarkPanel(it, system, ready?.triangles ?: 0, Modifier.align(Alignment.TopStart).padding(8.dp).covers("panel"))
             }
-            RoundMapButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(44.dp)) {
+            RoundMapButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).covers("close").size(44.dp)) {
                 Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close))
             }
-            Column(Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalAlignment = Alignment.End) {
+            Column(Modifier.align(Alignment.BottomEnd).padding(8.dp).covers("credit"), horizontalAlignment = Alignment.End) {
                 val style = MaterialTheme.typography.labelSmall.copy(
                     color = Color.White, fontWeight = FontWeight.Medium, shadow = Shadow(Color.Black.copy(alpha = 0.9f), blurRadius = 6f),
                 )
@@ -172,6 +206,7 @@ private fun BenchmarkPanel(snapshot: BenchmarkRenderer.Snapshot, system: SystemL
         R.string.benchmark_gpu to
             if (gpuMs != null && gpuPercent != null) stringResource(R.string.benchmark_load_value, gpuMs, gpuPercent.roundToInt()) else none,
         R.string.benchmark_cpu to stringResource(R.string.benchmark_load_value, m.cpuMs, system?.cpuPercent ?: 0),
+        R.string.benchmark_labels to stringResource(R.string.benchmark_labels_value, snapshot.labels, snapshot.labelMs),
         R.string.benchmark_memory to stringResource(R.string.benchmark_memory_value, system?.memoryMb ?: 0),
         R.string.benchmark_thermal to (system?.thermal?.let { stringResource(it) } ?: none),
         R.string.benchmark_size to stringResource(R.string.benchmark_size_value, snapshot.width, snapshot.height, triangles / 10_000),
