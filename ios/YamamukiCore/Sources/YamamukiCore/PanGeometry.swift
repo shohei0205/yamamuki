@@ -48,18 +48,6 @@ public enum PanGeometry {
     public static let fanHoldMs = 1000
     public static let fanFadeMs = 2000
 
-    /// 眺望の視点から画面上の正面方向へ引いた線が地図の端に届くまでの移動量。下が正。
-    public static func bearingTip(_ heading: Double, halfWidth: Double, halfHeight: Double,
-                                  fromCenter: PlanOffset = PlanOffset(x: 0, y: 0)) -> PlanOffset {
-        let angle = heading * .pi / 180
-        let x = sin(angle)
-        let y = -cos(angle)
-        let width = halfWidth - (x < 0 ? -fromCenter.x : fromCenter.x)
-        let height = halfHeight - (y < 0 ? -fromCenter.y : fromCenter.y)
-        let scale = max(abs(x) / max(1, width), abs(y) / max(1, height))
-        return PlanOffset(x: x / scale, y: y / scale)
-    }
-
     /// 北が上とみなす角度の幅。
     public static let northUpToleranceDeg = 0.5
 

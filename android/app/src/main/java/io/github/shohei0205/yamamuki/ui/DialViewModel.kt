@@ -6,6 +6,7 @@ package io.github.shohei0205.yamamuki.ui
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.YamamukiApp
@@ -68,6 +69,8 @@ data class GeoPoint(
     val gpsAltitude: GpsAltitude? = null,
 )
 
+enum class SettingsPage { GENERAL, SURFACE_DATA }
+
 data class DialUiState(
     /** 表示範囲の基準の地点。ヘディングアップ中は現在地、手動位置モードでは利用者が動かした地点。 */
     val location: GeoPoint? = null,
@@ -123,9 +126,14 @@ data class DialUiState(
     val peakDataList: PeakDataListUiState? = null,
     /** 山の検索画面の状態。開いていなければ null。 */
     val search: SearchUiState? = null,
+    val settingsPage: SettingsPage? = null,
+    /** 地図を隠している間の最新の現在地。検索結果の距離にはすぐ使う。 */
+    val pendingLocation: GeoPoint? = null,
     /** 保存している山データにある山のグループ(名前順)。読み込むまでは null。 */
     val peakGroups: List<TagGroup>? = null,
 ) {
+    val mapPaused: Boolean get() = settingsPage != null || search != null
+
     /** 双眼鏡の位置で、山までの距離と方位の基準。検索位置モードでは選んだ山頂(高さは山頂の標高)、それ以外は現在地。 */
     val observer: GeoPoint?
         get() = viewpoint?.let { GeoPoint(it.latitude, it.longitude, it.elevationM ?: 0.0, it.elevationM) } ?: gpsLocation
@@ -189,7 +197,10 @@ val DialUiState.peakDataMissing: Boolean
     get() = settings.peakDataAsked && peakData == null && !peakDataUpdating && peakDataOffer == null
 
 /** 現在地と表示範囲に応じて保存済みの山データを読み、方位盤に出す山の一覧を保つ。全国の山データの取得も受け持つ。 */
-class DialViewModel(application: Application) : AndroidViewModel(application) {
+class DialViewModel(
+    application: Application,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
+) : AndroidViewModel(application) {
     private val app = application as YamamukiApp
     private val appSettings = app.settings
     private val cacheManager = app.cacheManager
@@ -199,6 +210,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
             val store = app.peakDataStores.of(it.peakDataset)
             DialUiState(
                 settings = it,
+                settingsPage = savedState["settingsPage"],
                 rangeKm = it.initialRangeKm.toDouble(),
                 peakData = store.load(),
                 peakDataUpdateFound = store.updateFound(),
@@ -271,7 +283,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
             appSettings.settings.collect { s ->
                 _state.update { it.copy(settings = s) }
                 // 眺望を出したまま「眺望の距離」を延ばしたら、遠くの山も読み込む。
-                if (_state.value.panorama && fetchRadiusKm() > fetchedRadiusKm) fetch()
+                if (!state.value.mapPaused && state.value.panorama && fetchRadiusKm() > fetchedRadiusKm) fetch()
             }
         }
         refreshPeakGroups()
@@ -321,9 +333,13 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         // GPS とネットワーク位置が交互に届くと、高さを持たない位置で標高の表示が消えたり出たりする。
         // 高さが無い位置では直前の標高を引き継ぐ(表示だけ。gpsAltitude は引き継がない)。
         val point = if (newPoint.mslAltitudeM == null) {
-            newPoint.copy(mslAltitudeM = _state.value.gpsLocation?.mslAltitudeM)
+            newPoint.copy(mslAltitudeM = (_state.value.pendingLocation ?: _state.value.gpsLocation)?.mslAltitudeM)
         } else {
             newPoint
+        }
+        if (state.value.mapPaused) {
+            _state.update { it.copy(pendingLocation = point) }
+            return
         }
         _state.update {
             // 手動位置モードでは表示範囲を動かさず、双眼鏡と山までの距離だけを現在地に合わせる。
@@ -406,7 +422,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     fun showFromMountain(mountain: Mountain, headingDeg: Double, canvasHeight: Double) {
         northUpJob?.cancel()
         manualBeforePanorama = null
-        closeSearch()
+        clearSearch()
         val heading = state.value.lockedHeading ?: headingDeg
         // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
         val viewport = if (state.value.panorama) MapCenter(mountain.latitude, mountain.longitude) else PanGeometry.centeredViewport(
@@ -418,6 +434,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         fetchedCenter = null
         _state.update {
             it.copy(
+                search = null, gpsLocation = it.pendingLocation ?: it.gpsLocation, pendingLocation = null,
                 viewpoint = mountain, location = GeoPoint(viewport.latitude, viewport.longitude),
                 exploring = true, returning = false, lockedHeading = heading,
             ).withPeaksAt(GeoPoint(mountain.latitude, mountain.longitude))
@@ -457,19 +474,63 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         resetCenter(compassHeading)
     }
 
+    private var settingsAtPause = state.value.settings
+    private var groupsAtPause = state.value.peakGroups
+
+    private fun pauseMap() {
+        settingsAtPause = state.value.settings
+        groupsAtPause = state.value.peakGroups
+        northUpJob?.cancel()
+        if (fetchJob?.isActive == true) {
+            fetchJob?.cancel()
+            fetchedCenter = null
+        }
+    }
+
+    private fun resumeMap() {
+        _state.update { s ->
+            val gps = s.pendingLocation ?: s.gpsLocation
+            // 設定を変えずに戻ったときは、手動で拡大した範囲も山の一覧も使い回す。
+            val rangeChanged = settingsAtPause.initialRangeKm != s.settings.initialRangeKm
+            val filterChanged = settingsAtPause.minElevationM != s.settings.minElevationM ||
+                settingsAtPause.peakGroups != s.settings.peakGroups || groupsAtPause != s.peakGroups
+            val resumed = s.copy(
+                rangeKm = if (rangeChanged) s.settings.initialRangeKm.toDouble() else s.rangeKm,
+                settingsPage = null, search = null, pendingLocation = null, gpsLocation = gps,
+                location = if (s.exploring) s.location else gps ?: s.location,
+            )
+            val observer = resumed.observer
+            if (observer != null && (filterChanged || observer != s.observer)) resumed.withPeaksAt(observer) else resumed
+        }
+        fetchForViewport()
+    }
+
+    fun openSettings(page: SettingsPage = SettingsPage.GENERAL) {
+        pauseMap()
+        savedState["settingsPage"] = page
+        _state.update { it.copy(settingsPage = page, loading = false, checkingCoverage = false) }
+    }
+
+    fun closeSettings() {
+        if (state.value.settingsPage == SettingsPage.GENERAL) closePeakDataList()
+        savedState.remove<SettingsPage>("settingsPage")
+        resumeMap()
+    }
+
     /** 山の検索画面を開き、端末に保存している山を読み込む。 */
     fun openSearch() {
+        if (state.value.search == null) pauseMap()
         searchJob?.cancel()
         if (state.value.search == null) searchQuery = ""
         val selected = state.value.settings.peakGroups
         val ready = searchIndex?.takeIf { it.selected == selected }
         if (ready != null) {
-            _state.update { it.copy(search = SearchUiState(loading = false, groups = ready.groups)) }
+            _state.update { it.copy(loading = false, checkingCoverage = false, search = SearchUiState(loading = false, groups = ready.groups)) }
             if (searchQuery.isNotEmpty()) runSearch()
             return
         }
         searchIndex = null
-        _state.update { it.copy(search = SearchUiState()) }
+        _state.update { it.copy(loading = false, checkingCoverage = false, search = SearchUiState()) }
         searchJob = viewModelScope.launch {
             val list = nationwideMountains()
             val all = list.await()
@@ -495,15 +556,21 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 検索画面を閉じる。次回のために検索用の索引だけ残す。 */
     fun closeSearch() {
+        if (state.value.search == null) return
+        clearSearch()
+        resumeMap()
+    }
+
+    // 山を選んだ場合は、元の場所の山を読み直さず選んだ山頂へ移る。
+    private fun clearSearch() {
         searchJob?.cancel()
         searchQuery = ""
-        _state.update { it.copy(search = null) }
     }
 
     private fun runSearch() {
         val index = searchIndex?.index ?: return
         // 並びは実際の現在地から近い順(検索位置モードでも山頂からではなく現在地から)。
-        val here = _state.value.gpsLocation
+        val here = _state.value.pendingLocation ?: _state.value.gpsLocation
         val results = index.search(searchQuery, here?.latitude, here?.longitude)
         _state.update { s -> s.search?.let { s.copy(search = it.copy(results = results)) } ?: s }
     }
@@ -685,8 +752,8 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         if (after.minElevationM != before.minElevationM || after.peakGroups != before.peakGroups) {
             _state.value.observer?.let { here -> _state.update { it.withPeaksAt(here) } }
         }
-        // 起動時の範囲を変えたら、試しやすいよう今の表示にもすぐ反映する。
-        if (after.initialRangeKm != before.initialRangeKm) {
+        // 設定画面を開いている間は、閉じたときに最後に選んだ範囲を反映する。
+        if (!state.value.mapPaused && after.initialRangeKm != before.initialRangeKm) {
             _state.update { it.copy(rangeKm = after.initialRangeKm.toDouble()) }
             if (useNationwide != requestedNationwide || fetchRadiusKm() > fetchedRadiusKm) fetch()
         }
@@ -701,7 +768,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun onDatasetChanged() {
         fetchJob?.cancel()
-        closeSearch()
+        clearSearch()
         discardMountainList()
         mapPeaks = null
         peaks = emptyList()
@@ -709,7 +776,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         val store = store()
         _state.update {
             it.copy(
-                peakData = store.load(), peakDataUpdateFound = store.updateFound(), peakDataNotice = null,
+                search = null, peakData = store.load(), peakDataUpdateFound = store.updateFound(), peakDataNotice = null,
                 viewpoint = null, mountains = emptyList(), summit = null, peakGroups = null,
             )
         }
@@ -917,19 +984,20 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
     private fun reloadFromCache() {
         discardMountainList()
         if (state.value.search != null) openSearch()
+        loadedNationwide = false
         mapPeaks = null
-        val here = _state.value.location ?: return
-        val radius = readRadiusKm()
-        viewModelScope.launch {
-            loadPeaks(here, radius, finishLoading = false)
-        }
+        fetch(background = true)
     }
 
     /**
      * 今の表示範囲の山を、保存済みのデータから読み込む。方位盤からは通信しない
      * (山データは初回の問い合わせか設定画面で、yamamuki-data から全国分をまとめて取得する)。
      */
-    private fun fetch() {
+    private fun fetch(background: Boolean = false) {
+        if (state.value.mapPaused) {
+            fetchedCenter = null
+            return
+        }
         val here = _state.value.location ?: return
         val radius = readRadiusKm()
         requestedNationwide = useNationwide
@@ -938,10 +1006,10 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         fetchJob?.cancel()
         fetchJob = viewModelScope.launch {
             val checking = useNationwide && loadedNationwide
-            _state.update { it.copy(loading = !checking, checkingCoverage = checking) }
+            _state.update { it.copy(loading = !background && !checking, checkingCoverage = !background && checking) }
             // 全国分の初回読み込みは地図の中心に依存しないので、スクロールの停止を待たない。
-            if (_state.value.exploring && (!useNationwide || checking)) delay(250)
-            loadPeaks(here, radius, finishLoading = true)
+            if (!background && _state.value.exploring && (!useNationwide || checking)) delay(250)
+            loadPeaks(here, radius)
             if (useNationwide && !checking && loadedNationwide) fetchForViewport()
         }
     }
@@ -950,7 +1018,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
      * [here] から [radius] の範囲の山を保存済みのデータから読み、方位盤に出す候補にする(通信はしない)。
      * DB からの変換と、地図の中心・双眼鏡からの距離や方位の計算は画面のスレッドから外す。
      */
-    private suspend fun loadPeaks(here: GeoPoint, radius: Double, finishLoading: Boolean) {
+    private suspend fun loadPeaks(here: GeoPoint, radius: Double) {
         val source = repository
         val before = _state.value
         val eye = before.observer ?: here
@@ -958,7 +1026,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
         val ignoreMissing = PeakData.ignoresMissing(here.latitude, here.longitude)
         val box = BoundingBox.around(here.latitude, here.longitude, radius)
         // 移動で変わるのは未取得区画の有無だけ。保存データの更新時は全国分も読み直す。
-        if (nationwide && loadedNationwide && finishLoading) {
+        if (nationwide && loadedNationwide) {
             val missing = withContext(Dispatchers.Default) { source.isIncomplete(box, ignoreMissing) }
             _state.update { it.copy(incomplete = missing, loading = false, checkingCoverage = false) }
             return
@@ -987,7 +1055,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
                 current.settings.peakGroups == before.settings.peakGroups && current.peakGroups == before.peakGroups
             val ready = if (same) prepared else current.withPeaksAt(point)
             current.copy(mountains = ready.mountains, summit = ready.summit, incomplete = prepared.incomplete,
-                loading = !finishLoading && current.loading, checkingCoverage = !finishLoading && current.checkingCoverage)
+                loading = false, checkingCoverage = false)
         }
     }
 
@@ -1112,7 +1180,7 @@ class DialViewModel(application: Application) : AndroidViewModel(application) {
 
     /** [p] から見た山の一覧と、山頂にいるならその山を入れた状態。 */
     private fun DialUiState.withPeaksAt(p: GeoPoint): DialUiState =
-        withNearby(peaks.map { it.seenFrom(p.latitude, p.longitude) })
+        if (mapPaused) this else withNearby(peaks.map { it.seenFrom(p.latitude, p.longitude) })
 
     private fun DialUiState.withNearby(all: List<NearbyMountain>): DialUiState {
         val summit = summitAt(all)

@@ -26,10 +26,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.shohei0205.yamamuki.core.OnlineSurface
 import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
-import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
 import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
+import io.github.shohei0205.yamamuki.core.MapCoverage
 import io.github.shohei0205.yamamuki.core.SurfaceTile
 import io.github.shohei0205.yamamuki.core.SurfaceTileCache
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
@@ -59,6 +59,7 @@ class SurfaceImage(
     val tiles: List<MapTile>? = null,
     val drawTiles: List<MapTile>? = tiles,
     val zoom: Int? = null,
+    val coverage: MapCoverage? = null,
 )
 
 data class SurfaceLayers(
@@ -67,6 +68,7 @@ data class SurfaceLayers(
     val source: SurfaceRenderer? = null,
     val wider: SurfaceImage? = null,
     val connected: Boolean = false,
+    val underlay: SurfaceImage? = null,
 ) {
     val substitute get() = detail?.substitute == true
 }
@@ -162,10 +164,15 @@ interface SurfaceRenderer {
  * 地表データの SQLite から、方位盤に貼る画像を作る。SQLite は最初に画像を作るときに開く。
  * 詳細画像の完成を待たずに広域画像を作れるよう、読み取り専用の接続を分け、復号したタイルは共有する。
  */
-class FileSurfaceRenderer(file: File, datasetId: String, hillshade: Boolean) : SurfaceRenderer {
+class FileSurfaceRenderer(
+    private val file: File, private val datasetId: String, hillshade: Boolean, waterOnly: Boolean = false,
+) : SurfaceRenderer {
+    // 地図の下地は圏外用の地表と接続・キャッシュを分け、水域だけを読む。
+    internal fun mapUnderlay() = FileSurfaceRenderer(file, datasetId, hillshade = false, waterOnly = true)
+
     private val decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
-    private val wide = SurfaceImageReader(file, datasetId, hillshade, decoded)
-    private val detail = SurfaceImageReader(file, datasetId, hillshade, decoded)
+    private val wide = SurfaceImageReader(file, datasetId, hillshade, decoded, waterOnly)
+    private val detail = SurfaceImageReader(file, datasetId, hillshade, decoded, waterOnly)
 
     override suspend fun render(frame: SurfaceFrame) = detail.make(frame, SurfaceRaster.SIZE)
     override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int) = wide.make(frame, size)
@@ -220,13 +227,16 @@ private class SurfaceImageReader(
     private val datasetId: String,
     private val hillshade: Boolean,
     private val decoded: SurfaceTileCache<SurfaceRaster.TileLayers>,
+    private val waterOnly: Boolean,
 ) {
+    private val palette = if (waterOnly) SurfacePalette.MAP_UNDERLAY else SurfacePalette.DIAL
+
     private val mutex = Mutex()
     private var source: SurfaceTileSource? = null
 
     suspend fun make(frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = null): SurfaceImage? = mutex.withLock {
         withContext(Dispatchers.Default) {
-            val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
+            val source = source ?: SurfaceTileSource(file, datasetId, waterOnly).also { source = it }
             val preview = size != SurfaceRaster.SIZE
             val level = SurfaceRaster.chooseLevel(source.levels, frame, size, view) ?: return@withContext null
             val shade = source.shade.takeIf { hillshade }
@@ -244,14 +254,14 @@ private class SurfaceImageReader(
                 }
             }
             val pixels = if (view != null) {
-                SurfaceRaster.renderViewport(frame, level, SurfacePalette.DIAL, shade, view, ::load)
+                SurfaceRaster.renderViewport(frame, level, palette, shade, view, ::load)
             } else if (preview) {
                 SurfaceRaster.render(
-                    frame, level, SurfacePalette.DIAL, shade, size, sharpen = false,
+                    frame, level, palette, shade, size, sharpen = false,
                     checkCancellation = { coroutineContext.ensureActive() }, tile = ::load,
                 )
             } else {
-                SurfaceRaster.renderDetail(frame, level, SurfacePalette.DIAL, shade, size, ::load)
+                SurfaceRaster.renderDetail(frame, level, palette, shade, size, ::load)
             }
             coroutineContext.ensureActive()
             SurfaceImage(Bitmap.createBitmap(pixels, view?.width ?: size, view?.height ?: size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
@@ -269,7 +279,7 @@ internal fun paddedTile(center: Bitmap, neighbors: List<Bitmap?>): Bitmap {
     val side = OnlineSurface.TILE_PIXELS
     val result = Bitmap.createBitmap(side + 2, side + 2, Bitmap.Config.ARGB_8888)
     // 画面用タイルの透明な部分から、下の地図の文字や道路が透けないようにする。
-    result.eraseColor(0xFF000000.toInt() or PanoramaCover.DIAL_GROUND_RGB)
+    result.eraseColor(0xFF000000.toInt() or SurfacePalette.DIAL.ground)
     val canvas = Canvas(result)
     val src = Rect()
     val dst = Rect()
@@ -366,7 +376,8 @@ class OnlineSurfaceRenderer(
             recent = tiles + retained
             placed = next
             lastFrame = frame
-            SurfaceImage(null, frame, complete = complete, tiles = tiles, drawTiles = recent, zoom = keys.first().z)
+            SurfaceImage(null, frame, complete = complete, tiles = tiles, drawTiles = recent, zoom = keys.first().z,
+                coverage = MapCoverage(recent.associate { it.mesh.tile to it.mesh }))
         }
     }
 
@@ -465,6 +476,7 @@ class SubstitutingSurfaceRenderer(
     internal val offline: SurfaceRenderer,
     private val connected: () -> Boolean,
 ) : SurfaceRenderer {
+    internal val underlay = (offline as? FileSurfaceRenderer)?.mapUnderlay()
     override val previewRevision get() = map.previewRevision
     override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int): SurfaceImage? {
         if (!substitute) return map.preview(frame, false, size)
@@ -483,6 +495,7 @@ class SubstitutingSurfaceRenderer(
     override suspend fun close() {
         map.close()
         offline.close()
+        underlay?.close()
     }
 }
 
@@ -524,6 +537,7 @@ fun rememberSurfaceImage(
 ): SurfaceLayers? {
     // 地表の種類を変えたら、画像も捨てる。
     var image by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
+    var underlay by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
     var preview by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
     // 地表を切り替えるまで、最も広い下絵を 1 枚だけ残す。同じ広さなら新しい方を使う。
     var widest by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
@@ -556,6 +570,24 @@ fun rememberSurfaceImage(
     val view by rememberUpdatedState(
         if (centerLat != null && centerLon != null) Viewport(centerLat, centerLon, rangeKm) else null,
     )
+    val water = (renderer as? SubstitutingSurfaceRenderer)?.underlay
+    if (water != null && image?.substitute != true) {
+        // 通信を待たずに広域の下地を作り、移動中も範囲内なら使い回す。
+        LaunchedEffect(water) {
+            snapshotFlow { view }.conflate().collect { v ->
+                if (v == null) return@collect
+                val old = underlay?.frame
+                val next = SurfaceRaster.previewFrame(old, v.lat, v.lon, v.rangeKm) ?: return@collect
+                try {
+                    water.preview(next, false, SurfaceRaster.previewSizeForMove(old, next))?.let { underlay = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "地図の下地を読み込めませんでした", e)
+                }
+            }
+        }
+    }
     // 移動ごとに中断すると何も完成しない。作成中の要求は最新の位置だけ残す。
     LaunchedEffect(renderer) {
         if (renderer == null) return@LaunchedEffect
@@ -645,12 +677,12 @@ fun rememberSurfaceImage(
     // 下地が一時的に移動先の地図に替わっても、同じズームの画面用タイルは残す。
     val map = (renderer as? SubstitutingSurfaceRenderer)?.map ?: renderer
     if (background?.tiles != null && centerLat != null && centerLon != null &&
-        (image?.complete != true || SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) &&
-        !SurfaceRaster.needsRender(background.frame, centerLat, centerLon, rangeKm)
-    ) return SurfaceLayers(background, null, map, connected = connected && image?.tiles != null && background.zoom == onlineFrame?.onlineLevel?.z)
-    if (image?.tiles != null) return SurfaceLayers(image, null, map, connected = connected && image?.zoom == onlineFrame?.onlineLevel?.z)
+        SurfaceRaster.useMapPreview(image?.frame, image?.complete == true, background.frame, centerLat, centerLon, rangeKm)
+    ) return SurfaceLayers(background, null, map, underlay = underlay, connected = connected && image?.tiles != null && background.zoom == onlineFrame?.onlineLevel?.z)
+    if (image?.tiles != null) return SurfaceLayers(image, null, map, underlay = underlay, connected = connected && image?.zoom == onlineFrame?.onlineLevel?.z)
     val wider = widest?.takeIf { it !== background && it.substitute == (image?.substitute == true) }
-    return if (image == null && background == null) null else SurfaceLayers(image, background, renderer, wider)
+    if (image == null && background == null && underlay == null) return null
+    return SurfaceLayers(image, background, renderer, wider, underlay = underlay.takeUnless { image?.substitute == true })
 }
 
 @Composable

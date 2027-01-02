@@ -194,7 +194,7 @@
     <string name="peak_data_delete_message_in_use">現在使用中の山データです。削除すると再度ダウンロードするまで方位盤に山が表示されなくなります。</string>
     <string name="settings_section_about">このアプリについて</string>
     <string name="settings_version">バージョン %1$s</string>
-    <string name="settings_copyright">© 2026 The yamamuki Authors</string>
+    <string name="settings_copyright">© 2026-2027 The yamamuki Authors</string>
     <string name="settings_developers">Developers: Shohei.S, Hiroyuki.H</string>
     <string name="settings_credits">データの出典とライセンス</string>
     <string name="credits_section_data">山データ</string>
@@ -287,5 +287,6 @@
     <string name="online_surface_wifi_only">Wi-Fi接続時のみ読み込む</string>
     <string name="online_surface_wifi_only_description">モバイル通信では地図を読み込みません。オフラインデータがあれば、森林と水域を表示します。</string>
     <string name="online_surface_attribution">地理院タイル</string>
+    <string name="online_water_attribution">地理院タイル・© ESA WorldCover project 2021・地理院標高タイルを加工</string>
     <string name="online_surface_credits_source">国土地理院</string>
 </resources>

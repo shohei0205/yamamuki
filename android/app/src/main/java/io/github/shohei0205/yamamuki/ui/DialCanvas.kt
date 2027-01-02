@@ -14,6 +14,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import io.github.shohei0205.yamamuki.core.SurfaceTile
+import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.conflate
@@ -276,6 +277,7 @@ internal fun DialCanvas(
     hintOpacity: () -> Float = { 1f },
     loadingMountains: Boolean = false,
     groupCache: DialGroupCache = remember { DialGroupCache() },
+    paused: Boolean = false,
 ) {
     val styles = remember(textScale) { DialTextStyles(textScale) }
     val texts = rememberDialTexts()
@@ -288,6 +290,8 @@ internal fun DialCanvas(
     }
     val hitTargets = remember { HitTargets() }
     val peakSelection = remember(groupCache) { PeakSelection(groupCache) }
+    var mapSize by remember { mutableStateOf(groupCache.size) }
+    if (paused) return
     // 山名をふわっと出し入れしている間だけ、毎フレーム描き直す。
     var frameTick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(peakSelection.fading) {
@@ -308,7 +312,6 @@ internal fun DialCanvas(
             }
         }
     }
-    var mapSize by remember { mutableStateOf(groupCache.size) }
     val groupDensity = LocalDensity.current
     val mapScale = with(groupDensity) {
         (mapSize.height - originBottom.toPx() - DialGeometry.CHART_TOP_DP.dp.toPx()) / rangeKm
@@ -474,6 +477,10 @@ internal fun DialCanvas(
             // 距離の帯と視野の扇は、画面下端の余白まで描く。
             clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
                 if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
+                    if (surface.underlay != null) {
+                        drawRect(Color(0xFF000000.toInt() or SurfacePalette.MAP_UNDERLAY.ground),
+                            size = Size(size.width, size.height + bottomBleed.toPx()))
+                    }
                     drawSurface(surface, mapOrigin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
                         MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude), screens, screenMap,
                         headerHeight + tapeHeight, size.height + bottomBleed.toPx())
@@ -626,6 +633,11 @@ private fun DrawScope.drawSurface(
     }
 
     val detail = surface.detail
+    surface.underlay?.let { underlay ->
+        rotate(-underlay.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            paint(underlay, bounds(underlay))
+        }
+    }
     fun drawMap(map: SurfaceImage, skip: Set<SurfaceTile> = emptySet()) {
         val tiles = map.drawTiles ?: return
         val frame = map.frame.projectionCenter

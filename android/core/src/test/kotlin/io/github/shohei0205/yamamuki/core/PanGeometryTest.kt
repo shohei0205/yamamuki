@@ -26,16 +26,7 @@ class PanGeometryTest {
         assertEquals(2000.0, PanGeometry.fanRadius(200.0, 10.0))
     }
 
-    @Test fun fanOnRotatedMapStartsAwayFromCenter() {
-        val aim = PanoramaAim(90.0, 60.0)
-        val offset = PlanOffset(40.0, 150.0)
-        assertEquals(-120.0, PanGeometry.fanStartDeg(aim, 90.0))
-        assertEquals(-350.0, PanGeometry.bearingTip(aim.headingDeg - 90.0, 100.0, 200.0, offset).y, 1e-8)
-        assertEquals(60.0, PanGeometry.bearingTip(aim.headingDeg, 100.0, 200.0, offset).x, 1e-8)
-        assertEquals(-140.0, PanGeometry.bearingTip(aim.headingDeg - 180.0, 100.0, 200.0, offset).x, 1e-8)
-    }
-
-    @Test fun fanFollowsMapWhileFading() {
+    @Test fun fanFollowsMapPanAndRotation() {
         for (origin in listOf(tokyo, MapCenter(35.7, 139.8))) {
             val viewport = PanGeometry.centeredViewport(origin, 0.0, range800, 800.0)
             val moved = PanGeometry.pan(tokyo, viewport, 73.0, -42.0, 10.0, 0.0)
@@ -47,9 +38,9 @@ class PanGeometryTest {
         assertEquals(-120.0, PanGeometry.fanStartDeg(PanoramaAim(90.0, 60.0), 90.0))
     }
 
-    @Test fun fanFadesOnTheOriginalScheduleDuringMapOperations() {
+    @Test fun fanHoldAndFadeDurations() {
         assertEquals(1000, PanGeometry.FAN_HOLD_MS)
-        assertEquals(3000, PanGeometry.FAN_HOLD_MS + PanGeometry.FAN_FADE_MS)
+        assertEquals(2000, PanGeometry.FAN_FADE_MS)
     }
 
     @Test fun fanMatchesPanoramaAcrossNorthAndAfterZoom() {
@@ -57,14 +48,6 @@ class PanGeometryTest {
         assertEquals(200.0, PanGeometry.fanStartDeg(wide))
         assertEquals(252.5, PanGeometry.fanStartDeg(wide.copy(fovDeg = 15.0)))
         assertEquals(-30.0, PanGeometry.fanStartDeg(PanoramaAim(90.0, 60.0)))
-    }
-
-    @Test fun bearingTipKeepsDirectionWithinMap() {
-        val ne = PanGeometry.bearingTip(45.0, 100.0, 200.0)
-        assertEquals(100.0, ne.x, 1e-8)
-        assertEquals(-100.0, ne.y, 1e-8)
-        assertEquals(200.0, PanGeometry.bearingTip(180.0, 100.0, 200.0).y, 1e-8)
-        assertEquals(-100.0, PanGeometry.bearingTip(270.0, 100.0, 200.0).x, 1e-8)
     }
 
     private val tokyo = MapCenter(35.696, 139.814)

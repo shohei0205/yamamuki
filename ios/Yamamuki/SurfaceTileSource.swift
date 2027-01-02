@@ -18,12 +18,12 @@ final class SurfaceTileSource {
     /// 陰影のレイヤーの設定。無いか読めなければ nil。
     private(set) var shade: SurfaceShade?
 
-    /// 収録されたズームの段。森林・陰影・水域のどのレイヤーにもある段だけ。
+    /// 収録されたズームの段。使用するレイヤーに共通する段だけ。
     private(set) var levels: [SurfaceLevel] = []
 
     /// - Parameter datasetId: SQLite の中の、地表のデータセットの ID(manifest の datasets の id)。
     /// SQLite として開けなければ nil。
-    init?(file: URL, datasetId: String) {
+    init?(file: URL, datasetId: String, waterOnly: Bool = false) {
         guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
             sqlite3_close(db)
             return nil
@@ -33,6 +33,8 @@ final class SurfaceTileSource {
         }
         query("SELECT layer_key, id, role, settings_json FROM surface_layers WHERE dataset_key = ?", [String(datasetKey)]) { statement in
             guard let kind = SurfaceLayerKind.of(id: text(statement, 1), role: text(statement, 2)) else { return }
+            // 地図の下地では水域だけを登録し、森林と陰影のタイルを SQLite から読まない。
+            if waterOnly && kind != .water { return }
             layerKeys[kind] = Int(sqlite3_column_int64(statement, 0))
             if kind == .hillshade { shade = SurfaceShade.parse(text(statement, 3) ?? "") }
         }
