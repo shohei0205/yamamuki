@@ -29,13 +29,12 @@ final class DroneRenderer {
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let terrainPipeline, skyPipeline, starPipeline, finishPipeline: MTLRenderPipelineState
+    private let terrainPipeline, skyPipeline, finishPipeline: MTLRenderPipelineState
     private let depthWrite: MTLDepthStencilState
     private let levels: [Level]
     private let lut: MTLTexture
     private let maps: [MTLTexture]
     private let mapHalfM: [Float]
-    private let stars: MTLBuffer
     private let color, distance, depth, output: MTLTexture
     private let look = DroneTerrain.Look.view
     private let tone: PanoramaTone
@@ -62,7 +61,7 @@ final class DroneRenderer {
         var mapHalf = SIMD4<Float>()
         /// 陰影の強さ、地図の陰影の強さ、稜線の線の濃さ、地球の丸みで下がる量(`DroneCamera.dropPerM2`)。
         var strength = SIMD4<Float>()
-        /// 空の色の数、地図の枚数、描く大きさの倍率、出力の 1pt の画素数。
+        /// 空の色の数、地図の枚数、描く大きさの倍率。w は使わない。
         var counts = SIMD4<Float>()
     }
 
@@ -79,24 +78,17 @@ final class DroneRenderer {
         self.device = device
         queue = try need(device.makeCommandQueue(), "queue")
         let library = try device.makeLibrary(source: Self.shaders, options: nil)
-        func pipeline(_ vertex: String, _ fragment: String, targets: [MTLPixelFormat], depth: Bool, blend: Bool = false) throws -> MTLRenderPipelineState {
+        func pipeline(_ vertex: String, _ fragment: String, targets: [MTLPixelFormat], depth: Bool) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
             d.fragmentFunction = library.makeFunction(name: fragment)
             for (i, format) in targets.enumerated() { d.colorAttachments[i].pixelFormat = format }
-            if blend {
-                d.colorAttachments[0].isBlendingEnabled = true
-                d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-                d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-                d.colorAttachments[1].writeMask = []
-            }
             if depth { d.depthAttachmentPixelFormat = .depth32Float }
             return try device.makeRenderPipelineState(descriptor: d)
         }
         let scene: [MTLPixelFormat] = [.bgra8Unorm, .r32Float]
         terrainPipeline = try pipeline("terrainVertex", "terrainFragment", targets: scene, depth: true)
         skyPipeline = try pipeline("screenVertex", "skyFragment", targets: scene, depth: true)
-        starPipeline = try pipeline("starVertex", "starFragment", targets: scene, depth: true, blend: true)
         finishPipeline = try pipeline("screenVertex", "finishFragment", targets: [.bgra8Unorm], depth: false)
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .greater
@@ -113,10 +105,6 @@ final class DroneRenderer {
             return Level(heights: try buffer(terrain.heights(k)), covers: try buffer(covers), indices: try buffer(indices),
                          count: indices.count, samples: ring.samples, halfM: Float(ring.halfKm * 1000), stepM: Float(ring.stepKm * 1000))
         }
-        stars = try buffer(PanoramaStars.all.map { star in
-            let b = Float(star.bearingDeg) * .pi / 180, e = Float(star.elevationDeg) * .pi / 180
-            return (SIMD4<Float>(sin(b) * cos(e), cos(b) * cos(e), sin(e), 0), SIMD4<Float>(Float(star.radius), Float(star.alpha), 0, 0))
-        })
 
         func target(_ w: Int, _ h: Int, _ format: MTLPixelFormat, usage: MTLTextureUsage, shared: Bool = false, mips: Bool = false) throws -> MTLTexture {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: mips)
@@ -188,7 +176,7 @@ final class DroneRenderer {
         u.mapHalf = SIMD4(half(0), half(1), half(2), half(3))
         u.strength = SIMD4(Float(look.shadeStrength), Float(texture?.shadeStrength ?? 0), Float(texture?.ridgeShade ?? look.ridgeShade),
                            Float(DroneCamera.dropPerM2))
-        u.counts = SIMD4(Float(min(stops.count, 4)), Float(maps.count), Float(Self.oversample), Float(Double(width) / PanoramaExport.size.width))
+        u.counts = SIMD4(Float(min(stops.count, 4)), Float(maps.count), Float(Self.oversample), 0)
         return u
     }
 
@@ -216,11 +204,6 @@ final class DroneRenderer {
         scene.setVertexBytes(&u, length: size, index: 0)
         scene.setFragmentBytes(&u, length: size, index: 0)
         scene.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        if tone.dark {
-            scene.setRenderPipelineState(starPipeline)
-            scene.setVertexBuffer(stars, offset: 0, index: 1)
-            scene.drawPrimitives(type: .point, vertexStart: 0, vertexCount: PanoramaStars.all.count)
-        }
         scene.setRenderPipelineState(terrainPipeline)
         scene.setDepthStencilState(depthWrite)
         scene.setFragmentTexture(lut, index: 0)
@@ -296,23 +279,6 @@ final class DroneRenderer {
             c = mix(c, u.sky[i].rgb, saturate((angle - u.sky[i - 1].w) / (u.sky[i].w - u.sky[i - 1].w)));
         }
         return { float4(c, 1), 1e9 };
-    }
-
-    struct StarIn { float4 direction, look; };
-    struct Star {
-        float4 position [[position]];
-        float size [[point_size]];
-        float alpha;
-    };
-
-    vertex Star starVertex(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]], const device StarIn *stars [[buffer(1)]]) {
-        float4 p = u.viewProjection * float4(stars[id].direction.xyz * 1e6, 1);
-        return { p, stars[id].look.x * 2 * u.counts.z * u.counts.w, stars[id].look.y };
-    }
-
-    fragment Scene starFragment(Star in [[stage_in]], float2 at [[point_coord]]) {
-        float edge = 1 - smoothstep(0.42, 0.5, length(at - 0.5));
-        return { float4(1, 1, 1, in.alpha * edge), 0 };
     }
 
     struct Ground {

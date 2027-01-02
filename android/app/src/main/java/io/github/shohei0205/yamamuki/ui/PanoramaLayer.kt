@@ -68,7 +68,6 @@ import io.github.shohei0205.yamamuki.core.PanoramaLabelTracker
 import io.github.shohei0205.yamamuki.core.PanoramaLabels
 import io.github.shohei0205.yamamuki.core.PanoramaPeak
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
-import io.github.shohei0205.yamamuki.core.PanoramaStars
 import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.PanoramaView
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -532,7 +531,7 @@ private fun rgb(value: Int) = Color(0xFF000000.toInt() or value)
 /** 最上部の帯の上端とステータスバーの裏の色([PanoramaTone.bandTop])。 */
 internal val PanoramaTone.bandTopColor: Color get() = rgb(bandTop)
 
-/** 画像の後ろの空を、高さ [height] まで描く。夜は星も散らす。 */
+/** 画像の後ろの空を、高さ [height] まで描く。 */
 private fun DrawScope.drawSky(screen: PanoramaScreen, tone: PanoramaTone, height: Float) {
     val (lowDeg, _) = tone.skyStops.first()
     val (highDeg, _) = tone.skyStops.last()
@@ -541,14 +540,6 @@ private fun DrawScope.drawSky(screen: PanoramaScreen, tone: PanoramaTone, height
         Brush.verticalGradient(*stops.toTypedArray(), startY = screen.y(highDeg).toFloat(), endY = screen.y(lowDeg).toFloat()),
         size = Size(size.width, height),
     )
-    if (!tone.dark) return
-    for (star in PanoramaStars.ALL) {
-        val y = screen.y(star.elevationDeg).toFloat()
-        if (y < 0 || y > height) continue
-        val x = screen.x(star.bearingDeg).toFloat()
-        if (x < 0 || x > size.width) continue
-        drawCircle(Color.White, radius = star.radius.dp.toPx(), center = Offset(x, y), alpha = star.alpha.toFloat())
-    }
 }
 
 /** 今の時間帯(日本時間)。1 分ごとと、アプリに戻ったときに確かめ直す。 */

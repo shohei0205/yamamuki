@@ -66,21 +66,4 @@ class PanoramaToneTest {
         assertTrue(brightness(light) - brightness(dark) > 60, "明るい斜面と暗い斜面を見分けられる")
         assertEquals(listOf(TimeOfDay.NIGHT), TimeOfDay.entries.filter { PanoramaTone.of(it).dark })
     }
-
-    @Test
-    fun starsAreSpreadOverTheSky() {
-        val stars = PanoramaStars.ALL
-        assertTrue(stars.all { it.bearingDeg in 0.0..360.0 && it.elevationDeg in 0.0..90.0 && it.alpha in 0.0..1.0 })
-        // 8 方位のどこを向いても、低い空に星がある。
-        for (k in 0 until 8) {
-            val count = stars.count { it.bearingDeg >= k * 45 && it.bearingDeg < (k + 1) * 45 && it.elevationDeg < 30 }
-            assertTrue(count in 120..260, "方位 ${k * 45}° から: $count")
-        }
-        // iOS 版と同じ並びになる。
-        assertEquals(STAR_BEARING, stars.first().bearingDeg, 1e-9)
-    }
-
-    private companion object {
-        const val STAR_BEARING = 32.60291576385498
-    }
 }

@@ -59,16 +59,4 @@ final class PanoramaToneTests: XCTestCase {
         XCTAssertGreaterThan(brightness(light) - brightness(dark), 60, "明るい斜面と暗い斜面を見分けられる")
         XCTAssertEqual(TimeOfDay.allCases.filter { PanoramaTone.of($0).dark }, [.night])
     }
-
-    func testStarsAreSpreadOverTheSky() {
-        let stars = PanoramaStars.all
-        XCTAssertTrue(stars.allSatisfy { (0...360).contains($0.bearingDeg) && (0...90).contains($0.elevationDeg) && (0...1).contains($0.alpha) })
-        // 8 方位のどこを向いても、低い空に星がある。
-        for k in 0..<8 {
-            let count = stars.filter { $0.bearingDeg >= Double(k * 45) && $0.bearingDeg < Double((k + 1) * 45) && $0.elevationDeg < 30 }.count
-            XCTAssertTrue((120...260).contains(count), "方位 \(k * 45)° から: \(count)")
-        }
-        // Android 版と同じ並びになる。
-        XCTAssertEqual(stars[0].bearingDeg, 32.60291576385498, accuracy: 1e-9)
-    }
 }
