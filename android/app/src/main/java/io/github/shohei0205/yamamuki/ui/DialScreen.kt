@@ -84,6 +84,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -157,6 +158,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.shohei0205.yamamuki.YamamukiApp
+import io.github.shohei0205.yamamuki.Features
 import io.github.shohei0205.yamamuki.R
 import io.github.shohei0205.yamamuki.ads.AdBanner
 import io.github.shohei0205.yamamuki.core.DialGeometry
@@ -321,7 +323,9 @@ fun DialScreen(
     var canvasWidth by remember { mutableStateOf(0.0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val mapPaused = state.mapPaused
+    // 飛行ベンチマークを出しているあいだは、計測が乱れないよう、検索や設定の画面と同じく地図と眺望を止める。
+    var benchmark by remember { mutableStateOf<BenchmarkStart?>(null) }
+    val mapPaused = state.mapPaused || benchmark != null
     // 地表データ画面は最新の設定と取得状況を表示する。地図は閉じるまで直前の描画元を保つ。
     val mapSettings = if (mapPaused) remember { state.settings } else state.settings
     val surfaceState = if (mapPaused) {
@@ -1298,6 +1302,20 @@ fun DialScreen(
             )
         }
 
+        // 眺望の右上に、飛行ベンチマークを始めるボタンを出す(開発用のビルドだけ)。方位目盛りと方位の札の下に置く。
+        if (Features.FLIGHT_BENCHMARK && panorama && panoramaImage != null && !panoramaImage.preview) {
+            RoundMapButton(
+                onClick = {
+                    stopMapMotion()
+                    benchmark = BenchmarkStart(panoramaImage, panoramaHeading(), panoramaTone)
+                },
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = DialGeometry.CHART_TOP_DP.dp + 8.dp, end = 8.dp).size(44.dp),
+                iconColor = MODE_BUTTON_ICON_COLOR,
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.benchmark_start), Modifier.size(28.dp))
+            }
+        }
+
         // 右下: 山の検索と、モードの切り替え。検索はどちらのモードからでも使える。
         // 右下の出典が 2 行(地表の出典と山データの出典)になっても重ならないよう、出典の上に置く。
         Column(
@@ -1419,6 +1437,11 @@ fun DialScreen(
             onSelect = { viewModel.showFromMountain(it, heading ?: 0.0, canvasHeight) },
             onClose = viewModel::closeSearch,
         )
+    }
+
+    benchmark?.let { start ->
+        val terrainCredit = if (start.image.cover != null && !start.image.mapOnly) R.string.surface_attribution else R.string.terrain_attribution
+        BenchmarkScreen(start, listOf(stringResource(terrainCredit)), dialInsets, onClose = { benchmark = null })
     }
 
     // 屋外で山を見比べている間に画面が消えないようにする(設定で選んだときだけ)。

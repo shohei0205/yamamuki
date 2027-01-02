@@ -22,4 +22,11 @@ enum Features {
     #else
     static let surfaceExperimentalBadge = false
     #endif
+
+    /// 3D の画面に、飛行ベンチマークを始めるボタンを出す。端末でリアルタイムに描けるかを測るためのもので、開発用のビルドだけ。
+    #if DEBUG
+    static let flightBenchmark = true
+    #else
+    static let flightBenchmark = false
+    #endif
 }

@@ -20,4 +20,7 @@ object Features {
 
     /** 地表データの「オフラインデータ」の見出しに「試験版」の印を付ける。種類を直接選べる開発用のビルドだけ。 */
     val SURFACE_EXPERIMENTAL_BADGE = BuildConfig.DEBUG
+
+    /** 3D の画面に、飛行ベンチマークを始めるボタンを出す。端末でリアルタイムに描けるかを測るためのもので、開発用のビルドだけ。 */
+    val FLIGHT_BENCHMARK = BuildConfig.DEBUG
 }

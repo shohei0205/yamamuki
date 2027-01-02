@@ -1,21 +1,24 @@
 // SPDX-FileCopyrightText: 2026 The yamamuki Authors
 // SPDX-License-Identifier: MIT
 
-#if PROMO_EXPORT
+#if DEBUG || PROMO_EXPORT
 import CoreGraphics
 import Metal
 import simd
 import YamamukiCore
 
-/// 空撮の動画(`DroneExport`)の地形と空を、GPU で 1 コマずつ描く。
+/// 空撮の動画(`DroneExport`)と飛行ベンチマーク(`FlightBenchmarkView`)の地形と空を、GPU で 1 コマずつ描く。
 /// 眺望(`TerrainPanorama.render`)は 1 か所から見回す絵なので、視点が動く空撮では地形を立体のまま描く。色・陰影・かすみ・稜線の線は眺望に合わせる。
-/// 縦横 2 倍の大きさで描いてから縮め、縁のぎざぎざを消す。
-@available(iOS 16, *)
+/// 動画では、縦横 2 倍の大きさで描いてから縮め、縁のぎざぎざを消す。ベンチマークでは、画面の画素のまま描く。
 final class DroneRenderer {
-    /// 書き出す大きさ(画素)と、描く大きさの倍率。
-    private let width: Int
-    private let height: Int
-    private static let oversample = 2
+    struct Failure: Error, CustomStringConvertible { let description: String }
+
+    /// 出す大きさ(画素)と、描く大きさの倍率。倍率が 1 なら、稜線の線を少ない画素から求める軽い仕上げにする。
+    private(set) var width = 0
+    private(set) var height = 0
+    private let oversample: Int
+    /// 描く三角形の数。
+    var triangles: Int { levels.reduce(0) { $0 + $1.count } / 3 }
 
     private struct Level {
         let heights: MTLBuffer
@@ -27,7 +30,7 @@ final class DroneRenderer {
         let stepM: Float
     }
 
-    private let device: MTLDevice
+    let device: MTLDevice
     private let queue: MTLCommandQueue
     private let terrainPipeline, skyPipeline, finishPipeline: MTLRenderPipelineState
     private let depthWrite: MTLDepthStencilState
@@ -35,7 +38,7 @@ final class DroneRenderer {
     private let lut: MTLTexture
     private let maps: [MTLTexture]
     private let mapHalfM: [Float]
-    private let color, distance, depth, output: MTLTexture
+    private var color, distance, depth: MTLTexture!
     private let look = DroneTerrain.Look.view
     private let tone: PanoramaTone
     private let texture: PanoramaTexture?
@@ -61,17 +64,18 @@ final class DroneRenderer {
         var mapHalf = SIMD4<Float>()
         /// 陰影の強さ、地図の陰影の強さ、稜線の線の濃さ、地球の丸みで下がる量(`DroneCamera.dropPerM2`)。
         var strength = SIMD4<Float>()
-        /// 空の色の数、地図の枚数、描く大きさの倍率。w は使わない。
+        /// 空の色の数、地図の枚数、描く大きさの倍率、画面に出すときの稜線の線の太さ(画素)。
         var counts = SIMD4<Float>()
     }
 
-    init(terrain: DroneTerrain, cover: PanoramaCover?, texture: PanoramaTexture?, tone: PanoramaTone, width: Int, height: Int) throws {
-        func need<T>(_ value: T?, _ what: String) throws -> T {
-            guard let value else { throw PanoramaExport.Failure(description: "GPU の準備に失敗しました: \(what)") } // 文言チェック対象外
-            return value
-        }
-        self.width = width
-        self.height = height
+    private static func need<T>(_ value: T?, _ what: String) throws -> T {
+        guard let value else { throw Failure(description: "GPU の準備に失敗しました: \(what)") } // 文言チェック対象外
+        return value
+    }
+
+    init(terrain: DroneTerrain, cover: PanoramaCover?, texture: PanoramaTexture?, tone: PanoramaTone, oversample: Int) throws {
+        func need<T>(_ value: T?, _ what: String) throws -> T { try Self.need(value, what) }
+        self.oversample = oversample
         self.tone = tone
         self.texture = texture
         let device = try need(MTLCreateSystemDefaultDevice(), "device")
@@ -89,7 +93,7 @@ final class DroneRenderer {
         let scene: [MTLPixelFormat] = [.bgra8Unorm, .r32Float]
         terrainPipeline = try pipeline("terrainVertex", "terrainFragment", targets: scene, depth: true)
         skyPipeline = try pipeline("screenVertex", "skyFragment", targets: scene, depth: true)
-        finishPipeline = try pipeline("screenVertex", "finishFragment", targets: [.bgra8Unorm], depth: false)
+        finishPipeline = try pipeline("screenVertex", oversample == 1 ? "liveFragment" : "finishFragment", targets: [.bgra8Unorm], depth: false)
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .greater
         d.isDepthWriteEnabled = true
@@ -106,28 +110,20 @@ final class DroneRenderer {
                          count: indices.count, samples: ring.samples, halfM: Float(ring.halfKm * 1000), stepM: Float(ring.stepKm * 1000))
         }
 
-        func target(_ w: Int, _ h: Int, _ format: MTLPixelFormat, usage: MTLTextureUsage, shared: Bool = false, mips: Bool = false) throws -> MTLTexture {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: mips)
-            d.usage = usage
-            d.storageMode = shared ? .shared : .private
-            return try need(device.makeTexture(descriptor: d), "texture")
+        func target(_ w: Int, _ h: Int, mips: Bool = false) throws -> MTLTexture {
+            try need(Self.texture(device, w, h, .bgra8Unorm, usage: .shaderRead, shared: true, mips: mips), "texture")
         }
-        let w = width * Self.oversample, h = height * Self.oversample
-        color = try target(w, h, .bgra8Unorm, usage: [.renderTarget, .shaderRead])
-        distance = try target(w, h, .r32Float, usage: [.renderTarget, .shaderRead])
-        depth = try target(w, h, .depth32Float, usage: .renderTarget)
-        output = try target(width, height, .bgra8Unorm, usage: .renderTarget, shared: true)
 
         func fill(_ texture: MTLTexture, _ pixels: [UInt32], _ w: Int, _ h: Int) {
             pixels.withUnsafeBytes {
                 texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 4)
             }
         }
-        lut = try target(DroneTerrain.Look.lutSize, 3, .bgra8Unorm, usage: .shaderRead, shared: true)
+        lut = try target(DroneTerrain.Look.lutSize, 3)
         fill(lut, look.colors, DroneTerrain.Look.lutSize, 3)
         let layers = texture?.layers ?? []
         maps = try layers.map { layer in
-            let t = try target(layer.size, layer.size, .bgra8Unorm, usage: .shaderRead, shared: true, mips: true)
+            let t = try target(layer.size, layer.size, mips: true)
             // 縮めた画像を作るときに、欠けた所の色がにじまないよう、透明度を掛けておく。
             fill(t, layer.pixels.map { p in
                 let a = p >> 24
@@ -145,6 +141,25 @@ final class DroneRenderer {
             commands.commit()
             commands.waitUntilCompleted()
         }
+    }
+
+    private static func texture(_ device: MTLDevice, _ w: Int, _ h: Int, _ format: MTLPixelFormat, usage: MTLTextureUsage,
+                                shared: Bool = false, mips: Bool = false) -> MTLTexture? {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: mips)
+        d.usage = usage
+        d.storageMode = shared ? .shared : .private
+        return device.makeTexture(descriptor: d)
+    }
+
+    /// 出す大きさを変える。描く前に 1 度は呼ぶ。
+    func resize(width: Int, height: Int) throws {
+        guard width != self.width || height != self.height else { return }
+        let w = width * oversample, h = height * oversample
+        color = try Self.need(Self.texture(device, w, h, .bgra8Unorm, usage: [.renderTarget, .shaderRead]), "color")
+        distance = try Self.need(Self.texture(device, w, h, .r32Float, usage: [.renderTarget, .shaderRead]), "distance")
+        depth = try Self.need(Self.texture(device, w, h, .depth32Float, usage: .renderTarget), "depth")
+        self.width = width
+        self.height = height
     }
 
     private static func rgb(_ c: UInt32, _ w: Double = 0) -> SIMD4<Float> {
@@ -176,11 +191,41 @@ final class DroneRenderer {
         u.mapHalf = SIMD4(half(0), half(1), half(2), half(3))
         u.strength = SIMD4(Float(look.shadeStrength), Float(texture?.shadeStrength ?? 0), Float(texture?.ridgeShade ?? look.ridgeShade),
                            Float(DroneCamera.dropPerM2))
-        u.counts = SIMD4(Float(min(stops.count, 4)), Float(maps.count), Float(Self.oversample), 0)
+        u.counts = SIMD4(Float(min(stops.count, 4)), Float(maps.count), Float(oversample), Float(max(1, min(width, height) / 600)))
         return u
     }
 
+    /// 1 コマを描く命令。呼ぶ側で `commit` する。
+    func makeCommands() throws -> MTLCommandBuffer {
+        guard let commands = queue.makeCommandBuffer() else { throw Failure(description: "GPU で描けません") } // 文言チェック対象外
+        return commands
+    }
+
+    /// 動画の 1 コマを、画像にする。
     func render(_ camera: DroneCamera) throws -> CGImage {
+        let output = try Self.need(Self.texture(device, width, height, .bgra8Unorm, usage: .renderTarget, shared: true), "output")
+        let commands = try makeCommands()
+        try drawScene(camera, commands)
+        try finish(camera, commands, to: output)
+        commands.commit()
+        commands.waitUntilCompleted()
+        if let error = commands.error { throw error }
+        var data = Data(count: width * height * 4)
+        data.withUnsafeMutableBytes {
+            output.getBytes($0.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        guard let provider = CGDataProvider(data: data as CFData), let image = CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: info),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw Failure(description: "画像を作れません") // 文言チェック対象外
+        }
+        return image
+    }
+
+    /// 地形と空を描く。
+    func drawScene(_ camera: DroneCamera, _ commands: MTLCommandBuffer) throws {
         var u = uniforms(camera)
         let size = MemoryLayout<Uniforms>.stride
         let pass = MTLRenderPassDescriptor()
@@ -193,12 +238,8 @@ final class DroneRenderer {
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.clearDepth = 0
         pass.depthAttachment.storeAction = .dontCare
-        let finish = MTLRenderPassDescriptor()
-        finish.colorAttachments[0].texture = output
-        finish.colorAttachments[0].loadAction = .dontCare
-        finish.colorAttachments[0].storeAction = .store
-        guard let commands = queue.makeCommandBuffer(), let scene = commands.makeRenderCommandEncoder(descriptor: pass) else {
-            throw PanoramaExport.Failure(description: "GPU で描けません") // 文言チェック対象外
+        guard let scene = commands.makeRenderCommandEncoder(descriptor: pass) else {
+            throw Failure(description: "GPU で描けません") // 文言チェック対象外
         }
         scene.setRenderPipelineState(skyPipeline)
         scene.setVertexBytes(&u, length: size, index: 0)
@@ -216,8 +257,18 @@ final class DroneRenderer {
             scene.drawIndexedPrimitives(type: .triangle, indexCount: level.count, indexType: .uint32, indexBuffer: level.indices, indexBufferOffset: 0)
         }
         scene.endEncoding()
-        guard let last = commands.makeRenderCommandEncoder(descriptor: finish) else {
-            throw PanoramaExport.Failure(description: "GPU で描けません") // 文言チェック対象外
+    }
+
+    /// 描いた地形に稜線の線を引き、`output` に写す。
+    func finish(_ camera: DroneCamera, _ commands: MTLCommandBuffer, to output: MTLTexture) throws {
+        var u = uniforms(camera)
+        let size = MemoryLayout<Uniforms>.stride
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = output
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let last = commands.makeRenderCommandEncoder(descriptor: pass) else {
+            throw Failure(description: "GPU で描けません") // 文言チェック対象外
         }
         last.setRenderPipelineState(finishPipeline)
         last.setVertexBytes(&u, length: size, index: 0)
@@ -226,24 +277,9 @@ final class DroneRenderer {
         last.setFragmentTexture(distance, index: 1)
         last.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         last.endEncoding()
-        commands.commit()
-        commands.waitUntilCompleted()
-        if let error = commands.error { throw error }
-        var data = Data(count: width * height * 4)
-        data.withUnsafeMutableBytes {
-            output.getBytes($0.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        }
-        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
-        guard let provider = CGDataProvider(data: data as CFData), let image = CGImage(
-            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: info),
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
-            throw PanoramaExport.Failure(description: "画像を作れません") // 文言チェック対象外
-        }
-        return image
     }
 
-    // `.metal` のファイルにすると配布版にも入るので、文字列で持ち、動画を作るときにだけコンパイルする。
+    // `.metal` のファイルにすると配布版にも入るので、文字列で持ち、使うときにだけコンパイルする。
     private static let shaders = """
     #include <metal_stdlib>
     using namespace metal;
@@ -381,6 +417,28 @@ final class DroneRenderer {
             }
         }
         return float4(sum / float(k * k), 1);
+    }
+
+    static bool isEdge(float d, float far, float back) {
+        return far - d - 3 * max(0.0, d - back) > max(80.0, d * 0.03);
+    }
+
+    // 画面に出すときの仕上げ。上下左右の画素だけから線を求める。Android の BenchmarkRenderer と同じ。
+    fragment float4 liveFragment(Screen in [[stage_in]], constant Uniforms &u [[buffer(0)]], texture2d<float> color [[texture(0)]],
+                                 texture2d<float> distance [[texture(1)]]) {
+        int2 p = int2(in.position.xy);
+        int2 limit = int2(distance.get_width(), distance.get_height()) - 1;
+        int w = int(u.counts.w);
+        float3 c = color.read(uint2(p)).rgb;
+        float d = distance.read(uint2(p)).r;
+        if (d < 1e8) {
+            float l = distance.read(uint2(clamp(p - int2(w, 0), int2(0), limit))).r;
+            float r = distance.read(uint2(clamp(p + int2(w, 0), int2(0), limit))).r;
+            float t = distance.read(uint2(clamp(p - int2(0, w), int2(0), limit))).r;
+            float b = distance.read(uint2(clamp(p + int2(0, w), int2(0), limit))).r;
+            if (isEdge(d, l, r) || isEdge(d, r, l) || isEdge(d, t, b) || isEdge(d, b, t)) c *= 1 - (1 - u.strength.z) * ridgeLevel(d / 1000);
+        }
+        return float4(c, 1);
     }
     """
 }
