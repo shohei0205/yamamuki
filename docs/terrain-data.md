@@ -1,14 +1,14 @@
-﻿# 地形データ（試作）
+﻿# 地形データ
 
-yamamuki-data が作っている全国の地形データ（gsi-terrain）を読み、見える地形と山名の眺望（3D）を出す試作です。今は開発用のビルドだけで選べます。
+yamamuki-data が作っている全国の地形データ（gsi-terrain）を読み、見える地形と山名の眺望（3D）を出します。配布版では 1.1.0 から使えます。
 
 ## データ
 
 - 国土地理院の標高タイル（DEM10B）を加工して作ったデータで、地表データと同じ SQLite の入れ物（`yamamuki-sqlite` 版1、manifest は版6）に入っています。
 - データセットの種類（`datasets.kind`）は `terrain`、形式の版は 1 です。タイルは `terrain_levels` と `terrain_tiles` の表にあり、符号化方式は `natural-controls-v1` です。
 - 形式の仕様は yamamuki-data の `terrain/formats/sqlite.md` にあります。
-- 2026-12-08 時点では Pre-release の `gsi-terrain-20261204T232102Z-47445993359-1`（z9〜z13 の 5 構成、7.25〜201 MiB）を試作の基準にしています。カタログ（`site/data/catalog.json`）には `gsi-terrain-z9`〜`z13` の `dev` だけを入れています（#251）。
-- この版から、制御点の本体を Zstandard で圧縮したタイル（本体の種類 `NQZ1`・`NDZ1`）と、勾配を使う補間（`slopeMode` が `local-hermite-v1`）が加わりました。z10 の構成（gsi-terrain-z10）では、z6〜z10 の 1,147 枚のうち 804 枚が圧縮されています。
+- 今は正式版の `gsi-terrain-20261211T112641Z-48773067234-1`（z9〜z13 の 5 構成）を使っています。カタログ（`site/data/catalog.json`）には、`gsi-terrain-z9`〜`z13` を `dev` に、配布版で使う `z9`（約 7.7 MB）と `z11`（約 27 MB）を `stable` にも入れています。
+- `gsi-terrain-20261204T232102Z-47445993359-1` から、制御点の本体を Zstandard で圧縮したタイル（本体の種類 `NQZ1`・`NDZ1`）と、勾配を使う補間（`slopeMode` が `local-hermite-v1`）が加わりました。z10 の構成（gsi-terrain-z10）では、z6〜z10 の 1,147 枚のうち 804 枚が圧縮されています。
 
 ## 読み方
 
@@ -34,7 +34,7 @@ SQLite からタイルを読むのはアプリ側の `TerrainTileSource`（Andro
 
 ## 眺望（3D）
 
-- 地表データの選択画面で「低精細」「標準」のタイプを選び、方位盤の下部中央の「2D」「3D」の切り替えで 3D にすると、そのタイプの地形（カタログの `surfaceTypes` の `terrain` の役割。今は `dev` だけで、低精細が `gsi-terrain-z9`、標準が `gsi-terrain-z11`）で眺望を出します。地形は、タイプをダウンロードするときに地表と一緒に取得します。地形の更新と削除はタイプと一緒に行います（[地表データ](surface-data.md)）。
+- 地表データの選択画面で「低精細」「標準」のタイプを選び、方位盤の下部中央の「2D」「3D」の切り替えで 3D にすると、そのタイプの地形（カタログの `surfaceTypes` の `terrain` の役割。今は低精細が `gsi-terrain-z9`、標準が `gsi-terrain-z11`）で眺望を出します。地形は、タイプをダウンロードするときに地表と一緒に取得します。地形の更新と削除はタイプと一緒に行います（[地表データ](surface-data.md)）。
 - 開発用のビルドでは、「個別のデータ」にも地形の 5 構成を「地形（z9）」〜「地形（z13）」として並べ、直接選べます（`Features.SURFACE_DATASETS` / `Features.surfaceDatasets`）。core では地表データの種類（`SurfaceDataset`）の 1 つで、データの中身（`SurfaceKind`）が `terrain` です。読める地形の形式の版は 1 だけです（地表は 1・2）。
 - ダウンロード・更新・削除・保存先は地表データと同じです。manifest は `datasets` の `kind` が `terrain` のデータセットを 1 つ持つものを読み、受け取った SQLite は `terrain_levels` の段の数で確かめます。
 - 眺望に使う地形を取得済みのときは、方位盤の代わりに、視点（現在地か、検索で選んだ山頂）から端末を向けた方角に見える地形と山名（眺望）を全画面に出します。
