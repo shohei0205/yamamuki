@@ -10,7 +10,9 @@ import YamamukiCore
 /// 動画の素材を作るときだけ使うので、ビルド条件 `PROMO_EXPORT` を付けたときだけコンパイルし、配布版にもふだんの開発版にも入れない。
 /// 画面を録画するとコマが飛び、解像度も端末の画面で決まるので、1 コマずつ 4K で描いて書き出す。
 /// `ios/scripts/export-panorama.sh` が、この条件を付けてビルドし、次の起動時の引数を付けて起動する。
-/// - `-panoramaExport <一覧>`: 1 行に 1 つ、`ファイル名・山名・始めの方位・秒数・角度・緯度・経度` をタブで区切ったもの。緯度と経度は空でもよい
+/// - `-panoramaExport <一覧>`: 1 行に 1 つ、`ファイル名・山名・始めの方位・秒数・角度・緯度・経度・日時・終わりの日時` をタブで区切ったもの。
+///   緯度と経度、日時は空でもよい。日時は日本時間で `2026-11-09T21:50` のように書く
+/// - `-panoramaExportStars <星表>`: 日時を指定した動画の夜空に描く星(`StarSky`)
 /// - `-panoramaExportDir <フォルダ>`・`-panoramaExportFps <毎秒のコマ数>`
 /// - `-panoramaExportSurface <地図>`: 地面に貼る地理院タイル(`OnlineSurface`)。無ければ地表データの色で塗る
 @available(iOS 16, *)
@@ -27,19 +29,43 @@ import YamamukiCore
         /// 回す角度。負なら左回り。
         let degrees: Double
         let coordinate: (latitude: Double, longitude: Double)?
+        /// この日時の時間帯の色と、実際の星空で描く。nil なら、アプリの設定の時間帯と飾りの星で描く。
+        let start: Date?
+        /// 動画の終わりの日時。nil なら時間を進めない。
+        let end: Date?
 
         init?(line: String) {
             let f = line.components(separatedBy: "\t")
-            guard f.count == 7, let heading = Double(f[2]), let seconds = Double(f[3]), seconds > 0, let degrees = Double(f[4]) else { return nil }
+            guard f.count == 9, let heading = Double(f[2]), let seconds = Double(f[3]), seconds > 0, let degrees = Double(f[4]) else { return nil }
             file = f[0]
             name = f[1]
             self.heading = heading
             self.seconds = seconds
             self.degrees = degrees
             if let lat = Double(f[5]), let lon = Double(f[6]) { coordinate = (lat, lon) } else { coordinate = nil }
+            start = Self.dateFormat.date(from: f[7])
+            end = Self.dateFormat.date(from: f[8])
+            // 2 月 30 日のように、無い日時は読めない。
+            guard f[7].isEmpty || start != nil, f[8].isEmpty || end != nil else { return nil }
         }
 
+        private static let dateFormat: DateFormatter = {
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.calendar = Calendar(identifier: .gregorian)
+            format.timeZone = TimeZone(secondsFromGMT: 9 * 3600)
+            format.dateFormat = "yyyy-MM-dd'T'HH:mm"
+            format.isLenient = false
+            return format
+        }()
+
         func heading(at progress: Double) -> Double { Heading.normalize(heading + degrees * progress) }
+
+        /// 動画の割合 `progress` での日時。
+        func date(at progress: Double) -> Date? {
+            guard let start, let end else { return start }
+            return start.addingTimeInterval(end.timeIntervalSince(start) * progress)
+        }
     }
 
     static var isRequested: Bool { UserDefaults.standard.string(forKey: "panoramaExport") != nil }
@@ -47,6 +73,15 @@ import YamamukiCore
 
     /// 地面に貼る地図。
     static var surface: OnlineSurface? { UserDefaults.standard.string(forKey: "panoramaExportSurface").flatMap(OnlineSurface.init) }
+
+    /// 起動時の引数で渡された星表を読む。
+    static func starSky() throws -> StarSky {
+        guard let path = UserDefaults.standard.string(forKey: "panoramaExportStars"),
+              let csv = try? String(contentsOfFile: path, encoding: .utf8), let sky = StarSky(csv: csv) else {
+            throw Failure(description: "星表を読めません") // 文言チェック対象外
+        }
+        return sky
+    }
 
     /// 写真を貼ったときに添える出典。遠くにはズーム 9〜13 の衛星画像を使うので、国土地理院が求めるデータソースも書く。
     /// https://maps.gsi.go.jp/development/ichiran.html

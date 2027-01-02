@@ -884,6 +884,8 @@ struct DialView: View {
     /// 山頂から見た横画面プレビューを、1 コマずつ描いて動画に書き出す(`PanoramaExport`)。バーは描かない。
     @available(iOS 16, *)
     private func exportPanorama(_ job: PanoramaExport.Job, to url: URL, fps: Int) async throws {
+        // 星表を読めないときは、眺望を作る前に知らせる。
+        let sky: StarSky? = try job.start == nil ? nil : PanoramaExport.starSky()
         model.updateSettings { $0.onlineSurface = PanoramaExport.surface }
         guard model.settings.showSurface else {
             throw PanoramaExport.Failure(description: "オフラインデータを使わない設定です。開発版の地表のボタンで、オフラインデータを選んでください") // 文言チェック対象外
@@ -922,8 +924,15 @@ struct DialView: View {
         // 札は出し入れに時間をかけるので、始めのコマから出ているよう、手前の 1 秒分を動画に入れずに描いておく。
         let labels = PanoramaLabelState()
         let lead = fps
-        // 書き出しの途中で時間帯をまたいでも色が変わらないよう、始めの時間帯のまま描く。
-        let tone = panoramaTone
+        // 書き出しの途中で時間帯をまたいでも色が変わらないよう、始めの時間帯のまま描く。日時の指定があれば、その日時の時間帯にする。
+        let time = job.start.map(TimeOfDay.at)
+        let tone = time.map(PanoramaTone.of) ?? panoramaTone
+        if let time, let end = job.end, TimeOfDay.at(end) != time {
+            PanoramaExport.log("  途中で時間帯が変わりますが、空と山の色は始めの日時のまま描きます") // 文言チェック対象外
+        }
+        if time != nil, !tone.dark {
+            PanoramaExport.log("  始めの日時が夜ではないので、星は描きません") // 文言チェック対象外
+        }
         let began = Date()
         for i in -lead..<count {
             let heading = job.heading(at: Double(i) / Double(count))
@@ -932,9 +941,15 @@ struct DialView: View {
                 detail = await panorama.exportDetail(center: center, spanDeg: fov + step + 2, factor: 4)
                 drawnCenter = center
             }
+            let stars = sky.flatMap { sky in
+                // 手前の描き始めのコマは動画に入れないので、始めの日時のままにする。
+                job.date(at: max(0, Double(i) / Double(count))).map {
+                    sky.stars(at: $0, latitude: image.latitude, longitude: image.longitude)
+                }
+            }
             try await movie.append(ZStack {
                 PanoramaSceneView(
-                    image: image, tone: tone, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
+                    image: image, tone: tone, realStars: stars, detail: detail, imageId: 0, visible: panorama.visible, headingDeg: heading, fovDeg: fov,
                     verticalScale: panoramaExaggeration, altitudeM: nil, maxPeaks: model.settings.maxPeaks,
                     textScale: model.settings.textScale, chrome: promoChrome,
                     onSwipe: { _, _ in }, onZoom: { _, _, _ in false }, onDetail: { _ in }, onMountainTap: { _ in },
