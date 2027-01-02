@@ -497,4 +497,13 @@ class PeakLayoutTest {
         assertEquals(ElevationClass.HIGH, cls(2000.0))
         assertEquals(ElevationClass.HIGH, cls(3776.0))
     }
+
+    @Test
+    fun followsGroupsWhileZoomingOutPastTheLimit() {
+        val previous = listOf(PeakGroup("a1", listOf("b1", "c1")), PeakGroup("d1", emptyList()))
+        // 並び順が変わっても代表と仲間はそのまま。画面を出た山は外し、新しく入った山は追加しない。
+        val current = mapOf("b" to "b2", "a" to "a2", "e" to "e2")
+        val groups = PeakLayout.followGroups(previous, current) { it.take(1) }
+        assertEquals(listOf(PeakGroup("a2", listOf("b2"))), groups)
+    }
 }

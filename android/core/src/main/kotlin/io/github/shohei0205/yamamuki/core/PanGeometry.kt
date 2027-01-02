@@ -8,6 +8,35 @@ import kotlin.math.*
 data class MapCenter(val latitude: Double, val longitude: Double)
 
 object PanGeometry {
+    /** 眺望の視点を山と同じ平面に投影する。地図の描画原点からの距離で、下が正。 */
+    fun fanOffset(observer: MapCenter, viewport: MapCenter, origin: MapCenter, heading: Double, scale: Double): PlanOffset {
+        val here = observerOffset(observer, viewport, heading)
+        val fromOrigin = observerOffset(observer, origin, heading)
+        return PlanOffset((here.x - fromOrigin.x) * scale, (fromOrigin.y - here.y) * scale)
+    }
+
+    /** 地形に隠れていない山のうち、山頂が最後の画面に入る最遠の山までの距離。 */
+    fun farthestPeakKm(screen: PanoramaScreen, height: Double, visible: List<PanoramaPeak>): Double? {
+        var farthest = 0.0
+        for (p in visible) {
+            val distance = p.peak.distanceKm
+            if (distance > farthest && distance.isFinite() && screen.x(p.peak.bearingDeg) in 0.0..screen.widthPx &&
+                screen.y(p.angleDeg) in 0.0..height) farthest = distance
+        }
+        return farthest.takeIf { it > 0.0 }
+    }
+
+    /** 眺望の距離を、地図の縮尺に合わせて扇形の半径に換算する。 */
+    fun fanRadius(distanceKm: Double, pxPerKm: Double): Double = distanceKm * pxPerKm
+
+    /** 地図上で眺望の左端を描く角度。画面の右が 0°、時計回りが正。 */
+    fun fanStartDeg(aim: PanoramaAim, mapHeading: Double = 0.0): Double =
+        aim.headingDeg - mapHeading - 90.0 - aim.fovDeg / 2
+
+    // 地図の操作にかかわらず、2D に戻った時点から数える。
+    const val FAN_HOLD_MS = 1000
+    const val FAN_FADE_MS = 2000
+
     /** 北が上とみなす角度の幅。 */
     const val NORTH_UP_TOLERANCE_DEG = 0.5
 

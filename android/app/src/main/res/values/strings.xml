@@ -46,6 +46,13 @@
     <string name="panorama_cancel">眺望の作成を中止</string>
     <string name="panorama_origin">眺望の地点</string>
     <string name="panorama_origin_elevation">%1$,dm</string>
+    <string name="panorama_position_latitude">LAT</string>
+    <string name="panorama_position_longitude">LON</string>
+    <string name="panorama_position_altitude">ALT</string>
+    <string name="panorama_position_north">%1$sN</string>
+    <string name="panorama_position_south">%1$sS</string>
+    <string name="panorama_position_east">%1$sE</string>
+    <string name="panorama_position_west">%1$sW</string>
     <string name="view_mode_2d">2D</string>
     <string name="view_mode_3d">3D</string>
     <string name="view_mode_to_dial">方位盤（2D）を表示</string>
@@ -143,13 +150,11 @@
     <string name="settings_pinch_mode_separate">別々</string>
     <string name="settings_pinch_mode_description">「別々」を選ぶと、手動位置モードでは、二本指で拡大・縮小を始めてから指を置き直すまで、地図が回転しません。</string>
     <string name="settings_section_battery">バッテリー</string>
-    <string name="settings_hardware_acceleration">ハードウェアアクセラレーション</string>
-    <string name="settings_hardware_acceleration_description">3D の眺望を GPU で描き、表示までの時間を短くします。GPU を使えない端末では、オンでも CPU で描きます。</string>
     <string name="settings_panorama_distance">眺望の距離</string>
     <string name="settings_panorama_distance_description">3D の眺望を描く最も遠い距離です。短くすると、表示までの時間が短くなります。</string>
     <string name="settings_panorama_distance_km">%1$dkm</string>
     <string name="settings_panorama_time">眺望の時間帯</string>
-    <string name="settings_panorama_time_description">3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、端末の時刻に合わせて変わります。</string>
+    <string name="settings_panorama_time_description">3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、東経135度を基準に、日本時間と季節に合わせて変わります。</string>
     <string name="settings_panorama_time_auto">自動</string>
     <string name="settings_panorama_time_morning">朝</string>
     <string name="settings_panorama_time_day">昼</string>
@@ -190,7 +195,7 @@
     <string name="peak_data_delete_message_in_use">現在使用中の山データです。削除すると再度ダウンロードするまで方位盤に山が表示されなくなります。</string>
     <string name="settings_section_about">このアプリについて</string>
     <string name="settings_version">バージョン %1$s</string>
-    <string name="settings_copyright">© 2026 The yamamuki Authors</string>
+    <string name="settings_copyright">© 2026-2027 The yamamuki Authors</string>
     <string name="settings_developers">Developers: Shohei.S, Hiroyuki.H</string>
     <string name="settings_credits">データの出典とライセンス</string>
     <string name="credits_section_data">山データ</string>
@@ -283,5 +288,6 @@
     <string name="online_surface_wifi_only">Wi-Fi接続時のみ読み込む</string>
     <string name="online_surface_wifi_only_description">モバイル通信では地図を読み込みません。オフラインデータがあれば、森林と水域を表示します。</string>
     <string name="online_surface_attribution">地理院タイル</string>
+    <string name="online_water_attribution">地理院タイル・© ESA WorldCover project 2021・地理院標高タイルを加工</string>
     <string name="online_surface_credits_source">国土地理院</string>
 </resources>

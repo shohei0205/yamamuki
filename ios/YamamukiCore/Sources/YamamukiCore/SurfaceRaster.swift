@@ -76,6 +76,17 @@ public enum SurfaceRaster {
         return next == current ? nil : next
     }
 
+    public static func useMapPreview(_ detail: SurfaceFrame?, complete: Bool, preview: SurfaceFrame,
+                                     lat: Double, lon: Double, rangeKm: Double) -> Bool {
+        guard let detail else { return true }
+        if complete && !needsRender(detail, centerLat: lat, centerLon: lon, rangeKm: rangeKm) { return false }
+        if !needsRender(preview, centerLat: lat, centerLon: lon, rangeKm: rangeKm) { return true }
+        // 次の画像が届くまで、同じ縮尺なら画面中心に近い方のタイルを残す。
+        guard preview.radiusKm == detail.radiusKm else { return false }
+        return GeoMath.distanceKm(preview.centerLat, preview.centerLon, lat, lon) <
+            GeoMath.distanceKm(detail.centerLat, detail.centerLon, lat, lon)
+    }
+
     public static let previewSize = size / 2
 
     // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。

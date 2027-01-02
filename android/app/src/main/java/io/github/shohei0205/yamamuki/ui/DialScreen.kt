@@ -14,11 +14,14 @@ import android.hardware.GeomagneticField
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,6 +41,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.em
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
@@ -45,6 +49,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.shohei0205.yamamuki.settings.ObserverStyle
 import io.github.shohei0205.yamamuki.settings.PinchMode
+import io.github.shohei0205.yamamuki.core.MapCenter
+import io.github.shohei0205.yamamuki.core.MapCoverage
 import io.github.shohei0205.yamamuki.core.PanoramaAim
 import io.github.shohei0205.yamamuki.core.PanoramaFrame
 import io.github.shohei0205.yamamuki.core.TerrainPanorama
@@ -71,7 +77,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -92,6 +100,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,6 +120,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Path
@@ -130,7 +140,9 @@ import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -170,25 +182,25 @@ import io.github.shohei0205.yamamuki.core.byteSizeText
 import io.github.shohei0205.yamamuki.core.degreeText
 import io.github.shohei0205.yamamuki.core.distanceText
 import io.github.shohei0205.yamamuki.core.elevationText
+import io.github.shohei0205.yamamuki.sensor.gpsAltitude
 import io.github.shohei0205.yamamuki.sensor.headingAccuracyLowUpdates
 import io.github.shohei0205.yamamuki.sensor.isOnWifi
 import io.github.shohei0205.yamamuki.sensor.locationUpdates
 import io.github.shohei0205.yamamuki.sensor.magneticHeadingUpdates
-import io.github.shohei0205.yamamuki.sensor.mslAltitudeM
 import io.github.shohei0205.yamamuki.sensor.wifiUpdates
 import kotlin.math.abs
-import android.util.Log
 import android.view.accessibility.AccessibilityManager
 import io.github.shohei0205.yamamuki.core.PanoramaOriginRule
+import io.github.shohei0205.yamamuki.core.PanoramaPeak
 import io.github.shohei0205.yamamuki.core.PanoramaScreen
 import io.github.shohei0205.yamamuki.core.PanoramaTone
 import io.github.shohei0205.yamamuki.core.HeadingTurn
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -197,7 +209,7 @@ import kotlinx.coroutines.Job
 /** これより小さい方位の変化は画面に反映しない。 */
 /**
  * 方位盤の左下・右下のボタンの、画面下端からの高さ。右下の出典が 2 行になっても、ボタンと重ならない高さにする。
- * 画面の幅が狭く出典がさらに折り返したときは、出典の高さに合わせて上げる。
+ * 端末の文字サイズを大きくしたときは、2 行分の高さに合わせて上げる。
  */
 private const val MAP_BUTTONS_BOTTOM_DP = 52
 
@@ -207,12 +219,6 @@ private val ATTRIBUTION_GAP = 12.dp
 
 /** 地表データのボタンに付ける、更新ありの印の色(赤)。 */
 private val UPDATE_BADGE_COLOR = Color(0xFFE53935)
-
-/** 前回作った眺望を使い回す、作った地点からの距離(m)。3D→2D→3D と切り替えたときに作り直さない。 */
-private const val PANORAMA_REUSE_M = 30.0
-
-/** 最後に作った本番の眺望。[key] は地形・地表の版、[viewpointId] は検索した山(現在地から見たなら null)。 */
-private class CachedPanorama(val key: String, val viewpointId: String?, val image: PanoramaImage)
 
 /**
  * 双眼鏡(描画原点)の、2D/3D の切り替えの上端からの高さ。双眼鏡の白い丸(半径 23dp と影)と切り替えの間を
@@ -283,6 +289,12 @@ private val PreviewRidgeTop = listOf(143.5f to 7.5f, 147.5f to 11f, 151.5f to 7.
 /** 左下の地点の飾り枠の帯の色。 */
 private val PreviewOriginPanel = Color(0xFF0E1822)
 
+/** 3D の景色に重ねる緯度経度の、小数点以下の桁数。動いているときも読めて、狭い画面でも 1 行に収まるようにする(約 10m)。 */
+private const val POSITION_FRACTION_DIGITS = 4
+
+/** 3D の景色に重ねる緯度・経度・標高の、英字の見出しの色。 */
+private val PositionLabelColor = Color(0xFFFFB066)
+
 /** 地図の上に出す右下の出典の、白い下地の濃さ。後ろが少し透ける程度に、ほかの札([MAP_PANEL_ALPHA])より薄くする。 */
 private const val ATTRIBUTION_PANEL_ALPHA = 0.7f
 
@@ -317,7 +329,14 @@ fun DialScreen(
     var canvasWidth by remember { mutableStateOf(0.0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val surfaceState by surfaceViewModel.state.collectAsStateWithLifecycle()
+    val mapPaused = state.mapPaused
+    // 地表データ画面は最新の設定と取得状況を表示する。地図は閉じるまで直前の描画元を保つ。
+    val mapSettings = if (mapPaused) remember { state.settings } else state.settings
+    val surfaceState = if (mapPaused) {
+        remember { surfaceViewModel.state.value }
+    } else {
+        surfaceViewModel.state.collectAsStateWithLifecycle().value
+    }
 
     var hasPermission by remember { mutableStateOf(isLocationGranted(context)) }
     // 「おおよその位置」だけを許可されると、位置は 1〜2km ずれ、更新は 10 分おきになり、標高も届かない。
@@ -397,14 +416,16 @@ fun DialScreen(
         if (!hasPermission) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             locationUpdates(context, precision.locationIntervalMs).collect {
-                val msl = withContext(Dispatchers.IO) { mslAltitudeM(context, it) }
-                viewModel.onLocation(GeoPoint(it.latitude, it.longitude, it.altitude, msl))
+                val gps = withContext(Dispatchers.IO) { gpsAltitude(context, it) }
+                viewModel.onLocation(GeoPoint(it.latitude, it.longitude, it.altitude, gps?.altitudeM, gps))
             }
         }
     }
 
     // センサーは磁北基準なので、現在地の偏角(日本ではおよそ西へ 7〜10°)を足して真北基準にする。
-    val magneticHeading by remember(context, precision) {
+    val magneticHeading by remember(context, precision, mapPaused) {
+        // 地図が隠れている間は最後の方位を残したままセンサーの購読を止める。
+        if (mapPaused) return@remember emptyFlow<Double>()
         // 値が届く間隔を変えても、平滑化で追いつくまでの時間は変わらないようにする。
         val filter = HeadingFilter(HeadingFilter.alphaForPeriod(precision.headingPeriodMs.toDouble()))
         magneticHeadingUpdates(context, precision.headingPeriodMs * 1_000)
@@ -414,7 +435,8 @@ fun DialScreen(
             .distinctUntilChanged { old, new -> abs(Heading.delta(old, new)) < MIN_HEADING_CHANGE_DEG }
     }.collectAsStateWithLifecycle<Double?>(initialValue = null)
     // 方位センサーの精度が低いと、方位が数十度ずれたまま別の山の名前を出してしまうので、上部で知らせる。
-    val headingAccuracyLow by remember(context) {
+    val headingAccuracyLow by remember(context, mapPaused) {
+        if (mapPaused) return@remember emptyFlow<Boolean>()
         headingAccuracyLowUpdates(context).distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
     // 双眼鏡の位置。検索位置モードでは選んだ山頂。
@@ -432,23 +454,24 @@ fun DialScreen(
     val currentCompassHeading by rememberUpdatedState(compassHeading ?: heading ?: 0.0)
 
     // 方位盤の背景には、地図を選んでいれば地図、選んでいなければ取得済みの地表データを貼る。
-    val surfaceDataset = state.settings.surfaceDataset
-    val onlineSurface = state.settings.onlineSurface
+    val surfaceDataset = mapSettings.surfaceDataset
+    val onlineSurface = mapSettings.onlineSurface
     val surfaceInstalled = surfaceState.installed[surfaceDataset]
-        ?.takeIf { state.settings.showSurface }
+        ?.takeIf { mapSettings.showSurface }
     // Wi-Fi 接続時だけ地図を取る設定で、Wi-Fi につながっていないあいだは、方位盤の背景を取得済みの地表データに替える。地表データが
     // 無ければ地図のままにし、メモリに覚えているタイルだけで描く。眺望は途中で作り直さないよう、地図を選んだままにする。
     val onWifi by remember { wifiUpdates(context) }.collectAsStateWithLifecycle(initialValue = remember { isOnWifi(context) })
-    val mapBlocked = state.settings.onlineSurfaceWifiOnly && !onWifi
+    val mapWifi = if (mapPaused) remember { onWifi } else onWifi
+    val mapBlocked = mapSettings.onlineSurfaceWifiOnly && !mapWifi
     val dialOnlineSurface = onlineSurface?.takeUnless { mapBlocked && surfaceInstalled != null }
     val app = context.applicationContext as YamamukiApp
     // タイプを選んでいて下部中央の切り替えで 3D にしていて、そのタイプの地形(カタログの terrain の役割)を取得済みのときと、
     // 開発用のアプリで地形データ(gsi-terrain)を直接選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える
     // 地形と山名(眺望)を出す。通信して取る地図も選んでいれば、眺望の地面に貼る。
     val panoramaDataset: SurfaceDataset? = when {
-        !state.settings.showSurface -> null
-        state.settings.surfaceType != null ->
-            surfaceState.types.firstOrNull { it.type == state.settings.surfaceType }?.terrain?.takeIf { state.settings.showPanorama }
+        !mapSettings.showSurface -> null
+        mapSettings.surfaceType != null ->
+            surfaceState.types.firstOrNull { it.type == mapSettings.surfaceType }?.terrain?.takeIf { mapSettings.showPanorama }
         surfaceDataset.kind == SurfaceKind.TERRAIN -> surfaceDataset
         else -> null
     }
@@ -458,27 +481,28 @@ fun DialScreen(
     // 取得済みのタイプの地表(細かい方)。無ければ標高だけで塗る。
     val coverDataset: SurfaceDataset? = when {
         !panorama -> null
-        state.settings.surfaceType != null -> surfaceState.types.firstOrNull { it.type == state.settings.surfaceType }?.current
+        mapSettings.surfaceType != null -> surfaceState.types.firstOrNull { it.type == mapSettings.surfaceType }?.current
         else -> surfaceState.types.lastOrNull { it.current != null }?.current
     }?.takeIf { it.kind == SurfaceKind.SURFACE }
     val coverInstalled = coverDataset?.let { surfaceState.installed[it] }
     // オフラインの地表データのタイプを選んでいて、カタログでそのタイプに地形があれば、下部中央に 2D/3D の切り替えを出す。
-    val viewModeType = surfaceState.types.firstOrNull { it.type == state.settings.surfaceType }
-        ?.takeIf { state.settings.showSurface }
+    val viewModeType = surfaceState.types.firstOrNull { it.type == mapSettings.surfaceType }
+        ?.takeIf { mapSettings.showSurface }
     LaunchedEffect(viewModeType?.type) { if (viewModeType != null) surfaceViewModel.checkTerrainOffered() }
     val viewModeShown = viewModeType?.terrainOffered == true
     // 切り替えを置く下部中央のバー。眺望では横画面プレビューと方位モードの操作もここに出すので、切り替えが無くても出す。
     val viewModeBarShown = viewModeShown || panorama
-    LaunchedEffect(panorama) { viewModel.setPanorama(panorama) }
+    LaunchedEffect(panorama) { viewModel.setPanorama(panorama, canvasHeight) }
+    // 3D から戻るときは、位置と向きの復元が済んでから地図の画像を作り、方位盤を描く。
+    val dialReady = !panorama && !state.panorama
     // 3D→2D→3D と切り替えたときに作り直さないよう、最後に作った本番の眺望を 1 枚だけ覚えておく(地形・地表の版ごと)。
     val panoramaCacheKey = listOf(
         panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
-        coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId, state.settings.panoramaDistanceKm,
+        coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId, mapSettings.panoramaDistanceKm,
         onlineSurface?.id,
     ).joinToString("|")
-    val panoramaTone = PanoramaTone.of(state.settings.panoramaTime.at(rememberCurrentHour()))
-    val currentPanoramaCacheKey by rememberUpdatedState(panoramaCacheKey)
-    val panoramaCache = remember { mutableStateOf<CachedPanorama?>(null) }
+    val panoramaTone = PanoramaTone.of(mapSettings.panoramaTime.at(rememberCurrentTimeOfDay()))
+    val panoramaCache = remember { PanoramaCache() }
     val panoramaBuilder = remember(
         panorama, panoramaDataset?.id, panoramaInstalled?.version, panoramaInstalled?.datasetId,
         coverDataset?.id, coverInstalled?.version, coverInstalled?.datasetId,
@@ -501,13 +525,14 @@ fun DialScreen(
             withContext(NonCancellable) { panoramaBuilder?.close() }
         }
     }
-    var panoramaImage by remember(panoramaBuilder) { mutableStateOf<PanoramaImage?>(null) }
-    var panoramaFailed by remember(panoramaBuilder) { mutableStateOf(false) }
+    val panoramaModel = remember(panoramaBuilder, state.viewpoint?.id) { PanoramaModel(panoramaCache) }
+    val panoramaImage = panoramaModel.image
+    val panoramaFailed = panoramaModel.failed
     // 右下の「更新」を押した回数。押すたびに今の現在地から作り直す。
     var panoramaRequest by remember(panoramaBuilder) { mutableStateOf(0) }
-    // 作っている眺望を取り消す。作っていなければ null。
-    var panoramaCancel by remember(panoramaBuilder) { mutableStateOf<(() -> Unit)?>(null) }
     val panoramaProgress = panoramaBuilder?.progress?.collectAsStateWithLifecycle()?.value
+    val stopProgress = panoramaStopProgress(panoramaProgress)
+    val messageProgress = panoramaMessageProgress(stopProgress, panoramaImage != null)
     // 眺望の画面の幅に入れる方位の幅(°)。ピンチするまでは null で、眺望に合わせて決める(panoramaInitialFov)。
     var panoramaFov by rememberSaveable { mutableStateOf<Double?>(null) }
     // 拡大中に景色を上下にずらした角度(PanoramaAim.tiltDeg)。方位の幅と同じく、縦画面と横画面プレビューで別に持つ。
@@ -521,6 +546,11 @@ fun DialScreen(
     // 指を離したあとの慣性(2D の地図の移動・拡縮・回転と、3D の手動モードの向き・拡縮)。
     val flingScope = rememberCoroutineScope()
     val fling = remember { FlingRunner(flingScope) }
+    fun stopMapMotion() {
+        fling.stop()
+        panoramaReturnJob?.cancel()
+        panoramaReturnHeading = null
+    }
     val panoramaDeviceHeading by rememberUpdatedState(compassHeading ?: 0.0)
     // 眺望の下部中央のバーの左端のアイコンで開く、横画面プレビュー。方位の幅は、画面の形が違うので縦画面とは別に持つ。
     var landscapeRequested by rememberSaveable { mutableStateOf(false) }
@@ -531,8 +561,26 @@ fun DialScreen(
     ExitConfirmation()
     BackHandler(enabled = landscape) { landscapeRequested = false }
     LandscapeEffect(landscape)
-    val panoramaHeading = panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading
+    // 左右移動のたびに画面全体を組み直さず、描画時に方位を読む。
+    val panoramaHeading = remember { { panoramaManualHeading ?: panoramaReturnHeading ?: panoramaDeviceHeading } }
+    var panoramaDragging by remember { mutableStateOf(false) }
+    val panoramaPanning = panorama && (panoramaDragging || fling.panning)
+    SideEffect { panoramaBuilder?.panning = panoramaPanning }
+    val manualMode by remember { derivedStateOf { panoramaManualHeading != null } }
+    // 描画のたびに画面を作り直さず、2D に切り替えるときだけ最後の山頂の位置を調べる。
+    val lastView = remember(panorama, panoramaImage?.grid) { LastPanoramaView() }
+    var bearingHint by remember { mutableStateOf<PanoramaBearing?>(null) }
+    val hintAim = bearingHint?.aim?.takeUnless { panorama || state.panorama }
+    val hintOpacity = remember(hintAim) { Animatable(1f) }
+    LaunchedEffect(hintAim) {
+        if (hintAim != null) {
+            delay(PanGeometry.FAN_HOLD_MS.toLong())
+            hintOpacity.animateTo(0f, tween(PanGeometry.FAN_FADE_MS, easing = LinearEasing))
+            bearingHint = null
+        }
+    }
     LaunchedEffect(panorama) {
+        if (panorama) bearingHint = null
         if (!panorama) {
             panoramaReturnJob?.cancel()
             panoramaReturnHeading = null
@@ -547,67 +595,21 @@ fun DialScreen(
     val panoramaObserverKnown = state.observer != null
     val currentObserver by rememberUpdatedState(state.observer)
     val currentViewpoint by rememberUpdatedState(state.viewpoint)
-    val currentGpu by rememberUpdatedState(state.settings.hardwareAcceleration)
     // 設定の「眺望の距離」と、地面に貼る地図を変えたら作り直す。
-    val panoramaDistanceKm = state.settings.panoramaDistanceKm
-    LaunchedEffect(panoramaBuilder, state.viewpoint?.id, panoramaObserverKnown, panoramaRequest, panoramaDistanceKm, onlineSurface) {
+    val panoramaDistanceKm = mapSettings.panoramaDistanceKm
+    // 画面を開いて中断した作成だけを再開する。完成済みなら、手動で更新した眺望もそのまま使う。
+    var panoramaHandled by remember(panoramaModel, panoramaCacheKey, panoramaRequest) { mutableStateOf(false) }
+    LaunchedEffect(panoramaModel, panoramaCacheKey, panoramaObserverKnown, panoramaRequest, mapPaused) {
+        if (mapPaused || panoramaHandled) return@LaunchedEffect
         val builder = panoramaBuilder ?: return@LaunchedEffect
         val observer = currentObserver ?: return@LaunchedEffect
-        // 「更新」を押したのでなく、前回と同じ視点(検索した山)・同じデータで、前回作った地点から 30m 以内なら、
-        // 作り直さずに前回の眺望を出す。
-        val cached = panoramaCache.value
-        if (panoramaRequest == 0 && cached != null && cached.key == currentPanoramaCacheKey &&
-            cached.viewpointId == currentViewpoint?.id &&
-            GeoMath.distanceKm(cached.image.latitude, cached.image.longitude, observer.latitude, observer.longitude) * 1000 <=
-            PANORAMA_REUSE_M
-        ) {
-            panoramaImage = cached.image
-            panoramaFailed = false
-            return@LaunchedEffect
+        val viewpoint = currentViewpoint
+        val gps = if (viewpoint == null) observer.gpsAltitude else null
+        panoramaModel.update(panoramaCacheKey, viewpoint?.id, observer, refresh = panoramaRequest != 0) { onPreview ->
+            val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
+            builder.build(observer.latitude, observer.longitude, viewpoint?.elevationM, gps, panoramaDistanceKm, map, panoramaHeading(), onPreview)
         }
-        val viewpointId = currentViewpoint?.id
-        val cacheKey = currentPanoramaCacheKey
-        var previewShown = false
-        var cancelled = false
-        val job = launch {
-            try {
-                // 時間のかかる端末でも早めに見られるよう、粗い下書きができたら先に出し、本番ができたら差し替える。
-                val map = onlineSurface?.let { PanoramaMap(app.onlineSurfaceClient, it) }
-                val built = builder.build(observer.latitude, observer.longitude, currentViewpoint?.elevationM, currentGpu, panoramaDistanceKm, map) { preview ->
-                    previewShown = true
-                    panoramaFailed = false
-                    panoramaImage = preview
-                }
-                // 下書きを出したあとに本番だけ作れなかったとき(細かい段のタイルが無いなど)は、下書きを残し、
-                // 「地形データがありません」は出さない。
-                if (built != null) {
-                    panoramaImage = built
-                    panoramaCache.value = CachedPanorama(cacheKey, viewpointId, built)
-                } else if (previewShown) Log.w("DialScreen", "本番の眺望を作れなかったので、下書きを残します")
-                panoramaFailed = built == null && !previewShown
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("DialScreen", "眺望を作れませんでした\n${e.stackTraceToString()}")
-                // 下書きを出したあとなら、下書きを残し「地形データがありません」は出さない(タイルが壊れているなど)。
-                panoramaFailed = !previewShown
-            }
-        }
-        panoramaCancel = {
-            cancelled = true
-            job.cancel()
-        }
-        try {
-            job.join()
-        } finally {
-            panoramaCancel = null
-        }
-        // 右下のボタンで取り消したときは、下書きができていればそれで確定し、まだなら何も描かない(前の場所の眺望を残さない)。
-        // 「更新」を押すまで作り直さない。
-        if (cancelled) {
-            if (!previewShown) panoramaImage = null
-            panoramaFailed = false
-        }
+        panoramaHandled = true
     }
 
     // 手動位置モードの表示(上部の目盛りを隠し、向きの表示とコンパスを出す)。現在地へ戻り始めたらすぐ戻す。
@@ -618,9 +620,6 @@ fun DialScreen(
 
     // 選んだ山は ID で持ち、表示中の一覧から引く。歩いて現在地が変わると距離も更新される。
     var selectedId by remember { mutableStateOf<String?>(null) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showSurfaceData by rememberSaveable { mutableStateOf(false) }
-    val showSearch = state.search != null
     var showObserver by remember { mutableStateOf(false) }
     var showPanoramaOrigin by remember { mutableStateOf(false) }
     // 眺望の下部の、検索した山の札をタップしたときに開く、その山の詳細。
@@ -640,10 +639,10 @@ fun DialScreen(
         if (groupLost) groupIds = null
     }
 
-    // 出典の高さ。画面の幅が狭く出典が折り返したら、左下・下部中央・右下のボタンをそろって上へずらす(buttonsBottom)。
-    var attributionHeightPx by remember { mutableIntStateOf(0) }
+    // 2D と 3D の出典は共通の 2 行分を確保し、表示中の文言でボタンの位置を変えない。
     val buttonsBottom = with(LocalDensity.current) {
-        maxOf(MAP_BUTTONS_BOTTOM_DP.dp, attributionHeightPx.toDp() + ATTRIBUTION_MARGIN + ATTRIBUTION_GAP)
+        val twoLines = MaterialTheme.typography.labelSmall.lineHeight.toDp() * 2
+        maxOf(MAP_BUTTONS_BOTTOM_DP.dp, twoLines + ATTRIBUTION_MARGIN + ATTRIBUTION_GAP)
     }
     // 方位盤の双眼鏡(描画原点)の高さ。下部中央に 2D/3D の切り替えを出しているときはその上に載せ、出していなければ
     // 左右の下の段のボタンの少し上に置く。眺望の地点の印も同じ高さに来る。
@@ -654,7 +653,9 @@ fun DialScreen(
     // ピンチするまでの方位の幅。眺望の画像の下端を双眼鏡の高さに合わせる。起動直後は前回の位置で眺望を作ることがあるので、
     // 最初の 1 枚で確定せず、眺望を作り直すたびに合わせる。
     // 横画面プレビューは広く見せるため、縦画面の既定の幅より狭めない。
-    val previewBottom = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() } + PREVIEW_MARGIN + PREVIEW_ORIGIN_CENTER
+    // キーボードは検索画面だけで避け、閉じる途中も地図の高さを保つ。
+    val dialInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val previewBottom = with(density) { dialInsets.getBottom(this).toDp() } + PREVIEW_MARGIN + PREVIEW_ORIGIN_CENTER
     val panoramaInitialFov = panoramaImage?.let {
         if (landscape) {
             PanoramaScreen.initialFov(
@@ -677,13 +678,16 @@ fun DialScreen(
         verticalScale = panoramaExaggeration,
     )
     val currentPanoramaFrame by rememberUpdatedState(panoramaFrame)
-    val panoramaAim = panoramaFrame.fit(
-        PanoramaAim(
-            panoramaHeading,
-            (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov,
-            if (landscape) landscapeTilt else panoramaTilt,
-        ),
-    )
+    val shownFov = (if (landscape) landscapeFov else panoramaFov) ?: panoramaInitialFov
+    fun displayedFov() = shownFov / fling.zoomPull.scale
+    // 左右の操作にわずかな上下移動が混ざっても、描画時にだけ傾きを読む。
+    val readTilt = remember(landscape, shownFov, panoramaFrame) {
+        {
+            val tilt = if (landscape) landscapeTilt else panoramaTilt
+            val aim = panoramaFrame.fit(PanoramaAim(0.0, shownFov, tilt))
+            panoramaFrame.displayTilt(aim, fling.tiltPull)
+        }
+    }
 
     // 眺望の方位モードと手動モードを切り替える。
     val togglePanoramaMode: () -> Unit = toggle@{
@@ -693,7 +697,7 @@ fun DialScreen(
         val start = panoramaManualHeading
         if (start == null) {
             // 手動モードは、切り替えたときに見えている向き(ふだんは端末の向き)から始める。
-            panoramaManualHeading = panoramaHeading
+            panoramaManualHeading = panoramaHeading()
             panoramaReturnHeading = null
         } else {
             // 方位モードへは急に切り替えず、見ていた向きから端末の向きまで、近い方へ約 0.5 秒で回す(2D で現在地へ戻るときと同じ)。
@@ -710,25 +714,24 @@ fun DialScreen(
         }
     }
 
-    val safeDrawing = WindowInsets.safeDrawing
     // 横画面プレビューの左下の地点の高さ。アプリと端末の両方の文字サイズで変わるので、描いたものを測る。
     var previewOriginHeightPx by remember { mutableIntStateOf(0) }
     // 横画面プレビューは画面いっぱいに描き、上に重ねる部品だけをカメラの切り欠きなどから避ける。
     val previewChrome = if (landscape) with(density) {
         val direction = LocalLayoutDirection.current
-        val top = safeDrawing.getTop(this).toDp()
+        val top = dialInsets.getTop(this).toDp()
         val readoutTop = top + PREVIEW_MARGIN + (DialGeometry.TAPE_HEIGHT_DP.dp + READOUT_GAP) * PREVIEW_TAPE_ZOOM
         PanoramaChrome(
             skyBand = false,
             tapeShare = PREVIEW_TAPE_SHARE,
             readoutTop = readoutTop,
             // 方位の札は、端末の設定の文字サイズでも大きくなる。
-            labelTop = readoutTop + 28.dp * ((15 * state.settings.textScale).sp.toDp() / 15.dp) * PREVIEW_TAPE_ZOOM,
+            labelTop = readoutTop + 28.dp * ((15 * mapSettings.textScale).sp.toDp() / 15.dp) * PREVIEW_TAPE_ZOOM,
             buttonsHeight = null,
-            insetLeft = safeDrawing.getLeft(this, direction).toDp(),
-            insetRight = safeDrawing.getRight(this, direction).toDp(),
+            insetLeft = dialInsets.getLeft(this, direction).toDp(),
+            insetRight = dialInsets.getRight(this, direction).toDp(),
             // 左下の地点が山名の札のふだんの下限より上に出る分だけ、下限を上げる。
-            insetBottom = safeDrawing.getBottom(this).toDp() +
+            insetBottom = dialInsets.getBottom(this).toDp() +
                 (previewOriginHeightPx.toDp() + PREVIEW_MARGIN + PREVIEW_ORIGIN_GAP - DialGeometry.ORIGIN_BOTTOM_DP.dp).coerceAtLeast(0.dp),
             tapeZoom = PREVIEW_TAPE_ZOOM,
             skylineRatio = PanoramaScreen.LANDSCAPE_SKYLINE_RATIO,
@@ -741,11 +744,9 @@ fun DialScreen(
             .fillMaxSize()
             .background(DialGround)
             // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
-            .drawBehind { drawRect(if (panorama) panoramaTone.bandTopColor else HeaderSkyTop, size = Size(size.width, safeDrawing.getTop(this).toFloat())) }
-            .then(if (landscape) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+            .drawBehind { drawRect(if (panorama) panoramaTone.bandTopColor else HeaderSkyTop, size = Size(size.width, dialInsets.getTop(this).toFloat())) }
+            .then(if (landscape) Modifier else Modifier.windowInsetsPadding(dialInsets))
             .onSizeChanged {
-                // 検索画面でキーボードが出ている間は、方位盤の大きさを変えない(選んだ山頂を中央に置く計算がずれるため)。
-                if (showSearch) return@onSizeChanged
                 canvasHeight = it.height / density.density.toDouble()
                 canvasWidth = it.width / density.density.toDouble()
             }
@@ -763,10 +764,11 @@ fun DialScreen(
                     }
                 }
             }
-            .pointerInput(showSettings, showSearch, showSurfaceData, panorama, landscape) {
+            .pointerInput(mapPaused, panorama, landscape) {
                 // 画面や表示を切り替えたら、慣性の動きは続けない。
                 fling.stop()
-                if (showSettings || showSearch || showSurfaceData) return@pointerInput
+                panoramaDragging = false
+                if (mapPaused) return@pointerInput
                 // 眺望では、ピンチで見える方位の幅を変える。手動モードでは、一本指で横にスワイプして向きを変える
                 // (地図を動かす手動位置モードは使わない)。拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
                 if (panorama) {
@@ -844,7 +846,10 @@ fun DialScreen(
                                     }
                                     pending += pan
                                     val started = !dragging && pending.getDistance() > viewConfiguration.touchSlop
-                                    if (started) dragging = true
+                                    if (started) {
+                                        dragging = true
+                                        panoramaDragging = true
+                                    }
                                     if (dragging) {
                                         val step = (if (started) pending else pan) / density.density
                                         swipe(step.x.toDouble(), step.y.toDouble())
@@ -853,6 +858,7 @@ fun DialScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        panoramaDragging = false
                         if (cancelled) fling.stop()
                         if (dragging && !multiTouch && !cancelled) fling.start(velocity.at(releasedAt)) { dx, dy -> swipe(dx, dy) }
                         if (multiTouch && !cancelled) fling.start(pinch.flingAt(releasedAt)) { zoom, _ -> zoomBy(zoom, pinchCenter, pinchCenter) }
@@ -952,15 +958,13 @@ fun DialScreen(
                 }
             },
     ) {
-        val hillshade = state.settings.showHillshade
+        val hillshade = mapSettings.showHillshade
         // 地図のタイルを取りに行けるか。圏外でなく、Wi-Fi 接続時だけ取る設定に止められてもいない。
         val mapReachable = state.connected && !mapBlocked
         val currentReachable by rememberUpdatedState(mapReachable)
-        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, panorama, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
+        val surfaceRenderer: SurfaceRenderer? = remember(dialOnlineSurface, surfaceDataset, surfaceInstalled?.version, surfaceInstalled?.datasetId, hillshade) {
             val offline = surfaceInstalled?.let { FileSurfaceRenderer(app.surfaceDataStores.of(surfaceDataset).files.database, it.datasetId, hillshade) }
             when {
-                // 眺望を出しているあいだは、方位盤の画像は作らない(地面の色や地図は [PanoramaBuilder] が描く)。
-                panorama -> null
                 dialOnlineSurface != null -> {
                     val map = OnlineSurfaceRenderer(app.onlineSurfaceClient, dialOnlineSurface)
                     // 圏外になっても描いてある地図は残し、動かして足りなくなったら地表データに替える。
@@ -971,6 +975,7 @@ fun DialScreen(
         }
         val surfaceImage = rememberSurfaceImage(
             renderer = surfaceRenderer,
+            paused = !dialReady || mapPaused,
             onlineSurface = dialOnlineSurface,
             centerLat = state.location?.latitude,
             centerLon = state.location?.longitude,
@@ -980,33 +985,59 @@ fun DialScreen(
         )
         // 地図(地理院タイル)を背景に描いているあいだは、地図の上で読みにくい文字に半透明の白い下地を敷く。
         val mapShown = dialOnlineSurface != null && surfaceImage != null && !surfaceImage.substitute
+        val canShowUnderlay = !panorama && mapSettings.surfaceSelection.usesWaterUnderlay(surfaceInstalled != null)
+        val map = surfaceImage?.detail ?: surfaceImage?.preview
+        val center = state.location
+        val visible = if (mapShown && map?.coverage != null && center != null && location != null) {
+            val top = DialGeometry.HEADER_HEIGHT_DP + DialGeometry.TAPE_HEIGHT_DP
+            val y = canvasHeight - originBottomDp
+            val shift = if (state.exploring) fling.zoomPull.mapShift() else PlanOffset(0.0, 0.0)
+            map.coverage.visible(
+                map.frame, MapCenter(location.latitude, location.longitude), MapCenter(center.latitude, center.longitude),
+                heading ?: 0.0, canvasWidth, canvasHeight - top + dialInsets.getBottom(density) / density.density,
+                canvasWidth / 2 + shift.x / density.density, y - top + shift.y / density.density,
+                (y - DialGeometry.CHART_TOP_DP) / state.rangeKm * fling.zoomPull.scale,
+            )
+        } else MapCoverage.Visible.NONE
+        val showingSurface = canShowUnderlay && (dialOnlineSurface == null || surfaceImage?.substitute == true ||
+            (surfaceImage?.underlay != null && visible != MapCoverage.Visible.FULL))
+        // 表示は即時。下地や圏外の地表が消えたときだけ、再表示に備えて 1 秒待つ。
+        var keepSurface by remember(canShowUnderlay) { mutableStateOf(false) }
+        LaunchedEffect(showingSurface, canShowUnderlay) {
+            if (!showingSurface && keepSurface) delay(1000)
+            keepSurface = showingSurface
+        }
         if (panorama) PanoramaScene(
+            paused = mapPaused,
             image = panoramaImage,
             tone = panoramaTone,
-            headingDeg = panoramaHeading,
-            fovDeg = panoramaAim.fovDeg / fling.zoomPull.scale,
-            tiltDeg = panoramaFrame.displayTilt(panoramaAim, fling.tiltPull),
-            zoom = panoramaFrame.zoom(panoramaAim.fovDeg),
+            readHeading = panoramaHeading,
+            fovDeg = displayedFov(),
+            readTilt = readTilt,
+            zoom = panoramaFrame.zoom(shownFov),
             verticalScale = panoramaExaggeration,
             // 検索した山から見ているときは、現在地の標高を出さない(左上の札にその山を出す)。
             // 横画面プレビューでは、標高は左下の地点の札に出す。
             altitudeM = location?.mslAltitudeM?.takeIf { state.viewpoint == null && !landscape },
             mountains = state.mountains,
-            maxPeaks = state.settings.maxPeaks,
-            textScale = state.settings.textScale,
+            maxPeaks = mapSettings.maxPeaks,
+            textScale = mapSettings.textScale,
             // 慣性の動きを止めるために触れただけのときは、山名のタップとみなさない(2D も同じ)。
             onMountainTap = { if (!fling.stoppedByTouch) selectedId = it.id },
-            renderDetail = { panoramaImage, view -> panoramaBuilder?.renderDetail(panoramaImage, view, currentGpu) },
-            bottomBleed = if (landscape) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
+            prepareDetail = { panoramaImage, target -> panoramaBuilder?.prefetch(panoramaImage, target) },
+            renderDetail = { panoramaImage, view, previous -> panoramaBuilder?.renderDetail(panoramaImage, view, previous) },
+            bottomBleed = if (landscape) 0.dp else with(density) { dialInsets.getBottom(this).toDp() },
+            onViewDrawn = lastView::record,
             chrome = previewChrome ?: PanoramaChrome.portrait(buttonsBottom + MAP_BUTTONS_HEIGHT),
             modifier = Modifier.fillMaxSize(),
-        ) else DialCanvas(
+        ) else if (dialReady) DialCanvas(
+            paused = mapPaused,
             headingDeg = heading ?: 0.0,
             compassHeadingDeg = compassHeading ?: heading ?: 0.0,
             headingUp = !state.exploring,
             tapeHidden = tapeHidden,
             viewFanAlpha = viewFanAlpha,
-            bottomBleed = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() },
+            bottomBleed = with(density) { dialInsets.getBottom(this).toDp() },
             mountains = state.mountains,
             rangeKm = state.rangeKm,
             zoomScale = fling.zoomPull.scale,
@@ -1018,10 +1049,10 @@ fun DialScreen(
             summit = state.summit,
             searched = state.viewpoint != null,
             altitudeM = location?.mslAltitudeM,
-            maxPeaks = state.settings.maxPeaks,
-            textScale = state.settings.textScale,
-            gridStyle = state.settings.gridStyle,
-            observerStyle = state.settings.observerStyle,
+            maxPeaks = mapSettings.maxPeaks,
+            textScale = mapSettings.textScale,
+            gridStyle = mapSettings.gridStyle,
+            observerStyle = mapSettings.observerStyle,
             latitude = location?.latitude,
             longitude = location?.longitude,
             viewportLatitude = state.location?.latitude,
@@ -1031,12 +1062,14 @@ fun DialScreen(
             surfaceShown = surfaceRenderer != null && (dialOnlineSurface == null || surfaceImage != null),
             mapShown = mapShown,
             originBottom = originBottom,
+            bearingHint = bearingHint?.takeIf { hintAim != null },
+            hintOpacity = { hintOpacity.value },
         )
         // 指で動かせるモードでは、端から始めたスワイプが OS の「戻る」に取られて操作が途切れないようにする。OS が受け付けるのは
         // 左右の端それぞれ縦 200dp までなので、縦画面では親指でスワイプしやすい左右のボタンのすぐ上、横画面では中央に置く。
         // 重ねた画面では、ふだんどおり「戻る」を使えるようにする。
-        val swipeable = if (panorama) panoramaManualHeading != null else state.exploring
-        if (swipeable && !showSettings && !showSearch && !showSurfaceData) {
+        val swipeable = if (panorama) manualMode else state.exploring
+        if (swipeable && !mapPaused) {
             val bottom = if (landscape) ((canvasHeight.dp - BACK_EXCLUSION_HEIGHT) / 2).coerceAtLeast(0.dp) else buttonsBottom + MAP_BUTTONS_HEIGHT
             Box(
                 Modifier
@@ -1052,6 +1085,7 @@ fun DialScreen(
         if (!landscape) {
             AdBanner(Modifier.align(Alignment.TopCenter).padding(top = ((DialGeometry.HEADER_HEIGHT_DP - 50) / 2).dp))
         }
+        if (mapPaused) return@Box
         // 眺望では、景色を隠さないよう、出典に下地を敷かずに影付きの白い文字で出す。淡色地図・標準地図・陰影起伏図を貼っているあいだは、
         // 地面が明るく読みにくいので、2D の地図の上と同じ、白い下地と黒い文字にする。
         val attributionOnScenery = panorama && panoramaImage?.map?.whitish != true
@@ -1062,12 +1096,11 @@ fun DialScreen(
                 .then(
                     if (previewChrome == null) Modifier else {
                         Modifier
-                            .windowInsetsPadding(safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                            .windowInsetsPadding(dialInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                             .widthIn(max = (canvasWidth.dp / 2 - previewChrome.insetRight - PREVIEW_BAR_SIDE).coerceAtLeast(120.dp))
                     },
                 )
                 .padding(ATTRIBUTION_MARGIN)
-                .onSizeChanged { attributionHeightPx = it.height }
                 .then(
                     if ((panorama || mapShown) && !attributionOnScenery) {
                         Modifier
@@ -1087,35 +1120,39 @@ fun DialScreen(
                     shadow = Shadow(color = Color.Black.copy(alpha = 0.9f), blurRadius = blur),
                 )
             }
-            // 地表を表示しているあいだは、地表データの出典も添える。
-            if (panorama) {
-                // 地表データで地面を塗り分けているときは、ESA WorldCover の出典も出す(地表の出典に地理院タイルの加工も入っている)。
-                // 地面がすべて地図(地理院タイル)になったら、地表データの色は見えないので出さない。
-                val attribution = if (coverInstalled != null && panoramaImage?.mapOnly != true) R.string.surface_attribution else R.string.terrain_attribution
-                Text(stringResource(attribution), style = attributionStyle, textAlign = TextAlign.End)
-            } else if (dialOnlineSurface != null && surfaceImage?.substitute != true) {
-                Text(stringResource(R.string.online_surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
-            } else if (surfaceInstalled != null) {
-                Text(stringResource(R.string.surface_attribution), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+            val attribution = when {
+                panorama -> if (coverInstalled != null && panoramaImage?.mapOnly != true) {
+                    R.string.surface_attribution
+                } else R.string.terrain_attribution
+                onlineSurface != null -> when (visible.sources(showingSurface || keepSurface)) {
+                    MapCoverage.Sources.NONE -> null
+                    MapCoverage.Sources.MAP -> R.string.online_surface_attribution
+                    MapCoverage.Sources.SURFACE -> R.string.surface_attribution
+                    MapCoverage.Sources.BOTH -> R.string.online_water_attribution
+                }
+                surfaceInstalled != null -> R.string.surface_attribution
+                else -> null
             }
-            Text(stringResource(state.settings.peakDataset.attribution), style = attributionStyle, textAlign = TextAlign.End)
+            if (attribution != null) AttributionLine(stringResource(attribution), attributionStyle)
+            AttributionLine(stringResource(state.settings.peakDataset.attribution), attributionStyle)
         }
 
         if (previewChrome != null) {
             // 横画面プレビューには、設定・検索・更新・2D/3D の切り替えなどのボタンを出さない。
             PanoramaPreviewOverlay(
                 bar = previewBar,
-                manual = panoramaManualHeading != null,
+                manual = manualMode,
                 onToggleMode = togglePanoramaMode,
                 onExit = { landscapeRequested = false },
+                dialInsets = dialInsets,
                 statusTop = previewChrome.labelTop,
                 status = {
                     StatusLine(
                         message = if (headingAccuracyLow && compassHeading != null) stringResource(R.string.dial_heading_accuracy_low) else null,
                         labeled = true,
                     )
-                    if (panoramaProgress != null && (panoramaImage == null || panoramaImage?.preview == true)) {
-                        ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = panoramaProgress)
+                    if (messageProgress != null) {
+                        ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = messageProgress)
                     } else if (panoramaFailed && panoramaProgress == null) {
                         StatusLine(message = stringResource(R.string.panorama_no_terrain), labeled = true)
                     }
@@ -1172,9 +1209,8 @@ fun DialScreen(
                     PeakDataLabel(stringResource(R.string.dial_location_precise_enable), icon = Icons.Filled.LocationOn, onClick = requestPreciseLocation)
                 }
                 StatusLine(message = statusMessage(state, headingAvailable = compassHeading != null), labeled = mapShown || panorama, mapShown = mapShown)
-                // 下書きを出している間も、本番を作っていることを知らせる。山名の札(白)と見分けられるよう、青地に白い字で進み具合も出す。
-                if (panorama && panoramaProgress != null && (panoramaImage == null || panoramaImage?.preview == true)) {
-                    ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = panoramaProgress)
+                if (panorama && messageProgress != null) {
+                    ProgressStatusLine(message = stringResource(R.string.panorama_building), progress = messageProgress)
                 } else if (panorama && panoramaFailed && panoramaProgress == null) {
                     StatusLine(message = stringResource(R.string.panorama_no_terrain), labeled = true)
                 }
@@ -1246,11 +1282,23 @@ fun DialScreen(
                 toggleShown = viewModeShown,
                 progress = surfaceState.progress.takeIf { terrainDownloading },
                 enabled = !surfaceState.busy,
-                onToggle = { surfaceViewModel.setPanorama(!panorama) },
+                onToggle = {
+                    val manual = panoramaManualHeading
+                    if (panorama && manual != null) {
+                        // 眺望の作成後に移動していても、見ていた地点を使う。作成中なら視点を直接使う。
+                        val origin = panoramaImage?.let { MapCenter(it.latitude, it.longitude) }
+                            ?: state.observer?.let { MapCenter(it.latitude, it.longitude) }
+                        bearingHint = origin?.let {
+                            val distance = lastView.farthestKm() ?: panoramaDistanceKm.toDouble()
+                            PanoramaBearing(it, PanoramaAim(manual, displayedFov()), distance)
+                        }
+                    }
+                    surfaceViewModel.setPanorama(!panorama)
+                },
                 iconsShown = panoramaIconsShown,
                 // 左右の丸いボタンとの間を 4dp ずつあける。
                 maxWidth = canvasWidth.dp - (MAP_BUTTON_MARGIN + MAP_BUTTON_SIZE + 4.dp) * 2,
-                manual = panoramaManualHeading != null,
+                manual = manualMode,
                 // 2D にした直後の、消えていく途中のアイコンは押しても何もしない。
                 onOpenLandscape = { if (panorama) landscapeRequested = true },
                 onToggleMode = togglePanoramaMode,
@@ -1283,7 +1331,10 @@ fun DialScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             RoundMapButton(
-                onClick = viewModel::openSearch,
+                onClick = {
+                    stopMapMotion()
+                    viewModel.openSearch()
+                },
                 enabled = canvasHeight > DialGeometry.chartInsetFor(originBottomDp),
                 iconColor = SEARCH_BUTTON_ICON_COLOR,
             ) {
@@ -1291,12 +1342,11 @@ fun DialScreen(
             }
             // 眺望では、作っているあいだは中止、検索した山から見ているときは現在地へ戻る、現在地から見ているときは「更新」にする。
             if (panorama) PanoramaActionButton(
-                progress = panoramaProgress,
+                progress = stopProgress,
                 searching = state.viewpoint != null,
-                enabled = if (panoramaProgress != null) panoramaCancel != null else state.viewpoint != null || state.gpsLocation != null,
+                enabled = if (stopProgress != null) panoramaModel.canCancel else state.viewpoint != null || state.gpsLocation != null,
                 onClick = {
-                    val cancel = panoramaCancel
-                    if (panoramaProgress != null) cancel?.invoke()
+                    if (stopProgress != null) panoramaModel.cancel()
                     else if (state.viewpoint != null) viewModel.leaveViewpoint { currentCompassHeading }
                     else panoramaRequest++
                 },
@@ -1322,7 +1372,10 @@ fun DialScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box {
-                RoundMapButton(onClick = { showSurfaceData = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
+                RoundMapButton(onClick = {
+                    stopMapMotion()
+                    viewModel.openSettings(SettingsPage.SURFACE_DATA)
+                }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
                     Icon(
                         painterResource(R.drawable.ic_surface_layers),
                         contentDescription = stringResource(
@@ -1343,52 +1396,54 @@ fun DialScreen(
                     )
                 }
             }
-            RoundMapButton(onClick = { showSettings = true }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
+            RoundMapButton(onClick = {
+                stopMapMotion()
+                viewModel.openSettings()
+            }, iconColor = SETTINGS_BUTTON_ICON_COLOR) {
                 Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.settings_title), Modifier.size(28.dp))
             }
         }
+    }
 
-        if (showSurfaceData) {
-            SurfaceDataScreen(
-                surface = surfaceViewModel,
-                settings = state.settings,
-                onBack = { showSurfaceData = false },
-            )
-        }
+    val settingsModifier = Modifier.background(MaterialTheme.colorScheme.surface).windowInsetsPadding(dialInsets)
+    if (state.settingsPage == SettingsPage.SURFACE_DATA) {
+        SurfaceDataScreen(
+            modifier = settingsModifier,
+            surface = surfaceViewModel,
+            settings = state.settings,
+            onBack = viewModel::closeSettings,
+        )
+    } else if (state.settingsPage == SettingsPage.GENERAL) {
+        SettingsScreen(
+            modifier = settingsModifier,
+            settings = state.settings,
+            onSettingsChange = viewModel::updateSettings,
+            peakData = state.peakData,
+            peakDataUpdating = state.peakDataUpdating,
+            peakDataNotice = state.peakDataNotice,
+            onUpdatePeakData = viewModel::updatePeakData,
+            onOpen = viewModel::refreshPeakData,
+            onClose = viewModel::closeSettings,
+            peakGroups = state.peakGroups,
+            loadCredits = viewModel::peakDataCredits,
+            peakDataList = state.peakDataList,
+            onOpenPeakDataList = viewModel::openPeakDataList,
+            onClosePeakDataList = viewModel::closePeakDataList,
+            onChoosePeakData = viewModel::choosePeakData,
+            onDeletePeakData = viewModel::deletePeakData,
+            surface = surfaceViewModel,
+        )
+    }
 
-        if (showSettings) {
-            SettingsScreen(
-                settings = state.settings,
-                onSettingsChange = viewModel::updateSettings,
-                peakData = state.peakData,
-                peakDataUpdating = state.peakDataUpdating,
-                peakDataNotice = state.peakDataNotice,
-                onUpdatePeakData = viewModel::updatePeakData,
-                onOpen = viewModel::refreshPeakData,
-                onClose = {
-                    viewModel.closePeakDataList()
-                    showSettings = false
-                },
-                peakGroups = state.peakGroups,
-                loadCredits = viewModel::peakDataCredits,
-                peakDataList = state.peakDataList,
-                onOpenPeakDataList = viewModel::openPeakDataList,
-                onClosePeakDataList = viewModel::closePeakDataList,
-                onChoosePeakData = viewModel::choosePeakData,
-                onDeletePeakData = viewModel::deletePeakData,
-                surface = surfaceViewModel,
-            )
-        }
-
-        state.search?.let { search ->
-            MountainSearchScreen(
-                search = search,
-                from = state.gpsLocation,
-                onQueryChange = viewModel::onSearchQuery,
-                onSelect = { viewModel.showFromMountain(it, heading ?: 0.0, canvasHeight) },
-                onClose = viewModel::closeSearch,
-            )
-        }
+    // ナビゲーションバーの裏まで描いた地図を検索画面の背景で覆う。
+    state.search?.let { search ->
+        MountainSearchScreen(
+            search = search,
+            from = state.pendingLocation ?: state.gpsLocation,
+            onQueryChange = viewModel::onSearchQuery,
+            onSelect = { viewModel.showFromMountain(it, heading ?: 0.0, canvasHeight) },
+            onClose = viewModel::closeSearch,
+        )
     }
 
     // 屋外で山を見比べている間に画面が消えないようにする(設定で選んだときだけ)。
@@ -1413,8 +1468,7 @@ fun DialScreen(
         )
     }
 
-    val overlay = showSettings || showSearch || showSurfaceData
-    if (selected != null && !overlay) {
+    if (selected != null && !mapPaused) {
         MountainDetailDialog(
             selected,
             viewpoint = state.viewpoint,
@@ -1428,7 +1482,7 @@ fun DialScreen(
             },
             onDismiss = { selectedId = null },
         )
-    } else if (group != null && !overlay) {
+    } else if (group != null && !mapPaused) {
         PeakGroupDialog(
             group,
             onSelect = {
@@ -1441,7 +1495,7 @@ fun DialScreen(
 
     // 現在地を取れる前は出す値がないので開かない。開いている間も歩けば値が更新される。
     val viewpointDetail = state.viewpoint
-    if (showViewpointDetail && panorama && viewpointDetail != null && !overlay) {
+    if (showViewpointDetail && panorama && viewpointDetail != null && !mapPaused) {
         // 選んだ山頂そのものなので、山頂からの距離と「山頂へ移動」は出さず、現在地からの距離を出す。
         MountainDetailDialog(
             NearbyMountain(viewpointDetail, 0.0, 0.0),
@@ -1452,7 +1506,7 @@ fun DialScreen(
         )
     }
     val origin = panoramaImage
-    if (showPanoramaOrigin && panorama && origin != null && !overlay) {
+    if (showPanoramaOrigin && panorama && origin != null && !mapPaused) {
         PanoramaOriginDialog(
             latitude = origin.latitude,
             longitude = origin.longitude,
@@ -1461,14 +1515,38 @@ fun DialScreen(
             onDismiss = { showPanoramaOrigin = false },
         )
     }
-    if (showObserver && location != null && !overlay) {
+    if (showObserver && location != null && !mapPaused) {
         ObserverDetailDialog(location, onDismiss = { showObserver = false })
     }
     // 2D/3D の切り替えから地形をダウンロードするかを聞く。選択画面を開いているあいだは、その画面が聞く。
-    if (!overlay) {
+    if (!mapPaused) {
         surfaceState.offer?.let { offer -> SurfaceOfferDialog(offer, surfaceViewModel::answerOffer) }
         surfaceState.errorMessage?.let { message -> SurfaceErrorDialog(message, surfaceViewModel::dismissError) }
     }
+}
+
+/** 端末の文字サイズで 1 行分を測り、幅が足りない行だけ行の高さを保って文字を縦横同じ比率で縮める。 */
+@Composable
+internal fun AttributionLine(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    Text(
+        text, style = style, maxLines = 1, softWrap = false,
+        modifier = modifier.layout { measurable, constraints ->
+            val line = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+            val width = line.width.coerceIn(constraints.minWidth, constraints.maxWidth)
+            layout(width, line.height) {
+                if (line.width <= width) {
+                    line.place(width - line.width, 0)
+                } else {
+                    line.placeWithLayer(0, 0) {
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        val ratio = width.toFloat() / line.width
+                        scaleX = ratio
+                        scaleY = ratio
+                    }
+                }
+            }
+        },
+    )
 }
 
 /**
@@ -1643,17 +1721,16 @@ internal fun elevationListLabel(elevationM: Double?): String =
 
 /** 詳細表示の緯度経度。狭い画面で途中で折り返さないよう、緯度と経度を改行で分ける。山と現在地で共通に使う。 */
 @Composable
-private fun coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n"): String {
-    val lat = stringResource(
-        if (latitude >= 0) R.string.detail_latitude_north else R.string.detail_latitude_south,
-        degreeText(latitude),
-    )
-    val lon = stringResource(
-        if (longitude >= 0) R.string.detail_longitude_east else R.string.detail_longitude_west,
-        degreeText(longitude),
-    )
-    return "$lat$separator$lon"
-}
+private fun coordinateLabel(latitude: Double, longitude: Double, separator: String = "\n", fractionDigits: Int = 5): String =
+    "${latitudeLabel(latitude, fractionDigits)}$separator${longitudeLabel(longitude, fractionDigits)}"
+
+@Composable
+private fun latitudeLabel(latitude: Double, fractionDigits: Int = 5): String =
+    stringResource(if (latitude >= 0) R.string.detail_latitude_north else R.string.detail_latitude_south, degreeText(latitude, fractionDigits))
+
+@Composable
+private fun longitudeLabel(longitude: Double, fractionDigits: Int = 5): String =
+    stringResource(if (longitude >= 0) R.string.detail_longitude_east else R.string.detail_longitude_west, degreeText(longitude, fractionDigits))
 
 /**
  * 眺望を作った地点。検索した山([viewpoint])から見ているときはその山の札(タップで山の詳細)、現在地から見ているときは
@@ -1681,7 +1758,7 @@ private fun PanoramaOrigin(
 
 /**
  * 横画面プレビューで眺望の上に重ねる部品。上部の札の下([statusTop])に案内([status])、左下に眺望の地点([origin])、
- * 下部中央に縦画面へ戻るアイコンと方位モードと手動モードの切り替えのバーを置く。
+ * 下部中央に縦画面へ戻る「×」と方位モードと手動モードの切り替えのバーを置く。
  *
  * バーは、景色と見比べているときに邪魔にならないよう隠しておき、画面のどこかに触れたら下から出す。触れているあいだは出したままにし、
  * 指を離してしばらくしたら([PREVIEW_BAR_MS])画面の下の外へ隠す。触れて出す操作に気づきにくいので、TalkBack では隠さない。
@@ -1692,6 +1769,7 @@ private fun PanoramaPreviewOverlay(
     manual: Boolean,
     onToggleMode: () -> Unit,
     onExit: () -> Unit,
+    dialInsets: WindowInsets,
     statusTop: Dp,
     status: @Composable () -> Unit,
     origin: @Composable () -> Unit,
@@ -1708,7 +1786,7 @@ private fun PanoramaPreviewOverlay(
         Modifier.fillMaxWidth().padding(top = statusTop, start = 80.dp, end = 80.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) { status() }
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(dialInsets.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))) {
         Box(Modifier.align(Alignment.BottomStart).padding(PREVIEW_MARGIN)) { origin() }
     }
     // 長い山名の札の帯の端がかからないよう、地点の札より後に描く。
@@ -1726,7 +1804,7 @@ private fun PanoramaPreviewOverlay(
                 onExit = onExit,
                 onToggleMode = onToggleMode,
                 modifier = Modifier
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                    .windowInsetsPadding(dialInsets.only(WindowInsetsSides.Bottom))
                     .padding(bottom = PREVIEW_MARGIN - VIEW_MODE_TOUCH_MARGIN),
             )
         }
@@ -1734,9 +1812,9 @@ private fun PanoramaPreviewOverlay(
 }
 
 /**
- * 横画面プレビューの左下に出す、眺望を作った地点の札。1 行目に検索した山の山名([viewpointName])か「現在地」と標高([elevationM])、
- * 2 行目に緯度経度を出す。現在地から作ったあとに、今の現在地 [current] が離れたら、もう現在地ではないので
- * 「眺望の地点」とその地面の高さ([groundM])を出す。標高が分からないときは出さない。
+ * 横画面プレビューの左下に出す、眺望を作った地点の札。検索した山からの眺望では、1 行目に山名([viewpointName])と標高([elevationM])、
+ * 2 行目に緯度経度を出す。現在地からの眺望では、緯度・経度・標高だけを 3 段で出す([PositionCaption])。現在地から作ったあとに、今の現在地 [current] が離れたら、もう現在地ではないので
+ * 「眺望の地点」の見出しと、その地面の高さ([groundM])を出す。標高が分からないときは出さない。
  * 山番組の山名のテロップのような飾り枠([drawPreviewOriginFrame])に、白い文字で出す。詳細は縦画面で見られるので、タップしても何も開かない。
  */
 @Composable
@@ -1755,8 +1833,17 @@ private fun PanoramaPreviewOrigin(
     val moved = viewpointName == null &&
         PanoramaOriginRule.left(left, current?.let { GeoMath.distanceKm(it.latitude, it.longitude, latitude, longitude) })
     SideEffect { left = moved }
-    val shownElevationM = if (moved) groundM else elevationM
-    val name = viewpointName ?: stringResource(if (moved) R.string.panorama_origin else R.string.detail_observer_title)
+    if (viewpointName == null) {
+        PositionCaption(
+            title = if (moved) stringResource(R.string.panorama_origin) else null,
+            latitude = latitude,
+            longitude = longitude,
+            elevationM = if (moved) groundM else elevationM,
+            textScale = textScale,
+            modifier = modifier,
+        )
+        return
+    }
     val detail = TextStyle(fontSize = (11 * textScale).sp, lineHeight = (15 * textScale).sp, color = Color.White)
     Column(
         modifier
@@ -1766,7 +1853,7 @@ private fun PanoramaPreviewOrigin(
         Row {
             // 山名が長いときは山名の方を省略し、標高は必ず見せる。
             Text(
-                name,
+                viewpointName,
                 Modifier.weight(1f, fill = false).alignByBaseline(),
                 style = detail.copy(
                     fontSize = (20 * textScale).sp, lineHeight = (26 * textScale).sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
@@ -1774,11 +1861,11 @@ private fun PanoramaPreviewOrigin(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (shownElevationM != null) {
+            if (elevationM != null) {
                 // 画面では数字だけにし、読み上げでは「標高」を付ける。
-                val spoken = stringResource(R.string.dial_altitude, Math.round(shownElevationM)).trim()
+                val spoken = stringResource(R.string.dial_altitude, Math.round(elevationM)).trim()
                 Text(
-                    stringResource(R.string.panorama_origin_elevation, Math.round(shownElevationM)),
+                    stringResource(R.string.panorama_origin_elevation, Math.round(elevationM)),
                     Modifier.padding(start = 10.dp).alignByBaseline().semantics { contentDescription = spoken },
                     style = detail.copy(fontSize = (14 * textScale).sp, fontWeight = FontWeight.Medium),
                     maxLines = 1,
@@ -1786,9 +1873,123 @@ private fun PanoramaPreviewOrigin(
                 )
             }
         }
-        Text(coordinateLabel(latitude, longitude, separator = "　"), style = detail)
+        PositionLine(latitude, longitude, textScale, detail)
     }
 }
+
+/**
+ * 山頂でない地点から見た 3D の、左下に出す地点の札。航空機の計器のように、緯度・経度・標高を英字の見出しで 3 段に並べる。
+ * 「眺望の地点」のような見出しが要るときだけ、[title] を渡すと上に小さく出す。
+ * 山頂から見たときの札([PanoramaPreviewOrigin])と同じ稜線の飾り枠を使う。数字が変わっても幅や位置が揺れないよう、等幅の文字にする。
+ * 標高([elevationM])が分からなければ出さない。iOS の PositionCaption と同じ。
+ */
+@Composable
+private fun PositionCaption(
+    title: String?,
+    latitude: Double,
+    longitude: Double,
+    elevationM: Double?,
+    textScale: Float,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .semantics(mergeDescendants = true) {}
+            // 札の幅が狭いので、稜線が帯の消える所にかからないよう左へ寄せる。
+            .drawBehind { drawPreviewOriginFrame(ridgeOffset = (-56).dp) }
+            .padding(start = 13.dp, top = PREVIEW_RIDGE_HEIGHT + 6.dp, end = 8.dp, bottom = 7.dp),
+        verticalArrangement = Arrangement.spacedBy((2 * textScale).dp),
+    ) {
+        if (title != null) {
+            Text(
+                title,
+                style = TextStyle(
+                    fontSize = (11 * textScale).sp, lineHeight = (14 * textScale).sp, fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp, color = Color.White,
+                ),
+                maxLines = 1,
+            )
+        }
+        PositionRow(
+            R.string.panorama_position_latitude,
+            latitudeText(latitude),
+            latitudeLabel(latitude, POSITION_FRACTION_DIGITS),
+            textScale,
+        )
+        PositionRow(
+            R.string.panorama_position_longitude,
+            longitudeText(longitude),
+            longitudeLabel(longitude, POSITION_FRACTION_DIGITS),
+            textScale,
+        )
+        if (elevationM != null) {
+            PositionRow(
+                R.string.panorama_position_altitude,
+                stringResource(R.string.panorama_origin_elevation, Math.round(elevationM)),
+                stringResource(R.string.dial_altitude, Math.round(elevationM)).trim(),
+                textScale,
+            )
+        }
+    }
+}
+
+/** [PositionCaption] の 1 段。英字の見出し([label])の幅をそろえ、値の左端を縦に並べる。読み上げは日本語の [spoken] にする。 */
+@Composable
+private fun PositionRow(@StringRes label: Int, value: String, spoken: String, textScale: Float) {
+    val labelWidth = with(LocalDensity.current) { (27 * textScale).sp.toDp() }
+    Row(Modifier.clearAndSetSemantics { contentDescription = spoken }) {
+        Text(
+            stringResource(label),
+            Modifier.width(labelWidth).alignByBaseline(),
+            style = TextStyle(fontFamily = FontFamily.Monospace).merge(positionLabelStyle(textScale)),
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            value,
+            Modifier.alignByBaseline(),
+            style = TextStyle(
+                fontSize = (12 * textScale).sp, lineHeight = (15 * textScale).sp, fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Monospace, color = Color.White,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** 山名の下に 1 行で出す緯度経度。[PositionCaption] と同じ英字の見出しと等幅の数字にし、読み上げは日本語にする。iOS の PositionText.line と同じ。 */
+@Composable
+private fun PositionLine(latitude: Double, longitude: Double, textScale: Float, style: TextStyle) {
+    val spoken = coordinateLabel(latitude, longitude, separator = "　", fractionDigits = POSITION_FRACTION_DIGITS)
+    val latitudeTitle = stringResource(R.string.panorama_position_latitude)
+    val longitudeTitle = stringResource(R.string.panorama_position_longitude)
+    val label = positionLabelStyle(textScale)
+    Text(
+        buildAnnotatedString {
+            // 折り返すときも見出しと数字が別の行に分かれないよう、改行しない空白でつなぐ。
+            withStyle(label) { append(latitudeTitle) }
+            append("\u00A0${latitudeText(latitude)}  ")
+            withStyle(label) { append(longitudeTitle) }
+            append("\u00A0${longitudeText(longitude)}")
+        },
+        Modifier.semantics { contentDescription = spoken },
+        style = style.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium),
+    )
+}
+
+/** 緯度・経度の英字の見出しの書き方。色は飾り枠の稜線の頂に合わせた、暗い帯の上で読める明るい橙。 */
+private fun positionLabelStyle(textScale: Float) = SpanStyle(
+    fontSize = (8.5f * textScale).sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp, color = PositionLabelColor,
+)
+
+@Composable
+private fun latitudeText(latitude: Double): String =
+    stringResource(if (latitude >= 0) R.string.panorama_position_north else R.string.panorama_position_south, degreeText(latitude, POSITION_FRACTION_DIGITS))
+
+@Composable
+private fun longitudeText(longitude: Double): String =
+    stringResource(if (longitude >= 0) R.string.panorama_position_east else R.string.panorama_position_west, degreeText(longitude, POSITION_FRACTION_DIGITS))
 
 /**
  * 縦画面の下部中央に出す、眺望を作った検索した山の札。横画面プレビューの左下の地点([PanoramaPreviewOrigin])と同じ飾り枠と文字で、
@@ -1821,22 +2022,21 @@ private fun PanoramaViewpointCaption(mountain: Mountain, textScale: Float, onCli
                 fontSize = (20 * textScale).sp, lineHeight = (26 * textScale).sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
             ),
         )
-        // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
-        Text(coordinateLabel(mountain.latitude, mountain.longitude, separator = "　").replace(' ', '\u00A0'), style = detail)
+        PositionLine(mountain.latitude, mountain.longitude, textScale, detail)
     }
 }
 
 /**
  * 眺望の地点の飾り枠。景色が透ける暗い帯で、文字の右端([DrawScope.size] の幅)から先は景色に溶けて消える。
  * 上の縁の白い細線は途中で稜線の形([PreviewRidge])に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。
- * [centered] なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。iOS と同じ。
+ * [centered] なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。[ridgeOffset] は稜線を右へずらす長さ。iOS と同じ。
  */
-private fun DrawScope.drawPreviewOriginFrame(centered: Boolean = false) {
+private fun DrawScope.drawPreviewOriginFrame(centered: Boolean = false, ridgeOffset: Dp = 0.dp) {
     val tail = (if (centered) VIEWPOINT_CAPTION_TAIL else PREVIEW_ORIGIN_TAIL).toPx()
     val left = if (centered) -tail else 0f
     val right = size.width + tail
     val base = PREVIEW_RIDGE_HEIGHT.toPx()
-    val shift = if (centered) size.width / 2 - PreviewRidgeTop[1].first.dp.toPx() else 0f
+    val shift = if (centered) size.width / 2 - PreviewRidgeTop[1].first.dp.toPx() else ridgeOffset.toPx()
     fun ridge(point: Pair<Float, Float>) = Offset(shift + point.first.dp.toPx(), base - point.second.dp.toPx())
     fun line(points: List<Offset>) = Path().apply {
         points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
@@ -2156,6 +2356,11 @@ private fun StatusLine(
     )
 }
 
+// 下書きが出ると進捗は 100 % になり、本番を描いている間も通常のボタンに戻す。
+internal fun panoramaStopProgress(progress: Float?): Float? = progress?.takeIf { it < 1f }
+
+internal fun panoramaMessageProgress(progress: Float?, hasImage: Boolean): Float? = if (hasImage) null else progress
+
 /** 時間のかかる処理(眺望の作成)をしていることを、山名の札と見分けられるよう青地に白い字で出し、進み具合を輪で添える。 */
 @Composable
 private fun ProgressStatusLine(message: String, progress: Float) {
@@ -2224,4 +2429,18 @@ private fun PermissionRequest(onRequest: () -> Unit, modifier: Modifier = Modifi
         Text(stringResource(R.string.dial_permission_message_with_hint), textAlign = TextAlign.Center)
         Button(onClick = onRequest) { Text(stringResource(R.string.dial_permission_allow)) }
     }
+}
+
+private class LastPanoramaView {
+    private var screen: PanoramaScreen? = null
+    private var height = 0.0
+    private var peaks = emptyList<PanoramaPeak>()
+
+    fun record(screen: PanoramaScreen, height: Double, peaks: List<PanoramaPeak>) {
+        this.screen = screen
+        this.height = height
+        this.peaks = peaks
+    }
+
+    fun farthestKm() = screen?.let { PanGeometry.farthestPeakKm(it, height, peaks) }
 }

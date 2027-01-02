@@ -43,6 +43,16 @@ class TerrainDataTest {
     )
 
     @Test
+    fun readsPackedValuesAcrossByteBoundaries() {
+        // 17 ビットの値を開始位置 0〜7 で読み、最後はちょうど 3 バイトを使う。
+        val packed = hex("081400001100000200fcff07007800007d400e8cffff")
+        assertContentEquals(longArrayOf(0, 1, 131071, 65536, 7, 1000, 12345, 131071), TerrainData.decodeStream(packed, 8))
+        // 0 が 9 個続く。最後の 1 が有効範囲の外なら受け付けない。
+        assertContentEquals(longArrayOf(-5), TerrainData.decodeStream(hex("010502000a0002"), 1))
+        assertFailsWith<TerrainDataException> { TerrainData.decodeStream(hex("01050200090002"), 1) }
+    }
+
+    @Test
     fun decodesStreamsOfReferenceEncoder() {
         for ((values, bytes) in streams) {
             assertContentEquals(values.toLongArray(), TerrainData.decodeStream(hex(bytes), 1000), bytes)
@@ -102,6 +112,20 @@ class TerrainDataTest {
         assertEquals(12 * 3, store.points(parentKey)!!.size)
         assertEquals(listOf(childKey, parentKey), loaded, "戻した点は覚えておき、読み直さない")
         assertNull(store.points(TerrainTileKey(10, 0, 0)), "無いタイルは null")
+    }
+
+    @Test
+    fun cachedParentIsNotReadAgain() {
+        val loaded = mutableListOf<TerrainTileKey>()
+        val store = TerrainControlStore(cacheTiles = 1) { key ->
+            loaded += key
+            mapOf(parentKey to parentBlob, childKey to childBlob)[key]
+        }
+        assertNotNull(store.points(parentKey))
+        assertContentEquals(childPoints, store.points(childKey))
+        assertEquals(listOf(parentKey, childKey), loaded)
+        assertNotNull(store.points(parentKey))
+        assertEquals(listOf(parentKey, childKey, parentKey), loaded)
     }
 
     @Test
@@ -168,6 +192,32 @@ class TerrainDataTest {
     )
 
     @Test
+    fun matchesClippedAreasOnFujiSlope() {
+        // 富士山頂付近から斜面に沿って、従来の多角形を切る方法で求めた標高。
+        val sibson = TerrainSurface(fujiPoints)
+        val hermite = TerrainSurface(fujiPoints, TerrainSlopeMode.LOCAL_HERMITE)
+        val s = listOf(3772.889169284, 3228.724026030, 2711.134017688, 2266.573915002, 1931.631982983, 1650.612402257)
+        val h = listOf(3773.996928753, 3321.918325457, 2724.990881405, 2328.636456017, 1935.108871475, 1678.060260211)
+        for (k in s.indices) {
+            val x = 35480571.875 + 1234.5 * k
+            val y = 15824514.5 + 876.25 * k
+            assertEquals(s[k], assertNotNull(sibson.elevationAt(x, y)), 1e-6)
+            assertEquals(h[k], assertNotNull(hermite.elevationAt(x, y)), 1e-6)
+        }
+    }
+
+    @Test
+    fun squareWithSharedCircumcenter() {
+        // 4 点が同じ円周上にあり、対角線の両側の外心が一致する。右上の点だけが 100 m。
+        val surface = TerrainSurface(intArrayOf(0, 0, 0, 160, 0, 0, 160, 160, 800, 0, 160, 0))
+        for (x in listOf(0.0, 1e-9, 1.0, 5.0, 9.0, 10.0)) {
+            for (y in listOf(0.0, 2.0, 5.0, 10.0)) {
+                assertEquals(x * y, assertNotNull(surface.elevationAt(x, y)), 1e-6)
+            }
+        }
+    }
+
+    @Test
     fun interpolatesLikeReference() {
         val sibson = TerrainSurface(fujiPoints)
         val hermite = TerrainSurface(fujiPoints, TerrainSlopeMode.LOCAL_HERMITE)
@@ -193,7 +243,10 @@ class TerrainDataTest {
         val elevation = TerrainElevation(TerrainControlStore { if (it == fujiKey) fujiTile else null }, level)
         val fuji = assertNotNull(elevation.elevationM(35.3606, 138.7274))
         assertTrue(abs(fuji - 3773.996931162) < 1e-5, "富士山頂 $fuji m")
+        assertEquals(fuji, elevation.elevationM(35.3606, 138.7274))
         assertNull(elevation.elevationM(43.0, 141.0), "タイルが無い場所は null")
+        assertNull(elevation.elevationM(43.001, 141.001))
+        assertEquals(fuji, elevation.elevationM(35.3606, 138.7274))
     }
 
     @Test

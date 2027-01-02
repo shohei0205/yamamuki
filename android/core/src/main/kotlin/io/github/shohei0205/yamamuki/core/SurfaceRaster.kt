@@ -84,6 +84,18 @@ object SurfaceRaster {
         return detailFrame(lat, lon, rangeKm).takeUnless { it == current }
     }
 
+    fun useMapPreview(
+        detail: SurfaceFrame?, complete: Boolean, preview: SurfaceFrame, lat: Double, lon: Double, rangeKm: Double,
+    ): Boolean {
+        if (detail == null) return true
+        if (complete && !needsRender(detail, lat, lon, rangeKm)) return false
+        if (!needsRender(preview, lat, lon, rangeKm)) return true
+        // 次の画像が届くまで、同じ縮尺なら画面中心に近い方のタイルを残す。
+        if (preview.radiusKm != detail.radiusKm) return false
+        return GeoMath.distanceKm(preview.centerLat, preview.centerLon, lat, lon) <
+            GeoMath.distanceKm(detail.centerLat, detail.centerLon, lat, lon)
+    }
+
     const val PREVIEW_SIZE = SIZE / 2
 
     // 前の広域画像の外まで一気に動いたら、画素数を 1/4 にして表示を急ぐ。

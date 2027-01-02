@@ -5,6 +5,54 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanGeometryTests: XCTestCase {
+    func testFanUsesFarthestSummitInsideScreen() {
+        let screen = PanoramaScreen(widthPx: 100, headingDeg: 355, pxPerDeg: 5, horizonY: 40, verticalScale: 2)
+        func peak(_ km: Double, _ bearing: Double, _ angle: Double) -> PanoramaPeak {
+            let mountain = Mountain(id: "m", name: "山", latitude: 0, longitude: 0, elevationM: 1000)
+            let nearby = NearbyMountain(mountain: mountain, distanceKm: km, bearingDeg: bearing)
+            return PanoramaPeak(peak: nearby, angleDeg: angle, apparentDeg: 1)
+        }
+        let outside = [peak(90, 6, 0), peak(80, 344, 0), peak(70, 355, 4.1), peak(60, 355, -6.1)]
+        XCTAssertNil(PanGeometry.farthestPeakKm(screen: screen, height: 100, visible: outside))
+        let peaks = [peak(10, 350, 0), peak(42.75, 5, -6), peak(20, 355, 0)]
+        XCTAssertEqual(PanGeometry.farthestPeakKm(screen: screen, height: 100, visible: outside + peaks), 42.75)
+        let zoom = PanoramaScreen(widthPx: 100, headingDeg: 355, pxPerDeg: 10, horizonY: 40, verticalScale: 2)
+        XCTAssertEqual(PanGeometry.farthestPeakKm(screen: zoom, height: 100, visible: peaks), 20)
+    }
+
+    func testFanRadiusFollowsDistanceAndZoom() {
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 30, pxPerKm: 0.5), 15)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 50, pxPerKm: 0.5), 25)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 140, pxPerKm: 0.5), 70)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 200, pxPerKm: 0.5), 100)
+        XCTAssertEqual(PanGeometry.fanRadius(distanceKm: 200, pxPerKm: 10), 2000)
+    }
+
+    func testFanFollowsMapPanAndRotation() {
+        for origin in [tokyo, MapCenter(35.7, 139.8)] {
+            let viewport = PanGeometry.centeredViewport(origin, heading: 0, rangeKm: range800, canvasHeight: 800)
+            let moved = PanGeometry.pan(tokyo, viewport: viewport, dx: 73, dy: -42, scale: 10, heading: 0)
+            let before = PanGeometry.fanOffset(tokyo, viewport: viewport, origin: origin, heading: 0, scale: 10)
+            let after = PanGeometry.fanOffset(tokyo, viewport: moved, origin: origin, heading: 0, scale: 10)
+            XCTAssertEqual(after.x - before.x, 73, accuracy: 1e-6)
+            XCTAssertEqual(after.y - before.y, -42, accuracy: 1e-6)
+        }
+        XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60), mapHeading: 90), -120)
+    }
+
+    func testFanHoldAndFadeDurations() {
+        XCTAssertEqual(PanGeometry.fanHoldMs, 1000)
+        XCTAssertEqual(PanGeometry.fanFadeMs, 2000)
+    }
+
+    func testFanMatchesPanoramaAcrossNorthAndAfterZoom() {
+        var aim = PanoramaAim(headingDeg: 350, fovDeg: 120)
+        XCTAssertEqual(PanGeometry.fanStartDeg(aim), 200)
+        aim.fovDeg = 15
+        XCTAssertEqual(PanGeometry.fanStartDeg(aim), 252.5)
+        XCTAssertEqual(PanGeometry.fanStartDeg(PanoramaAim(headingDeg: 90, fovDeg: 60)), -30)
+    }
+
     private let tokyo = MapCenter(35.696, 139.814)
     /// 高さ 800pt の画面で 1km = 10pt になる表示範囲。
     private let range800 = (800 - DialGeometry.chartInsetFor(originBottom: DialGeometry.originBottom)) / 10

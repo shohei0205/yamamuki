@@ -1,0 +1,11 @@
+{
+  "note": "東側から時計回りに回り込みながら、少しずつ近づく",
+  "ease": 2,
+  "path": [
+    {
+      "orbit": "槍ヶ岳", "from": 150, "turn": 200, "seconds": 40,
+      "radius": 1500, "radiusTo": 900, "above": 420, "aboveTo": 200,
+      "tilt": 6, "fov": 60
+    }
+  ]
+}

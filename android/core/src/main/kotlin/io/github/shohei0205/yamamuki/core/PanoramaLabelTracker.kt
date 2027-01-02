@@ -5,6 +5,7 @@ package io.github.shohei0205.yamamuki.core
 
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -15,13 +16,14 @@ import kotlin.math.min
  * - 一度出した札は、向きを変えても段を変えない。新しく入る山の札を、今ある札を避けて置く。
  * - 数の上限からあふれた札は、[HOLD_MS] のあいだ残してから消す。そのあいだは上限より多く出る。
  * - 画面の横の端にかかった札は、すぐに消し始める。端での行き来で点滅しないよう、出すのは端から少し内側に入ってから。
- * - 今ある札に場所をふさがれて出せない山は、[HOLD_MS] 待ってから、じゃまをしている後の順の札をほかの段へ
+ * - 今ある札に場所をふさがれて出せない山は、通常は [HOLD_MS] 待ってから、じゃまをしている後の順の札をほかの段へ
  *   滑らせて出す。空いている段が無ければ、じゃまをしている札を消す。
+ * - 新しく入る山の山頂を今ある札が隠すときは、その札を隠さない段へ滑らせる。空いている段が無ければ動かさない。
  * - 拡大・縮小のときは全体を並べ直し、札を新しい位置まで滑らせる。
  *
  * 時計は読まず、時刻は [update] の引数で受け取る。
  */
-class PanoramaLabelTracker {
+class PanoramaLabelTracker(private var showFirstImmediately: Boolean = false) {
     /**
      * 描く札。[index] は候補の番号、[bottom] は札の下端(画素)、[pointer] は線と山頂の点を描くか([PanoramaLabels.Placed])、
      * [alpha] は濃さ(0〜1)。
@@ -39,6 +41,9 @@ class PanoramaLabelTracker {
 
         /** 先の順の山に場所を空けるために消しているか。消しきるまで出し直さない。 */
         var evicted = false
+
+        /** 待っていた山に場所を空けて動いたか。ほかの山頂を隠しても戻さない。戻すと、また場所を空けることを繰り返すため。 */
+        var yielded = false
 
         /** 上限からあふれた時刻。 */
         var overSince: Long? = null
@@ -83,10 +88,16 @@ class PanoramaLabelTracker {
         maxBottom: Double = Double.POSITIVE_INFINITY,
         avoid: List<PanoramaLabels.Area> = emptyList(),
         visibleTop: Double = Double.NEGATIVE_INFINITY,
+        fovDeg: Double = PanoramaScreen.DEFAULT_FOV_DEG,
     ): List<Shown> {
         val dt = lastMs?.let { max(0L, nowMs - it) } ?: 0L
         lastMs = nowMs
         advance(nowMs, dt)
+        // 拡大・縮小の限界を超えても、始まっていた濃さの変化と移動は続ける。札は並べ直さない。
+        if (fovDeg !in PanoramaScreen.MIN_FOV_DEG..PanoramaScreen.MAX_FOV_DEG) {
+            animating = entries.values.any { it.leaving || it.alpha < 1 || it.glide != 0.0 }
+            return currentLabels(ids, candidates)
+        }
 
         // 画面から離れた山と、一覧から無くなった山は、位置が分からないのですぐに忘れる。
         entries.keys.retainAll(ids.toSet())
@@ -115,9 +126,13 @@ class PanoramaLabelTracker {
             else insideBy(candidates[i], 0.0).also { if (!it) entry.leaving = true }
         }
 
+        // 札でなるべく隠さない山頂。今ある札と、これから出す札の山。
+        var summits = emptyList<PanoramaLabels.Summit>()
+        fun summitOf(index: Int) = PanoramaLabels.Summit(candidates[index].x, candidates[index].peakY)
         fun place(indices: List<Int>, count: Int, areas: List<PanoramaLabels.Area>): Map<Int, PanoramaLabels.Placed> =
             PanoramaLabels.place(
                 indices.map { candidates[it] }, widthPx, count, gap = gap, minTop = minTop, maxBottom = maxBottom, avoid = areas, visibleTop = visibleTop,
+                summits = summits,
             ).associateBy { indices[it.index] }
 
         fun box(index: Int, bottom: Double): PanoramaLabels.Area {
@@ -130,9 +145,15 @@ class PanoramaLabelTracker {
                 it.top < area.bottom + gap - SLACK && area.top - gap + SLACK < it.bottom
         }
 
+        // どの山の札が出るかを先に調べ、その山の山頂を隠さないように並べ直す。
+        val coming = place(eligible, maxCount, avoid).keys
+        summits = eligible.filter { it in coming }.map { summitOf(it) }
         // 前の札が無いとしたときに出す札。消しかけの札も、ここに入れば出し直す。
+        // 今ある札によって変わると、消すと出す側に入り、出すと外れることを繰り返すので、山頂も今ある札の分は入れない。
         val ideal = place(eligible, maxCount, avoid)
         for (i in ideal.keys) entries[ids[i]]?.let { if (!it.evicted) it.leaving = false }
+        // ここからは、今ある札の山の山頂も隠さないようにする。
+        summits = eligible.filter { it in coming || entries[ids[it]]?.leaving == false }.map { summitOf(it) }
         val relayout = layoutKey != lastLayoutKey
         lastLayoutKey = layoutKey
 
@@ -151,12 +172,20 @@ class PanoramaLabelTracker {
             for ((i, placed) in ideal) {
                 if (entries.containsKey(ids[i])) {
                     move(i, placed)
+                    entries.getValue(ids[i]).yielded = false
                     taken += box(i, placed.bottom)
                 } else {
                     reserved[i] = box(i, placed.bottom)
                 }
             }
         }
+        // 消しかけの札と、滑っている途中の札の、今の位置。
+        fun unsettled(except: Int? = null): List<PanoramaLabels.Area> = candidates.indices.mapNotNull { i ->
+            entries[ids[i]]?.takeIf { i != except && (it.leaving || it.glide != 0.0) }?.let { box(i, candidates[i].bottom + it.offset + it.glide) }
+        }
+
+        fun hidesSummit(index: Int, area: PanoramaLabels.Area) =
+            PanoramaLabels.others(summits, candidates[index]).any { PanoramaLabels.covers(area, it) }
         for (i in active) {
             if (relayout && i in ideal) continue
             val area = boxOf(i)
@@ -170,25 +199,30 @@ class PanoramaLabelTracker {
                     continue
                 }
                 move(i, placed)
+            } else if (!entries.getValue(ids[i]).yielded && hidesSummit(i, area)) {
+                // ほかの山の山頂を隠していたら、ほかの札に当たらずに隠さない所があるときだけ移す。
+                val rest = active.filter { it != i && !entries.getValue(ids[it]).leaving }.map { boxOf(it) }
+                place(listOf(i), 1, taken + reserved.values + rest + unsettled(except = i))[i]
+                    ?.takeIf { !hidesSummit(i, box(i, it.bottom)) }
+                    ?.let { move(i, it) }
             }
             taken += boxOf(i)
         }
 
-        // 消しかけの札と、滑っている途中の札の、今の位置。
-        fun unsettled(): List<PanoramaLabels.Area> = candidates.indices.mapNotNull { i ->
-            entries[ids[i]]?.takeIf { it.leaving || it.glide != 0.0 }?.let { box(i, candidates[i].bottom + it.offset + it.glide) }
-        }
-
         val (passing, fresh) = ideal.keys.filter { !entries.containsKey(ids[it]) && ids[it] !in rested }.partition { leavingSoon(it) }
-        // 長く待った山には、後の順の札を後ろからどかして場所を空ける。先の順の札だけにふさがれているときは待つ。
+        // 2 秒たつ前にタグのある山に場所を譲るのは、山頂の点が札の高さの半分以内にある、
+        // 順が後でタグのない札だけ。滑っている途中の札は止まるまで待つ。
         for (i in fresh) {
-            if (nowMs - (blocked[ids[i]] ?: nowMs) < HOLD_MS) continue
             val c = candidates[i]
-            // 滑っている途中の札は、止まるまで待つ。
-            val lower = active.filter {
-                val entry = entries.getValue(ids[it])
-                it > i && !entry.leaving && entry.glide == 0.0 && abs(candidates[it].x - c.x) < (candidates[it].width + c.width) / 2 + gap
+            val waitingForSpace = nowMs - (blocked[ids[i]] ?: nowMs) < HOLD_MS
+            if (waitingForSpace && !c.tagged) continue
+            val lower = active.filter { j ->
+                val entry = entries.getValue(ids[j])
+                val other = candidates[j]
+                j > i && !entry.leaving && entry.glide == 0.0 && abs(other.x - c.x) < (other.width + c.width) / 2 + gap &&
+                    (!waitingForSpace || (!other.tagged && hypot(c.x - other.x, c.peakY - other.peakY) <= c.height / 2))
             }
+            // 前衛の札が消えかけると候補から外れる。移動対象がなくても、空けた場所は主峰のために確保する。
             for (count in 0..lower.size) {
                 val removed = lower.takeLast(count)
                 val removedBoxes = removed.map { boxOf(it) }
@@ -207,6 +241,7 @@ class PanoramaLabelTracker {
                     val other = place(listOf(j), 1, taken + reserved.values + removedBoxes + unsettled())[j]
                     if (other != null) {
                         move(j, other)
+                        entries.getValue(ids[j]).yielded = true
                         taken += boxOf(j)
                     } else {
                         entries.getValue(ids[j]).run { leaving = true; evicted = true }
@@ -220,9 +255,12 @@ class PanoramaLabelTracker {
         val fading = unsettled()
         for (i in fresh) {
             val placed = place(listOf(i), 1, taken + fading + (reserved - i).values)[i] ?: continue
-            entries[ids[i]] = Entry(placed.bottom - candidates[i].bottom, placed.pointer)
+            entries[ids[i]] = Entry(placed.bottom - candidates[i].bottom, placed.pointer).apply {
+                if (showFirstImmediately) alpha = 1.0
+            }
             taken += box(i, placed.bottom)
         }
+        if (entries.isNotEmpty()) showFirstImmediately = false
         blocked = fresh.filter { !entries.containsKey(ids[it]) }.associate { ids[it] to (blocked[ids[it]] ?: nowMs) }
 
         // 上限からあふれた分は、出す順が後の札から、しばらく残して消す。
@@ -240,6 +278,10 @@ class PanoramaLabelTracker {
         animating = rested.isNotEmpty() || passing.isNotEmpty() || blocked.values.any { nowMs - it < HOLD_MS } || entries.values.any {
             it.leaving || it.alpha < 1 || it.glide != 0.0 || it.overSince != null
         }
+        return currentLabels(ids, candidates)
+    }
+
+    private fun currentLabels(ids: List<String>, candidates: List<PanoramaLabels.Candidate>): List<Shown> {
         return candidates.indices.mapNotNull { i ->
             entries[ids[i]]?.let { Shown(i, candidates[i].bottom + it.offset + it.glide, it.pointer, it.alpha) }
         }

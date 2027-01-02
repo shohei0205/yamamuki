@@ -1,9 +1,10 @@
 ﻿# Android 版と iOS 版の違い
 
-画面の構成、設定項目、キャッシュの仕組み、通信量は同じ。端末の機能に合わせて次の点が違う。
+Android 版と iOS 版では、画面の表示や端末の機能の使い方などに次の違いがある。
 
 | 項目 | Android 版 | iOS 版 |
 |---|---|---|
+| 山の検索、設定、地表データの画面 | 画面を開いている間は地図と眺望の描画・更新を止め、閉じると直前の画像を再利用する | シートで開く。背後の地図や眺望の描画・更新を止める処理は入れていない |
 | 方位 | 回転ベクトルセンサーから計算し、偏角を足して真北に直す | Core Motion の端末の姿勢から計算し、Core Location の heading から求めた偏角を足して真北に直す。姿勢が使えないときは heading をそのまま使う |
 | 方位の精度の判定 | 地磁気センサー（無い端末は回転ベクトル）が知らせる精度の段階（「低い」「当てにならない」で低いとする） | heading の誤差の見積もり（30° を超えるか無効なら低いとする） |
 | 現在地の標高 | GPS の楕円体高を Android 14 以降のジオイドモデルで海抜に直す | Core Location の altitude（海抜）をそのまま使う |
@@ -14,7 +15,6 @@
 | 地表データの読み出し | Android の SQLite（`SQLiteDatabase`）で読み、タイルの画像は `BitmapFactory` で復号する。地理院タイルは、ディスクのキャッシュを持たない Ktor（OkHttp）で取る | SQLite3 の C の API で読み、タイルの画像は ImageIO で復号する。取り込み済みの記録は UserDefaults。地理院タイルは、ディスクにもメモリにも通信の仕組みのキャッシュを持たない通信（`URLSessionConfiguration.ephemeral`）で取る |
 | 地形データの展開（Zstandard） | zstd-jni（Android 用のネイティブライブラリが入った aar）で展開する | Zstandard の展開部分の C のソースを 1 ファイルにまとめて同梱（`ios/YamamukiCore/Sources/CZstd`）して展開する |
 | 出典の画面の「ライブラリ」 | zstd-jni・Zstandard・Delaunator | Zstandard・Delaunator（zstd-jni を使わないため） |
-| 眺望を GPU で描く仕組み | OpenGL ES 3.1 のコンピュートシェーダー（EGL の画面外の面で動かす。シェーダーは core の `PanoramaGpuShader`） | Metal のコンピュートシェーダー（core の `PanoramaGpuRenderer`。Mac の `swift test` で CPU と描き比べる） |
 | 方位盤での「戻る」 | 1 回目は案内だけを出し、2 秒以内の 2 回目で閉じる。手動の操作中は、端からの「戻る」を縦 200dp の範囲で無効にする | 「戻る」でアプリを閉じる操作が無いので、何もしない |
 | 山の詳細 | ダイアログ | 下から出るシート |
 | 広告の SDK | 配布版(release)のビルドにだけ入れる | 常にリンクし、広告を出すのは Release だけ(Swift Package は構成ごとに外せないため) |

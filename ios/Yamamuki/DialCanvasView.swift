@@ -6,7 +6,7 @@ import SwiftUI
 import YamamukiCore
 
 /// 方位盤の地面のクリーム色。
-let dialGround = Color(hex: 0xFFF4D8)
+let dialGround = Color(hex: PanoramaCover.dialGroundRGB)
 /// 地図(地理院タイル)を背景に描いているあいだ、地図の上に載る文字に敷く白い下地の濃さ。
 /// 地図の線や文字、色別標高図の濃い色の上でも読めるようにする。
 let mapPanelOpacity = 0.85
@@ -116,6 +116,8 @@ struct DialCanvasView: View, Animatable {
     let canFling: () -> Bool
     /// 二本指で拡大・縮小を始めたら、地図を回さないようにするか。
     let separatesPinch: () -> Bool
+    let bearingHint: (origin: MapCenter, aim: PanoramaAim, distanceKm: Double)?
+    var hintOpacity: Double
     let onPan: (Double, Double, Double) -> Void
     let onTransform: (Double, Double, PlanOffset, PlanOffset, Double) -> Bool
     let onMountainTap: (NearbyMountain) -> Void
@@ -129,11 +131,12 @@ struct DialCanvasView: View, Animatable {
     @State private var animating = false
 
     /// モードを切り替えるときに、目盛りの出し入れと視野の扇の濃さを少しずつ変えて描き直す。
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(tapeHidden, viewFanAlpha) }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
+        get { AnimatablePair(AnimatablePair(tapeHidden, viewFanAlpha), hintOpacity) }
         set {
-            tapeHidden = newValue.first
-            viewFanAlpha = newValue.second
+            tapeHidden = newValue.first.first
+            viewFanAlpha = newValue.first.second
+            hintOpacity = newValue.second
         }
     }
 
@@ -187,6 +190,9 @@ struct DialCanvasView: View, Animatable {
         let groundTop = headerHeight + tapeHeight
         groundContext.clip(to: Path(CGRect(x: 0, y: groundTop, width: size.width, height: max(0, size.height + bottomBleed - groundTop))))
         if pxPerKm > 0, let surface, let center = viewportLocation ?? observerLocation {
+            if surface.underlay != nil {
+                groundContext.fill(Path(groundContext.clipBoundingRect), with: .color(Color(hex: UInt32(SurfacePalette.mapUnderlay.ground))))
+            }
             drawSurface(groundContext, surface: surface, origin: mapOrigin, pxPerKm: pxPerKm, location: center)
         }
         if pxPerKm > 0, !surfaceShown {
@@ -209,6 +215,14 @@ struct DialCanvasView: View, Animatable {
             }
             if gridStyle == .bearingLines {
                 drawBearingLabels(ctx, size: size, observer: observer, chartTop: chartTop, styles: styles)
+            }
+            if let bearingHint, let here = observerLocation, let viewport = viewportLocation {
+                let shift = PanGeometry.fanOffset(MapCenter(here.latitude, here.longitude),
+                    viewport: MapCenter(viewport.latitude, viewport.longitude), origin: bearingHint.origin,
+                    heading: headingDeg, scale: Double(pxPerKm))
+                let apex = CGPoint(x: mapOrigin.x + CGFloat(shift.x), y: mapOrigin.y + CGFloat(shift.y))
+                let radius = PanGeometry.fanRadius(distanceKm: bearingHint.distanceKm, pxPerKm: Double(pxPerKm))
+                drawPanoramaBearing(ctx, aim: bearingHint.aim, apex: apex, radius: CGFloat(radius))
             }
             hitTargets.peaks = drawPeaks(ctx, size: size, observer: observer, pxPerKm: pxPerKm, chartTop: chartTop, styles: styles)
         } else {
@@ -237,6 +251,26 @@ struct DialCanvasView: View, Animatable {
             drawHeadingReadout(tapeContext, size: size, tapeHeight: tapeHeight, headingDeg: headingDeg, altitudeM: altitudeM,
                                fontSize: styles.readout, panelOpacity: mapShown ? mapPanelOpacity : 0.5)
         }
+    }
+
+    /// 眺望で見ていた方角を山名の下に扇形で示す。
+    private func drawPanoramaBearing(_ context: GraphicsContext, aim: PanoramaAim, apex: CGPoint, radius: CGFloat) {
+        guard radius > 0 else { return }
+        var ctx = context
+        ctx.opacity = hintOpacity
+        var fan = Path()
+        fan.move(to: apex)
+        let start = PanGeometry.fanStartDeg(aim, mapHeading: headingDeg)
+        fan.addArc(center: apex, radius: radius, startAngle: .degrees(start),
+                   endAngle: .degrees(start + aim.fovDeg), clockwise: false)
+        fan.closeSubpath()
+        let tint = Color(hex: 0xF28C00)
+        let gradient = Gradient(stops: [
+            .init(color: tint.opacity(0.4), location: 0),
+            .init(color: tint.opacity(0.26), location: 0.55),
+            .init(color: tint.opacity(0), location: 1),
+        ])
+        ctx.fill(fan, with: .radialGradient(gradient, center: apex, startRadius: 0, endRadius: radius))
     }
 
     private func rotatedObserver(_ ctx: GraphicsContext, center: CGPoint) -> GraphicsContext {
@@ -269,6 +303,11 @@ struct DialCanvasView: View, Animatable {
 
         var ctx = ctx
         ctx.translateBy(x: origin.x, y: origin.y)
+        if let underlay = surface.underlay, let image = underlay.image {
+            var background = ctx
+            background.rotate(by: .degrees(-imageHeading(underlay, location)))
+            background.draw(image, in: bounds(underlay))
+        }
         if let layer = surface.detail ?? surface.preview, let tiles = layer.tiles {
             let rect = bounds(layer)
             ctx.rotate(by: .degrees(-imageHeading(layer, location)))
@@ -598,18 +637,27 @@ struct DialCanvasView: View, Animatable {
                 left: Double(p.x) + rel.left, top: Double(p.y) + rel.top,
                 right: Double(p.x) + rel.right, bottom: Double(p.y) + rel.bottom), label: measured.text)
         }
-        let groups = PeakLayout.placeVisible(
-            visible,
-            limit: maxPeaks,
-            box: { $0.box },
-            drawnBefore: { selection.drawnIds.contains($0.mountain.mountain.id) },
-            neighbors: { PeakLayout.areNeighbors($0.mountain, $1.mountain) },
-            elevationM: { $0.mountain.mountain.elevationM },
-            margin: newPeakMargin,
-            tagCount: { $0.mountain.mountain.tagCount }
-        )
-        selection.drawnIds = Set(groups.map { $0.peak.mountain.mountain.id })
-        selection.shownIds = selection.drawnIds.union(groups.flatMap { $0.members.map(\.mountain.mountain.id) })
+        let visibleById = Dictionary(visible.map { ($0.mountain.mountain.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let previous = fling.zoomPull.scale < 1 ? selection.groups : nil
+        let groups: [PeakGroup<PlacedPeak>]
+        if let previous {
+            groups = PeakLayout.followGroups(previous, current: visibleById) { $0.mountain.mountain.id }
+        } else {
+            groups = PeakLayout.placeVisible(
+                visible,
+                limit: maxPeaks,
+                box: { $0.box },
+                drawnBefore: { selection.drawnIds.contains($0.mountain.mountain.id) },
+                neighbors: { PeakLayout.areNeighbors($0.mountain, $1.mountain) },
+                elevationM: { $0.mountain.mountain.elevationM },
+                margin: newPeakMargin,
+                tagCount: { $0.mountain.mountain.tagCount }
+            )
+            selection.drawnIds = Set(groups.map { $0.peak.mountain.mountain.id })
+            selection.shownIds = selection.drawnIds.union(groups.flatMap { $0.members.map(\.mountain.mountain.id) })
+            selection.groups = groups
+            selection.othersIds.removeAll(keepingCapacity: true)
+        }
 
         // 山名は、出すときも外すときも [labelFadeSeconds] かけて濃さを変える。外した山名は、薄くなりきるまでその場に描く。
         let now = CACurrentMediaTime()
@@ -617,7 +665,6 @@ struct DialCanvasView: View, Animatable {
         selection.lastTime = now
         let fadeStep = dt / labelFadeSeconds
         for id in selection.drawnIds { selection.labelAlpha[id] = min(1, (selection.labelAlpha[id] ?? 0) + fadeStep) }
-        let visibleById = Dictionary(visible.map { ($0.mountain.mountain.id, $0) }, uniquingKeysWith: { a, _ in a })
         var fadingOut: [(peak: PlacedPeak, alpha: Double)] = []
         for (id, value) in selection.labelAlpha where !selection.drawnIds.contains(id) {
             let alpha = value - fadeStep
@@ -650,7 +697,11 @@ struct DialCanvasView: View, Animatable {
             let half = Double(others.size.width / 2)
             let x = Double(peak.position.x)
             let below = ScreenBox(left: min(peak.box.left, x - half), top: top, right: max(peak.box.right, x + half), bottom: top + Double(others.size.height))
-            if placedBoxes.contains(where: { $0 != peak.box && $0.intersects(below) }) { return nil }
+            let id = peak.mountain.mountain.id
+            if previous == nil && !placedBoxes.contains(where: { $0 != peak.box && $0.intersects(below) }) {
+                selection.othersIds.insert(id)
+            }
+            guard selection.othersIds.contains(id) else { return nil }
             return (text: others, box: below)
         }
         let textBoxes = labelBoxes + othersLabels.compactMap { $0?.box }
@@ -1147,6 +1198,8 @@ private final class PeakSelection {
     }
 
     var key: Key?
+    var groups: [PeakGroup<PlacedPeak>]?
+    var othersIds: Set<String> = []
     var drawnIds: Set<String> = []
     /// 前回描いた山と、そこにまとめてアイコンだけを描いた山。
     var shownIds: Set<String> = []

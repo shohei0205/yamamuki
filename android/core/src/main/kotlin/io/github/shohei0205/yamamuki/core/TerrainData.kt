@@ -139,13 +139,15 @@ object TerrainData {
         WORLD_WIDTH_METRES / 2 - ln(tan(PI / 4 + Math.toRadians(lat) / 2)) * EARTH_RADIUS_M
 
     /** ズーム [z] で、緯度経度を含むタイル。 */
-    fun tileOf(z: Int, lat: Double, lon: Double): TerrainTileKey {
+    fun tileOf(z: Int, lat: Double, lon: Double): TerrainTileKey = tileAt(z, worldX(lon), worldY(lat))
+
+    internal fun tileAt(z: Int, x: Double, y: Double): TerrainTileKey {
         val side = WORLD_WIDTH_METRES / (1L shl z)
         val n = (1 shl z) - 1
         return TerrainTileKey(
             z,
-            (worldX(lon) / side).toInt().coerceIn(0, n),
-            (worldY(lat) / side).toInt().coerceIn(0, n),
+            (x / side).toInt().coerceIn(0, n),
+            (y / side).toInt().coerceIn(0, n),
         )
     }
 
@@ -439,6 +441,16 @@ object TerrainData {
 
         fun read(width: Int): Long {
             if (bit + width > limit) fail()
+            if (width == 0) return 0
+            // 小さい値が続くときは最大 3 バイトをまとめて読む。末尾や長い値は下で必要な分だけ読む。
+            val start = (bit ushr 3).toInt()
+            val offsetBits = (bit and 7).toInt()
+            if (width <= 17 && start + 2 < bytes.size) {
+                val word = (bytes[start].toInt() and 255) or
+                    ((bytes[start + 1].toInt() and 255) shl 8) or (bytes[start + 2].toInt() shl 16)
+                bit += width
+                return ((word ushr offsetBits) and ((1 shl width) - 1)).toLong()
+            }
             var value = 0L
             var shift = 0
             var left = width
@@ -459,10 +471,16 @@ object TerrainData {
             var zeros = 0L
             while (true) {
                 if (bit >= limit) fail()
-                val one = ((bytes[(bit ushr 3).toInt()].toInt() ushr (bit and 7).toInt()) and 1) == 1
-                bit++
-                if (one) return zeros
-                zeros++
+                val offset = (bit and 7).toInt()
+                val value = (bytes[(bit ushr 3).toInt()].toInt() and 255) ushr offset
+                val count = if (value == 0) 8 - offset else value.countTrailingZeroBits()
+                bit += count
+                zeros += count
+                if (value != 0) {
+                    if (bit >= limit) fail()
+                    bit++
+                    return zeros
+                }
             }
         }
     }
@@ -517,17 +535,20 @@ class TerrainControlStore(
     private val cacheTiles: Int = 64,
     private val load: (TerrainTileKey) -> ByteArray?,
 ) {
-    private val cache = object : LinkedHashMap<TerrainTileKey, IntArray>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TerrainTileKey, IntArray>?) = size > cacheTiles
+    private class Cached(val points: IntArray, val parents: List<TerrainTileKey>)
+    private val cache = object : LinkedHashMap<TerrainTileKey, Cached>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TerrainTileKey, Cached>?) = size > cacheTiles
     }
 
     /** [key] の制御点。タイルが無ければ null。 */
     @Synchronized
     fun points(key: TerrainTileKey): IntArray? {
-        cache[key]?.let { return it }
+        cache[key]?.let { return it.points }
         val tiles = HashMap<TerrainTileKey, TerrainControlTile>()
-        if (!collect(key, 0, tiles, HashSet())) return null
-        return restore(key, tiles)
+        // 復元中に別の親がキャッシュから押し出されても、今回使う制御点は残しておく。
+        val ready = HashMap<TerrainTileKey, IntArray>()
+        if (!collect(key, 0, tiles, ready, HashSet())) return null
+        return restore(key, tiles, ready)
     }
 
     /** 依存するタイルを読み、深さと数の上限を確かめる。見つからない親があれば例外にする。 */
@@ -535,26 +556,40 @@ class TerrainControlStore(
         key: TerrainTileKey,
         depth: Int,
         tiles: MutableMap<TerrainTileKey, TerrainControlTile>,
+        ready: MutableMap<TerrainTileKey, IntArray>,
         deps: MutableSet<TerrainTileKey>,
     ): Boolean {
         if (depth > TerrainData.MAX_PARENT_DEPTH) throw TerrainDataException("地形タイル $key の親をたどる深さが上限を超えます")
         deps += key
         if (deps.size > TerrainData.MAX_DEPENDENCIES) throw TerrainDataException("地形タイル $key の依存するタイルが多すぎます")
-        val tile = tiles[key] ?: run {
-            val bytes = load(key) ?: return false
-            TerrainData.parseTile(key, bytes).also { tiles[key] = it }
+        // 復元済みの親も依存関係だけはたどり、深さと枚数の制限を同じように確かめる。
+        val cached = cache[key]
+        val parents = if (cached != null) {
+            ready[key] = cached.points
+            cached.parents
+        } else {
+            val tile = tiles[key] ?: run {
+                val bytes = load(key) ?: return false
+                TerrainData.parseTile(key, bytes).also { tiles[key] = it }
+            }
+            tile.parents
         }
-        for (parent in tile.parents) {
-            if (!collect(parent, depth + 1, tiles, deps)) throw TerrainDataException("地形タイル $key の親 $parent がありません")
+        for (parent in parents) {
+            if (!collect(parent, depth + 1, tiles, ready, deps)) throw TerrainDataException("地形タイル $key の親 $parent がありません")
         }
         return true
     }
 
-    private fun restore(key: TerrainTileKey, tiles: Map<TerrainTileKey, TerrainControlTile>): IntArray {
-        cache[key]?.let { return it }
+    private fun restore(
+        key: TerrainTileKey, tiles: Map<TerrainTileKey, TerrainControlTile>, ready: MutableMap<TerrainTileKey, IntArray>,
+    ): IntArray {
+        ready[key]?.let { return it }
         val tile = tiles.getValue(key)
-        val parents = tile.parents.map { restore(it, tiles) }
-        return TerrainData.decodePoints(tile, parents).also { cache[key] = it }
+        val parents = tile.parents.map { restore(it, tiles, ready) }
+        val points = TerrainData.decodePoints(tile, parents)
+        ready[key] = points
+        cache[key] = Cached(points, tile.parents)
+        return points
     }
 }
 
@@ -563,11 +598,11 @@ class TerrainControlStore(
  * [TerrainSlopeMode.LOCAL_HERMITE] なら、それを各点の勾配で滑らかにした `local-hermite-v1`。
  *
  * 最初に点の Delaunay 三角形分割([TerrainDelaunay])と各三角形の外接円を作っておき、1 か所の標高は次の手順で出す
- * (yamamuki-data の参照実装 `terrain/common/src/natural_surface.rs` と同じ)。
+ * (yamamuki-data の参照実装と同じ面積を、外心から直接求める)。
  * 1. 照会点を含む三角形を、隣の三角形へ歩いて探す。凸包の外なら null、凸包の辺の上なら辺の両端の線形補間。
  * 2. 外接円が照会点を含む三角形をつながりでたどり、その頂点を自然近傍とする。
- * 3. 照会点の Voronoi 領域を、自然近傍との垂直二等分線で切って作る。
- * 4. 自然近傍それぞれについて、その領域を元の点の Delaunay の隣との二等分線で切った面積を重み(Sibson 座標)とする。
+ * 3. 元の三角形と照会点を加えたあとの三角形の外心から、各頂点の Voronoi 領域が減る面積を求める。
+ * 4. 各面積を合計で割って重み(Sibson 座標)にする。面積が不安定な場合は、垂直二等分線で多角形を切って求め直す。
  *
  * `local-hermite-v1` は、重み w_i・点 p_i・標高 z_i・勾配 g_i・距離 r_i から、H0=Σw_i z_i、D=Σw_i/r_i、
  * α=(Σw_i r_i)/D、β=Σw_i r_i²、T=Σ(w_i/r_i)(z_i+g_i·(q−p_i)) として (αH0+βT/D)/(α+β) を返す。
@@ -606,6 +641,8 @@ class TerrainSurface internal constructor(private val mesh: TerrainMesh) {
     private val seenFace = IntArray(faces)
     private val seenVertex = IntArray(count)
     private var stack = IntArray(64)
+    private var cavity = IntArray(32)
+    private val areas = DoubleArray(count)
     private var vertices = IntArray(32)
     private var vertexCount = 0
     private var basisIds = IntArray(32)
@@ -658,20 +695,26 @@ class TerrainSurface internal constructor(private val mesh: TerrainMesh) {
         stamp++
         vertexCount = 0
         var top = 0
+        var faceCount = 0
         stack[top++] = start
         while (top > 0) {
             val f = stack[--top]
-            if (seenFace[f] == stamp) continue
-            seenFace[f] = stamp
+            if (abs(seenFace[f]) == stamp) continue
+            // 調べたが残る三角形は負、消える三角形は正の印にする。
+            seenFace[f] = -stamp
             if (f != start) {
                 val dx = circleX[f] - qx
                 val dy = circleY[f] - qy
                 if (dx * dx + dy * dy > circleR2[f] * (1 + 1e-12)) continue
             }
+            seenFace[f] = stamp
+            if (faceCount == cavity.size) cavity = cavity.copyOf(faceCount * 2)
+            cavity[faceCount++] = f
             for (e in f * 3 until f * 3 + 3) {
                 val v = triangles[e]
                 if (seenVertex[v] != stamp) {
                     seenVertex[v] = stamp
+                    areas[v] = 0.0
                     if (vertexCount == vertices.size) vertices = vertices.copyOf(vertexCount * 2)
                     vertices[vertexCount++] = v
                 }
@@ -692,6 +735,9 @@ class TerrainSurface internal constructor(private val mesh: TerrainMesh) {
             }
         }
 
+        if (areaWeights(qx, qy, faceCount)) return true
+
+        // 退化した三角形や丸め誤差で面積が不安定なときは、従来どおり多角形を切る。
         // 照会点の新しい Voronoi 領域。閉じるまで外枠を広げる。
         var bound = 128000.0
         var closed = false
@@ -736,6 +782,59 @@ class TerrainSurface internal constructor(private val mesh: TerrainMesh) {
             return false
         }
         for (k in 0 until basisCount) basisWeights[k] /= total
+        return true
+    }
+
+    /**
+     * 消える三角形の外心を結ぶと、元の Voronoi 領域の辺になる。外周では照会点と辺の両端から
+     * 作る三角形の外心までを使う。各頂点と照会点の中点を基準に外積を足すと、切り取られる面積の
+     * 2 倍になる。新しくできる辺はこの中点を通るので足さなくてよい。三角形は時計回り。
+     */
+    private fun areaWeights(qx: Double, qy: Double, faceCount: Int): Boolean {
+        if (faceCount + 2 != vertexCount) return false
+        for (i in 0 until faceCount) {
+            val f = cavity[i]
+            if (!circleR2[f].isFinite()) return false
+            val cx = circleX[f] - qx
+            val cy = circleY[f] - qy
+            for (e in f * 3 until f * 3 + 3) {
+                val h = halfedges[e]
+                val inner = h >= 0 && seenFace[h / 3] == stamp
+                if (inner && h < e) continue
+                val a = triangles[e]
+                val b = triangles[if (e % 3 == 2) e - 2 else e + 1]
+                val ax = xs[a] - qx
+                val ay = ys[a] - qy
+                val bx = xs[b] - qx
+                val by = ys[b] - qy
+                val dx: Double
+                val dy: Double
+                if (inner) {
+                    dx = circleX[h / 3] - qx
+                    dy = circleY[h / 3] - qy
+                } else {
+                    val aa = ax * ax + ay * ay
+                    val bb = bx * bx + by * by
+                    val det = 2 * (ax * by - ay * bx)
+                    if (det >= -1e-10 * max(aa, bb)) return false
+                    dx = (aa * by - bb * ay) / det
+                    dy = (ax * bb - bx * aa) / det
+                }
+                areas[a] += (cx - ax * 0.5) * (dy - ay * 0.5) - (cy - ay * 0.5) * (dx - ax * 0.5)
+                areas[b] -= (cx - bx * 0.5) * (dy - by * 0.5) - (cy - by * 0.5) * (dx - bx * 0.5)
+            }
+        }
+        var total = 0.0
+        for (k in 0 until vertexCount) {
+            val area = areas[vertices[k]]
+            if (area < 0.0) return false
+            total += area
+        }
+        if (!total.isFinite() || total <= 2e-15) return false
+        for (k in 0 until vertexCount) {
+            val v = vertices[k]
+            if (areas[v] > 0) addBasis(v, areas[v] / total)
+        }
         return true
     }
 
@@ -1107,6 +1206,10 @@ class TerrainElevation(
     private val shared: TerrainSurfaceCache? = null,
 ) {
     private val z = level.z
+    private val side = TerrainData.WORLD_WIDTH_METRES / (1L shl z)
+    private val lastIndex = (1 shl z) - 1
+    private var lastKey: TerrainTileKey? = null
+    private var lastSurface: TerrainSurface? = null
 
     private val surfaces = object : LinkedHashMap<TerrainTileKey, TerrainSurface?>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TerrainTileKey, TerrainSurface?>?) = size > cacheTiles
@@ -1115,13 +1218,24 @@ class TerrainElevation(
     /** 緯度経度の標高(m)。タイルが無い・点の外側なら null。 */
     @Synchronized
     fun elevationM(lat: Double, lon: Double): Double? {
-        val key = TerrainData.tileOf(z, lat, lon)
+        val x = TerrainData.worldX(lon)
+        val y = TerrainData.worldY(lat)
+        // 格子の隣の点も同じタイルなら、キーの生成と履歴の更新を省く。欠損も再利用する。
+        val column = (x / side).toInt().coerceIn(0, lastIndex)
+        val row = (y / side).toInt().coerceIn(0, lastIndex)
+        val last = lastKey
+        if (last != null && last.x == column && last.y == row) return lastSurface?.elevationAt(x, y)
+        val key = TerrainTileKey(z, column, row)
         val surface = if (surfaces.containsKey(key)) {
             surfaces[key]
         } else {
             surfaceOf(key).also { surfaces[key] = it }
         }
-        return surface?.elevationAt(TerrainData.worldX(lon), TerrainData.worldY(lat))
+        if (cacheTiles > 0) {
+            lastKey = key
+            lastSurface = surface
+        }
+        return surface?.elevationAt(x, y)
     }
 
     private fun surfaceOf(key: TerrainTileKey): TerrainSurface? {

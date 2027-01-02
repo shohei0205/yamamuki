@@ -10,8 +10,10 @@ import YamamukiCore
 struct GeoPoint: Equatable {
     let latitude: Double
     let longitude: Double
-    /// 標高(海抜)。求められないときは nil。
+    /// 標高(海抜)。求められないときは nil。現在地では、高さの無い位置が届いたときに前の標高を引き継ぐので、表示だけに使う。
     let mslAltitudeM: Double?
+    /// この位置と一緒に測った標高。3D の視点の高さに使う。前の位置からは引き継がない。
+    var gpsAltitude: GpsAltitude?
 }
 
 /// 山の検索画面の状態。
@@ -319,9 +321,11 @@ final class DialModel: ObservableObject {
     }
 
     private func onLocation(_ loc: CLLocation) {
-        // 高さを持たない位置(verticalAccuracy が負)では、標高の表示が消えないよう直前の標高を引き継ぐ。
-        let msl = loc.verticalAccuracy >= 0 ? loc.altitude : gpsLocation?.mslAltitudeM
-        let point = GeoPoint(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude, mslAltitudeM: msl)
+        // 高さを持たない位置(verticalAccuracy が負)では、標高の表示が消えないよう直前の標高を引き継ぐ(表示だけ。gpsAltitude は引き継がない)。
+        let gps = loc.verticalAccuracy >= 0 ? GpsAltitude(altitudeM: loc.altitude, accuracyM: loc.verticalAccuracy) : nil
+        let msl = gps?.altitudeM ?? gpsLocation?.mslAltitudeM
+        let point = GeoPoint(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude, mslAltitudeM: msl,
+                             gpsAltitude: gps)
         gpsLocation = point
         // 手動位置モードでは表示範囲を動かさず、双眼鏡と山までの距離だけを現在地に合わせる。
         // 検索位置モードでは双眼鏡は山頂に置いたままなので、現在地を覚えるだけにする。
@@ -479,6 +483,7 @@ final class DialModel: ObservableObject {
     /// 向きは今の向きのまま止める(手動位置モードに入るときと同じ)。canvasHeight は pt。
     func showFromMountain(_ mountain: Mountain, canvasHeight: Double) {
         stopMoving()
+        manualBeforePanorama = nil
         closeSearch()
         let heading = displayHeading
         // 眺望では山頂から見渡すので、表示範囲の基準も山頂に置く。
@@ -530,13 +535,17 @@ final class DialModel: ObservableObject {
         resetCenter()
     }
 
-    /// 眺望を出すか(`on`)を切り替える。出すときは手動位置モードをやめ、表示範囲の基準を双眼鏡の位置(現在地か検索した山頂)に置いて、
-    /// 眺望で見える遠さまで山を読み直す。やめるときは方位盤の表示範囲の分だけ読み直す。
-    func setPanorama(_ on: Bool) {
+    private var manualBeforePanorama: (location: GeoPoint, heading: Double)?
+
+    /// 3D では双眼鏡の位置を基準に山を読み込み、2D では選択した山頂を中央に置くか、手動で動かした地図を復元する。
+    func setPanorama(_ on: Bool, canvasHeight: Double) {
         guard on != panorama else { return }
         stopMoving()
         panorama = on
         if on {
+            if viewpoint == nil, !returning, let location, let lockedHeading {
+                manualBeforePanorama = (location, lockedHeading)
+            }
             returning = false
             if let viewpoint {
                 location = GeoPoint(latitude: viewpoint.latitude, longitude: viewpoint.longitude, mslAltitudeM: viewpoint.elevationM)
@@ -545,6 +554,15 @@ final class DialModel: ObservableObject {
                 lockedHeading = nil
                 location = gpsLocation ?? location
             }
+        } else if let viewpoint {
+            let center = PanGeometry.centeredViewport(MapCenter(viewpoint.latitude, viewpoint.longitude),
+                heading: displayHeading, rangeKm: rangeKm, canvasHeight: canvasHeight, originBottom: originBottom)
+            location = GeoPoint(latitude: center.latitude, longitude: center.longitude, mslAltitudeM: nil)
+        } else if let saved = manualBeforePanorama {
+            location = saved.location
+            lockedHeading = saved.heading
+            exploring = true
+            manualBeforePanorama = nil
         }
         fetch()
     }
@@ -585,6 +603,13 @@ final class DialModel: ObservableObject {
             throw PanoramaExport.Failure(description: "この名前の山がありません") // 文言チェック対象外
         }
         return best
+    }
+
+    /// 空撮の動画(`DroneExport`)で山名を出す山。設定の標高とグループで絞り込む。
+    func exportMountains() async -> [Mountain] {
+        let all = await cache.allMountains()
+        let groups = TagGroups.effective(selected: settings.peakGroups, groups: TagGroups.of(all.map(\.tags)))
+        return all.filter { $0.meetsMinElevation(settings.minElevationM) && $0.inTagGroups(groups) }
     }
     #endif
 
@@ -654,6 +679,8 @@ final class DialModel: ObservableObject {
             rangeKm = Double(after.initialRangeKm)
             if DialGeometry.fetchRadiusKm(rangeKm) > fetchedRadiusKm { fetch() }
         }
+        // 「眺望の距離」を延ばしたら、遠くの山も読み込む。
+        if after.panoramaDistanceKm != before.panoramaDistanceKm, fetchRadiusKm > fetchedRadiusKm { fetch() }
         // 自動の確認をオンにしたら、次にアプリを開くのを待たずに確かめる(前回から 30 日たっていなければ何もしない)。
         if after.autoCheckPeakData && !before.autoCheckPeakData { autoCheckPeakData() }
         if after.peakDataset != before.peakDataset { onDatasetChanged() }
@@ -1083,9 +1110,9 @@ final class DialModel: ObservableObject {
         return [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff].contains(e.code)
     }
 
-    /// 山を読み込む半径。眺望では見える遠さまで、方位盤では表示範囲に応じて。
+    /// 山を読み込む半径。眺望では「眺望の距離」まで、方位盤では表示範囲に応じて。
     private var fetchRadiusKm: Double {
-        panorama ? TerrainPanorama.maxDistanceKm : DialGeometry.fetchRadiusKm(rangeKm)
+        panorama ? Double(settings.panoramaDistanceKm) : DialGeometry.fetchRadiusKm(rangeKm)
     }
 
     /// [p] から見た山の一覧と、山頂にいるならその山を入れ直す。

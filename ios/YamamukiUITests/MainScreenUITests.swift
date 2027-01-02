@@ -50,6 +50,27 @@ final class MainScreenUITests: XCTestCase {
         app.navigationBars["設定"].buttons["閉じる"].tap()
     }
 
+    func testManualModeSurvivesPanorama() throws {
+        dismissFetchErrorIfShown()
+        let to3D = app.buttons["眺望（3D）を表示"]
+        let to2D = app.buttons["方位盤（2D）を表示"]
+        let startedIn3D = to2D.exists
+        if startedIn3D { to2D.tap() }
+        guard to3D.waitForExistence(timeout: 5) else { throw XCTSkip("地形データが無い") }
+        defer { if startedIn3D && to3D.exists { to3D.tap() } }
+
+        let manual = app.buttons["地図を手動で操作します"]
+        guard waitUntil({ manual.exists && manual.isEnabled }) else { throw XCTSkip("現在地を取得できない") }
+        manual.tap()
+        let back = app.buttons["現在地へ戻ります（進行方向が上になります）"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        to3D.tap()
+        XCTAssertTrue(to2D.waitForExistence(timeout: 5))
+        to2D.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertEqual(back.value as? String, "手動位置モード")
+    }
+
     /// 3D の下部中央のバーの左端のアイコンで横画面プレビューを開き、縦画面に戻す。地形データをダウンロードしていない端末では飛ばす。
     func testLandscapePreview() throws {
         let open = app.buttons["横画面で表示"]

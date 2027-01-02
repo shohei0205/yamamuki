@@ -5,16 +5,25 @@ import XCTest
 @testable import YamamukiCore
 
 final class PanoramaLabelTrackerTests: XCTestCase {
+    func testFirstLabelsAreTappableImmediatelyAfterChangingViewpoint() throws {
+        let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+        XCTAssertTrue(at(tracker, 0, []).isEmpty)
+        let first = try XCTUnwrap(at(tracker, 50, [("a", 300)])["a"])
+        XCTAssertEqual(first.alpha, 1)
+        XCTAssertTrue(first.tappable)
+        XCTAssertEqual(at(tracker, 100, [("a", 300), ("b", 100)])["b"]?.alpha, 0)
+    }
+
     /// 幅 80・高さ 20 の札。山の名前と横の位置を、出す順に渡す。0 段目の下端は、`bottoms` に無ければ 200。
     @discardableResult
     private func at(
         _ tracker: PanoramaLabelTracker, _ ms: Double, _ peaks: [(String, Double)], max: Int = 15, key: Double = 0,
-        avoid: [PanoramaLabels.Area] = [], bottoms: [String: Double] = [:]
+        avoid: [PanoramaLabels.Area] = [], bottoms: [String: Double] = [:], fovDeg: Double = PanoramaScreen.defaultFovDeg
     ) -> [String: PanoramaLabelTracker.Shown] {
         let shown = tracker.update(
             nowMs: ms, ids: peaks.map(\.0),
             candidates: peaks.map { PanoramaLabels.Candidate(x: $0.1, bottom: bottoms[$0.0] ?? 200, width: 80, height: 20) },
-            widthPx: 600, maxCount: max, layoutKey: [key], edgeMargin: 8, avoid: avoid)
+            widthPx: 600, maxCount: max, layoutKey: [key], edgeMargin: 8, avoid: avoid, fovDeg: fovDeg)
         return Dictionary(uniqueKeysWithValues: shown.map { (peaks[$0.index].0, $0) })
     }
 
@@ -158,11 +167,20 @@ final class PanoramaLabelTrackerTests: XCTestCase {
 
     /// 上限を超える山を並べて 1 周し、濃さが急に変わらず、止まっている札どうしが重ならず、消えてすぐ戻る札が無いことを確かめる。
     func testFullTurnHasNoBlinking() {
+        checkFullTurn(withTags: false)
+        checkFullTurn(withTags: true)
+    }
+
+    private func checkFullTurn(withTags: Bool) {
         let fov = 60.0
-        let peaks: [(id: String, bearing: Double, angle: Double, width: Double)] = (0..<600).map { i in
+        var peaks: [(id: String, bearing: Double, angle: Double, width: Double, tagged: Bool)] = []
+        for i in 0..<600 {
             let bearing = (Double(i) * 137.508).truncatingRemainder(dividingBy: 360)
             let angle = Double(i * 53 % 300) / 100 - 1.5
-            return ("\(i)", bearing, angle, Double(40 + i * 17 % 60))
+            let tagged = withTags && i % 5 == 0
+            peaks.append((String(i), bearing, angle, Double(40 + i * 17 % 60), tagged))
+            // 先に画面に入るよう、主峰より 0.5° 手前に幅の狭い前衛の札を置く。
+            if tagged { peaks.append(("front-\(i)", bearing - 0.5, angle, 40, false)) }
         }
         for speed in [3.0, 10.0] {
             let tracker = PanoramaLabelTracker()
@@ -177,7 +195,7 @@ final class PanoramaLabelTrackerTests: XCTestCase {
                 let near = peaks.filter { abs(Heading.delta(screen.headingDeg, $0.bearing)) < fov / 2 + 6 }
                 let candidates = near.map {
                     PanoramaLabels.Candidate(x: screen.x($0.bearing), bottom: screen.y($0.angle) - 10, width: $0.width, height: 23,
-                                             peakY: screen.y($0.angle))
+                                             peakY: screen.y($0.angle), tagged: $0.tagged)
                 }
                 let shown = tracker.update(nowMs: ms, ids: near.map(\.id), candidates: candidates, widthPx: 844, maxCount: 15,
                                            layoutKey: [0], edgeMargin: 8, minTop: 100, maxBottom: 330)
@@ -222,5 +240,163 @@ final class PanoramaLabelTrackerTests: XCTestCase {
         _ = at(310, 98)
         XCTAssertFalse(tracker.isShown("a"))
         XCTAssertTrue(at(700, 98).isEmpty)
+    }
+
+    func testSlidesLabelOffSummitOfNewPeak() throws {
+        let tracker = PanoramaLabelTracker()
+        let front = PanoramaLabels.Candidate(x: 310, bottom: 195, width: 80, height: 20, peakY: 205)
+        let back = PanoramaLabels.Candidate(x: 300, bottom: 175, width: 80, height: 20, peakY: 185)
+        func at(_ ms: Double, _ ids: [String], _ candidates: [PanoramaLabels.Candidate]) -> [String: Double] {
+            let shown = tracker.update(nowMs: ms, ids: ids, candidates: candidates, widthPx: 600, maxCount: 15, layoutKey: [0], edgeMargin: 8)
+            return Dictionary(uniqueKeysWithValues: shown.map { (ids[$0.index], $0.bottom) })
+        }
+        _ = at(0, ["front"], [front])
+        XCTAssertEqual(at(300, ["front"], [front])["front"], 195)
+        // 奥の山が出る前は動かさず、出るときに、その山頂を隠さない段へ滑らせて、あとは止まる。
+        for ms in stride(from: 400.0, to: 6000.0, by: 16.0) { _ = at(ms, ["front", "back"], [front, back]) }
+        let settled = at(6000, ["front", "back"], [front, back])
+        XCTAssertEqual(settled.keys.sorted(), ["back", "front"])
+        let bottom = try XCTUnwrap(settled["front"])
+        XCTAssertTrue(bottom - 20 > 185 || bottom < 185)
+        XCTAssertFalse(tracker.animating)
+        XCTAssertEqual(settled, at(9000, ["front", "back"], [front, back]))
+    }
+
+    /// 山が多いときに向きを変えて止めたら、札も止まる。山頂を隠さない所へ動かす処理が、場所を空ける処理などと取り合って、動き続けないこと。
+    func testSettlesAfterTurningStops() {
+        for (count, seed) in [(20, 169), (20, 218), (30, 96), (30, 118), (30, 250), (40, 31), (40, 49), (40, 131)] {
+            // 両 OS で同じ並びになるよう、乱数は自前で作る。
+            var state = Int64(seed * 7919 + count)
+            func random() -> Double {
+                state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff
+                return Double(state >> 8) / 8_388_608
+            }
+            var peaks: [(x: Double, peakY: Double, width: Double)] = []
+            for _ in 0..<count {
+                let x: Double = random() * 900 - 150
+                let peakY: Double = 200 + random() * 100
+                let width: Double = 40 + random() * 60
+                peaks.append((x, peakY, width))
+            }
+            let speed: Double = (random() - 0.5) * 0.1
+            let ids = peaks.indices.map { String($0) }
+            let tracker = PanoramaLabelTracker()
+            for ms in stride(from: 0.0, to: 24_600.0, by: 16.0) {
+                let moved: Double = speed * min(ms, 9600)
+                let candidates = peaks.map {
+                    PanoramaLabels.Candidate(x: $0.x + moved, bottom: $0.peakY - 10, width: $0.width, height: 23, peakY: $0.peakY)
+                }
+                _ = tracker.update(nowMs: ms, ids: ids, candidates: candidates, widthPx: 844, maxCount: 15, layoutKey: [0],
+                                   edgeMargin: 8, minTop: 100, maxBottom: 330)
+            }
+            XCTAssertFalse(tracker.animating, "\(count) peaks, seed \(seed)")
+        }
+    }
+
+    func testReservesSummitSpaceUntilNearbyLabelFades() {
+        let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+        func frame(_ ms: Double, _ start: Int) -> [String] {
+            let ids = Array(["x", "主峰", "前衛", "a", "b"].dropFirst(start))
+            let labels = [320.0, 300, 306, 312, 318].dropFirst(start).map { x in
+                PanoramaLabels.Candidate(x: x, bottom: 200, width: 70, height: 20, peakY: 215, tagged: x == 300)
+            }
+            return tracker.update(nowMs: ms, ids: ids, candidates: labels, widthPx: 600, maxCount: 30,
+                                  layoutKey: [0], edgeMargin: 8).map { ids[$0.index] }
+        }
+        XCTAssertEqual(frame(0, 2), ["前衛", "a", "b"])
+        _ = frame(1000, 1)
+        // 前衛の札が消えきる前に、主峰より先の順の山が入る。
+        _ = frame(1100, 0)
+        XCTAssertEqual(frame(1300, 0), ["主峰", "a", "b"])
+    }
+
+    func testWaitsForDistantOrUntaggedPeaks() {
+        for (tagged, dx) in [(true, 11.0), (false, 6.0)] {
+            let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+            func frame(_ ms: Double) -> [Int] {
+                let labels = [0.0, dx, 15, 20].map { offset in
+                    PanoramaLabels.Candidate(x: 300 + offset, bottom: 200, width: 80, height: 20,
+                                             tagged: tagged && offset == 0)
+                }
+                let start = ms == 0 ? 1 : 0
+                return tracker.update(nowMs: ms, ids: Array(["a", "b", "c", "d"].dropFirst(start)),
+                                      candidates: Array(labels.dropFirst(start)), widthPx: 600, maxCount: 30,
+                                      layoutKey: [0], edgeMargin: 8).map { $0.index + start }
+            }
+            _ = frame(0)
+            _ = frame(100)
+            XCTAssertEqual(frame(2099), [1, 2, 3])
+            _ = frame(2100)
+            XCTAssertTrue(frame(2400).contains(0))
+        }
+    }
+
+    func testFujiDoesNotWaitBehindHakusandakeWhenTurning() {
+        let tracker = PanoramaLabelTracker()
+        func frame(_ ms: Double, _ x: Double) -> [PanoramaLabelTracker.Shown] {
+            // 左端から幅の狭い白山岳と周囲の札が先に入り、3 段とも埋まる。
+            let labels = [0.0, 6, 8, 18].map { dx in
+                PanoramaLabels.Candidate(x: x + dx, bottom: 200, width: dx == 0 ? 90 : 70,
+                                         height: 20, peakY: 215, tagged: dx == 0 || dx == 8)
+            }
+            return tracker.update(nowMs: ms, ids: ["富士山", "白山岳", "a", "b"], candidates: labels,
+                                  widthPx: 600, maxCount: 30, layoutKey: [0], edgeMargin: 8)
+        }
+        _ = frame(0, 42)
+        XCTAssertEqual(frame(300, 42).map(\.index), [1, 2, 3])
+        _ = frame(1000, 300)
+        _ = frame(1300, 300)
+        // 近くてもタグのある a と、離れた b は元の段に残す。
+        let shown = frame(1600, 300)
+        XCTAssertTrue(shown.contains { $0.index == 0 && $0.tappable })
+        XCTAssertEqual(shown.map { $0.index }, [0, 2, 3])
+        XCTAssertEqual(shown.map { $0.bottom }, [200, 176, 152])
+    }
+
+    func testHoldsLabelLevelsWhileZoomBounces() {
+        let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+        let limit = [("a", 260.0), ("b", 338.0)]
+        XCTAssertEqual(at(tracker, 0, limit)["b"]?.bottom, 176)
+        // 引き伸ばして横に空きができても段を変えず、山頂と一緒に 10 画素上がる。
+        let pulled = at(tracker, 50, [("b", 346), ("a", 252), ("c", 500)], key: 1,
+                        bottoms: ["b": 190], fovDeg: 13)
+        XCTAssertEqual(pulled["b"]?.bottom, 166)
+        XCTAssertNil(pulled["c"])
+        XCTAssertFalse(tracker.animating)
+        XCTAssertEqual(at(tracker, 500, limit)["b"]?.bottom, 176)
+        XCTAssertFalse(tracker.animating)
+        // 通常の操作に戻れば新しい札も出せる。
+        XCTAssertNotNil(at(tracker, 600, limit + [("c", 500)])["c"])
+    }
+
+    func testKeepsLabelLevelsPastTheZoomOutLimit() {
+        let tracker = PanoramaLabelTracker(showFirstImmediately: true)
+        let limit = [("a", 255.0), ("b", 345.0)]
+        XCTAssertEqual(at(tracker, 0, limit, fovDeg: 120)["b"]?.bottom, 200)
+        // 縮んで札が一時的に重なっても段を変えず、端から入った山の札も増やさない。
+        for (ms, fov) in [(50.0, 140.0), (200.0, 130.0)] {
+            let pulled = at(tracker, ms, [("a", 260), ("b", 340), ("c", 520)], key: fov, fovDeg: fov)
+            XCTAssertEqual(Set(pulled.keys), ["a", "b"])
+            XCTAssertEqual(pulled["b"]?.bottom, 200)
+            XCTAssertFalse(tracker.animating)
+        }
+        XCTAssertEqual(at(tracker, 500, limit, fovDeg: 120)["b"]?.bottom, 200)
+        XCTAssertFalse(tracker.animating)
+    }
+
+    func testFadesContinueBeyondZoomLimits() {
+        for fov in [13.0, 140.0] {
+            let tracker = PanoramaLabelTracker()
+            _ = at(tracker, 0, [("a", 60)])
+            _ = at(tracker, 300, [("a", 20), ("b", 400)])
+            let half = at(tracker, 450, [("a", 100), ("b", 400)], fovDeg: fov)
+            XCTAssertEqual(half["a"]?.alpha, 0.5)
+            XCTAssertEqual(half["b"]?.tappable, true)
+            XCTAssertTrue(tracker.animating)
+            let end = at(tracker, 600, [("a", 100), ("b", 400)], fovDeg: fov)
+            XCTAssertNil(end["a"])
+            XCTAssertEqual(end["b"]?.alpha, 1)
+            XCTAssertFalse(tracker.animating)
+        }
     }
 }

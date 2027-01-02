@@ -25,6 +25,19 @@ class PanoramaFootTest {
     }
 
     @Test
+    fun harunaGroundIsLoweredWithoutMovingTheEye() {
+        // 榛名山の登録標高と、地形 z11・z9 で補間した足もとの標高。
+        val eye = TerrainPanorama.eyeAltitude(1218.51)
+        for (center in listOf(1248.6484375, 1339.4322509765625)) {
+            val original = grid { _, _ -> center }
+            val lowered = PanoramaFoot.lowered(original, eye)
+            assertEquals(eye - PanoramaFoot.CLEARANCE_M, lowered.heightAt(0.0, 0.0), 1e-3)
+            assertEquals(center, lowered.heightAt(0.25, 0.0), 1e-3)
+            assertEquals(center + 40, PanoramaFoot.of(original, eye).lower(center + 40, 0.05))
+        }
+    }
+
+    @Test
     fun targetIsTheMedianWithinTheDepth() {
         // 視点 1,000 m、周りの中央値が 996 m ならそのまま、980 m なら 10 m 下まで、視点より高ければ 2 m 下まで。
         assertEquals(996.0, PanoramaFoot.of(grid { _, _ -> 996.0 }, 1000.0).targetM!!, 1e-3)

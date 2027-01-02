@@ -460,11 +460,6 @@ final class SurfaceDataModel: ObservableObject {
         updateSettings { $0.showHillshade = show }
     }
 
-    /// 3D の眺望の画像を GPU で描くか(ハードウェアアクセラレーション)を変える。
-    func setHardwareAcceleration(_ on: Bool) {
-        updateSettings { $0.hardwareAcceleration = on }
-    }
-
     /// 3D の眺望を描く最も遠い距離(km)を変える。
     func setPanoramaDistance(_ km: Int) {
         updateSettings { $0.panoramaDistanceKm = km }

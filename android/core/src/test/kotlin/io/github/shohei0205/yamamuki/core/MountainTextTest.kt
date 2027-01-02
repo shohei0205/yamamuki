@@ -24,6 +24,7 @@ class MountainTextTest {
         assertEquals("138.72739°", degreeText(fuji.longitude))
         assertEquals("33.86880°", degreeText(-33.8688))
         assertEquals("151.20930°", degreeText(-151.2093))
+        assertEquals("35.3606°", degreeText(fuji.latitude, fractionDigits = 4))
     }
 
     @Test

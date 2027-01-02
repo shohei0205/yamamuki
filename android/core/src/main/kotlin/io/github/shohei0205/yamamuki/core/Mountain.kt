@@ -90,10 +90,10 @@ fun elevationText(elevationM: Double?): String? {
 fun Mountain.elevationText(): String? = elevationText(elevationM)
 
 /**
- * 詳細表示の緯度や経度の数値の部分。「35.36056°」。南緯・西経でも正の数にする。
+ * 緯度や経度の数値の部分。「35.36056°」。南緯・西経でも正の数にする。[fractionDigits] は小数点以下の桁数。
  * 「北緯」「東経」などの語はアプリの文字列リソースで付ける。
  */
-fun degreeText(deg: Double): String = String.format(Locale.US, "%.5f°", abs(deg))
+fun degreeText(deg: Double, fractionDigits: Int = 5): String = String.format(Locale.US, "%.${fractionDigits}f°", abs(deg))
 
 /** 詳細表示の距離。1km 未満は「850 m」、以上は「12.3 km」。 */
 fun distanceText(distanceKm: Double): String =

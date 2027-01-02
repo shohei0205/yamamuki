@@ -43,10 +43,23 @@ final class PanoramaMap: Sendable {
         self.surface = surface
         layers = PanoramaTexture.halfKms(reachKm: reachKm).map { halfKm in
             Task.detached(priority: .userInitiated) {
-                await Self.load(client, surface, SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: halfKm))
+                await Self.load(client, surface, SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: halfKm), size: Self.textureSize)
             }
         }
     }
+
+    #if PROMO_EXPORT
+    /// 空撮の動画(`DroneExport`)の、飛ぶ範囲(中心から端まで `flightKm` km)に合わせた地図を取り始める。
+    init(client: OnlineSurfaceClient, surface: OnlineSurface, lat: Double, lon: Double, flightKm: Double, reachKm: Double) {
+        self.surface = surface
+        let near = max(2, flightKm + 1)
+        layers = [(near, 4096), (near * 4, 4096), (max(near * 16, 32), Self.textureSize), (reachKm, Self.textureSize)].map { halfKm, size in
+            Task.detached(priority: .userInitiated) {
+                await Self.load(client, surface, SurfaceFrame(centerLat: lat, centerLon: lon, radiusKm: halfKm), size: size)
+            }
+        }
+    }
+    #endif
 
     /// 地図がそろうまで、上限の時間だけ待つ。間に合わない範囲は待つのをやめ、取れた範囲だけを使う。1 つも取れなければ nil。
     /// 呼び出し元のタスクが取り消されたら、取るのもやめる。
@@ -82,8 +95,7 @@ final class PanoramaMap: Sendable {
     }
 
     /// `frame` の範囲の画像を作る。1 枚も取れない、作れないときは nil(眺望は地表データの色で描く)。
-    private static func load(_ client: OnlineSurfaceClient, _ surface: OnlineSurface, _ frame: SurfaceFrame) async -> LoadedLayer? {
-        let size = textureSize
+    private static func load(_ client: OnlineSurfaceClient, _ surface: OnlineSurface, _ frame: SurfaceFrame, size: Int) async -> LoadedLayer? {
         // 段は一辺 `PanoramaTexture.size` の画像として選ばれるので、1 画素の大きさが同じになる範囲で選ぶ。
         let levelFrame = SurfaceFrame(centerLat: frame.centerLat, centerLon: frame.centerLon,
                                       radiusKm: frame.radiusKm * Double(PanoramaTexture.size) / Double(size))

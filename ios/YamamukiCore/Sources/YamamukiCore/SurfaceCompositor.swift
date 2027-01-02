@@ -45,6 +45,9 @@ public struct SurfacePalette: Hashable, Sendable {
     /// 方位盤の背景に使う配色。地面は方位盤の地面と同じクリーム色で、森林と水域は山のアイコンや山名の札が
     /// 埋もれないように淡くする。
     public static let dial = SurfacePalette(ground: 0xFFF4D8, forest: 0xC5DDA8, water: 0xA8D4EE)
+
+    // 地図の読み込み中は森林も陸地と同じ灰色にし、水域を青灰色にする。
+    public static let mapUnderlay = SurfacePalette(ground: 0xE8E8E8, forest: 0xE8E8E8, water: 0xBAC8D1)
 }
 
 /// 陰影の掛け方。陰影の画素が `neutral` のとき明るさを変えず、差に `strength` を掛けた分だけ明るく・暗くする。

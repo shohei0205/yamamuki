@@ -249,7 +249,8 @@ AI ツールが起こしやすい失敗を防ぐための指示。人の作業�
   ```
 
 - 1 行目が `#!` か `// swift-tools-version` のファイルは、その次の行に入れる。表示のあとは空行を 1 行あける。
-- 年は最初に公開した年（2026）のまま変えない。著作権者は LICENSE と同じ「The yamamuki Authors」にする（[AUTHORS.md](AUTHORS.md) の開発者を指す）。
+- ソースコードの先頭と LICENSE の年は、最初に公開した年（2026）のまま変えない。新しいファイルも 2026 にする。著作権者は LICENSE と同じ「The yamamuki Authors」にする（[AUTHORS.md](AUTHORS.md) の開発者を指す）。
+- アプリの画面に出す著作権表示（`settings_copyright`）の年は、「© 2026-2027 The yamamuki Authors」のように、最初に公開した年と今の年の範囲で書く。年が変わって最初にアプリの版を上げるときに、両 OS と [docs/settings.md](docs/settings.md) の表示例を一緒に更新する。
 - JSON などコメントを書けないファイルと、`.agents/` のスキル（それぞれのライセンスに従う）には入れない。
 - 入っているかは CI の「Text format」で確かめている。手元では `.github/scripts/check-license-headers.sh` で確かめられる。
 
@@ -257,7 +258,7 @@ AI ツールが起こしやすい失敗を防ぐための指示。人の作業�
 
 - 生成物や手元の設定をコミットしない（`ios/Yamamuki.xcodeproj/`、`android/local.properties`、`build/` など。`.gitignore` を参照）。
 - 署名鍵（`*.jks`、`*.keystore`、`*-release.properties`）や API キーなどの秘密情報をコミットしない。
-- アプリの版（Android の `versionCode` / `versionName`、iOS の `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`）は、ユーザーの指示があるときだけ上げる。上げるときは両 OS をそろえる。
+- アプリの版（Android の `versionCode` / `versionName`、iOS の `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`）は、ユーザーの指示があるときだけ上げる。上げるときは両 OS をそろえる。年が変わっていたら、アプリの著作権表示（`settings_copyright`）の年も更新する（「著作権とライセンスの表示」を参照）。
 - 依存ライブラリの更新は、機能の変更と同じ PR に混ぜない。
 
 ## OpenStreetMap のデータ

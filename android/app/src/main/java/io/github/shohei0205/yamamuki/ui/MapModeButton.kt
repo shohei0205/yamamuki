@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -116,29 +117,34 @@ fun MapModeButton(manual: Boolean, enabled: Boolean, onClick: () -> Unit, modifi
     }
 }
 
-/** 山を映した端末のアイコン。[landscape] なら横長、違えば縦長。iOS と同じ形。 */
+/** 山を映した横長の端末のアイコン(横画面プレビューを開く)。iOS と同じ形。 */
 @Composable
-private fun PhoneIcon(iconSize: Dp, landscape: Boolean) {
+private fun PhoneIcon(iconSize: Dp) {
     Canvas(Modifier.size(iconSize)) {
         val u = size.width / 28f
-        val (left, top) = if (landscape) 2f to 6f else 6f to 2f
         drawRoundRect(
             MODE_BUTTON_ICON_COLOR,
-            topLeft = Offset(left * u, top * u),
-            size = Size((28 - 2 * left) * u, (28 - 2 * top) * u),
+            topLeft = Offset(2 * u, 6 * u),
+            size = Size(24 * u, 16 * u),
             cornerRadius = CornerRadius(3 * u),
             style = Stroke(2 * u),
         )
-        val points = if (landscape) {
-            listOf(5f to 19f, 11f to 10f, 14.5f to 15f, 17f to 12f, 23f to 19f)
-        } else {
-            listOf(8.5f to 20f, 12.5f to 11.5f, 14.8f to 15.5f, 16.3f to 13.5f, 19.5f to 20f)
-        }
+        val points = listOf(5f to 19f, 11f to 10f, 14.5f to 15f, 17f to 12f, 23f to 19f)
         val mountains = Path().apply {
             points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(x * u, y * u) else lineTo(x * u, y * u) }
             close()
         }
         drawPath(mountains, MODE_BUTTON_ICON_COLOR)
+    }
+}
+
+/** 「×」のアイコン(横画面プレビューを閉じて縦画面に戻る)。iOS と同じ形。 */
+@Composable
+private fun CloseIcon(iconSize: Dp) {
+    Canvas(Modifier.size(iconSize)) {
+        val u = size.width / 28f
+        drawLine(MODE_BUTTON_ICON_COLOR, Offset(6 * u, 6 * u), Offset(22 * u, 22 * u), strokeWidth = 3 * u, cap = StrokeCap.Round)
+        drawLine(MODE_BUTTON_ICON_COLOR, Offset(22 * u, 6 * u), Offset(6 * u, 22 * u), strokeWidth = 3 * u, cap = StrokeCap.Round)
     }
 }
 
@@ -311,17 +317,21 @@ fun ViewModeBar(
 ) {
     val iconWidth = ((maxWidth - VIEW_MODE_SEGMENT_WIDTH * 2 - VIEW_MODE_PADDING * 2) / 2).coerceIn(PANORAMA_ICON_SIZE, VIEW_MODE_ICON_WIDTH)
     BarFrame(modifier) {
-        OrientationIcon(iconsShown, landscape = false, onOpenLandscape, iconWidth)
+        BarIcon(iconsShown, iconWidth, stringResource(R.string.panorama_to_landscape), state = null, onOpenLandscape) {
+            PhoneIcon(PANORAMA_ICON_SIZE)
+        }
         if (toggleShown) ViewModeToggle(panorama, progress, enabled, onToggle)
         PanoramaModeIcon(iconsShown, manual, onToggleMode, iconWidth)
     }
 }
 
-/** 横画面プレビューの下部中央に置くバー。縦画面のバーと同じ並びで、左に縦画面へ戻るアイコン、右に方位モードと手動モードの切り替えを出す。 */
+/** 横画面プレビューの下部中央に置くバー。縦画面のバーと同じ並びで、左に横画面プレビューを閉じて縦画面へ戻る「×」、右に方位モードと手動モードの切り替えを出す。 */
 @Composable
 fun PanoramaPreviewBar(manual: Boolean, onExit: () -> Unit, onToggleMode: () -> Unit, modifier: Modifier = Modifier) {
     BarFrame(modifier) {
-        OrientationIcon(shown = 1f, landscape = true, onExit)
+        BarIcon(shown = 1f, VIEW_MODE_ICON_WIDTH, stringResource(R.string.panorama_to_portrait), state = null, onExit) {
+            CloseIcon(PANORAMA_ICON_SIZE)
+        }
         PanoramaModeIcon(shown = 1f, manual, onToggleMode)
     }
 }
@@ -336,14 +346,6 @@ private fun BarFrame(modifier: Modifier, content: @Composable () -> Unit) {
             modifier = Modifier.matchParentSize().padding(vertical = VIEW_MODE_TOUCH_MARGIN),
         ) {}
         Row(Modifier.fillMaxHeight().padding(horizontal = VIEW_MODE_PADDING), verticalAlignment = Alignment.CenterVertically) { content() }
-    }
-}
-
-/** 縦画面と横画面プレビューの切り替え。押したあとの画面の向きの端末を描く。[landscape] は今が横画面か。 */
-@Composable
-private fun OrientationIcon(shown: Float, landscape: Boolean, onClick: () -> Unit, width: Dp = VIEW_MODE_ICON_WIDTH) {
-    BarIcon(shown, width, stringResource(if (landscape) R.string.panorama_to_portrait else R.string.panorama_to_landscape), state = null, onClick) {
-        PhoneIcon(PANORAMA_ICON_SIZE, landscape = !landscape)
     }
 }
 

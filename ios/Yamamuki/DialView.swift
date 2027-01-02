@@ -43,6 +43,8 @@ struct DialView: View {
     private let panoramaExaggeration = PanoramaScreen.verticalExaggeration
     /// 眺望の手動モードで見ている向き。nil なら端末の向きに合わせる(方位モード)。2D にすると方位モードに戻す。
     @State private var panoramaManualHeading: Double?
+    @State private var hintOpacity = 1.0
+    @State private var bearingHint: (origin: MapCenter, aim: PanoramaAim, distanceKm: Double)?
     /// 手動モードから方位モードへ戻す途中の向き。戻していなければ nil。
     @State private var panoramaReturnHeading: Double?
     @State private var panoramaReturnTask: Task<Void, Never>?
@@ -66,11 +68,11 @@ struct DialView: View {
     @State private var buttonsBottomInset: CGFloat = 0
     /// 下部中央の 2D/3D の切り替えの高さ。出していなければ 0。
     @State private var viewModeHeight: CGFloat = 0
-    /// 今の時(0〜23、端末の時計)。眺望の時間帯を「自動」にしているときに使う。
-    @State private var currentHour = Calendar.current.component(.hour, from: Date())
+    /// 今の時間帯(日本時間)。眺望の時間帯を「自動」にしているときに使う。
+    @State private var currentTimeOfDay = TimeOfDay.at(Date())
 
     /// 眺望の時間帯ごとの見た目。
-    private var panoramaTone: PanoramaTone { .of(model.settings.panoramaTime.at(hour: currentHour)) }
+    private var panoramaTone: PanoramaTone { .of(model.settings.panoramaTime.at(currentTimeOfDay)) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -78,7 +80,8 @@ struct DialView: View {
                 dialGround.ignoresSafeArea()
                 SurfaceLayerDriver(model: model, surface: model.surface, layer: surfaceLayer,
                     size: geometry.size, originBottom: originBottom, bottomBleed: geometry.safeAreaInsets.bottom)
-                PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh)
+                PanoramaDriver(model: model, surface: model.surface, panorama: panorama, refresh: panoramaRefresh,
+                               headingDeg: panoramaHeading, canvasHeight: Double(geometry.size.height))
                 // ステータスバーの裏は、ヘッダー(眺望では最上部の帯)の空の上端と同じ色で塗り、空がつながって見えるようにする。
                 VStack(spacing: 0) {
                     (model.panorama ? Color(hex: panoramaTone.bandTop) : headerSkyTop).frame(height: geometry.safeAreaInsets.top)
@@ -108,7 +111,7 @@ struct DialView: View {
                         altitudeM: model.viewpoint == nil && !landscape ? model.observer?.mslAltitudeM : nil,
                         maxPeaks: model.settings.maxPeaks,
                         textScale: model.settings.textScale,
-                        chrome: landscape ? previewChrome(geometry.safeAreaInsets)
+                        chrome: landscape ? previewChrome(geometry.safeAreaInsets, originHeight: previewOriginHeight)
                             : .portrait(buttonsHeight: geometry.safeAreaInsets.bottom + buttonsBottomInset + Self.mapButtonsHeight),
                         onSwipe: { dx, dy in
                             let before = panoramaAim(geometry)
@@ -129,7 +132,7 @@ struct DialView: View {
                             lookAt(next)
                             return next.fovDeg != before.fovDeg
                         },
-                        onDetail: { await panorama.updateDetail($0, gpu: model.settings.hardwareAcceleration) },
+                        onDetail: { panorama.updateDetail($0) },
                         onMountainTap: { mountain in
                             viewpointCanvasHeight = Double(geometry.size.height)
                             selectedId = mountain.id
@@ -172,6 +175,8 @@ struct DialView: View {
                         canFling: { model.exploring },
                         // 方位モードでは地図を回せず、拡大・縮小しかしないので、設定が「別々」でもそのまま使う。
                         separatesPinch: { model.exploring && model.settings.pinchMode == .separate },
+                        bearingHint: bearingHint,
+                        hintOpacity: hintOpacity,
                         onPan: { model.onPan(dx: $0, dy: $1, chartHeight: $2) },
                         onTransform: {
                             let rangeKm = model.rangeKm
@@ -196,6 +201,15 @@ struct DialView: View {
                     )
                     .animation(modeAnimation, value: manualChrome)
                     .animation(modeAnimation, value: model.exploring)
+                    .task(id: bearingHint?.aim) {
+                        guard bearingHint != nil else { return }
+                        do {
+                            try await Task.sleep(nanoseconds: UInt64(PanGeometry.fanHoldMs) * 1_000_000)
+                            withAnimation(.linear(duration: Double(PanGeometry.fanFadeMs) / 1000)) { hintOpacity = 0 }
+                            try await Task.sleep(nanoseconds: UInt64(PanGeometry.fanFadeMs) * 1_000_000)
+                            bearingHint = nil
+                        } catch { return }
+                    }
                 }
 
                 // 配布版では、ヘッダーの中央にバナー広告(320×50)を出す(Ads.enabled)。
@@ -245,9 +259,8 @@ struct DialView: View {
                                 }
                             }
                             StatusLine(message: statusMessage, labeled: mapShown || model.panorama, mapShown: mapShown)
-                            // 下書きを出している間も、本番を作っていることを知らせる。山名の札(白)と見分けられるよう、青地に白い字で
-                            // 進み具合も出す。
-                            if model.panorama, let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
+                            // 下書きが出たらメッセージと停止ボタンを消す。
+                            if model.panorama, let progress = panorama.stopProgress, panorama.image == nil {
                                 ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
                             } else if model.panorama && panorama.failed && panorama.progress == nil {
                                 StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)
@@ -353,7 +366,8 @@ struct DialView: View {
                                     alertsEnabled: !sheetShown,
                                     // 2D にした直後の、消えていく途中のアイコンは押しても何もしない。
                                     onOpenLandscape: { if model.panorama { landscapeRequested = true } },
-                                    onToggleMode: togglePanoramaMode
+                                    onToggleMode: togglePanoramaMode,
+                                    onToggleView: { toggleViewMode(geometry) }
                                 )
                             }
                             // 下端は左右の下の段のボタンとそろう。双眼鏡の高さを決めるため、画面下端からの高さを測る。
@@ -407,11 +421,10 @@ struct DialView: View {
                         }
                         HStack {
                             Spacer(minLength: 0)
-                            // 出典が 1 行のときも 2 行分の高さをとる。画面の幅が狭く出典が折り返しても、ボタンの段の下に置くので、
-                            // 左下・下部中央・右下のボタンがそろって上へずれる(右下だけがずれない)。出典は画面の幅いっぱいまで使う。
+                            // 2D と 3D で共通の 2 行分を確保し、ボタンの位置をそろえる。
                             ZStack(alignment: .bottomTrailing) {
-                                attributionSpace
-                                attributionText
+                                Text("©\n©").font(.caption2).hidden()
+                                attributionText(geometry)
                             }
                         }
                         .padding(.top, 12)
@@ -427,6 +440,7 @@ struct DialView: View {
         }
         .onChange(of: originBottom) { model.originBottom = Double($0) }
         .onChange(of: model.panorama) { on in
+            keepSurface = false
             // 2D と 3D を切り替えたら、慣性の動きは続けない(Android と同じ)。
             model.fling.stop()
             guard !on else { return }
@@ -447,6 +461,7 @@ struct DialView: View {
         #if PROMO_EXPORT
         .task {
             if #available(iOS 16, *), PanoramaExport.isRequested { await PanoramaExport.run(exportPanorama) }
+            if #available(iOS 16, *), DroneExport.isRequested { await DroneExport.run(model) }
         }
         #endif
         .onAppear {
@@ -456,7 +471,7 @@ struct DialView: View {
         // 1 分ごとと、アプリに戻ったときに確かめ直す。
         .task(id: scenePhase) {
             while scenePhase == .active, !Task.isCancelled {
-                currentHour = Calendar.current.component(.hour, from: Date())
+                currentTimeOfDay = TimeOfDay.at(Date())
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
         }
@@ -558,7 +573,7 @@ struct DialView: View {
     ///
     /// Android と同じ。
     private var panoramaActionButton: some View {
-        let building = panorama.progress != nil
+        let building = panorama.stopProgress != nil
         let searching = model.viewpoint != nil
         let enabled = building || searching || model.gpsLocation != nil
         return Button {
@@ -571,7 +586,7 @@ struct DialView: View {
             }
         } label: {
             Group {
-                if let progress = panorama.progress {
+                if let progress = panorama.stopProgress {
                     ZStack {
                         Circle().stroke(modeButtonIconColor.opacity(0.25), lineWidth: 3)
                         Circle().trim(from: 0, to: progress).stroke(modeButtonIconColor, lineWidth: 3).rotationEffect(.degrees(-90))
@@ -601,6 +616,23 @@ struct DialView: View {
     private static let mapButtonGap: CGFloat = 12
     /// 左右の下のボタンの列(2 つずつ)の高さ。山名の札も、ここを避けて並べる。
     private static let mapButtonsHeight = mapButtonSize * 2 + mapButtonGap
+
+    private func toggleViewMode(_ geometry: GeometryProxy) {
+        // 眺望の作成後に移動していても、見ていた地点を使う。作成中なら視点を直接使う。
+        bearingHint = nil
+        hintOpacity = 1
+        if model.panorama, panoramaManualHeading != nil {
+            let origin = panorama.image.map { MapCenter($0.latitude, $0.longitude) }
+                ?? model.observer.map { MapCenter($0.latitude, $0.longitude) }
+            if let origin {
+                var aim = panoramaAim(geometry)
+                aim.fovDeg /= fling.zoomPull.scale
+                let distance = panoramaLabels.farthestKm(in: panorama.image?.grid) ?? Double(model.settings.panoramaDistanceKm)
+                bearingHint = (origin, aim, distance)
+            }
+        }
+        model.surface.setPanorama(!model.panorama)
+    }
 
     /// 眺望で今見ている向き。
     private var panoramaHeading: Double { panoramaManualHeading ?? panoramaReturnHeading ?? model.heading ?? 0 }
@@ -762,10 +794,10 @@ struct DialView: View {
     private static let previewTapeShare: CGFloat = 0.5
     /// 方位目盛りと、方位と標高の札を描く倍率。眺望を邪魔しないよう、縦画面より小さくする。
     private static let previewTapeZoom: CGFloat = 0.7
-    /// 左下の地点の札の、文字の高さの合計(文字サイズが標準のとき)。文字を大きくした分だけ、山名の札の下限を上げる。
-    private static let previewOriginTextHeight: CGFloat = 41
-    /// 左下の地点の稜線の頂が、山名の札のふだんの下限より上に出る高さ。その分だけ下限を上げる。
-    private static let previewOriginOverhang: CGFloat = 4
+    /// 山名の札と、左下の地点の札の間。
+    private static let previewOriginGap: CGFloat = 2
+    /// 左下の地点の札の高さ。見出しの有無や文字の大きさ、折り返しで変わるので、描いたものを測る。
+    @State private var previewOriginHeight: CGFloat = 0
     /// 横画面プレビューの右下の出典の文字の大きさ。端末の設定の文字サイズに合わせて変わる。
     @ScaledMetric(relativeTo: .caption2) private var previewAttributionSize: CGFloat = 8
 
@@ -778,20 +810,22 @@ struct DialView: View {
         Self.previewReadoutTop(zoom: zoom) + 28 * CGFloat(model.settings.textScale) * zoom
     }
 
-    private func previewChrome(_ insets: EdgeInsets, zoom: CGFloat = previewTapeZoom) -> PanoramaChrome {
-        PanoramaChrome(
+    private func previewChrome(_ insets: EdgeInsets, originHeight: CGFloat, zoom: CGFloat = previewTapeZoom) -> PanoramaChrome {
+        // 左下の地点の札が山名の札のふだんの下限より上に出る分だけ、下限を上げる。
+        let originTop = max(0, originHeight + Self.previewMargin + Self.previewOriginGap - CGFloat(DialGeometry.originBottom))
+        return PanoramaChrome(
             skyBand: false, tapeShare: Self.previewTapeShare, readoutTop: insets.top + Self.previewReadoutTop(zoom: zoom),
             labelTop: insets.top + previewLabelTop(zoom: zoom), buttonsHeight: nil,
-            insetBottom: insets.bottom + Self.previewOriginOverhang + Self.previewOriginTextHeight * CGFloat(max(0, model.settings.textScale - 1)),
+            insetBottom: insets.bottom + originTop,
             tapeZoom: zoom, skylineRatio: PanoramaScreen.landscapeSkylineRatio)
     }
 
-    /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻るアイコンと方位モードと
+    /// 横画面プレビューで眺望の上に重ねる部品。上部の札の下に案内、左下に眺望の地点、下部中央に縦画面へ戻る「×」と方位モードと
     /// 手動モードの切り替えのバー、右下に出典を置く。バーは触れたときだけ出す(`touchPreview`)。Android と同じ。
     @ViewBuilder private func previewOverlay(_ geometry: GeometryProxy) -> some View {
         VStack {
             StatusLine(message: model.headingAccuracyLow ? Strings.text("dial_heading_accuracy_low") : nil, labeled: true, mapShown: false)
-            if let progress = panorama.progress, panorama.image == nil || panorama.image?.preview == true {
+            if let progress = panorama.stopProgress, panorama.image == nil {
                 ProgressStatusLine(message: Strings.text("panorama_building"), progress: progress)
             } else if panorama.failed && panorama.progress == nil {
                 StatusLine(message: Strings.text("panorama_no_terrain"), labeled: true, mapShown: false)
@@ -805,7 +839,13 @@ struct DialView: View {
             // 地点の札と出典が重ならないよう、バーの左右に分けて収める。
             HStack(alignment: .bottom, spacing: Self.previewMargin) {
                 Group {
-                    if let image = panorama.image { previewOrigin(image) }
+                    if let image = panorama.image {
+                        previewOrigin(image).background(GeometryReader { box in
+                            Color.clear
+                                .onAppear { previewOriginHeight = box.size.height }
+                                .onChange(of: box.size.height) { previewOriginHeight = $0 }
+                        })
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // 隠しているあいだは部品ごと取り除き、押したり読み上げたりできないようにする。場所はあけておく。
@@ -834,26 +874,12 @@ struct DialView: View {
     }
 
     #if PROMO_EXPORT
-    /// 動画の素材に入れる出典。画面より小さく、下地を敷かずに出す。小さくても読めるよう、影を付ける。
-    @available(iOS 16, *)
-    private var promoAttribution: some View {
-        VStack(alignment: .trailing, spacing: 1) {
-            if PanoramaExport.surface == .gsiPhoto {
-                Text(PanoramaExport.photoAttribution + "　" + model.dataset.attribution)
-                Text(PanoramaExport.photoSources)
-            } else {
-                Text(Strings.text(panorama.withSurface ? "surface_attribution" : "terrain_attribution") + "　" + model.dataset.attribution)
-            }
-        }
-            .font(.system(size: 5.5, weight: .medium))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.7), radius: 1)
-            .fixedSize()
-    }
-
     /// 動画の素材での、眺望の上に重ねる部品の置き方。4K では小さくても読めるので、上部の方位目盛りと札を画面よりさらに小さく描く。
     /// 文字や線は動画の解像度で描くので、小さくてもぼやけない。空いた分だけ、山名の札を上まで置ける。
-    private var promoChrome: PanoramaChrome { previewChrome(EdgeInsets(), zoom: 0.55) }
+    /// 書き出しでは札の高さを測れないので、山名と緯度経度が 1 行ずつの札の高さを、文字の大きさから見積もる。
+    private var promoChrome: PanoramaChrome {
+        previewChrome(EdgeInsets(), originHeight: 62 + 41 * CGFloat(max(0, model.settings.textScale - 1)), zoom: 0.55)
+    }
 
     /// 山頂から見た横画面プレビューを、1 コマずつ描いて動画に書き出す(`PanoramaExport`)。バーは描かない。
     @available(iOS 16, *)
@@ -903,7 +929,7 @@ struct DialView: View {
             let heading = job.heading(at: Double(i) / Double(count))
             let center = (heading / step).rounded() * step
             if center != drawnCenter {
-                detail = await panorama.exportDetail(center: center, spanDeg: fov + step + 2, factor: 4, gpu: model.settings.hardwareAcceleration)
+                detail = await panorama.exportDetail(center: center, spanDeg: fov + step + 2, factor: 4)
                 drawnCenter = center
             }
             try await movie.append(ZStack {
@@ -917,7 +943,7 @@ struct DialView: View {
                 HStack(alignment: .bottom) {
                     previewOrigin(image)
                     Spacer()
-                    promoAttribution
+                    PanoramaExport.Credit(surface: PanoramaExport.surface, withCover: panorama.withSurface, peaks: model.dataset.attribution)
                 }
                 .padding(Self.previewMargin)
                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -956,12 +982,45 @@ struct DialView: View {
             .id("\(image.latitude),\(image.longitude),\(viewpoint?.id ?? "")")
     }
 
-    /// 縦画面の右下の出典。
-    @ViewBuilder private var attributionText: some View {
+    private var canShowUnderlay: Bool {
+        let selection = model.settings.surfaceSelection
+        return selection.usesWaterUnderlay(datasetInstalled: model.surface.installed(selection.dataset))
+    }
+
+    private func visibleMap(_ geometry: GeometryProxy) -> MapCoverage.Visible {
+        let layers = surfaceLayer.image
+        guard surfaceLayer.online, let map = layers?.detail ?? layers?.preview, let coverage = map.coverage,
+              let location = model.location ?? model.observer else { return .none }
+        let center = MapCenter(location.latitude, location.longitude)
+        let observer = model.observer.map { MapCenter($0.latitude, $0.longitude) } ?? center
+        let top = Double(DialGeometry.headerHeight + DialGeometry.tapeHeight)
+        let y = Double(geometry.size.height - originBottom)
+        let shift = model.exploring ? model.fling.zoomPull.mapShift() : PlanOffset(x: 0, y: 0)
+        return coverage.visible(map.frame, observer: observer, center: center, heading: model.displayHeading,
+            width: Double(geometry.size.width), height: Double(geometry.size.height + geometry.safeAreaInsets.bottom) - top,
+            originX: Double(geometry.size.width) / 2 + shift.x, originY: y - top + shift.y,
+            pixelsPerKm: (y - Double(DialGeometry.chartTop)) / model.rangeKm * model.fling.zoomPull.scale)
+    }
+
+    @State private var keepSurface = false
+
+    /// 縦画面の右下の出典。下地や圏外の地表が消えたときだけ、再表示に備えて 1 秒待つ。
+    @ViewBuilder private func attributionText(_ geometry: GeometryProxy) -> some View {
         if model.panorama {
             panoramaAttribution(.caption2)
         } else {
-            plainAttribution(.caption2, panel: mapShown)
+            let visible = visibleMap(geometry)
+            // 3D から戻った直後は、眺望用の地形がまだ shown に残っていることがある。
+            let showingSurface = canShowUnderlay && !surfaceLayer.terrain && (surfaceLayer.online
+                ? surfaceLayer.image?.underlay != nil && visible != .full : surfaceLayer.shown)
+            let sources = visible.sources(includeSurface: showingSurface || (canShowUnderlay && keepSurface))
+            plainAttribution(.caption2, panel: mapShown, sources: sources)
+                .task(id: showingSurface) {
+                    if !showingSurface && keepSurface {
+                        do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                    }
+                    if !Task.isCancelled { keepSurface = showingSurface }
+                }
         }
     }
 
@@ -972,36 +1031,59 @@ struct DialView: View {
         if panorama.image?.map?.whitish == true {
             plainAttribution(font, panel: true)
         } else {
-            attributionLines
-                .font(font.weight(.medium))
-                .foregroundStyle(.white)
+            attributionLines(font.weight(.medium), color: .white)
                 .shadow(color: .black.opacity(0.8), radius: 1)
                 .shadow(color: .black.opacity(0.5), radius: 2)
         }
     }
 
     /// 黒い文字の出典。`panel` なら、地図の上でも読めるよう、白い下地を敷く。
-    private func plainAttribution(_ font: Font, panel: Bool) -> some View {
-        attributionLines
-            .font(font)
-            .foregroundStyle(.black)
+    private func plainAttribution(_ font: Font, panel: Bool, sources: MapCoverage.Sources = .none) -> some View {
+        attributionLines(font, color: .black, sources: sources)
             .padding(.horizontal, panel ? 4 : 0)
             .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(panel ? attributionPanelOpacity : 0)))
     }
 
-    private var attributionLines: some View {
+    private func attributionLines(_ font: Font, color: Color, sources: MapCoverage.Sources = .none) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
-            // 地表を表示しているあいだは、地表データの出典も添える。
-            if surfaceLayer.online {
-                Text(Strings.text("online_surface_attribution"))
-            } else if surfaceLayer.shown {
-                // 眺望を地表データで塗り分けているときは、ESA WorldCover の出典も出す
-                // (地表の出典に地理院タイルの加工も入っている)。
-                Text(Strings.text(surfaceLayer.terrain && !panorama.withSurface ? "terrain_attribution" : "surface_attribution"))
+            if let source = surfaceAttribution(sources) {
+                attributionLine(source, font: font, color: color)
             }
-            Text(model.dataset.attribution)
+            attributionLine(model.dataset.attribution, font: font, color: color)
         }
-        .multilineTextAlignment(.trailing)
+    }
+
+    private func surfaceAttribution(_ sources: MapCoverage.Sources) -> String? {
+        if !model.panorama && model.settings.onlineSurface != nil {
+            switch sources {
+            case .none: return nil
+            case .map: return Strings.text("online_surface_attribution")
+            case .surface: return Strings.text("surface_attribution")
+            case .both: return Strings.text("online_water_attribution")
+            }
+        }
+        guard surfaceLayer.shown else { return nil }
+        return Strings.text(surfaceLayer.terrain && !panorama.withSurface ? "terrain_attribution" : "surface_attribution")
+    }
+
+    /// 端末の文字サイズで 1 行分を確保し、幅が足りない行だけ文字を縦横同じ比率で縮める。読み上げには全文を渡す。
+    private func attributionLine(_ value: String, font: Font, color: Color) -> some View {
+        let text = Text(verbatim: value).font(font)
+        return text.foregroundColor(.clear)
+            .lineLimit(1)
+            .overlay {
+                Canvas { context, size in
+                    let line = context.resolve(text.foregroundColor(color))
+                    let width = line.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)).width
+                    guard width > 0 else { return }
+                    context.translateBy(x: size.width, y: size.height / 2)
+                    let ratio = min(1, size.width / width)
+                    context.scaleBy(x: ratio, y: ratio)
+                    context.draw(line, at: .zero, anchor: .trailing)
+                }
+                .accessibilityHidden(true)
+            }
+            .accessibilityLabel(Text(verbatim: value))
     }
 
     /// 左上の札(検索した山・手動位置モードの向き)の上端。眺望では方位目盛りと方位の札の下、2D ではヘッダーの下。
@@ -1016,11 +1098,6 @@ struct DialView: View {
         let labelShown = model.viewpoint != nil && manualChrome
         guard labelShown, viewpointLabelHeight > 0 else { return CGFloat(DialGeometry.chartTop) }
         return max(CGFloat(DialGeometry.chartTop), viewpointLabelTop + viewpointLabelHeight + 8)
-    }
-
-    /// 右下の出典 2 行分の高さ。出典が 1 行でも 2 行でもボタンの高さが変わらないようにする。
-    private var attributionSpace: some View {
-        Text("©\n©").font(.caption2).hidden()
     }
 
     /// 取り直しで一覧から消えたら選択も解く(シートが閉じる)。
@@ -1189,24 +1266,33 @@ private struct CompassIcon: View {
     }
 }
 
-/// 山を映した端末のアイコン。`landscape` なら横長、違えば縦長。Android と同じ形。色は前景の色を使う。
+/// 山を映した横長の端末のアイコン(横画面プレビューを開く)。Android と同じ形。色は前景の色を使う。
 private struct PhoneIcon: View {
-    let landscape: Bool
-
     var body: some View {
         Canvas { context, size in
             let u = size.width / 28
-            let left: CGFloat = landscape ? 2 : 6
-            let top: CGFloat = landscape ? 6 : 2
-            let frame = CGRect(x: left * u, y: top * u, width: (28 - 2 * left) * u, height: (28 - 2 * top) * u)
+            let frame = CGRect(x: 2 * u, y: 6 * u, width: 24 * u, height: 16 * u)
             context.stroke(Path(roundedRect: frame, cornerRadius: 3 * u), with: .foreground, lineWidth: 2 * u)
-            let points: [(CGFloat, CGFloat)] = landscape
-                ? [(5, 19), (11, 10), (14.5, 15), (17, 12), (23, 19)]
-                : [(8.5, 20), (12.5, 11.5), (14.8, 15.5), (16.3, 13.5), (19.5, 20)]
+            let points: [(CGFloat, CGFloat)] = [(5, 19), (11, 10), (14.5, 15), (17, 12), (23, 19)]
             var mountains = Path()
             mountains.addLines(points.map { CGPoint(x: $0.0 * u, y: $0.1 * u) })
             mountains.closeSubpath()
             context.fill(mountains, with: .foreground)
+        }
+    }
+}
+
+/// 「×」のアイコン(横画面プレビューを閉じて縦画面に戻る)。Android と同じ形。色は前景の色を使う。
+private struct CloseIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let u = size.width / 28
+            var cross = Path()
+            cross.move(to: CGPoint(x: 6 * u, y: 6 * u))
+            cross.addLine(to: CGPoint(x: 22 * u, y: 22 * u))
+            cross.move(to: CGPoint(x: 22 * u, y: 6 * u))
+            cross.addLine(to: CGPoint(x: 6 * u, y: 22 * u))
+            context.stroke(cross, with: .foreground, style: StrokeStyle(lineWidth: 3 * u, lineCap: .round))
         }
     }
 }
@@ -1331,6 +1417,7 @@ private struct ViewModeControl: View {
     let alertsEnabled: Bool
     let onOpenLandscape: () -> Void
     let onToggleMode: () -> Void
+    let onToggleView: () -> Void
 
     /// 広がったときのバーの幅。広がる途中も中央からずれないよう、場所はいつもこの幅でとる。
     private var fullWidth: CGFloat { iconWidth * 2 + Self.toggleWidth }
@@ -1395,9 +1482,7 @@ private struct ViewModeControl: View {
     private var toggleShown: Bool { entry?.terrainOffered == true }
 
     private var toggle: some View {
-        Button {
-            surface.setPanorama(!panorama)
-        } label: {
+        Button(action: onToggleView) {
             HStack(spacing: 0) {
                 segment(Strings.text("view_mode_2d"), selected: !panorama)
                 if downloading {
@@ -1439,7 +1524,7 @@ private let viewModeIconWidth: CGFloat = 48
 /// バーの下地の不透明度。
 private let viewModeBarOpacity = 0.82
 
-/// 下部中央に置く横長のバー。下地は、景色や地図に馴染むよう半透明の白にする(影は半透明の下地に透けて濁るので付けない)。左端に縦画面と横画面プレビューの切り替え、右端に方位モードと手動モードの切り替えを置き、間に `toggle`
+/// 下部中央に置く横長のバー。下地は、景色や地図に馴染むよう半透明の白にする(影は半透明の下地に透けて濁るので付けない)。左端に横画面プレビューを開くアイコン(横画面プレビューでは、閉じて縦画面へ戻る「×」)、右端に方位モードと手動モードの切り替えを置き、間に `toggle`
 /// (縦画面では 2D/3D の切り替え、横画面プレビューでは無し)を挟む。両端のアイコンは `shown` のときだけ、幅を広げながら出す。
 /// 押せる範囲は見た目より上下に 6pt ずつ広げる。Android の ViewModeBar・PanoramaPreviewBar と同じ。
 private struct ViewModeBar<Toggle: View>: View {
@@ -1455,9 +1540,8 @@ private struct ViewModeBar<Toggle: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // 押したあとの画面の向きの端末を描く。
             icon(label: Strings.text(landscape ? "panorama_to_portrait" : "panorama_to_landscape"), action: onToggleOrientation) {
-                PhoneIcon(landscape: !landscape)
+                if landscape { CloseIcon() } else { PhoneIcon() }
             }
             toggle()
             // 方位モード(端末の向きに合わせる。方位磁針)と手動モード(左右のスワイプで向きを変える。左右の矢印)の切り替え。右下の
@@ -1809,7 +1893,7 @@ private struct PanoramaOriginMarker: View {
 /// 眺望の地点の飾り枠。景色が透ける暗い帯で、文字の右端から先(`tail`)は景色に溶けて消える。
 /// 上の縁の白い細線は途中で稜線の形(`ridge`)に盛り上がり、頂だけ方位目盛りの下線と同じ色にする。
 /// `centered` なら左端から先も同じように消し、稜線の頂を真ん中に置く(縦画面の下部中央)。Android の drawPreviewOriginFrame と同じ。
-private struct PreviewOriginFrame: View {
+struct PreviewOriginFrame: View {
     /// 文字の右端から先で、景色に溶けて消えるまでの長さ。
     static let tail: CGFloat = 56
     /// `centered` のときの、文字の左右の端から先で消えるまでの長さ。
@@ -1826,12 +1910,14 @@ private struct PreviewOriginFrame: View {
     private static let panel = Color(hex: 0x0E1822)
 
     var centered = false
+    /// 稜線を右へずらす長さ。幅の狭い札で、稜線が帯の消える所にかからないよう左へ寄せるときに使う。
+    var ridgeOffset: CGFloat = 0
 
     var body: some View {
         // 頂の線が上で切れないよう、上を 2pt 広げて描く(呼び出し側で同じだけ上へ広げる)。
         Canvas { context, size in
             let base = Self.ridgeHeight + 2
-            let shift = centered ? size.width / 2 - Self.ridgeTop[1].0 : 0
+            let shift = centered ? size.width / 2 - Self.ridgeTop[1].0 : ridgeOffset
             let edgeShare = min(0.5, (centered ? Self.centeredTail : Self.tail) / max(size.width, 1))
             func points(_ values: [(CGFloat, CGFloat)]) -> [CGPoint] { values.map { CGPoint(x: shift + $0.0, y: base - $0.1) } }
             func fade(_ color: Color, _ opacity: Double) -> GraphicsContext.Shading {
@@ -1879,10 +1965,7 @@ private struct PanoramaViewpointCaption: View {
         VStack(spacing: 2 * textScale) {
             Text(mountain.name).font(.system(size: 20 * textScale, weight: .bold)).kerning(1)
                 + Text("  " + elevation).font(.system(size: 14 * textScale, weight: .medium))
-            // 折り返すときも「北緯」と数字が別の行に分かれないよう、緯度と経度の中は改行しない空白でつなぐ。
-            Text(coordinateLabel(latitude: mountain.latitude, longitude: mountain.longitude, separator: "　")
-                .replacingOccurrences(of: " ", with: "\u{00A0}"))
-                .font(.system(size: 11 * textScale))
+            PositionText.line(latitude: mountain.latitude, longitude: mountain.longitude, textScale: textScale)
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(.white)
@@ -1898,9 +1981,10 @@ private struct PanoramaViewpointCaption: View {
     }
 }
 
-/// 横画面プレビューの左下に出す、眺望を作った地点の札。1 行目に検索した山の山名(`viewpointName`)か「現在地」と標高(`elevationM`)、
-/// 2 行目に緯度経度を出す。現在地から作ったあとに、今の現在地 `current` が離れたら、もう現在地ではないので
-/// 「眺望の地点」とその地面の高さ(`groundM`)を出す。標高が分からないときは出さない。
+/// 横画面プレビューの左下に出す、眺望を作った地点の札。検索した山からの眺望では、1 行目に山名(`viewpointName`)と標高(`elevationM`)、
+/// 2 行目に緯度経度を出す。現在地からの眺望では、緯度・経度・標高だけを 3 段で出す(`PositionCaption`)。
+/// 現在地から作ったあとに、今の現在地 `current` が離れたら、もう現在地ではないので
+/// 「眺望の地点」の見出しと、その地面の高さ(`groundM`)を出す。標高が分からないときは出さない。
 /// 山番組の山名のテロップのような飾り枠(`PreviewOriginFrame`)に、白い文字で出す。詳細は縦画面で見られるので、タップしても何も開かない。Android の PanoramaPreviewOrigin と同じ。
 private struct PanoramaPreviewOrigin: View {
     let viewpointName: String?
@@ -1921,17 +2005,27 @@ private struct PanoramaPreviewOrigin: View {
         })
     }
 
-    private var name: String {
-        viewpointName ?? Strings.text(moved ? "panorama_origin" : "detail_observer_title")
+    var body: some View {
+        Group {
+            if let viewpointName {
+                summit(viewpointName)
+            } else {
+                PositionCaption(title: moved ? Strings.text("panorama_origin") : nil,
+                                latitude: latitude, longitude: longitude, elevationM: moved ? groundM : elevationM, textScale: textScale)
+            }
+        }
+        .accessibilityIdentifier("panoramaPreviewOrigin")
+        .onAppear { left = moved }
+        .onChange(of: moved) { left = $0 }
     }
 
-    var body: some View {
+    private func summit(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: 2 * textScale) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // 山名が長いときは山名の方を省略し、標高は必ず見せる。
                 Text(name).tracking(1)
                     .font(.system(size: 20 * textScale, weight: .bold))
-                if let elevationM = moved ? groundM : elevationM {
+                if let elevationM {
                     // 画面では数字だけにし、読み上げでは「標高」を付ける。
                     let value = groupedInteger(Int(elevationM.rounded()))
                     Text(Strings.format("panorama_origin_elevation", value))
@@ -1941,17 +2035,13 @@ private struct PanoramaPreviewOrigin: View {
                 }
             }
             .lineLimit(1)
-            Text(coordinateLabel(latitude: latitude, longitude: longitude, separator: "　"))
+            PositionText.line(latitude: latitude, longitude: longitude, textScale: textScale)
         }
-        .font(.system(size: 11 * textScale))
         .foregroundStyle(.white)
         .padding(EdgeInsets(top: PreviewOriginFrame.ridgeHeight + 5, leading: 13, bottom: 6, trailing: 8))
         .background(PreviewOriginFrame().padding(.trailing, -PreviewOriginFrame.tail).padding(.top, -2))
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("panoramaPreviewOrigin")
-        .onAppear { left = moved }
-        .onChange(of: moved) { left = $0 }
     }
 }
 

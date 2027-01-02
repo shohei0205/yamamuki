@@ -13,6 +13,41 @@ public struct MapCenter: Equatable, Sendable {
 }
 
 public enum PanGeometry {
+    /// 眺望の視点を山と同じ平面に投影する。地図の描画原点からの距離で、下が正。
+    public static func fanOffset(_ observer: MapCenter, viewport: MapCenter, origin: MapCenter,
+                                 heading: Double, scale: Double) -> PlanOffset {
+        let here = observerOffset(observer, viewport: viewport, heading: heading)
+        let fromOrigin = observerOffset(observer, viewport: origin, heading: heading)
+        return PlanOffset(x: (here.x - fromOrigin.x) * scale, y: (fromOrigin.y - here.y) * scale)
+    }
+
+    /// 地形に隠れていない山のうち、山頂が最後の画面に入る最遠の山までの距離。
+    public static func farthestPeakKm(screen: PanoramaScreen, height: Double, visible: [PanoramaPeak]) -> Double? {
+        var farthest = 0.0
+        for p in visible {
+            let distance = p.peak.distanceKm
+            if distance > farthest, distance.isFinite, (0...screen.widthPx).contains(screen.x(p.peak.bearingDeg)),
+               (0...height).contains(screen.y(p.angleDeg)) {
+                farthest = distance
+            }
+        }
+        return farthest > 0 ? farthest : nil
+    }
+
+    /// 眺望の距離を、地図の縮尺に合わせて扇形の半径に換算する。
+    public static func fanRadius(distanceKm: Double, pxPerKm: Double) -> Double {
+        distanceKm * pxPerKm
+    }
+
+    /// 地図上で眺望の左端を描く角度。画面の右が 0°、時計回りが正。
+    public static func fanStartDeg(_ aim: PanoramaAim, mapHeading: Double = 0) -> Double {
+        aim.headingDeg - mapHeading - 90 - aim.fovDeg / 2
+    }
+
+    // 地図の操作にかかわらず、2D に戻った時点から数える。
+    public static let fanHoldMs = 1000
+    public static let fanFadeMs = 2000
+
     /// 北が上とみなす角度の幅。
     public static let northUpToleranceDeg = 0.5
 

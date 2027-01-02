@@ -49,8 +49,12 @@ public enum GeoMath {
     /// 地球の丸みで遠くほど低く沈んで見える分と、大気の屈折で浮き上がる分を考える。下に見えるときは負。
     public static func elevationAngleDeg(observerAltitudeM: Double, targetElevationM: Double, distanceKm: Double) -> Double {
         let distanceM = distanceKm * 1000
-        let drop = distanceM * distanceM / (2 * earthRadiusKm * 1000) * (1 - refractionCoefficient)
-        return degrees(atan2(targetElevationM - observerAltitudeM - drop, distanceM))
+        return degrees(atan2(targetElevationM - observerAltitudeM - dropM(distanceM), distanceM))
+    }
+
+    /// 地球の丸みと光の屈折による見かけの標高の下がり幅(m)。
+    static func dropM(_ distanceM: Double) -> Double {
+        distanceM * distanceM / (2 * earthRadiusKm * 1000) * (1 - refractionCoefficient)
     }
 }
 

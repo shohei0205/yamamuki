@@ -29,6 +29,7 @@ import io.github.shohei0205.yamamuki.core.OnlineSurfaceClient
 import io.github.shohei0205.yamamuki.core.SurfaceFrame
 import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
+import io.github.shohei0205.yamamuki.core.MapCoverage
 import io.github.shohei0205.yamamuki.core.SurfaceTile
 import io.github.shohei0205.yamamuki.core.SurfaceTileCache
 import io.github.shohei0205.yamamuki.data.SurfaceTileSource
@@ -55,9 +56,18 @@ class SurfaceImage(
     val substitute: Boolean = false,
     val tiles: List<MapTile>? = null,
     val zoom: Int? = null,
-)
+    val coverage: MapCoverage? = null,
+) {
+    // 方位盤を閉じても、同じ詳細画像を使う間は画面解像度の画像も残す。
+    internal var screen by mutableStateOf<ScreenSurface?>(null)
+}
 
-data class SurfaceLayers(val detail: SurfaceImage?, val preview: SurfaceImage?, val source: SurfaceRenderer? = null) {
+data class SurfaceLayers(
+    val detail: SurfaceImage?,
+    val preview: SurfaceImage?,
+    val source: SurfaceRenderer? = null,
+    val underlay: SurfaceImage? = null,
+) {
     val substitute get() = detail?.substitute == true
 }
 
@@ -156,7 +166,13 @@ class FileSurfaceRenderer(
     private val file: File,
     private val datasetId: String,
     private val hillshade: Boolean,
+    private val waterOnly: Boolean = false,
 ) : SurfaceRenderer {
+    private val palette = if (waterOnly) SurfacePalette.MAP_UNDERLAY else SurfacePalette.DIAL
+
+    // 下地を描いている間も、圏外用の詳細画像は別の接続ですぐに作れるようにする。
+    internal fun mapUnderlay() = FileSurfaceRenderer(file, datasetId, hillshade = false, waterOnly = true)
+
     private val mutex = Mutex()
     private var source: SurfaceTileSource? = null
     private val decoded = SurfaceTileCache<SurfaceRaster.TileLayers>()
@@ -169,7 +185,7 @@ class FileSurfaceRenderer(
 
     private suspend fun make(frame: SurfaceFrame, size: Int, view: SurfaceRaster.Viewport? = null): SurfaceImage? = mutex.withLock {
         withContext(Dispatchers.Default) {
-            val source = source ?: SurfaceTileSource(file, datasetId).also { source = it }
+            val source = source ?: SurfaceTileSource(file, datasetId, waterOnly).also { source = it }
             val preview = size != SurfaceRaster.SIZE
             val level = SurfaceRaster.chooseLevel(source.levels, frame, size) ?: return@withContext null
             val shade = source.shade.takeIf { hillshade }
@@ -187,14 +203,14 @@ class FileSurfaceRenderer(
                 }
             }
             val pixels = if (view != null) {
-                SurfaceRaster.renderViewport(frame, level, SurfacePalette.DIAL, shade, view, ::load)
+                SurfaceRaster.renderViewport(frame, level, palette, shade, view, ::load)
             } else if (preview) {
                 SurfaceRaster.render(
-                    frame, level, SurfacePalette.DIAL, shade, size, sharpen = false,
+                    frame, level, palette, shade, size, sharpen = false,
                     checkCancellation = { coroutineContext.ensureActive() }, tile = ::load,
                 )
             } else {
-                SurfaceRaster.renderDetail(frame, level, SurfacePalette.DIAL, shade, size, ::load)
+                SurfaceRaster.renderDetail(frame, level, palette, shade, size, ::load)
             }
             coroutineContext.ensureActive()
             SurfaceImage(Bitmap.createBitmap(pixels, view?.width ?: size, view?.height ?: size, Bitmap.Config.ARGB_8888).asImageBitmap(), frame)
@@ -211,6 +227,8 @@ class FileSurfaceRenderer(
 internal fun paddedTile(center: Bitmap, neighbors: List<Bitmap?>): Bitmap {
     val side = OnlineSurface.TILE_PIXELS
     val result = Bitmap.createBitmap(side + 2, side + 2, Bitmap.Config.ARGB_8888)
+    // 届いたタイルの透明部分から仮の地図が透けないようにする。
+    result.eraseColor(0xFF000000.toInt() or SurfacePalette.DIAL.ground)
     val canvas = Canvas(result)
     val src = Rect()
     val dst = Rect()
@@ -299,7 +317,8 @@ class OnlineSurfaceRenderer(
             if (tiles.isEmpty() && fetched == null) return@withLock null
             placed = next
             lastFrame = frame
-            SurfaceImage(null, frame, complete = complete, tiles = tiles, zoom = keys.first().z)
+            SurfaceImage(null, frame, complete = complete, tiles = tiles, zoom = keys.first().z,
+                coverage = MapCoverage(next.mapValues { it.value.second.mesh }))
         }
     }
 
@@ -333,6 +352,7 @@ class SubstitutingSurfaceRenderer(
     private val offline: SurfaceRenderer,
     private val connected: () -> Boolean,
 ) : SurfaceRenderer {
+    internal val underlay = (offline as? FileSurfaceRenderer)?.mapUnderlay()
     override val previewRevision get() = map.previewRevision
     override suspend fun preview(frame: SurfaceFrame, substitute: Boolean, size: Int): SurfaceImage? {
         if (!substitute) return map.preview(frame, false, size)
@@ -350,6 +370,7 @@ class SubstitutingSurfaceRenderer(
     override suspend fun close() {
         map.close()
         offline.close()
+        underlay?.close()
     }
 }
 
@@ -386,10 +407,28 @@ fun rememberSurfaceImage(
     centerLon: Double?,
     rangeKm: Double,
     connected: Boolean,
+    paused: Boolean,
 ): SurfaceLayers? {
     // 地表の種類を変えたら、画像も捨てる。
     var image by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
+    var underlay by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
     var preview by remember(renderer) { mutableStateOf<SurfaceImage?>(null) }
+    LaunchedEffect(renderer) {
+        try {
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable) { renderer?.close() }
+        }
+    }
+    // 通信に失敗して作れなかった、または欠けた画像になったら、しばらくしてから作り直させる。
+    var failed by remember(renderer) { mutableStateOf(false) }
+    var retry by remember(renderer) { mutableStateOf(0) }
+    var handled by remember(renderer) { mutableStateOf(0) }
+    // 通信できないので、作り直すのを見合わせている。
+    var held by remember(renderer) { mutableStateOf(false) }
+    // 眺望では画像と描画元を残し、方位盤の描画と再取得だけを止める。
+    if (paused) return null
+
     fun zoom(frame: SurfaceFrame) = onlineSurface?.let { SurfaceRaster.chooseLevel(it.levels, frame)?.z }
     fun accepts(level: Int, complete: Boolean) =
         SurfaceRaster.canShowTiles(image?.zoom ?: preview?.zoom, level, complete)
@@ -397,6 +436,24 @@ fun rememberSurfaceImage(
     val view by rememberUpdatedState(
         if (centerLat != null && centerLon != null) Viewport(centerLat, centerLon, rangeKm) else null,
     )
+    val local = (renderer as? SubstitutingSurfaceRenderer)?.underlay
+    if (local != null && image?.substitute != true) {
+        // 通信を待たずに広域の下地を作り、移動中も範囲内なら使い回す。
+        LaunchedEffect(local) {
+            snapshotFlow { view }.conflate().collect { v ->
+                if (v == null) return@collect
+                val old = underlay?.frame
+                val next = SurfaceRaster.previewFrame(old, v.lat, v.lon, v.rangeKm) ?: return@collect
+                try {
+                    local.preview(next, false, SurfaceRaster.previewSizeForMove(old, next))?.let { underlay = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "地図の下地を読み込めませんでした", e)
+                }
+            }
+        }
+    }
     // 移動ごとに中断すると何も完成しない。作成中の要求は最新の位置だけ残す。
     LaunchedEffect(renderer) {
         if (renderer == null) return@LaunchedEffect
@@ -430,19 +487,6 @@ fun rememberSurfaceImage(
             delay(if (online) 50 else 150)
         }
     }
-    LaunchedEffect(renderer) {
-        try {
-            awaitCancellation()
-        } finally {
-            withContext(NonCancellable) { renderer?.close() }
-        }
-    }
-    // 通信に失敗して作れなかった、または欠けた画像になったら、しばらくしてから作り直させる。
-    var failed by remember(renderer) { mutableStateOf(false) }
-    var retry by remember(renderer) { mutableStateOf(0) }
-    var handled by remember(renderer) { mutableStateOf(0) }
-    // 通信できないので、作り直すのを見合わせている。
-    var held by remember(renderer) { mutableStateOf(false) }
     LaunchedEffect(renderer, failed, image, connected) {
         if (!failed && image?.complete != false) return@LaunchedEffect
         if (!connected) {
@@ -504,32 +548,31 @@ fun rememberSurfaceImage(
     val background = preview?.takeIf { it.substitute == (image?.substitute == true) }
     // 地図は同じ区画を重ねず、現在の表示範囲を覆うタイルを一組だけ描く。
     if (background?.tiles != null && centerLat != null && centerLon != null &&
-        (image?.complete != true || SurfaceRaster.needsRender(image?.frame, centerLat, centerLon, rangeKm)) &&
-        !SurfaceRaster.needsRender(background.frame, centerLat, centerLon, rangeKm)
-    ) return SurfaceLayers(background, null)
-    if (image?.tiles != null) return SurfaceLayers(image, null)
-    return if (image == null && background == null) null else SurfaceLayers(image, background, renderer)
+        SurfaceRaster.useMapPreview(image?.frame, image?.complete == true, background.frame, centerLat, centerLon, rangeKm)
+    ) return SurfaceLayers(background, null, underlay = underlay)
+    if (image?.tiles != null) return SurfaceLayers(image, null, underlay = underlay)
+    if (image == null && background == null && underlay == null) return null
+    return SurfaceLayers(image, background, renderer, underlay.takeUnless { image?.substitute == true })
 }
 
 internal class ScreenSurface(val view: SurfaceRaster.Viewport, val bitmap: ImageBitmap)
 
 @Composable
 internal fun rememberScreenSurface(
-    renderer: FileSurfaceRenderer, frame: SurfaceFrame, view: SurfaceRaster.Viewport?,
+    renderer: FileSurfaceRenderer, base: SurfaceImage, view: SurfaceRaster.Viewport?,
 ): ScreenSurface? {
-    var screen by remember(renderer, frame) { mutableStateOf<ScreenSurface?>(null) }
-    LaunchedEffect(renderer, frame, view) {
-        if (view == null || screen?.view == view) return@LaunchedEffect
+    LaunchedEffect(renderer, base, view) {
+        if (view == null || base.screen?.view == view) return@LaunchedEffect
         delay(LOCAL_RENDER_DELAY_MS)
         try {
-            renderer.screen(frame, view)?.let { screen = ScreenSurface(view, it) }
+            renderer.screen(base.frame, view)?.let { base.screen = ScreenSurface(view, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "地表の画面用画像を作れませんでした", e)
         }
     }
-    return screen
+    return base.screen
 }
 
 private const val LOCAL_RENDER_DELAY_MS = 100L

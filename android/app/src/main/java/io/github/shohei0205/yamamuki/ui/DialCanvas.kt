@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import io.github.shohei0205.yamamuki.core.SurfacePalette
 import io.github.shohei0205.yamamuki.core.SurfaceRaster
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +74,8 @@ import io.github.shohei0205.yamamuki.core.NearbyMountain
 import io.github.shohei0205.yamamuki.core.PlanOffset
 import io.github.shohei0205.yamamuki.core.RingLabelGeometry
 import io.github.shohei0205.yamamuki.core.PanGeometry
+import io.github.shohei0205.yamamuki.core.PanoramaAim
+import io.github.shohei0205.yamamuki.core.PanoramaCover
 import io.github.shohei0205.yamamuki.core.MapCenter
 import io.github.shohei0205.yamamuki.core.PeakGroup
 import io.github.shohei0205.yamamuki.core.PeakLayout
@@ -93,7 +96,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** 方位盤の地面のクリーム色。 */
-val DialGround = Color(0xFFFFF4D8)
+val DialGround = Color(0xFF000000.toInt() or PanoramaCover.DIAL_GROUND_RGB)
 
 /** 距離の円の間の帯。現在地に近い帯から順に塗り、ここにない遠くの帯は地面の色のままにする。 */
 private val GroundBands = listOf(Color(0xFFFFE7B0), Color(0xFFFFEDC2), Color(0xFFFFF1CF))
@@ -211,12 +214,17 @@ fun DialCanvas(
     mapShown: Boolean = false,
     /** 描画原点(双眼鏡)の画面下端からの高さ。下部中央の 2D/3D の切り替えの上に載るよう、画面側で決める。 */
     originBottom: Dp = DialGeometry.ORIGIN_BOTTOM_DP.dp,
+    bearingHint: PanoramaBearing? = null,
+    hintOpacity: () -> Float = { 1f },
+    paused: Boolean = false,
 ) {
     val styles = remember(textScale) { DialTextStyles(textScale) }
     val texts = rememberDialTexts()
     val textMeasurer = rememberTextMeasurer(cacheSize = 512)
     val hitTargets = remember { HitTargets() }
     val peakSelection = remember { PeakSelection() }
+    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    if (paused) return
     // 山名をふわっと出し入れしている間だけ、毎フレーム描き直す。
     var frameTick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(peakSelection.fading) {
@@ -237,7 +245,6 @@ fun DialCanvas(
             }
         }
     }
-    var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val lat = viewportLatitude ?: latitude
     val lon = viewportLongitude ?: longitude
     val local = surface?.source as? FileSurfaceRenderer
@@ -252,7 +259,7 @@ fun DialCanvas(
         val view = if (SurfaceRaster.needsRender(base.frame, lat, lon, rangeKm)) null else
             SurfaceRaster.screenViewport(base.frame, MapCenter(latitude ?: lat, longitude ?: lon), MapCenter(lat, lon),
                 angle, mapSize.width.toDouble(), height.toDouble(), originY, pixels)
-        rememberScreenSurface(local, base.frame, view)
+        rememberScreenSurface(local, base, view)
     } else null
     // 距離の帯と視野の扇だけを画面下端の余白まで描くので、全体では切り抜かず、それ以外を描く範囲で切り抜く。
     Canvas(modifier.onSizeChanged { mapSize = it }.then(tapModifier)) {
@@ -273,6 +280,10 @@ fun DialCanvas(
         // 距離の帯と視野の扇は、画面下端の余白まで描く。
         clipRect(top = headerHeight + tapeHeight, bottom = size.height + bottomBleed.toPx()) {
             if (pxPerKm > 0f && surface != null && latitude != null && longitude != null) {
+                if (surface.underlay != null) {
+                    drawRect(Color(0xFF000000.toInt() or SurfacePalette.MAP_UNDERLAY.ground),
+                        size = Size(size.width, size.height + bottomBleed.toPx()))
+                }
                 drawSurface(surface, mapOrigin, pxPerKm, headingDeg, MapCenter(latitude, longitude),
                     MapCenter(viewportLatitude ?: latitude, viewportLongitude ?: longitude), screen)
             }
@@ -296,8 +307,17 @@ fun DialCanvas(
                     hitTargets.ringLabelHeading = headingDeg
                 }
                 if (gridStyle == GridStyle.BEARING_LINES) drawBearingLabels(observer, headingDeg, chartTop, origin.y, textMeasurer, styles, texts)
+                if (bearingHint != null && latitude != null && longitude != null &&
+                    viewportLatitude != null && viewportLongitude != null) {
+                    val (hintOrigin, aim, distanceKm) = bearingHint
+                    val shift = PanGeometry.fanOffset(MapCenter(latitude, longitude),
+                        MapCenter(viewportLatitude, viewportLongitude), hintOrigin, headingDeg, pxPerKm.toDouble())
+                    val apex = mapOrigin + Offset(shift.x.toFloat(), shift.y.toFloat())
+                    val radius = PanGeometry.fanRadius(distanceKm, pxPerKm.toDouble()).toFloat()
+                    drawPanoramaBearing(aim, apex, headingDeg, hintOpacity(), radius)
+                }
                 drawPeaks(observer, pxPerKm, headingDeg, mountains, altitudeM, chartTop, origin.y, textMeasurer, styles, texts, maxPeaks, peakSelection, headingUp,
-                    othersPanel = mapShown)
+                    shrinkingPastLimit = zoomScale < 1.0, othersPanel = mapShown)
             } else {
                 emptyList()
             }
@@ -368,6 +388,11 @@ private fun DrawScope.drawSurface(
     }
 
     val detail = surface.detail
+    surface.underlay?.let { underlay ->
+        rotate(-underlay.imageHeading(observer, viewport, headingDeg).toFloat(), pivot = origin) {
+            paint(underlay, bounds(underlay))
+        }
+    }
     val map = detail ?: surface.preview
     if (map?.tiles != null) {
         val frame = map.frame
@@ -667,6 +692,8 @@ private fun Box.contains(p: Offset, slop: Float) =
  */
 private class PeakSelection {
     var key: List<Any?>? = null
+    var groups: List<PeakGroup<PlacedPeak>>? = null
+    val othersIds = HashSet<String>()
     var drawnIds: Set<String> = emptySet()
     /** 前回描いた山と、そこにまとめてアイコンだけを描いた山。 */
     var shownIds: Set<String> = emptySet()
@@ -736,6 +763,7 @@ private fun DrawScope.drawPeaks(
     maxPeaks: Int,
     selection: PeakSelection,
     headingUp: Boolean,
+    shrinkingPastLimit: Boolean,
     /** 「ほか 3 山」に白い下地を敷く(地図を背景に描いているとき)。 */
     othersPanel: Boolean = false,
 ): List<PlacedPeak> {
@@ -804,18 +832,27 @@ private fun DrawScope.drawPeaks(
             }
             PlacedPeak(m, p, label, Box(p.x + rel.left, p.y + rel.top, p.x + rel.right, p.y + rel.bottom))
         }
-    val groups = PeakLayout.placeVisible(
-        visible,
-        limit = maxPeaks,
-        box = { it.box },
-        drawnBefore = { it.mountain.mountain.id in selection.drawnIds },
-        neighbors = { a, b -> PeakLayout.areNeighbors(a.mountain, b.mountain) },
-        elevationM = { it.mountain.mountain.elevationM },
-        margin = NEW_PEAK_MARGIN.toPx(),
-        tagCount = { it.mountain.mountain.tagCount },
-    )
-    selection.drawnIds = groups.mapTo(HashSet()) { it.peak.mountain.mountain.id }
-    selection.shownIds = selection.drawnIds + groups.flatMap { g -> g.members.map { it.mountain.mountain.id } }
+    val visibleById = visible.associateBy { it.mountain.mountain.id }
+    val previous = selection.groups.takeIf { shrinkingPastLimit }
+    val groups = if (previous != null) {
+        PeakLayout.followGroups(previous, visibleById) { it.mountain.mountain.id }
+    } else {
+        val groups = PeakLayout.placeVisible(
+            visible,
+            limit = maxPeaks,
+            box = { it.box },
+            drawnBefore = { it.mountain.mountain.id in selection.drawnIds },
+            neighbors = { a, b -> PeakLayout.areNeighbors(a.mountain, b.mountain) },
+            elevationM = { it.mountain.mountain.elevationM },
+            margin = NEW_PEAK_MARGIN.toPx(),
+            tagCount = { it.mountain.mountain.tagCount },
+        )
+        selection.drawnIds = groups.mapTo(HashSet()) { it.peak.mountain.mountain.id }
+        selection.shownIds = selection.drawnIds + groups.flatMap { g -> g.members.map { it.mountain.mountain.id } }
+        selection.groups = groups
+        selection.othersIds.clear()
+        groups
+    }
 
     // 山名は、出すときも外すときも [LABEL_FADE_SECONDS] かけて濃さを変える。外した山名は、薄くなりきるまでその場に描く。
     val now = System.nanoTime()
@@ -823,7 +860,6 @@ private fun DrawScope.drawPeaks(
     selection.lastNanos = now
     val fadeStep = dt / LABEL_FADE_SECONDS
     for (id in selection.drawnIds) selection.labelAlpha[id] = min(1f, (selection.labelAlpha[id] ?: 0f) + fadeStep)
-    val visibleById = visible.associateBy { it.mountain.mountain.id }
     val fadingOut = mutableListOf<Pair<PlacedPeak, Float>>()
     val iterator = selection.labelAlpha.entries.iterator()
     while (iterator.hasNext()) {
@@ -849,7 +885,9 @@ private fun DrawScope.drawPeaks(
         val top = labelBox(peak, gap).bottom
         val half = others.size.width / 2f
         val below = Box(min(peak.box.left, p.x - half), top, max(peak.box.right, p.x + half), top + others.size.height)
-        if (placedBoxes.any { it !== peak.box && it.intersects(below) }) null else others to below
+        val id = peak.mountain.mountain.id
+        if (previous == null && placedBoxes.none { it !== peak.box && it.intersects(below) }) selection.othersIds.add(id)
+        if (id in selection.othersIds) others to below else null
     }
     val textBoxes = groups.map { labelBox(it.peak, gap) } + othersLabels.mapNotNull { it?.second }
 
@@ -1557,4 +1595,20 @@ private fun DialCanvasPreview() {
         rangeKm = DialGeometry.DEFAULT_RANGE_KM,
         modifier = Modifier.fillMaxSize().background(DialGround),
     )
+}
+
+data class PanoramaBearing(val origin: MapCenter, val aim: PanoramaAim, val distanceKm: Double)
+
+/** 眺望で見ていた方角を山名の下に扇形で示す。 */
+private fun DrawScope.drawPanoramaBearing(aim: PanoramaAim, apex: Offset, heading: Double, opacity: Float, radius: Float) {
+    if (radius <= 0f) return
+    val fan = Color(0xFFF28C00)
+    val gradient = Brush.radialGradient(
+        0f to fan.copy(alpha = 0.4f),
+        0.55f to fan.copy(alpha = 0.26f),
+        1f to fan.copy(alpha = 0f),
+        center = apex, radius = radius,
+    )
+    drawArc(gradient, PanGeometry.fanStartDeg(aim, heading).toFloat(), aim.fovDeg.toFloat(), true,
+        apex - Offset(radius, radius), Size(2 * radius, 2 * radius), alpha = opacity)
 }

@@ -958,6 +958,17 @@
         }
       }
     },
+    "online_water_attribution": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地理院タイル・© ESA WorldCover project 2021・地理院標高タイルを加工"
+          }
+        }
+      }
+    },
     "osm_attribution": {
       "extractionState": "manual",
       "localizations": {
@@ -1098,6 +1109,83 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@m"
+          }
+        }
+      }
+    },
+    "panorama_position_altitude": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ALT"
+          }
+        }
+      }
+    },
+    "panorama_position_east": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@E"
+          }
+        }
+      }
+    },
+    "panorama_position_latitude": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAT"
+          }
+        }
+      }
+    },
+    "panorama_position_longitude": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LON"
+          }
+        }
+      }
+    },
+    "panorama_position_north": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@N"
+          }
+        }
+      }
+    },
+    "panorama_position_south": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@S"
+          }
+        }
+      }
+    },
+    "panorama_position_west": {
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@W"
           }
         }
       }
@@ -1614,7 +1702,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "© 2026 The yamamuki Authors"
+            "value": "© 2026-2027 The yamamuki Authors"
           }
         }
       }
@@ -1692,28 +1780,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "同心円"
-          }
-        }
-      }
-    },
-    "settings_hardware_acceleration": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ハードウェアアクセラレーション"
-          }
-        }
-      }
-    },
-    "settings_hardware_acceleration_description": {
-      "extractionState": "manual",
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "3D の眺望を GPU で描き、表示までの時間を短くします。GPU を使えない端末では、オンでも CPU で描きます。"
           }
         }
       }
@@ -2868,7 +2934,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、端末の時刻に合わせて変わります。"
+            "value": "3D の眺望の空と山肌の色を、選んだ時間帯に合わせます。「自動」では、東経135度を基準に、日本時間と季節に合わせて変わります。"
           }
         }
       }
