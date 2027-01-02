@@ -52,6 +52,13 @@ public enum GeoMath {
         return degrees(atan2(targetElevationM - observerAltitudeM - dropM(distanceM), distanceM))
     }
 
+    /// 地点 `from` から見た、東・北への距離(m)。`TerrainPanorama.ringPoints` の逆の計算。
+    public static func localM(_ lat: Double, _ lon: Double, from: (lat: Double, lon: Double)) -> SIMD2<Double> {
+        let d = distanceKm(from.lat, from.lon, lat, lon) * 1000
+        let b = radians(bearingDeg(from.lat, from.lon, lat, lon))
+        return SIMD2(d * sin(b), d * cos(b))
+    }
+
     /// 地球の丸みと光の屈折による見かけの標高の下がり幅(m)。
     static func dropM(_ distanceM: Double) -> Double {
         distanceM * distanceM / (2 * earthRadiusKm * 1000) * (1 - refractionCoefficient)

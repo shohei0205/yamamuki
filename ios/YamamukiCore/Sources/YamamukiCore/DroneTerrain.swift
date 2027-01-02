@@ -1,35 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The yamamuki Authors
 // SPDX-License-Identifier: MIT
 
-#if PROMO_EXPORT
 import Foundation
 
-/// 空撮の動画(`DroneExport`)で描く地形。飛ぶ範囲の中心のまわりを、眺望(`PanoramaGrid`)と同じく近いほど細かい格子で持つ。
+/// 空撮の動画(`DroneExport`)と飛行ベンチマーク(`BenchmarkFlight`)で描く地形。中心のまわりを、眺望(`PanoramaGrid`)と同じく近いほど細かい格子で持つ。
 /// 眺望と違って視点が動くので、格子は飛ぶ範囲の全体が細かい段に収まる広さにし、GPU で立体として描けるように、
-/// 段の境目の高さをそろえておく。
+/// 段の境目の高さをそろえておく。飛行ベンチマークでは、眺望の格子をそのまま使う。
 public final class DroneTerrain: @unchecked Sendable {
-    /// 描く最も遠い距離(km)。
-    public static let reachKm = TerrainPanorama.maxDistanceKm
-
     public let grid: PanoramaGrid
-
-    /// 飛ぶ範囲(中心から端まで `halfKm` km)に合わせた格子の段。
-    /// 内側の段の端は、必ず外側の段の点の上に来るようにする(境目にすき間を作らないため)。
-    public static func rings(halfKm: Double) -> [PanoramaRing] {
-        func ring(_ half: Double, stepM: Double, alignKm: Double) -> PanoramaRing {
-            let km = (half / alignKm - 1e-9).rounded(.up) * alignKm
-            return PanoramaRing(halfKm: km, samples: Int((km * 2000 / stepM).rounded()) + 1)
-        }
-        // いちばん細かい段は、点が 2,000 × 2,000 ほどに収まる細かさにする。
-        let near = halfKm + 6
-        return [ring(near, stepM: near <= 20 ? 20 : near <= 50 ? 50 : 100, alignKm: 0.5), ring(halfKm + 18, stepM: 100, alignKm: 0.5),
-                ring(halfKm + 50, stepM: 250, alignKm: 1), ring(halfKm + reachKm, stepM: 1000, alignKm: 1)]
-            .reduce(into: []) { rings, next in
-                // 飛ぶ範囲が広いと 1 段目と 2 段目が同じ細かさになるので、広い方だけにする。
-                if let last = rings.last, last.stepKm >= next.stepKm - 1e-9 { rings.removeLast() }
-                rings.append(next)
-            }
-    }
 
     /// `heights` は `rings` の点の標高(m)。求められない点は NaN。
     public init(rings: [PanoramaRing], heights: [[Float]]) {
@@ -39,6 +17,9 @@ public final class DroneTerrain: @unchecked Sendable {
     }
 
     public func heights(_ level: Int) -> [Float] { grid.heights[level] }
+
+    /// 眺望の格子 `grid` から作る。
+    public convenience init(_ grid: PanoramaGrid) { self.init(rings: grid.rings, heights: grid.heights) }
 
     /// 段の端の高さを外側の段にそろえ、端から `joinCells` 点のあいだで、もとの高さへ少しずつ戻す。
     private static let joinCells = 16
@@ -64,12 +45,12 @@ public final class DroneTerrain: @unchecked Sendable {
         }
     }
 
-    /// 段 `level` の三角形の頂点の番号。内側の段が覆う所は除く。稜線がのこぎりの歯のように見えないよう、
-    /// 四角形ごとに、高さの近い方の角を結ぶ対角線で分ける。
+    /// 段 `level` の三角形の頂点の番号。内側の段が四角形の全体を覆う所は除く(内側の段の端が外側の段の点の上に無いときも、
+    /// 境目にすき間を作らない)。稜線がのこぎりの歯のように見えないよう、四角形ごとに、高さの近い方の角を結ぶ対角線で分ける。
     public func triangles(_ level: Int) -> [UInt32] {
         let ring = grid.rings[level], n = ring.samples
         let h = grid.heights[level]
-        let hole = level == 0 ? -1 : grid.rings[level - 1].halfKm
+        let hole = level == 0 ? -1 : grid.rings[level - 1].halfKm - ring.stepKm / 2 + 1e-6
         var out: [UInt32] = []
         out.reserveCapacity((n - 1) * (n - 1) * 6)
         for b in 0..<(n - 1) {
@@ -166,6 +147,31 @@ public final class DroneTerrain: @unchecked Sendable {
                 light: SIMD3(light.0, light.1, light.2), shadeStrength: p.shadeStrength, ridgeShade: p.ridgeShade,
                 hazeKm: TerrainPanorama.hazeKm)
         }()
+    }
+}
+
+#if PROMO_EXPORT
+/// 空撮の動画の書き出しだけで使うもの。
+extension DroneTerrain {
+    /// 描く最も遠い距離(km)。
+    public static let reachKm = TerrainPanorama.maxDistanceKm
+
+    /// 飛ぶ範囲(中心から端まで `halfKm` km)に合わせた格子の段。
+    /// 内側の段の端は、必ず外側の段の点の上に来るようにする(境目にすき間を作らないため)。
+    public static func rings(halfKm: Double) -> [PanoramaRing] {
+        func ring(_ half: Double, stepM: Double, alignKm: Double) -> PanoramaRing {
+            let km = (half / alignKm - 1e-9).rounded(.up) * alignKm
+            return PanoramaRing(halfKm: km, samples: Int((km * 2000 / stepM).rounded()) + 1)
+        }
+        // いちばん細かい段は、点が 2,000 × 2,000 ほどに収まる細かさにする。
+        let near = halfKm + 6
+        return [ring(near, stepM: near <= 20 ? 20 : near <= 50 ? 50 : 100, alignKm: 0.5), ring(halfKm + 18, stepM: 100, alignKm: 0.5),
+                ring(halfKm + 50, stepM: 250, alignKm: 1), ring(halfKm + reachKm, stepM: 1000, alignKm: 1)]
+            .reduce(into: []) { rings, next in
+                // 飛ぶ範囲が広いと 1 段目と 2 段目が同じ細かさになるので、広い方だけにする。
+                if let last = rings.last, last.stepKm >= next.stepKm - 1e-9 { rings.removeLast() }
+                rings.append(next)
+            }
     }
 }
 #endif

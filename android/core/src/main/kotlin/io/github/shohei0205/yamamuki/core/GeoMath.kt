@@ -69,6 +69,13 @@ object GeoMath {
         return Math.toDegrees(atan2(targetElevationM - observerAltitudeM - dropM(distanceM), distanceM))
     }
 
+    /** 地点 ([fromLat], [fromLon]) から見た、東・北への距離(m)。[TerrainPanorama.ringPoints] の逆の計算。 */
+    fun localM(lat: Double, lon: Double, fromLat: Double, fromLon: Double): Pair<Double, Double> {
+        val d = distanceKm(fromLat, fromLon, lat, lon) * 1000
+        val b = Math.toRadians(bearingDeg(fromLat, fromLon, lat, lon))
+        return d * sin(b) to d * cos(b)
+    }
+
     /** 地球の丸みと光の屈折による見かけの標高の下がり幅(m)。 */
     internal fun dropM(distanceM: Double): Double =
         distanceM * distanceM / (2 * EARTH_RADIUS_KM * 1000.0) * (1 - REFRACTION_COEFFICIENT)

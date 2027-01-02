@@ -487,34 +487,43 @@ struct PanoramaLabelPen {
     /// 山名の札 1 枚。景色を隠さないよう下地は敷かず、空でも山肌でも読めるように文字を白く縁取る。
     /// タグのある山は、色だけに頼らず見分けられるよう、山名の左に金色の三角の印を付ける(文字も太字にしてある)。
     func draw(_ context: GraphicsContext, _ text: Text, box: CGRect, alpha: Double) {
+        // SwiftUI の Text は縁取れないので、Core Text で縁と文字を順に描く。
+        context.withCGContext { draw($0, text, box: box, alpha: alpha) }
+    }
+
+    /// 下向きが正の `cg` に、札 1 枚を描く。
+    func draw(_ cg: CGContext, _ text: Text, box: CGRect, alpha: Double) {
+        cg.setAlpha(alpha)
+        cg.setLineWidth(Self.halo * 2)
+        cg.setLineJoin(.round)
+        cg.setStrokeColor(UIColor(haloColor).cgColor)
         let left = box.minX + Self.padX
         if text.tagged {
             let width = text.height * Self.tagMarkWidth
             let half = width * 0.43
-            var mark = Path()
+            let mark = CGMutablePath()
             mark.move(to: CGPoint(x: left, y: box.midY + half))
             mark.addLine(to: CGPoint(x: left + width / 2, y: box.midY - half))
             mark.addLine(to: CGPoint(x: left + width, y: box.midY + half))
             mark.closeSubpath()
-            context.stroke(mark, with: .color(haloColor.opacity(alpha)), style: StrokeStyle(lineWidth: Self.halo * 2, lineJoin: .round))
-            context.fill(mark, with: .color(Self.tagMark.opacity(alpha)))
+            cg.addPath(mark)
+            cg.strokePath()
+            cg.setFillColor(UIColor(Self.tagMark).cgColor)
+            cg.addPath(mark)
+            cg.fillPath()
         }
-        // SwiftUI の Text は縁取れないので、Core Text で縁と文字を順に描く。
-        context.withCGContext { cg in
-            cg.setAlpha(alpha)
-            // 画面は下向きが正、文字は上向きが正なので、文字だけ上下を返す。
-            cg.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-            let origin = CGPoint(x: left + text.markSpace, y: box.midY - text.height / 2 + text.ascent)
-            cg.setLineWidth(Self.halo * 2)
-            cg.setLineJoin(.round)
-            cg.setStrokeColor(UIColor(haloColor).cgColor)
-            cg.setTextDrawingMode(.stroke)
-            cg.textPosition = origin
-            CTLineDraw(text.line, cg)
-            cg.setFillColor(UIColor(ink).cgColor)
-            cg.setTextDrawingMode(.fill)
-            cg.textPosition = origin
-            CTLineDraw(text.line, cg)
-        }
+        // 画面は下向きが正、文字は上向きが正なので、文字だけ上下を返す。
+        cg.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let origin = CGPoint(x: left + text.markSpace, y: box.midY - text.height / 2 + text.ascent)
+        cg.setTextDrawingMode(.stroke)
+        cg.textPosition = origin
+        CTLineDraw(text.line, cg)
+        cg.setFillColor(UIColor(ink).cgColor)
+        cg.setTextDrawingMode(.fill)
+        cg.textPosition = origin
+        CTLineDraw(text.line, cg)
     }
+
+    /// 山頂への線と点の色。
+    var pointerColor: UIColor { UIColor(ink) }
 }

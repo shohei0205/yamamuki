@@ -55,6 +55,10 @@ struct DialView: View {
     @State private var showObserver = false
     /// 眺望の地点の詳細を開いている。
     @State private var showPanoramaOrigin = false
+    #if DEBUG
+    /// 飛行ベンチマークを出しているあいだの、始めたときの眺望。
+    @State private var benchmark: FlightBenchmark?
+    #endif
     /// 眺望の下部の、検索した山の札をタップしたときに開く、その山の詳細。
     @State private var showViewpointDetail = false
     /// 重なる山をまとめた代表の山をタップしたときの一覧。ID で持ち、表示中の一覧から引く。
@@ -89,7 +93,10 @@ struct DialView: View {
                 }
                 .ignoresSafeArea()
 
-                if model.panorama {
+                if benchmarkShown {
+                    // 計測が乱れないよう、飛行ベンチマークのあいだは眺望を描かない。
+                    Color.black.ignoresSafeArea()
+                } else if model.panorama {
                     // 地形データを選んでいるときは、方位盤の代わりに、視点から端末を向けた方角に見える地形と山名(眺望)を出す。
                     // ピンチで見える方位の幅を変える。手動モードでは、横にスワイプして向きを変える(地図を動かす手動位置モードは使わない)。
                     // 拡大中は、どちらのモードでも縦にスワイプして景色を上下に動かす。
@@ -431,6 +438,9 @@ struct DialView: View {
                     }
                     .padding(8)
                 }
+                #if DEBUG
+                benchmarkLayer
+                #endif
             }
             .coordinateSpace(name: dialSpace)
             .onPreferenceChange(ButtonsBottomKey.self) { buttonsBottomInset = $0 }
@@ -537,6 +547,47 @@ struct DialView: View {
                 .peakDataAlerts(model)
         }
     }
+
+    private var benchmarkShown: Bool {
+        #if DEBUG
+        return benchmark != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if DEBUG
+    /// 眺望の右上の、飛行ベンチマークを始めるボタンと、始めたあとの画面。ボタンは方位目盛りと方位の札の下に置く。
+    @ViewBuilder private var benchmarkLayer: some View {
+        if let benchmark {
+            FlightBenchmarkView(benchmark: benchmark, attribution: surfaceAttribution(.none) ?? Strings.text("terrain_attribution")) {
+                self.benchmark = nil
+            }
+            .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = model.settings.keepScreenOn }
+        } else if Features.flightBenchmark, model.panorama, !landscape, let image = panorama.image, !image.preview {
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        model.fling.stop()
+                        benchmark = FlightBenchmark(image: image, headingDeg: panoramaHeading, tone: panoramaTone,
+                                                    mountains: ([model.summit].compactMap { $0 } + model.mountains).map(\.mountain), maxPeaks: model.settings.maxPeaks,
+                                                    textScale: model.settings.textScale)
+                    } label: {
+                        BenchmarkButtonLabel(systemImage: "play.fill", color: modeButtonIconColor)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Strings.text("benchmark_start"))
+                    .accessibilityIdentifier("benchmarkStart")
+                }
+                Spacer()
+            }
+            .padding(.top, CGFloat(DialGeometry.chartTop) + 8)
+            .padding(.horizontal, 8)
+        }
+    }
+    #endif
 
     /// 選んだ山頂を中心にした検索位置モードに移る。
     private func goToSummit(_ mountain: Mountain) {

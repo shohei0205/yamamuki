@@ -92,8 +92,8 @@ import YamamukiCore
         }.value
         let size = PanoramaExport.size
         let tone = PanoramaTone.of(plan.time)
-        let renderer = try DroneRenderer(terrain: terrain, cover: cover, texture: loaded?.texture, tone: tone,
-                                         width: Int(size.width * PanoramaExport.scale), height: Int(size.height * PanoramaExport.scale))
+        let renderer = try DroneRenderer(terrain: terrain, cover: cover, texture: loaded?.texture, tone: tone, oversample: 2)
+        try renderer.resize(width: Int(size.width * PanoramaExport.scale), height: Int(size.height * PanoramaExport.scale))
         let maxPeaks = plan.maxPeaks ?? model.settings.maxPeaks
         let credit = PanoramaExport.Credit(surface: surface, withCover: cover != nil, peaks: model.dataset.attribution)
 

@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The yamamuki Authors
 // SPDX-License-Identifier: MIT
 
-#if PROMO_EXPORT
 import Foundation
 
-/// 空撮の動画での、山名の札の出し入れ。眺望(`PanoramaLabelTracker`)と違い、見下ろすと地平線が画面の上に寄り、
+/// 空撮の動画と飛行ベンチマークでの、山名の札の出し入れ。Android の DroneLabels と同じ。眺望(`PanoramaLabelTracker`)と違い、見下ろすと地平線が画面の上に寄り、
 /// 山頂も奥行きの方向に重なって動くので、どの山の名前か分かるよう、札は必ず山頂の真上に置く。
 /// 置けない山の札は出さない。点滅しないよう、一度出した札は優先し、消した札はしばらく出し直さない。
 public final class DroneLabels {
@@ -47,18 +46,28 @@ public final class DroneLabels {
         var rests = true
     }
 
-    private static let fadeSeconds = 0.4
-    /// 消した札を出し直すまでの時間。
-    private static let restSeconds = 4.0
-    /// 出した札を、後から見えてきた山に場所や数の枠を譲らずに残す時間。優先度がこの倍率を超える目立つ山には譲る。
-    private static let holdSeconds = 4.0
+    /// 札の出し入れにかける時間(秒)。
+    public struct Timing: Sendable {
+        let fade: Double
+        /// 消した札を出し直すまでの時間。
+        let rest: Double
+        /// 出した札を、後から見えてきた山に場所や数の枠を譲らずに残す時間。優先度が `hold` 倍を超える目立つ山には譲る。
+        let hold: Double
+        /// 今の動きで、これより早く画面から出る山は、新しく出さない。
+        let minShown: Double
+        /// 手前の尾根に見え隠れする遠くの山で点滅しないよう、これだけ見え続けてから出し、隠れてもこれだけは残す。
+        let appear: Double
+        let hidden: Double
+
+        /// 動画。落ち着いて読めるよう、ゆっくり出し入れする。
+        public static let video = Timing(fade: 0.4, rest: 4, hold: 4, minShown: 1.5, appear: 1, hidden: 1.5)
+        /// 指で回す画面。止めたらすぐに読めるよう、早く出し入れする。
+        public static let live = Timing(fade: 0.2, rest: 0.6, hold: 1.5, minShown: 0.3, appear: 0.15, hidden: 0.5)
+    }
+
+    private let timing: Timing
     private static let hold = 6.0
-    /// 今の動きで、これより早く画面から出る山は、新しく出さない。
-    private static let minShownSeconds = 1.5
     private static let glideSeconds = 0.2
-    /// 手前の尾根に見え隠れする遠くの山で点滅しないよう、これだけ見え続けてから出し、隠れてもこれだけは残す。
-    private static let appearSeconds = 1.0
-    private static let hiddenSeconds = 1.5
     /// 札の下端を置く、山頂からの高さ。低い方から試す。
     private static let lifts = [10.0, 32, 54, 76]
     /// 札の間と、画面の端からの間。
@@ -75,7 +84,7 @@ public final class DroneLabels {
     /// 前のコマでの山頂の位置。
     private var lastPoints: [String: (x: Double, y: Double)] = [:]
 
-    public init() {}
+    public init(_ timing: Timing = .video) { self.timing = timing }
 
     /// 札を出しているか(消えかけは含まない)。
     public func isShown(_ id: String) -> Bool { entries[id]?.leaving == false }
@@ -88,15 +97,15 @@ public final class DroneLabels {
                        avoid: [PanoramaLabels.Area]) -> [Shown] {
         let dt = last.map { max(0, time - $0) }
         last = time
-        rested = rested.filter { time - $0.value < Self.restSeconds }
+        rested = rested.filter { time - $0.value < timing.rest }
         // 画面の外へ出た山は、すぐに忘れる。
         let known = Set(candidates.map(\.id))
         entries = entries.filter { known.contains($0.key) }
         for c in candidates where c.visible {
-            sight[c.id] = (dt == nil ? time - Self.appearSeconds : sight[c.id]?.since ?? time, time)
+            sight[c.id] = (dt == nil ? time - timing.appear : sight[c.id]?.since ?? time, time)
         }
         // 出していない山は、一度でも隠れたら数え直す。
-        sight = sight.filter { known.contains($0.key) && (time - $0.value.last <= (isShown($0.key) ? Self.hiddenSeconds : 0)) }
+        sight = sight.filter { known.contains($0.key) && (time - $0.value.last <= (isShown($0.key) ? timing.hidden : 0)) }
 
         func box(_ c: Candidate, _ lift: Double) -> PanoramaLabels.Area {
             PanoramaLabels.Area(left: c.x - c.width / 2, top: c.y - lift - c.height, right: c.x + c.width / 2, bottom: c.y - lift)
@@ -106,7 +115,7 @@ public final class DroneLabels {
         }
         let ranks = candidates.map { c -> Double in
             guard isShown(c.id), let entry = entries[c.id] else { return c.priority }
-            return c.priority * (time - entry.since < Self.holdSeconds ? Self.hold : Self.keep)
+            return c.priority * (time - entry.since < timing.hold ? Self.hold : Self.keep)
         }
         let order = candidates.indices.sorted { ranks[$0] > ranks[$1] }
         // 前のコマで描いた札の、今の位置。消えかけと、滑っている途中も含む。
@@ -128,7 +137,7 @@ public final class DroneLabels {
             }
             func leavingSoon() -> Bool {
                 guard let dt, dt > 0, let old = lastPoints[c.id] else { return false }
-                return outside((c.x - old.x) / dt * Self.minShownSeconds, (c.y - old.y) / dt * Self.minShownSeconds)
+                return outside((c.x - old.x) / dt * timing.minShown, (c.y - old.y) / dt * timing.minShown)
             }
             func leave() {
                 guard stays else { return }
@@ -136,7 +145,7 @@ public final class DroneLabels {
                 entries[c.id]?.rests = !outside()
             }
             let point = PanoramaLabels.Area(left: c.x, top: c.y, right: c.x, bottom: c.y)
-            guard let seen = sight[c.id], stays || time - seen.since >= Self.appearSeconds - 1e-9,
+            guard let seen = sight[c.id], stays || time - seen.since >= timing.appear - 1e-9,
                   summits.count < maxCount, entry == nil || stays, rested[c.id] == nil,
                   !(avoid + taken).contains(where: { meets(point, $0, 2) }) else {
                 leave()
@@ -171,7 +180,7 @@ public final class DroneLabels {
         lastPoints = Dictionary(candidates.map { ($0.id, ($0.x, $0.y)) }, uniquingKeysWith: { $1 })
         for (id, old) in entries {
             var entry = old
-            let step = (dt ?? 0) / Self.fadeSeconds
+            let step = (dt ?? 0) / timing.fade
             entry.alpha = entry.leaving ? entry.alpha - step : min(1, entry.alpha + step)
             entry.glide *= exp(-(dt ?? 0) / Self.glideSeconds)
             entries[id] = entry
@@ -185,4 +194,3 @@ public final class DroneLabels {
         }
     }
 }
-#endif

@@ -117,6 +117,32 @@ final class MainScreenUITests: XCTestCase {
         if switched { app.buttons["方位盤（2D）を表示"].tap() }
     }
 
+    /// 3D の右上のボタンで飛行ベンチマークを始め、計測が出てから閉じて、元の 3D に戻る。地形データをダウンロードしていない端末では飛ばす。
+    func testFlightBenchmark() throws {
+        let to2D = app.buttons["方位盤（2D）を表示"]
+        var switched = false
+        if !to2D.waitForExistence(timeout: 10) {
+            let to3D = app.buttons["眺望（3D）を表示"]
+            guard to3D.exists else { throw XCTSkip("2D/3D の切り替えが無い") }
+            to3D.tap()
+            guard to2D.waitForExistence(timeout: 5) else { throw XCTSkip("地形データが無い") }
+            switched = true
+        }
+        // 眺望を作り終えるとボタンが出る。
+        let start = app.buttons["benchmarkStart"]
+        XCTAssertTrue(start.waitForExistence(timeout: 60))
+        start.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["benchmarkPanel"].waitForExistence(timeout: 20))
+        attachScreenshot("飛行ベンチマーク")
+        // スワイプで地点のまわりを回る。
+        app.swipeLeft()
+        attachScreenshot("飛行ベンチマーク スワイプ後")
+        app.buttons["benchmarkClose"].tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(to2D.exists)
+        if switched { to2D.tap() }
+    }
+
     private func waitUntil(_ condition: @escaping () -> Bool) -> Bool {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
         return XCTWaiter.wait(for: [expectation], timeout: 5) == .completed
